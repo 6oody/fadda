@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "فضّي — Fadda Smart Disk Cleaner"
+description = "Arabic-first Windows smart disk space analyzer, one-click safe cleaner, and NTFS junction program mover. Features instant WizTree-style multi-drive visualization, deterministic safe-delete analysis with per-item delete and undo, zero-breakage cross-drive app relocation, and a native Windows fadda.exe desktop build."
+version = "1.0.0"
+id = "artifacts/fadda"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19295
+
+[services.development]
+run = "pnpm --filter @workspace/fadda run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/fadda", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/fadda/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19295"
+BASE_PATH = "/"

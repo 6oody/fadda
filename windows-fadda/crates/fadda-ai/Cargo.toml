@@ -1,0 +1,9 @@
+[package]
+name = "fadda-ai"
+version.workspace = true
+edition.workspace = true
+
+# COMPILE-TIME SAFETY INVARIANT: fadda-ai depends ONLY on fadda-core.
+# It has NO reference to fadda-exec or fadda-proof.
+[dependencies]
+fadda-core = { path = "../fadda-core" }

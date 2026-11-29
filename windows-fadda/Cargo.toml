@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fadda-core",
+    "crates/fadda-guard",
+    "crates/fadda-proof",
+    "crates/fadda-index",
+    "crates/fadda-usn",
+    "crates/fadda-ai",
+    "crates/fadda-netref",
+    "crates/fadda-exec",
+    "crates/fadda-mover",
+    "crates/fadda-server",
+    "crates/fadda-ui",
+    "crates/fadda-cli",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+authors = ["Fadda Contributors"]
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

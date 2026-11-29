@@ -1,0 +1,1377 @@
+//! P1 Rebuild Proof + v3 §4.2 Merge Table + System-Level REVIEW Category Probe.
+//! CRITICAL INVARIANT: `ProvenSafeToken` has a private constructor and can ONLY be minted here
+//! after Guard Pass + Rebuild Proof Pass + AI >= 0.98 + Internet no veto.
+//! `fadda-exec` requires `ProvenSafeToken` for any SAFE deletion.
+//! System categories requiring OS APIs or user consent (hiberfil.sys, pagefile.sys, Windows.old,
+//! WinSxS, Recycle Bin, Prefetch, Installer $PatchCache$, System Restore) are emitted strictly
+//! as `VerdictTier::Review` with NO `ProvenSafeToken`.
+
+use fadda_core::{AiSuggestion, AnalyzedItem, NetRefLabel, NetRefVerdict, VerdictTier};
+use fadda_guard::{normalize_path_lower, HardGuard};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Opaque capability token proving a path passed Guard + Rebuild Proof + Merge Table.
+#[derive(Debug, Clone)]
+pub struct ProvenSafeToken {
+    path: PathBuf,
+    rule_id: String,
+    owner_app: String,
+    is_temp_or_cache: bool,
+}
+
+impl ProvenSafeToken {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn rule_id(&self) -> &str {
+        &self.rule_id
+    }
+    pub fn owner_app(&self) -> &str {
+        &self.owner_app
+    }
+    pub fn is_temp_or_cache(&self) -> bool {
+        self.is_temp_or_cache
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RebuildRule {
+    pub id: &'static str,
+    pub owner: &'static str,
+    pub path_contains: &'static str,
+    pub reason_ar: &'static str,
+    pub reason_en: &'static str,
+    pub min_age_days: u32,
+}
+
+/// Documented cloud-backed Electron / WebView2 apps whose Service Worker / WebStorage `CacheStorage`
+/// is strictly an HTTP asset cache re-fetched from cloud servers (distinct from IndexedDB / Local Storage).
+const CLOUD_CACHESTORAGE_APPS: &[&str] = &[
+    "\\appdata\\roaming\\notion\\",
+    "\\microsoft\\msteams\\",
+    "\\appdata\\roaming\\code\\",
+    "\\microsoft\\olk\\",
+    "\\appdata\\roaming\\discord\\",
+    "\\appdata\\roaming\\canva\\",
+    "\\appdata\\roaming\\framer\\",
+    "\\appdata\\roaming\\figma\\",
+    "\\appdata\\roaming\\perplexity\\",
+    "\\appdata\\roaming\\slack\\",
+    "\\claude\\",
+];
+
+/// Electron / VS Code-family apps whose `CachedData` holds V8 bytecode snapshots regenerated on launch.
+const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
+    "\\appdata\\roaming\\code\\",
+    "\\appdata\\roaming\\antigravity ide\\",
+    "\\appdata\\roaming\\cursor\\",
+];
+
+/// Deterministic Rebuild Proof rules (v1.3) — strictly documented auto-rebuilt caches, temp dirs,
+/// crash dumps (age-gated), and scoped app diagnostic logs (age-gated).
+pub const RULES: &[RebuildRule] = &[
+    // --- System-level provably-safe caches ---
+    RebuildRule {
+        id: "win_temp",
+        owner: "Windows",
+        path_contains: "\\windows\\temp",
+        reason_ar: "ملفات ويندوز المؤقتة، بتتبني تاني تلقائي",
+        reason_en: "Windows temporary files, recreated automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "user_temp",
+        owner: "Windows",
+        path_contains: "\\appdata\\local\\temp",
+        reason_ar: "ملفات مؤقتة للمستخدم، البرامج بتبنيها تاني عند الحاجة",
+        reason_en: "User temporary files, rebuilt as needed",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "wu_download",
+        owner: "Windows Update",
+        path_contains: "\\windows\\softwaredistribution\\download",
+        reason_ar: "كاش تحميلات تحديثات ويندوز، بيتحمل تاني لو احتاجه",
+        reason_en: "Windows Update download cache, re-downloaded on demand",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "wu_old_download",
+        owner: "Windows Update",
+        path_contains: "\\windows\\softwaredistribution.old\\download",
+        reason_ar: "كاش تحديثات ويندوز قديم، آمن للمسح",
+        reason_en: "Old Windows Update download cache, safe to remove",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "win_delivery_opt_cache",
+        owner: "Windows Delivery Optimization",
+        path_contains: "\\deliveryoptimization\\cache",
+        reason_ar: "كاش تحسين تسليم تحديثات ويندوز، بيتحمل تاني تلقائي",
+        reason_en: "Windows Delivery Optimization P2P cache, re-downloaded on demand",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "win_wer",
+        owner: "Windows Error Reporting",
+        path_contains: "\\microsoft\\windows\\wer\\reportarchive",
+        reason_ar: "تقارير أخطاء قديمة، آمنة للمسح",
+        reason_en: "Old Windows Error Reporting archives",
+        min_age_days: 7,
+    },
+    RebuildRule {
+        id: "win_crashdumps",
+        owner: "Windows",
+        path_contains: "\\appdata\\local\\crashdumps",
+        reason_ar: "ملفات تشخيص أعطال قديمة، غير مطلوبة لتشغيل أي برنامج",
+        reason_en: "Application crash dumps, not needed by apps",
+        min_age_days: 3,
+    },
+    RebuildRule {
+        id: "win_thumbcache",
+        owner: "Windows Explorer",
+        path_contains: "\\microsoft\\windows\\explorer",
+        reason_ar: "كاش الصور المصغرة، ويندوز بيبنيه تاني تلقائي",
+        reason_en: "Explorer thumbnail cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "win_cryptnet_urlcache",
+        owner: "Windows CryptoAPI",
+        path_contains: "\\appdata\\locallow\\microsoft\\cryptneturlcache\\content",
+        reason_ar: "كاش شهادات Cryptnet لويندوز، بيتحمل تاني تلقائي",
+        reason_en: "Windows Cryptnet URL certificate cache, re-fetched automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "win_rdp_bitmap_cache",
+        owner: "Windows Remote Desktop",
+        path_contains: "\\appdata\\local\\microsoft\\terminal server client\\cache",
+        reason_ar: "كاش صور سطح المكتب البعيد، بيتبني تاني تلقائي",
+        reason_en: "RDP bitmap cache, rebuilt automatically on connect",
+        min_age_days: 0,
+    },
+    // --- Chromium / Electron / WebView2 structural cache proofs (AppData-scoped in match_rule_norm) ---
+    RebuildRule {
+        id: "chromium_cache_data",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\cache\\cache_data",
+        reason_ar: "كاش HTTP لتطبيقات Chromium/Electron، بيتبني تاني تلقائي",
+        reason_en: "Chromium/Electron/WebView2 HTTP Cache_Data, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_code_cache_js",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\code cache\\js",
+        reason_ar: "كاش جافاسكريبت المترجم، بيتبني تاني تلقائي",
+        reason_en: "Chromium V8 JS bytecode Code Cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_code_cache_wasm",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\code cache\\wasm",
+        reason_ar: "كاش WebAssembly المترجم، بيتبني تاني تلقائي",
+        reason_en: "Chromium V8 WASM Code Cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_component_crx_cache",
+        owner: "Chromium/WebView2",
+        path_contains: "\\component_crx_cache",
+        reason_ar: "كاش حزم تحديثات مكونات Chromium، بيتحمل تاني عند الحاجة",
+        reason_en: "Chromium component updater CRX archive cache, re-downloaded on demand",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_grshadercache",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\grshadercache",
+        reason_ar: "كاش شيدرز Skia/ANGLE، بيتبني تاني تلقائي",
+        reason_en: "Chromium GrShaderCache, rebuilt automatically by GPU driver",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_gpucache",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\gpucache",
+        reason_ar: "كاش كارت الشاشة للتطبيق، بيتبني تاني تلقائي",
+        reason_en: "Chromium GPUCache, rebuilt automatically on render",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_dawn_webgpu",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\dawnwebgpucache",
+        reason_ar: "كاش WebGPU للتطبيق، بيتبني تاني تلقائي",
+        reason_en: "Chromium Dawn WebGPU shader cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_dawn_graphite",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\dawngraphitecache",
+        reason_ar: "كاش Graphite GPU للتطبيق، بيتبني تاني تلقائي",
+        reason_en: "Chromium Dawn Graphite cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_sw_scriptcache",
+        owner: "Chromium/Electron/WebView2",
+        path_contains: "\\service worker\\scriptcache",
+        reason_ar: "كاش سكربتات Service Worker، بيتبني تاني تلقائي",
+        reason_en: "Chromium Service Worker ScriptCache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_shared_dict_cache",
+        owner: "Chromium/Electron",
+        path_contains: "\\shared dictionary\\cache",
+        reason_ar: "كاش قواميس الضغط HTTP، بيتحمل تاني تلقائي",
+        reason_en: "Chromium Shared Dictionary HTTP cache, re-fetched automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chromium_browsermetrics",
+        owner: "Chromium/WebView2",
+        path_contains: "\\browsermetrics",
+        reason_ar: "ملفات قياسات أداء مؤقتة، آمنة للمسح",
+        reason_en: "Chromium BrowserMetrics temporary telemetry buffers",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "cloud_app_cachestorage",
+        owner: "Cloud Electron/WebView2 App",
+        path_contains: "\\cachestorage",
+        reason_ar: "كاش ملفات التطبيق السحابي (CacheStorage)، بيتحمل تاني من السيرفر",
+        reason_en: "Cloud-backed app Service Worker CacheStorage, re-fetched from server",
+        min_age_days: 0,
+    },
+    // --- Browser-specific & WebView2 caches ---
+    RebuildRule {
+        id: "chrome_cache",
+        owner: "Google Chrome",
+        path_contains: "\\google\\chrome\\user data\\default\\cache",
+        reason_ar: "كاش متصفح كروم، بيتبني تاني تلقائي",
+        reason_en: "Chrome HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chrome_code_cache",
+        owner: "Google Chrome",
+        path_contains: "\\google\\chrome\\user data\\default\\code cache",
+        reason_ar: "كاش جافاسكريبت لكروم، بيتبني تاني تلقائي",
+        reason_en: "Chrome JS bytecode cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "chrome_gpu_cache",
+        owner: "Google Chrome",
+        path_contains: "\\google\\chrome\\user data\\default\\gpucache",
+        reason_ar: "كاش كارت الشاشة لكروم، بيتبني تاني تلقائي",
+        reason_en: "Chrome GPU shader cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "edge_cache",
+        owner: "Microsoft Edge",
+        path_contains: "\\microsoft\\edge\\user data\\default\\cache",
+        reason_ar: "كاش متصفح إيدج، بيتبني تاني تلقائي",
+        reason_en: "Edge HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "edge_code_cache",
+        owner: "Microsoft Edge",
+        path_contains: "\\microsoft\\edge\\user data\\default\\code cache",
+        reason_ar: "كاش جافاسكريبت لإيدج، بيتبني تاني تلقائي",
+        reason_en: "Edge JS code cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "edge_gpu_cache",
+        owner: "Microsoft Edge",
+        path_contains: "\\microsoft\\edge\\user data\\default\\gpucache",
+        reason_ar: "كاش كارت الشاشة لإيدج، بيتبني تاني تلقائي",
+        reason_en: "Edge GPU shader cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "edge_dawn_cache",
+        owner: "Microsoft Edge",
+        path_contains: "\\microsoft\\edge\\user data\\default\\dawnwebgpucache",
+        reason_ar: "كاش WebGPU لإيدج، بيتبني تاني تلقائي",
+        reason_en: "Edge Dawn WebGPU cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "brave_cache",
+        owner: "Brave Browser",
+        path_contains: "\\bravesoftware\\brave-browser\\user data\\default\\cache",
+        reason_ar: "كاش متصفح بريف، بيتبني تاني تلقائي",
+        reason_en: "Brave HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "brave_code_cache",
+        owner: "Brave Browser",
+        path_contains: "\\bravesoftware\\brave-browser\\user data\\default\\code cache",
+        reason_ar: "كاش جافاسكريبت لبريف، بيتبني تاني تلقائي",
+        reason_en: "Brave JS code cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "vivaldi_cache",
+        owner: "Vivaldi Browser",
+        path_contains: "\\vivaldi\\user data\\default\\cache",
+        reason_ar: "كاش متصفح فيفالدي، بيتبني تاني تلقائي",
+        reason_en: "Vivaldi HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "vivaldi_code_cache",
+        owner: "Vivaldi Browser",
+        path_contains: "\\vivaldi\\user data\\default\\code cache",
+        reason_ar: "كاش جافاسكريبت لفيفالدي، بيتبني تاني تلقائي",
+        reason_en: "Vivaldi JS code cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "vivaldi_gpu_cache",
+        owner: "Vivaldi Browser",
+        path_contains: "\\vivaldi\\user data\\default\\gpucache",
+        reason_ar: "كاش كارت الشاشة لفيفالدي، بيتبني تاني تلقائي",
+        reason_en: "Vivaldi GPU cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "operagx_cache",
+        owner: "Opera GX",
+        path_contains: "\\opera software\\opera gx stable\\default\\cache",
+        reason_ar: "كاش متصفح أوبرا GX، بيتبني تاني تلقائي",
+        reason_en: "Opera GX HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "operagx_code_cache",
+        owner: "Opera GX",
+        path_contains: "\\opera software\\opera gx stable\\default\\code cache",
+        reason_ar: "كاش جافاسكريبت لأوبرا GX، بيتبني تاني تلقائي",
+        reason_en: "Opera GX JS code cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "operagx_gpu_cache",
+        owner: "Opera GX",
+        path_contains: "\\opera software\\opera gx stable\\default\\gpucache",
+        reason_ar: "كاش كارت الشاشة لأوبرا GX، بيتبني تاني تلقائي",
+        reason_en: "Opera GX GPU cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "firefox_cache2",
+        owner: "Mozilla Firefox",
+        path_contains: "\\mozilla\\firefox\\profiles\\",
+        reason_ar: "كاش فايرفوكس، بيتبني تاني تلقائي",
+        reason_en: "Firefox cache2 entries, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "zen_cache2",
+        owner: "Zen Browser",
+        path_contains: "\\zen\\profiles\\",
+        reason_ar: "كاش متصفح Zen، بيتبني تاني تلقائي",
+        reason_en: "Zen Browser cache2 entries, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "qtwebengine_cache",
+        owner: "QtWebEngine",
+        path_contains: "\\qtwebengine\\default\\cache",
+        reason_ar: "كاش متصفح QtWebEngine المدمج، بيتبني تاني تلقائي",
+        reason_en: "QtWebEngine HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    // --- GPU & DirectX shader caches ---
+    RebuildRule {
+        id: "nvidia_dxcache",
+        owner: "NVIDIA Driver",
+        path_contains: "\\nvidia\\dxcache",
+        reason_ar: "كاش شيدرز إنفيديا، الدرايفر بيبنيه تاني تلقائي",
+        reason_en: "NVIDIA DirectX shader cache, rebuilt by driver",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "nvidia_glcache",
+        owner: "NVIDIA Driver",
+        path_contains: "\\nvidia\\glcache",
+        reason_ar: "كاش OpenGL لإنفيديا، بيتبني تاني تلقائي",
+        reason_en: "NVIDIA OpenGL cache, rebuilt by driver",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "amd_dxcache",
+        owner: "AMD Driver",
+        path_contains: "\\amd\\dxcache",
+        reason_ar: "كاش شيدرز AMD، بيتبني تاني تلقائي",
+        reason_en: "AMD DirectX shader cache, rebuilt by driver",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "d3d_shadercache",
+        owner: "DirectX",
+        path_contains: "\\appdata\\local\\d3dscache",
+        reason_ar: "كاش Direct3D، ويندوز بيبنيه تاني تلقائي",
+        reason_en: "Direct3D shader cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    // --- Developer package caches ---
+    RebuildRule {
+        id: "pip_cache",
+        owner: "Python pip",
+        path_contains: "\\appdata\\local\\pip\\cache",
+        reason_ar: "كاش مكتبات بايثون pip، بيتحمل تاني لو احتجته",
+        reason_en: "Python pip wheel cache, re-downloaded on install",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "npm_cache",
+        owner: "Node.js npm",
+        path_contains: "\\appdata\\local\\npm-cache",
+        reason_ar: "كاش حزم npm، بيتحمل تاني تلقائي",
+        reason_en: "npm package cache, re-downloaded on install",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "yarn_cache",
+        owner: "Yarn",
+        path_contains: "\\appdata\\local\\yarn\\cache",
+        reason_ar: "كاش حزم Yarn، بيتحمل تاني تلقائي",
+        reason_en: "Yarn cache, re-downloaded on install",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "cargo_cache",
+        owner: "Rust Cargo",
+        path_contains: "\\.cargo\\registry\\cache",
+        reason_ar: "كاش حزم Rust Cargo، بيتحمل تاني تلقائي",
+        reason_en: "Cargo crates cache, re-downloaded on build",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "nuget_cache",
+        owner: "NuGet",
+        path_contains: "\\appdata\\local\\nuget\\v3-cache",
+        reason_ar: "كاش NuGet، بيتحمل تاني تلقائي",
+        reason_en: "NuGet v3 HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "javacpp_cache",
+        owner: "JavaCPP",
+        path_contains: "\\.javacpp\\cache",
+        reason_ar: "كاش مكتبات JavaCPP، بيتفك تاني تلقائي عند التشغيل",
+        reason_en: "JavaCPP extracted native library cache, re-extracted on launch",
+        min_age_days: 0,
+    },
+    // --- Documented desktop app caches & scratch temps ---
+    RebuildRule {
+        id: "vscode_cache",
+        owner: "VS Code",
+        path_contains: "\\appdata\\roaming\\code\\cache",
+        reason_ar: "كاش VS Code، بيتبني تاني تلقائي",
+        reason_en: "VS Code cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "electron_cacheddata",
+        owner: "VS Code / Electron IDE",
+        path_contains: "\\cacheddata",
+        reason_ar: "كاش بيانات V8 المترجمة للـ IDE، بيتبني تاني تلقائي",
+        reason_en: "Electron IDE CachedData bytecode cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "discord_cache",
+        owner: "Discord",
+        path_contains: "\\appdata\\roaming\\discord\\cache",
+        reason_ar: "كاش ديسكورد، بيتبني تاني تلقائي",
+        reason_en: "Discord media cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "spotify_cache",
+        owner: "Spotify",
+        path_contains: "\\appdata\\local\\spotify\\data",
+        reason_ar: "كاش أغاني سبوتيفاي، بيتحمل تاني تلقائي",
+        reason_en: "Spotify streaming cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "spotify_browser_cache",
+        owner: "Spotify",
+        path_contains: "\\appdata\\local\\spotify\\browser\\cache",
+        reason_ar: "كاش متصفح سبوتيفاي، بيتبني تاني تلقائي",
+        reason_en: "Spotify browser cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "steam_htmlcache",
+        owner: "Steam",
+        path_contains: "\\appdata\\local\\steam\\htmlcache",
+        reason_ar: "كاش متصفح ستيم، بيتبني تاني تلقائي",
+        reason_en: "Steam browser HTML cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "riot_cache",
+        owner: "Riot Client",
+        path_contains: "\\appdata\\roaming\\riot client\\cache",
+        reason_ar: "كاش Riot Client، بيتبني تاني تلقائي",
+        reason_en: "Riot Client HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "riot_ux_cache",
+        owner: "Riot Client",
+        path_contains: "\\appdata\\roaming\\riot-client-ux\\cache",
+        reason_ar: "كاش واجهة Riot Client، بيتبني تاني تلقائي",
+        reason_en: "Riot Client UX cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "notion_cache",
+        owner: "Notion",
+        path_contains: "\\appdata\\roaming\\notion\\partitions\\notion\\cache",
+        reason_ar: "كاش تطبيق Notion، بيتبني تاني تلقائي",
+        reason_en: "Notion HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "canva_cache",
+        owner: "Canva",
+        path_contains: "\\appdata\\roaming\\canva\\cache",
+        reason_ar: "كاش تطبيق Canva، بيتبني تاني تلقائي",
+        reason_en: "Canva HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "obsidian_cache",
+        owner: "Obsidian",
+        path_contains: "\\appdata\\roaming\\obsidian\\cache",
+        reason_ar: "كاش تطبيق Obsidian، بيتبني تاني تلقائي",
+        reason_en: "Obsidian HTTP cache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "affinity_temp",
+        owner: "Serif Affinity",
+        path_contains: "\\appdata\\roaming\\affinity\\affinity\\3.0\\temp",
+        reason_ar: "ملفات Affinity المؤقتة للجلسات المغلقة، آمنة للمسح",
+        reason_en: "Affinity closed-session temp files, safe to remove when app closed",
+        min_age_days: 1,
+    },
+    RebuildRule {
+        id: "epic_cef_webcache",
+        owner: "Epic Games Launcher",
+        path_contains: "\\epicgameslauncher\\saved\\webcache",
+        reason_ar: "كاش متصفح Epic Games المدمج، بيتبني تاني تلقائي",
+        reason_en: "Epic Games Launcher CEF webcache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    RebuildRule {
+        id: "valorant_cef_webcache",
+        owner: "VALORANT",
+        path_contains: "\\valorant\\saved\\webcache",
+        reason_ar: "كاش متصفح VALORANT المدمج، بيتبني تاني تلقائي",
+        reason_en: "VALORANT CEF webcache, rebuilt automatically",
+        min_age_days: 0,
+    },
+    // --- Age-gated crash reports & dumps (min_age_days: 3) ---
+    RebuildRule {
+        id: "app_crashpad_reports",
+        owner: "App Crashpad",
+        path_contains: "\\crashpad\\reports",
+        reason_ar: "تقارير أعطال Crashpad قديمة، غير مطلوبة لتشغيل أي برنامج",
+        reason_en: "Old Crashpad crash reports, safe to remove",
+        min_age_days: 3,
+    },
+    RebuildRule {
+        id: "app_crashreports",
+        owner: "App CrashReports",
+        path_contains: "\\crashreports\\reports",
+        reason_ar: "تقارير أعطال قديمة، آمنة للمسح",
+        reason_en: "Old application CrashReports, safe to remove",
+        min_age_days: 3,
+    },
+    RebuildRule {
+        id: "app_crash_reports_spaced",
+        owner: "App Crash Reports",
+        path_contains: "\\crash reports\\reports",
+        reason_ar: "تقارير أعطال قديمة، آمنة للمسح",
+        reason_en: "Old application Crash Reports, safe to remove",
+        min_age_days: 3,
+    },
+    RebuildRule {
+        id: "app_uwp_crashdumps",
+        owner: "Windows App CrashDumps",
+        path_contains: "\\ac\\crashdumps",
+        reason_ar: "ملفات أعطال تطبيقات ويندوز القديمة، آمنة للمسح",
+        reason_en: "Old UWP CrashDumps, safe to remove",
+        min_age_days: 3,
+    },
+    RebuildRule {
+        id: "discord_crashlogs",
+        owner: "Discord",
+        path_contains: "\\appdata\\roaming\\discord\\module_data\\crashlogs",
+        reason_ar: "سجلات أعطال ديسكورد القديمة، آمنة للمسح",
+        reason_en: "Old Discord crashlogs, safe to remove",
+        min_age_days: 3,
+    },
+    // --- Age-gated scoped app diagnostic logs (NEVER Windows\Logs or ESE DataStore\Logs) ---
+    RebuildRule {
+        id: "msteams_logs",
+        owner: "Microsoft Teams",
+        path_contains: "\\microsoft\\msteams\\logs",
+        reason_ar: "سجلات تشخيص Microsoft Teams القديمة، آمنة للمسح",
+        reason_en: "Old Microsoft Teams diagnostic logs, safe to remove",
+        min_age_days: 3,
+    },
+    RebuildRule {
+        id: "discord_logs",
+        owner: "Discord",
+        path_contains: "\\appdata\\roaming\\discord\\logs",
+        reason_ar: "سجلات تشخيص ديسكورد القديمة، آمنة للمسح",
+        reason_en: "Old Discord diagnostic logs, safe to remove",
+        min_age_days: 7,
+    },
+    RebuildRule {
+        id: "adobe_logs",
+        owner: "Adobe",
+        path_contains: "\\appdata\\roaming\\adobe\\logs\\",
+        reason_ar: "سجلات تشخيص برامج Adobe القديمة، آمنة للمسح",
+        reason_en: "Old Adobe application diagnostic logs, safe to remove",
+        min_age_days: 7,
+    },
+    RebuildRule {
+        id: "riot_client_logs",
+        owner: "Riot Client",
+        path_contains: "\\appdata\\local\\riot games\\riot client\\logs",
+        reason_ar: "سجلات تشخيص Riot Client القديمة، آمنة للمسح",
+        reason_en: "Old Riot Client diagnostic logs, safe to remove",
+        min_age_days: 7,
+    },
+    RebuildRule {
+        id: "glasswire_logs",
+        owner: "GlassWire",
+        path_contains: "\\appdata\\local\\glasswire\\client-full\\log",
+        reason_ar: "سجلات تشخيص GlassWire القديمة، آمنة للمسح",
+        reason_en: "Old GlassWire diagnostic logs, safe to remove",
+        min_age_days: 7,
+    },
+    RebuildRule {
+        id: "unreal_saved_logs",
+        owner: "Unreal Engine App",
+        path_contains: "\\saved\\logs",
+        reason_ar: "سجلات تشغيل قديمة للتطبيق، آمنة للمسح",
+        reason_en: "Old Unreal Engine diagnostic Saved\\Logs, safe to remove",
+        min_age_days: 7,
+    },
+    RebuildRule {
+        id: "hytale_logs",
+        owner: "Hytale",
+        path_contains: "\\appdata\\local\\hytalesaves\\logs",
+        reason_ar: "سجلات تشخيص قديمة، آمنة للمسح",
+        reason_en: "Old application diagnostic logs, safe to remove",
+        min_age_days: 7,
+    },
+];
+
+/// Pre-indexed sizes of system directories so `probe_system_review_items` avoids expensive re-walks.
+#[derive(Debug, Default, Clone)]
+pub struct SystemDirSizes {
+    pub windows_old: u64,
+    pub winsxs: u64,
+    pub recycle_bin: u64,
+    pub prefetch: u64,
+    pub patch_cache: u64,
+    pub system_volume_info: u64,
+}
+
+pub struct RebuildProof;
+
+impl RebuildProof {
+    /// Fast zero-allocation rule match against an already-normalized lowercase backslash path.
+    /// Uses a root-category pre-filter so non-candidate directories return `None` in nanoseconds.
+    pub fn match_rule_norm(norm: &str) -> Option<&'static RebuildRule> {
+        let in_appdata_local_roaming =
+            norm.contains("\\appdata\\local\\") || norm.contains("\\appdata\\roaming\\");
+        let in_locallow = norm.contains("\\appdata\\locallow\\");
+        let in_windows = norm.contains("\\windows\\");
+        let in_user_dot_cache =
+            norm.contains("\\.javacpp\\cache") || norm.contains("\\.cargo\\registry\\cache");
+
+        if !in_appdata_local_roaming && !in_locallow && !in_windows && !in_user_dot_cache {
+            return None;
+        }
+
+        for rule in RULES {
+            match rule.id {
+                "firefox_cache2" | "zen_cache2" => {
+                    if in_appdata_local_roaming
+                        && norm.contains(rule.path_contains)
+                        && norm.contains("\\cache2")
+                    {
+                        return Some(rule);
+                    }
+                }
+                "cloud_app_cachestorage" => {
+                    if in_appdata_local_roaming
+                        && norm.contains("\\cachestorage")
+                        && CLOUD_CACHESTORAGE_APPS.iter().any(|app| norm.contains(app))
+                    {
+                        return Some(rule);
+                    }
+                }
+                "electron_cacheddata" => {
+                    if in_appdata_local_roaming
+                        && norm.contains("\\cacheddata")
+                        && ELECTRON_CACHEDDATA_APPS
+                            .iter()
+                            .any(|app| norm.contains(app))
+                    {
+                        return Some(rule);
+                    }
+                }
+                "epic_cef_webcache" | "valorant_cef_webcache" => {
+                    if in_appdata_local_roaming
+                        && norm.contains(rule.path_contains)
+                        && norm.ends_with("\\cache")
+                    {
+                        return Some(rule);
+                    }
+                }
+                "chromium_cache_data"
+                | "chromium_code_cache_js"
+                | "chromium_code_cache_wasm"
+                | "chromium_component_crx_cache"
+                | "chromium_grshadercache"
+                | "chromium_gpucache"
+                | "chromium_dawn_webgpu"
+                | "chromium_dawn_graphite"
+                | "chromium_sw_scriptcache"
+                | "chromium_shared_dict_cache"
+                | "chromium_browsermetrics"
+                | "app_crashpad_reports"
+                | "app_crashreports"
+                | "app_crash_reports_spaced"
+                | "app_uwp_crashdumps"
+                | "unreal_saved_logs" => {
+                    if in_appdata_local_roaming && norm.contains(rule.path_contains) {
+                        return Some(rule);
+                    }
+                }
+                _ => {
+                    if norm.contains(rule.path_contains) {
+                        return Some(rule);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn match_rule(path: &Path) -> Option<&'static RebuildRule> {
+        let norm = normalize_path_lower(path);
+        Self::match_rule_norm(&norm)
+    }
+
+    pub fn has_cachedir_tag(path: &Path) -> bool {
+        let tag = path.join("CACHEDIR.TAG");
+        if let Ok(bytes) = fs::read(tag) {
+            bytes.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55")
+        } else {
+            false
+        }
+    }
+
+    /// Fast scan-path evaluation using pre-normalized path, pre-matched rule, indexed `has_cache_tag`,
+    /// and `min_age_days` enforcement. Always verifies full `HardGuard::check(path)` (symlink/reparse/lock)
+    /// before minting any SAFE/REVIEW/FoundByAi verdict.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_and_mint_fast(
+        path: &Path,
+        norm_lower: &str,
+        prematched_rule: Option<&'static RebuildRule>,
+        has_cache_tag_hint: bool,
+        newest_mtime_secs: u64,
+        now_secs: u64,
+        ai: Option<&AiSuggestion>,
+        netref: &NetRefVerdict,
+    ) -> (
+        VerdictTier,
+        Option<ProvenSafeToken>,
+        Option<&'static RebuildRule>,
+    ) {
+        // 1. Fast Hard Guard string rules ALWAYS first (zero syscalls)
+        if !HardGuard::check_path_rules_norm(norm_lower).is_allowed() {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
+
+        // 2. Internet veto ALWAYS wins
+        if netref.label.is_veto() {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
+
+        // 3. AI live/personal/system veto ALWAYS wins
+        if let Some(a) = ai {
+            if a.veto_confidence >= 0.60 || a.top_class.is_protected_veto() {
+                return (VerdictTier::ProtectedOrUnknown, None, None);
+            }
+        }
+
+        let rule = prematched_rule;
+        let proof_passes = rule.is_some() || (has_cache_tag_hint && Self::has_cachedir_tag(path));
+
+        if proof_passes {
+            // Full filesystem Hard Guard (reparse/symlink/lock) before minting any SAFE/REVIEW verdict
+            if !HardGuard::check(path).is_allowed() {
+                return (VerdictTier::ProtectedOrUnknown, None, None);
+            }
+
+            // Enforce rule.min_age_days when mtime is known (demote too-fresh crash dumps/logs to Review)
+            if let Some(r) = rule {
+                if r.min_age_days > 0 && newest_mtime_secs > 0 && now_secs > 0 {
+                    let age_secs = now_secs.saturating_sub(newest_mtime_secs);
+                    let min_secs = (r.min_age_days as u64) * 86_400;
+                    if age_secs < min_secs {
+                        return (VerdictTier::Review, None, rule);
+                    }
+                }
+            }
+
+            let ai_agrees_safe = match ai {
+                Some(a) => !a.abstained && a.junk_confidence >= 0.98,
+                // If AI was intentionally disabled (Gate G5 hash mismatch -> rules-only mode),
+                // rule-backed items remain SAFE per v3 §6.3 G5.
+                None => true,
+            };
+            if ai_agrees_safe {
+                let (rid, owner) = match rule {
+                    Some(r) => (r.id.to_string(), r.owner.to_string()),
+                    None => ("cachedir_tag".to_string(), "CACHEDIR.TAG".to_string()),
+                };
+                let tok = ProvenSafeToken {
+                    path: path.to_path_buf(),
+                    rule_id: rid,
+                    owner_app: owner,
+                    is_temp_or_cache: true,
+                };
+                return (VerdictTier::Safe, Some(tok), rule);
+            } else {
+                return (VerdictTier::Review, None, rule);
+            }
+        }
+
+        // No rule / proof failed — AI and Internet can NEVER mint ProvenSafeToken!
+        if let Some(a) = ai {
+            if !a.abstained && a.junk_confidence >= 0.97 {
+                if !HardGuard::check(path).is_allowed() {
+                    return (VerdictTier::ProtectedOrUnknown, None, None);
+                }
+                return (VerdictTier::FoundByAi, None, None);
+            }
+            if a.abstained && netref.label == NetRefLabel::KnownCache {
+                if !HardGuard::check(path).is_allowed() {
+                    return (VerdictTier::ProtectedOrUnknown, None, None);
+                }
+                return (VerdictTier::Review, None, None);
+            }
+        } else if netref.label == NetRefLabel::KnownCache {
+            if !HardGuard::check(path).is_allowed() {
+                return (VerdictTier::ProtectedOrUnknown, None, None);
+            }
+            return (VerdictTier::Review, None, None);
+        }
+
+        (VerdictTier::ProtectedOrUnknown, None, None)
+    }
+
+    /// Scan-path evaluation using indexed `has_cache_tag`.
+    pub fn evaluate_and_mint_indexed(
+        path: &Path,
+        has_cache_tag_hint: bool,
+        ai: Option<&AiSuggestion>,
+        netref: &NetRefVerdict,
+    ) -> (
+        VerdictTier,
+        Option<ProvenSafeToken>,
+        Option<&'static RebuildRule>,
+    ) {
+        let norm = normalize_path_lower(path);
+        let rule = Self::match_rule_norm(&norm);
+        Self::evaluate_and_mint_fast(path, &norm, rule, has_cache_tag_hint, 0, 0, ai, netref)
+    }
+
+    /// Strict v3 §4.2 Merge Table + Fail-Closed Thresholds (full on-disk check).
+    pub fn evaluate_and_mint(
+        path: &Path,
+        ai: Option<&AiSuggestion>,
+        netref: &NetRefVerdict,
+    ) -> (
+        VerdictTier,
+        Option<ProvenSafeToken>,
+        Option<&'static RebuildRule>,
+    ) {
+        if !HardGuard::check(path).is_allowed() {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
+        let has_tag = Self::has_cachedir_tag(path);
+        Self::evaluate_and_mint_indexed(path, has_tag, ai, netref)
+    }
+
+    /// Re-verify an existing ProvenSafeToken immediately before deletion (Rebuild Proof Run #2).
+    pub fn reverify_at_delete(tok: &ProvenSafeToken) -> bool {
+        if !HardGuard::check(&tok.path).is_allowed() {
+            return false;
+        }
+        Self::match_rule(&tok.path).is_some() || Self::has_cachedir_tag(&tok.path)
+    }
+
+    /// Inspect non-auto-deletable Windows system categories and emit them strictly as
+    /// `VerdictTier::Review` (`selected: false`, NO `ProvenSafeToken`).
+    /// Uses pre-indexed directory sizes when available plus O(1) `fs::metadata` for root system files.
+    pub fn probe_system_review_items(
+        target_root: &Path,
+        indexed_sizes: &SystemDirSizes,
+    ) -> Vec<AnalyzedItem> {
+        const MIN_REPORT_BYTES: u64 = 1_048_576; // 1 MB
+        let mut out = Vec::new();
+
+        let mut push_review = |path: PathBuf,
+                               size_bytes: u64,
+                               rule_id: &str,
+                               owner: &str,
+                               reason_ar: &str,
+                               reason_en: &str| {
+            if size_bytes >= MIN_REPORT_BYTES {
+                out.push(AnalyzedItem {
+                    path,
+                    size_bytes,
+                    file_count: 1,
+                    tier: VerdictTier::Review,
+                    rule_id: Some(rule_id.to_string()),
+                    owner_app: Some(owner.to_string()),
+                    reason_ar: reason_ar.to_string(),
+                    reason_en: reason_en.to_string(),
+                    ai: None,
+                    netref: NetRefVerdict::default(),
+                    selected: false,
+                });
+            }
+        };
+
+        // 1. Hibernation file (hiberfil.sys) — requires disabling hibernation via `powercfg /h off`
+        let hiber = target_root.join("hiberfil.sys");
+        if let Some(sz) = probe_os_file_size(&hiber) {
+            push_review(
+                hiber,
+                sz,
+                "sys_review_hiberfil",
+                "Windows Hibernation",
+                "ملف الإسبات (hiberfil.sys) — لا يُمسح تلقائياً؛ لتوفيره عطّل الإسبات كمدير: powercfg /h off",
+                "Hibernation file (hiberfil.sys) — requires user consent & admin command `powercfg /h off` (disables Fast Startup)",
+            );
+        }
+
+        // 2. Pagefile (pagefile.sys) — active Windows virtual memory; cannot be deleted while running
+        let pagef = target_root.join("pagefile.sys");
+        if let Some(sz) = probe_os_file_size(&pagef) {
+            push_review(
+                pagef,
+                sz,
+                "sys_review_pagefile",
+                "Windows Virtual Memory",
+                "ملف الذاكرة الافتراضية (pagefile.sys) — لا يمكن مسحه أثناء تشغيل ويندوز؛ عدّله من إعدادات الذاكرة الافتراضية فقط",
+                "Windows virtual memory swap (pagefile.sys) — locked by OS; manage only via System Properties -> Virtual Memory",
+            );
+        }
+
+        // 3. Windows.old — previous Windows installation; requires user consent via Disk Cleanup
+        let win_old = target_root.join("Windows.old");
+        let win_old_sz = indexed_sizes.windows_old;
+        if win_old_sz >= MIN_REPORT_BYTES || win_old.exists() {
+            let sz = if win_old_sz > 0 {
+                win_old_sz
+            } else {
+                shallow_dir_bytes(&win_old)
+            };
+            push_review(
+                win_old,
+                sz,
+                "sys_review_windows_old",
+                "Windows Upgrade Backup",
+                "نسخة ويندوز السابقة (Windows.old) — تحتاج موافقتك وتمسحها بأمان من «تنظيف القرص» (Disk Cleanup)",
+                "Previous Windows installation (Windows.old) — forfeits rollback; remove with consent via Disk Cleanup",
+            );
+        }
+
+        // 4. Recycle Bin ($Recycle.Bin) — holds user-deleted files; requires explicit user consent
+        let recycle = target_root.join("$Recycle.Bin");
+        let recycle_sz = if indexed_sizes.recycle_bin > 0 {
+            indexed_sizes.recycle_bin
+        } else {
+            shallow_dir_bytes(&recycle)
+        };
+        push_review(
+            recycle,
+            recycle_sz,
+            "sys_review_recycle_bin",
+            "Windows Recycle Bin",
+            "سلة المحذوفات ($Recycle.Bin) — تحتوي على ملفات حذفتها؛ فرّغها يدوياً بعد التأكد أنك لا تحتاجها",
+            "Recycle Bin — holds user-deleted files; empty manually via Windows Recycle Bin / SHEmptyRecycleBin after review",
+        );
+
+        // 5. WinSxS Component Store — NEVER direct-delete; must use DISM /StartComponentCleanup
+        let winsxs = target_root.join("Windows").join("WinSxS");
+        if indexed_sizes.winsxs >= MIN_REPORT_BYTES {
+            push_review(
+                winsxs,
+                indexed_sizes.winsxs,
+                "sys_review_winsxs",
+                "Windows Component Store",
+                "مخزن مكونات ويندوز (WinSxS) — ممنوع مسحه مباشرة؛ نظّفه بأداة النظام كمدير: DISM /Online /Cleanup-Image /StartComponentCleanup",
+                "WinSxS component store — NEVER direct-delete; clean safely as Admin via `DISM /Online /Cleanup-Image /StartComponentCleanup`",
+            );
+        }
+
+        // 6. Windows Prefetch — deleting slows next launches & saves little; review only
+        let prefetch = target_root.join("Windows").join("Prefetch");
+        let prefetch_sz = if indexed_sizes.prefetch > 0 {
+            indexed_sizes.prefetch
+        } else {
+            shallow_dir_bytes(&prefetch)
+        };
+        push_review(
+            prefetch,
+            prefetch_sz,
+            "sys_review_prefetch",
+            "Windows Prefetch",
+            "ملفات تسريع التشغيل (Prefetch) — مسحها يبطّئ فتح البرامج مؤقتاً ولا يوفّر مساحة كبيرة (للمراجعة فقط)",
+            "Windows Prefetch traces — deleting temporarily slows app/boot launch; kept in REVIEW only",
+        );
+
+        // 7. Windows Installer $PatchCache$ — NEVER auto-delete (breaks MSI repair/updates)
+        let patch_cache = target_root
+            .join("Windows")
+            .join("Installer")
+            .join("$PatchCache$");
+        let patch_sz = if indexed_sizes.patch_cache > 0 {
+            indexed_sizes.patch_cache
+        } else {
+            shallow_dir_bytes(&patch_cache)
+        };
+        push_review(
+            patch_cache,
+            patch_sz,
+            "sys_review_patchcache",
+            "Windows Installer",
+            "كاش تحديثات MSI ($PatchCache$) — مسحه المباشر قد يعطّل إصلاح أو تحديث البرامج؛ استخدم إلغاء تثبيت البرامج غير المستخدمة",
+            "Windows Installer $PatchCache$ — direct deletion can break MSI repair/patching; advisory REVIEW only",
+        );
+
+        // 8. System Restore Points (System Volume Information) — requires explicit user consent
+        let svi = target_root.join("System Volume Information");
+        if indexed_sizes.system_volume_info >= MIN_REPORT_BYTES {
+            push_review(
+                svi,
+                indexed_sizes.system_volume_info,
+                "sys_review_restore_points",
+                "Windows System Restore",
+                "نقاط استعادة النظام (System Restore) — تحتاج موافقتك الصريحة وتُدار من «حماية النظام» أو «تنظيف القرص»",
+                "System Restore points / Shadow Copies — requires user consent via System Protection or Disk Cleanup -> More Options",
+            );
+        }
+
+        out
+    }
+}
+
+/// O(1) size probe that works even on exclusively kernel-locked Windows system files
+/// (`hiberfil.sys`, `pagefile.sys`) via `FindFirstFileW`.
+#[cfg(windows)]
+fn probe_os_file_size(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: [u32; 2],
+        ft_last_access_time: [u32; 2],
+        ft_last_write_time: [u32; 2],
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+
+    extern "system" {
+        fn FindFirstFileW(lpFileName: *const u16, lpFindFileData: *mut Win32FindDataW) -> isize;
+        fn FindClose(hFindFile: isize) -> i32;
+    }
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut data = unsafe { core::mem::zeroed::<Win32FindDataW>() };
+    let h = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    unsafe {
+        FindClose(h);
+    }
+    Some(((data.n_file_size_high as u64) << 32) | (data.n_file_size_low as u64))
+}
+
+#[cfg(not(windows))]
+fn probe_os_file_size(path: &Path) -> Option<u64> {
+    fs::metadata(path).ok().map(|m| m.len())
+}
+
+fn shallow_dir_bytes(dir: &Path) -> u64 {
+    let rd = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return 0,
+    };
+    let mut total = 0u64;
+    for ent in rd.flatten().take(512) {
+        if let Ok(m) = ent.metadata() {
+            if m.is_file() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fadda_core::FolderClass;
+
+    fn mock_ai(cls: FolderClass, junk_p: f32, veto_p: f32, abstained: bool) -> AiSuggestion {
+        AiSuggestion {
+            probs: [0.0; 10],
+            top_class: cls,
+            top_confidence: junk_p.max(veto_p),
+            junk_confidence: junk_p,
+            veto_confidence: veto_p,
+            abstained,
+            explanation_ar: String::new(),
+            explanation_en: String::new(),
+        }
+    }
+
+    #[test]
+    fn ai_and_internet_can_never_mint_safe_without_proof() {
+        let p = Path::new("C:\\Users\\Ahmed\\AppData\\Local\\RandomUnknownApp\\blobs");
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        let nr = NetRefVerdict {
+            label: NetRefLabel::KnownCache,
+            source: "test".into(),
+            from_live_query: false,
+        };
+        let (tier, tok, _) = RebuildProof::evaluate_and_mint(p, Some(&ai), &nr);
+        assert_eq!(tier, VerdictTier::FoundByAi);
+        assert!(tok.is_none(), "No rule => NEVER SAFE token!");
+    }
+
+    #[test]
+    fn internet_veto_blocks_even_with_rule_and_ai() {
+        let p = Path::new("C:\\Users\\Ahmed\\AppData\\Local\\Temp\\tricky");
+        let ai = mock_ai(FolderClass::TempLog, 0.999, 0.0, false);
+        let nr = NetRefVerdict {
+            label: NetRefLabel::KnownUserData,
+            source: "veto".into(),
+            from_live_query: false,
+        };
+        let (tier, tok, _) = RebuildProof::evaluate_and_mint(p, Some(&ai), &nr);
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok.is_none());
+    }
+
+    #[test]
+    fn all_three_agree_mints_safe_token() {
+        let p = Path::new(
+            "C:\\Users\\Ahmed\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache",
+        );
+        let ai = mock_ai(FolderClass::Cache, 0.992, 0.001, false);
+        let nr = NetRefVerdict::default();
+        let (tier, tok, _) = RebuildProof::evaluate_and_mint(p, Some(&ai), &nr);
+        assert_eq!(tier, VerdictTier::Safe);
+        assert!(tok.is_some());
+    }
+
+    #[test]
+    fn min_age_days_demotes_fresh_crashdumps_to_review() {
+        let p = Path::new("C:\\Users\\Ahmed\\AppData\\Local\\CrashDumps\\recent");
+        let norm = normalize_path_lower(p);
+        let rule = RebuildProof::match_rule_norm(&norm);
+        assert!(rule.is_some());
+        let ai = mock_ai(FolderClass::TempLog, 0.995, 0.001, false);
+        let nr = NetRefVerdict::default();
+        let now = 1_700_100_000u64;
+        // 1 hour old (< 3 days min_age_days) => Review, no token
+        let (tier_fresh, tok_fresh, _) = RebuildProof::evaluate_and_mint_fast(
+            p,
+            &norm,
+            rule,
+            false,
+            now - 3600,
+            now,
+            Some(&ai),
+            &nr,
+        );
+        assert_eq!(tier_fresh, VerdictTier::Review);
+        assert!(tok_fresh.is_none());
+        // 10 days old (>= 3 days) => Safe + token
+        let (tier_old, tok_old, _) = RebuildProof::evaluate_and_mint_fast(
+            p,
+            &norm,
+            rule,
+            false,
+            now - 10 * 86_400,
+            now,
+            Some(&ai),
+            &nr,
+        );
+        assert_eq!(tier_old, VerdictTier::Safe);
+        assert!(tok_old.is_some());
+    }
+
+    #[test]
+    fn v13_chromium_cloud_cachestorage_and_delivery_opt_mint_safe_never_user_data() {
+        let ai = mock_ai(FolderClass::Cache, 0.995, 0.001, false);
+        let nr = NetRefVerdict::default();
+
+        let safe_cases = [
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Framer\\Partitions\\framer\\Code Cache\\wasm",
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Notion\\Partitions\\notion\\Service Worker\\CacheStorage",
+            "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
+            "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Default\\Service Worker\\ScriptCache",
+            "C:\\Users\\bodyz\\AppData\\Local\\Chromium\\User Data\\Default\\Shared Dictionary\\cache",
+            "C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache",
+        ];
+        for p in safe_cases {
+            let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
+            assert_eq!(tier, VerdictTier::Safe, "Expected SAFE for {}", p);
+            assert!(tok.is_some(), "Expected ProvenSafeToken for {}", p);
+        }
+
+        // Unknown app CacheStorage must NOT match cloud_app_cachestorage -> never SAFE
+        let unknown_sw = Path::new(
+            "C:\\Users\\bodyz\\AppData\\Roaming\\OfflineMedicalApp\\Service Worker\\CacheStorage",
+        );
+        let (tier_u, tok_u, _) = RebuildProof::evaluate_and_mint(unknown_sw, Some(&ai), &nr);
+        assert_ne!(tier_u, VerdictTier::Safe);
+        assert!(tok_u.is_none());
+
+        // Dangerous paths from v1.2 brief must NEVER become SAFE
+        let dangerous_cases = [
+            "C:\\Users\\bodyz\\AppData\\Roaming\\EasyAntiCheat",
+            "C:\\Users\\bodyz\\AppData\\LocalLow\\TVGS\\Schedule I",
+            "C:\\Users\\bodyz\\AppData\\LocalLow\\Biotech Gameworks\\Kebab Chefs! - Restaurant Simulator",
+            "C:\\Users\\bodyz\\AppData\\LocalLow\\Absam Studios\\MAZEBOUND - Hunt, Gather, Run!",
+            "C:\\Users\\bodyz\\AppData\\Local\\RoboForm\\_auto-update",
+            "C:\\ProgramData\\Cloudflare\\snapshots",
+            "C:\\ProgramData\\Windows Master Store\\ServiceData",
+            "C:\\Windows\\SoftwareDistribution\\DataStore\\Logs",
+        ];
+        for p in dangerous_cases {
+            let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
+            assert_eq!(
+                tier,
+                VerdictTier::ProtectedOrUnknown,
+                "Dangerous path MUST be blocked: {}",
+                p
+            );
+            assert!(tok.is_none());
+        }
+    }
+
+    #[test]
+    fn v13_app_logs_rule_enforces_7_day_min_age() {
+        let p = Path::new("C:\\Users\\bodyz\\AppData\\Roaming\\discord\\logs");
+        let norm = normalize_path_lower(p);
+        let rule = RebuildProof::match_rule_norm(&norm);
+        assert!(rule.is_some());
+        assert_eq!(rule.unwrap().min_age_days, 7);
+
+        let ai = mock_ai(FolderClass::TempLog, 0.995, 0.001, false);
+        let nr = NetRefVerdict::default();
+        let now = 1_700_500_000u64;
+
+        // 2 days old (< 7 days) => Review
+        let (t_fresh, tok_fresh, _) = RebuildProof::evaluate_and_mint_fast(
+            p,
+            &norm,
+            rule,
+            false,
+            now - 2 * 86_400,
+            now,
+            Some(&ai),
+            &nr,
+        );
+        assert_eq!(t_fresh, VerdictTier::Review);
+        assert!(tok_fresh.is_none());
+
+        // 14 days old (>= 7 days) => Safe
+        let (t_old, tok_old, _) = RebuildProof::evaluate_and_mint_fast(
+            p,
+            &norm,
+            rule,
+            false,
+            now - 14 * 86_400,
+            now,
+            Some(&ai),
+            &nr,
+        );
+        assert_eq!(t_old, VerdictTier::Safe);
+        assert!(tok_old.is_some());
+    }
+
+    #[test]
+    fn system_review_probe_emits_only_unselected_review_items() {
+        let dir = std::env::temp_dir().join("fadda_sys_review_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("hiberfil.sys"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        fs::write(dir.join("pagefile.sys"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+
+        let sizes = SystemDirSizes {
+            windows_old: 5_000_000_000,
+            winsxs: 8_000_000_000,
+            recycle_bin: 500_000_000,
+            prefetch: 25_000_000,
+            patch_cache: 1_200_000_000,
+            system_volume_info: 3_000_000_000,
+        };
+        let items = RebuildProof::probe_system_review_items(&dir, &sizes);
+        assert_eq!(items.len(), 8);
+        for it in &items {
+            assert_eq!(it.tier, VerdictTier::Review);
+            assert!(
+                !it.selected,
+                "System REVIEW items must NEVER be pre-selected"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

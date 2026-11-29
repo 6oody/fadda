@@ -1,0 +1,7 @@
+[package]
+name = "fadda-guard"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fadda-core = { path = "../fadda-core" }

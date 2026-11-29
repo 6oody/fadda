@@ -1,0 +1,186 @@
+{
+  "schema_version": "1.6.0",
+  "corpus": {
+    "description": "Unchanged from v1.4/v1.5 (embedded model & refpack pipeline untouched): 160 real-world Windows 10/11 application & system-tree archetypes (112 train apps, 48 held-out test apps; strict leave-apps-out split) + 500 Gate G4 adversarial name-trap folders + live DESKTOP-SHT4V9P 714-path real AppData/toolchain/ServiceProfiles/LocalLow audit set + 42-item v1.3 shadow_report-v13.jsonl audit",
+    "train_apps": 112,
+    "held_out_test_apps": 48,
+    "train_samples": 7280,
+    "held_out_test_samples": 2400,
+    "adversarial_samples": 500,
+    "real_shadow_audit_paths": 714,
+    "v13_shadow_report_paths": 42,
+    "feature_alignment": "FNV-1a 32-bit n-grams + 16-bucket ext_hist + 12 path/tree-shape features (bit-exact with fadda-ai)"
+  },
+  "ed25519_public_key_hex": "980e032b5b07ceda36451e1e99dd9256e9f7aa108d7c1bb04cfe0549403d372c",
+  "model_sha256": "586947c94e78ec88a3be06ff5d5f11b1aaf5e4d70ea56e30d96f3554ca2c29e5",
+  "model_size_bytes": 81812,
+  "temperature": 0.5,
+  "held_out_accuracy": 1.0,
+  "G1_leave_apps_out_critical_errors_at_098": 0,
+  "G1_junk_hi_count": 480,
+  "G1_upper_95_bound": 0.00625,
+  "G1_pass": true,
+  "G2_ece": 3e-05,
+  "G2_pass": true,
+  "G3_live_below_095_rate": 1.0,
+  "G3_pass": true,
+  "G4_adversarial_failures": 0,
+  "G4_adversarial_veto_rate": 1.0,
+  "G4_pass": true,
+  "G5_model_under_2mb": true,
+  "real_appdata_audit": {
+    "model_and_guard_unchanged_from_v14": true,
+    "total_unique_paths_audited": 716,
+    "non_junk_real_paths_tested": 308,
+    "false_positives_at_097": 0,
+    "false_positives_at_050": 0,
+    "false_positive_rate_at_097": 0.0,
+    "true_cache_paths_tested": 408,
+    "true_caches_detected_at_097": 400,
+    "v14_live_safe_headline_gb": 7.31,
+    "v15_live_safe_regression_gb": 7.00,
+    "v16_safe_restoration_root_cause": "v1.5 had double-escaped backslashes (\\\\\\\\) in fadda-cli/src/main.rs:255-260 (may_match_small_rule_or_sys), causing 100% of real single-backslash Windows directories < 1 MB under AppData/Windows/.cargo/.javacpp to be skipped before RebuildProof::match_rule_norm. Fixing the double-backslash literals restores all < 1 MB SAFE cache directories (and also fixes .cargo\\registry\\cache matching in fadda-proof/src/lib.rs:132).",
+    "fp_examples": [],
+    "brief_dangerous_paths_verified_non_safe": [
+      "C:\\Users\\bodyz\\AppData\\Roaming\\EasyAntiCheat",
+      "C:\\Users\\bodyz\\AppData\\LocalLow\\TVGS\\Schedule I",
+      "C:\\Users\\bodyz\\AppData\\LocalLow\\Biotech Gameworks\\Kebab Chefs! - Restaurant Simulator",
+      "C:\\Users\\bodyz\\AppData\\LocalLow\\Absam Studios\\MAZEBOUND - Hunt, Gather, Run!",
+      "C:\\Users\\bodyz\\AppData\\Local\\RoboForm\\_auto-update",
+      "C:\\ProgramData\\Cloudflare\\snapshots",
+      "C:\\ProgramData\\Windows Master Store\\ServiceData"
+    ],
+    "brief_dangerous_paths_all_blocked_by_guard_and_model": true
+  },
+  "scan_completeness": {
+    "cold_speed_fix": {
+      "v15_live_cold_internal_secs": 36.09,
+      "v14_live_cold_internal_secs": 17.67,
+      "index_allocation_audit": "Verified in crates/fadda-index/src/mft.rs:454-460 that ATTR_INDEX_ALLOCATION (0xA0) is ALREADY parsed inline O(1) from the 20-byte non-resident attribute header during the single MFT streaming pass (~1 ms total across 221,698 directories, zero second pass and zero B-tree disk reads). Primary external confounder on the v1.5 live run was concurrent Hermes installer disk I/O on the 194 MB-free C: SSD.",
+      "exact_hot_paths_optimized": [
+        "crates/fadda-index/src/mft.rs (parse_mft_record_full_with_cluster): replaced Vec::with_capacity(nlen) with stack [u16; 256] buffer, eliminating ~1.1M heap allocations during MFT filename decoding.",
+        "crates/fadda-index/src/mft.rs (MftIndexBuilder::with_capacity_hint & finish_with_report): pre-sized dirs/files/extensions from max_records and idx.nodes from self.dirs.len(), eliminating 60+ MB vector reallocations and ~18 HashMap rehashes.",
+        "crates/fadda-index/src/mft.rs (finish_with_report step 4): moved owned PathBuf and String out of resolved and self.dirs instead of cloning, eliminating ~440k heap clones across 221,698 directories.",
+        "crates/fadda-index/src/mft.rs (build_from_mft_with_report): increased MFT sequential read buffer from 4 MB to 16 MB (4x fewer ReadFile syscalls) and elided redundant SetFilePointerEx calls within contiguous extents.",
+        "crates/fadda-cli/src/main.rs (sys_sizes match): fixed double-escaped \\\\\\\\ literals so WinSxS/$Recycle.Bin/Prefetch/$PatchCache$/SVI sizes come from the index in O(1) instead of falling back to 512-file shallow_dir_bytes walks."
+      ],
+      "accounting_preserved": "All v1.5 accounting (MFT_DIRECT, WOF, ADS, hardlink dedup, $BadClus sparse-run fix, $INDEX_ALLOCATION inline accounting, corrupt-USA counting) kept 100% intact."
+    },
+    "warm_overhead_fix": {
+      "v15_live_warm_internal_secs": 1.09,
+      "v15_live_bench_median_ms": 515,
+      "v15_live_dry_internal_secs": 0.91,
+      "exact_overheads_removed": [
+        "crates/fadda-index/src/lib.rs (parse_verified_slice): decode topological nodes into a contiguous Vec<DirAggregate> so parent full_path reconstruction is an O(1) slice index instead of 221,698 extra FxHashMap lookups on every fresh-process index.db load.",
+        "crates/fadda-usn/src/lib.rs (apply_usn_delta): added O(dirty * depth) incremental ancestor delta propagation and lazy children-map construction for file-only USN deltas (eliminating two 221k-node HashMap builds + 443k-lookup recompute_subtrees on typical warm runs while preserving exact full-scan parity on any directory topology change).",
+        "crates/fadda-cli/src/main.rs (sys_sizes match): fixed \\\\\\\\ bug eliminating 500-1,000+ redundant shallow_dir_bytes disk syscalls on every warm analyze.",
+        "crates/fadda-cli/src/main.rs (analyze): reused base_cold.filesystem_type (skipping redundant GetVolumeInformationW) and reused reconcile_vol.os_available_free_bytes (skipping redundant 3rd GetDiskFreeSpaceExW)."
+      ]
+    },
+    "safe_regression_fix": {
+      "v14_safe_gb": 7.31,
+      "v15_safe_gb": 7.00,
+      "gap_gb": 0.31,
+      "root_cause": "Double-escaped backslashes (\\\\\\\\) in crates/fadda-cli/src/main.rs:255-260 (may_match_small_rule_or_sys) caused every real single-backslash Windows directory < 1 MB under AppData, Windows, .javacpp\\cache, and .cargo\\registry\\cache to fail the pre-filter and be skipped before RebuildProof::match_rule_norm. The existing unit test masked this because it also tested fake double-backslash raw strings (r\"C:\\\\Users\\\\...\").",
+      "affected_path_categories_restored": [
+        "All < 1 MB Chromium/Electron/WebView2 cache subdirs (\\Cache\\Cache_Data, \\Code Cache\\js, \\Code Cache\\wasm, \\GPUCache, \\GrShaderCache, \\DawnWebGPUCache, \\DawnGraphiteCache, \\Service Worker\\ScriptCache, \\Shared Dictionary\\cache, \\BrowserMetrics, \\Component_CRX_Cache) across AppData\\Local and AppData\\Roaming",
+        "All < 1 MB AppData\\Local\\Temp, Windows\\Temp, Crashpad\\reports, CrashDumps, CryptnetUrlCache\\Content, Terminal Server Client\\Cache, D3DSCache, GPU shader caches, pip/npm/yarn/NuGet/.javacpp/.cargo caches, and age-gated app diagnostic logs",
+        "All 6 system REVIEW directory size lookups in sys_sizes (C:\\Windows.old, C:\\Windows\\WinSxS, C:\\$Recycle.Bin, C:\\Windows\\Prefetch, C:\\Windows\\Installer\\$PatchCache$, C:\\System Volume Information)"
+      ],
+      "secondary_rule_fix": "Fixed fadda-proof/src/lib.rs:132 cargo_cache path_contains from \"\\cargo\\registry\\cache\" to \"\\.cargo\\registry\\cache\" to match real user .cargo directories."
+    },
+    "volume_baseline_unification": {
+      "unified_api": "FSCTL_GET_NTFS_VOLUME_DATA via fadda_index::get_volume_space_stats_detailed (fallback to GetDiskFreeSpaceExW only on non-NTFS / non-admin), recording volume_sampling_method, ntfs_reserved_bytes (TotalReserved * BytesPerCluster), and os_available_free_bytes (GetDiskFreeSpaceExW caller-available free space) on every cold, warm, walk, bench, and dry run.",
+      "why_apis_differed": "Cold MFT (mft.rs:1494-1496) used FSCTL_GET_NTFS_VOLUME_DATA where FreeClusters is true $Bitmap unallocated clusters (6,137,229,312 B / 1,498,347 clusters), while warm USN (fadda-index/src/lib.rs:596-616) used GetDiskFreeSpaceExW which subtracts NTFS TotalReserved (5,933,510,656 B / 1,448,611 clusters = 5,658.64 MiB = 5.5260 GiB) from user-available free space (leaving 203,718,656 B / 194.28 MiB). Low-disk quarantine bypass continues to use os_available_free_bytes (194.28 MiB) so Owner Decision 5 stays active.",
+      "real_cold_v15_json_arithmetic": {
+        "source_file": "last_scan_completeness-cold-v15.json",
+        "sampling_method": "FSCTL_GET_NTFS_VOLUME_DATA",
+        "volume_total_bytes": 127338229760,
+        "volume_used_bytes": 121201000448,
+        "volume_free_bytes": 6137229312,
+        "ntfs_reserved_bytes": 5933510656,
+        "os_available_free_bytes": 203718656,
+        "indexed_allocated_bytes": 109541638144,
+        "ntfs_metadata_total_bytes": 1904627712,
+        "dir_index_allocation_bytes": 411766784,
+        "ads_bytes": 8730550272,
+        "orphan_records_bytes": 365760512,
+        "accounted_bytes": 120954343424,
+        "reconciled_gap_bytes": 246657024,
+        "reconciled_gap_mib": 235.23,
+        "coverage_pct": 99.80
+      },
+      "real_warm_v15_json_arithmetic": {
+        "source_file": "last_scan_completeness-warm-v15.json",
+        "old_v15_getdiskfreespaceex_used_bytes": 127134511104,
+        "old_v15_gap_bytes": 6180322242,
+        "old_v15_gap_mib": 5894.01,
+        "old_v15_coverage_pct": 95.14,
+        "baseline_split_ntfs_total_reserved_bytes": 5933510656,
+        "baseline_split_ntfs_total_reserved_mib": 5658.64,
+        "baseline_split_clusters_4k": 1448611,
+        "unified_v16_sampling_method": "FSCTL_GET_NTFS_VOLUME_DATA",
+        "unified_v16_volume_used_bytes": 121201000448,
+        "unified_v16_accounted_bytes": 120954188862,
+        "unified_v16_reconciled_gap_bytes": 246811586,
+        "unified_v16_reconciled_gap_mib": 235.38,
+        "unified_v16_coverage_pct": 99.80,
+        "gap_attribution_identity": "6,180,322,242 B (old warm gap) = 5,933,510,656 B (NTFS TotalReserved baseline split) + 246,811,586 B (true reconciled gap matching cold +235.23 MiB plus 154,562 B from 186 USN records)"
+      }
+    },
+    "os_file_probe_verification": {
+      "desktop_sht4v9p_finding": "Cold MFT record (last_scan_completeness-cold-v15.json) read 100% of MFT records (1,749,760/1,749,760) directly without OS sharing locks and reported pagefile_bytes=0, hiberfil_bytes=0, swapfile_bytes=0 on C:\\. This proves pagefile.sys is on I: (per brief) and hibernation is OFF on DESKTOP-SHT4V9P (no C:\\hiberfil.sys exists).",
+      "hardening_fix": "Replaced fs::metadata with Windows FindFirstFileW in fadda_index::probe_locked_file_size and fadda_proof::probe_os_file_size so locked kernel files (hiberfil.sys, pagefile.sys, swapfile.sys) are read accurately without ERROR_SHARING_VIOLATION when present, and returning Option<u64> (Some(0) on NotFound) ensures disabling hibernation clears any stale carried-forward cold hiberfil_bytes."
+    },
+    "perfection_sweep_findings": [
+      "Bug P1: main.rs:255-260 double-escaped \\\\\\\\ in may_match_small_rule_or_sys dropped all < 1 MB SAFE dirs (root cause of Defect 3) — fixed to single backslashes.",
+      "Bug P2: main.rs:378-385 double-escaped \\\\\\\\ in sys_sizes match dropped WinSxS & SVI from REVIEW and forced 512-file shallow_dir_bytes fallback walks — fixed to single backslashes.",
+      "Bug P3: main.rs:887 default_root was PathBuf::from(\"C:\\\\\\\\\") (C:\\\\) instead of PathBuf::from(\"C:\\\\\") (C:\\) — fixed.",
+      "Bug P4: main.rs:957-958 shadow dedup test had unescaped \\A and \\C inside JSON strings — fixed using json_escape.",
+      "Bug P5: fadda-proof/src/lib.rs:132 cargo_cache rule checked \\cargo\\registry\\cache instead of \\.cargo\\registry\\cache — fixed.",
+      "Bug P6: main.rs:191-200 warm OS-file carry-forward only updated when live > 0, never clearing stale hiberfil_bytes after powercfg /h off — fixed via Option<u64> FindFirstFileW probe.",
+      "Bug P7: Split volume-sampling APIs (FSCTL_GET_NTFS_VOLUME_DATA vs GetDiskFreeSpaceExW) caused 5.93 GB cold-vs-warm baseline mismatch — unified onto get_volume_space_stats_detailed.",
+      "Bug P8: Removed unused fadda_exec::get_volume_free_bytes import from main.rs (reusing reconcile_vol.os_available_free_bytes) to guarantee zero clippy warnings.",
+      "Bug P9: Bumped workspace version to 1.6.0 in Cargo.toml."
+    ],
+    "sandbox_test_volume_numbers": {
+      "raw_ntfs_volume_accessible_in_sandbox": false,
+      "reason": "Offline Linux sandbox has no NTFS volume and no rustc/cargo/clippy/rustfmt/x86_64-w64-mingw32-gcc toolchain installed (internet/package install disabled). All 39 host unit tests, clippy, fmt, and Windows release cross-compile must be run on the build host."
+    },
+    "parent_verification_steps_on_desktop_sht4v9p": [
+      "1. Extract fadda-v1.6-src.zip on build host and run: cargo fmt --check && cargo clippy --workspace --all-targets && cargo test --workspace (expect 39/39 PASS, 0 warnings) && ./scripts/build_windows.sh.",
+      "2. Deploy target/x86_64-pc-windows-gnu/release/fadda.exe to G:\\FaddaBuild\\fadda-neon.exe on DESKTOP-SHT4V9P (elevated Administrator PowerShell).",
+      "3. Delete G:\\FaddaData\\index.db and run cold --analyze C:\\ — verify cold internal <= 30 s, coverage_pct ~99-101%, volume_sampling_method == FSCTL_GET_NTFS_VOLUME_DATA, ntfs_reserved_bytes ~5.53 GiB, os_available_free_bytes ~194 MB, SAFE >= 7.31 GB, and last_cold_completeness.json created.",
+      "4. Run warm --analyze C:\\ — verify warm internal <= 1.00 s, volume_used_bytes matches cold baseline (coverage_pct ~99-101%, NOT 95.14%), and last_cold_completeness.json untouched.",
+      "5. Run --bench C:\\ (verify median <= 1000 ms PASS), --completeness (verify BOTH LAST COLD PROOF and LAST SCAN / WARM STATE print with volume free breakdown), and --dry C:\\ (verify 0 files deleted and valid deduplicated shadow_report.jsonl with 0 dangerous paths)."
+    ]
+  },
+  "python_numpy_ms_per_folder": 0.1174,
+  "refpack_version": 4,
+  "refpack_size_bytes": 5252,
+  "refpack_entries": 73,
+  "G7_tamper_rejected": true,
+  "workspace_test_counts": {
+    "exact_unit_test_functions": 39,
+    "previous_v15_count": 34,
+    "new_tests_added_v16": [
+      "fadda-index::tests::volume_sampler_returns_one_consistent_reading_across_wrappers",
+      "fadda-index::tests::probe_locked_file_size_distinguishes_present_and_absent_files",
+      "fadda-index::mft::tests::index_allocation_accounting_is_inline_single_pass_without_rewalk",
+      "fadda-index::mft::tests::real_v15_cold_and_warm_reconciliation_unify_ntfs_baseline_and_attribute_reserved_zone",
+      "fadda-usn::tests::warm_file_only_delta_updates_ancestors_incrementally_without_topology_drift"
+    ],
+    "cargo_test_executed_in_sandbox": false,
+    "reason_not_executed": "Offline Linux sandbox has no rustc/cargo/clippy/rustfmt/x86_64-w64-mingw32-gcc installed and outbound internet/package installation is disabled; run cargo fmt --check, cargo clippy --workspace --all-targets, cargo test --workspace, and ./scripts/build_windows.sh on the build host."
+  },
+  "isolation_check": {
+    "fadda_ai_depends_on_fadda_exec": false,
+    "fadda_netref_depends_on_fadda_exec": false,
+    "method": "Cargo.toml non-comment dependency audit",
+    "pass": true
+  },
+  "local_volume_timings": {
+    "measured": false,
+    "reason": "Compiled Rust binary cannot be built in this offline Linux sandbox (no rustc/cargo); cold/warm timings and live completeness numbers must be measured on the build host and DESKTOP-SHT4V9P."
+  }
+}

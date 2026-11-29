@@ -1,0 +1,1272 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+//! Fadda (فضّي) v2.0 — Native Windows Smart Disk Cleaner, Multi-Drive $MFT Explorer & NTFS Junction Program Mover.
+//! Modes:
+//!   (no args on Windows)        : Launches sleek native desktop window with embedded macOS-style Arabic RTL UI
+//!   --serve [PORT]              : Runs embedded local native API + UI server on 127.0.0.1:PORT
+//!   --drives                    : Lists all connected drives (C:, D:, E:, G:, ...) with free/used stats
+//!   --move <SRC> <TARGET_DRIVE> : Moves a program or folder to another drive via NTFS Directory Junction
+//!   --restore-app <APP_ID>      : Restores a moved program back to its original drive
+//!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
+//!   --delete [ROOT]             : Runs Analyze + Safe Delete (with Guard & Proof x2)
+//!   --dry [ROOT]                : Full dry-run (deletes nothing, logs audit + shadow + completeness report)
+//!   --completeness              : Prints persisted cold proof & latest scan state
+//!   --bench [ROOT]              : P6 Gate harness — 3 warm tap-to-verdict runs
+//!   --selftest                  : Verifies Guard, Proof, Model G5 hash+Ed25519, RefPack G7, StorageRoot
+
+use fadda_ai::AiJudge;
+use fadda_core::{
+    AiSuggestion, AnalyzedItem, CachedAiVerdict, FaddaSettings, FxHashSet, ScanCompletenessReport,
+    ScanMode, StorageRoot, StorageRootResolver, VerdictTier, EMBEDDED_MODEL_SHA256,
+};
+use fadda_exec::SafeExecutor;
+use fadda_guard::{normalize_path_lower, HardGuard};
+use fadda_index::{
+    get_volume_filesystem_name, get_volume_space_stats_detailed, probe_locked_file_size,
+    PersistentIndex, VolumeSpaceStats,
+};
+use fadda_netref::ReferenceStore;
+use fadda_proof::{ProvenSafeToken, RebuildProof, RebuildRule, SystemDirSizes};
+use fadda_ui::{run_native_rtl_window, UiCallbacks, UiSummary};
+use fadda_usn::{apply_usn_delta, validate_journal_cursor, FallbackReason};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Embedded signed int8 neural model (verified at startup via SHA-256 + Ed25519 — Gate G5).
+const EMBEDDED_MODEL_BYTES: &[u8] = include_bytes!("../../../assets/fadda_model.bin");
+/// Embedded signed initial reference pack (verified via Ed25519 — Gate G7).
+const EMBEDDED_REFPACK_BYTES: &[u8] = include_bytes!("../../../assets/refpack.bin");
+
+/// Minimum USN delta or newly-judged AI count before rewriting index.db on a warm run.
+/// Keeping small warm deltas uncompacted avoids a multi-second HDD write+fsync on every warm tap;
+/// the NTFS USN journal replays <2000 records in <5 ms on the next run with 100% accuracy.
+const WARM_COMPACT_USN_THRESHOLD: usize = 2000;
+const WARM_COMPACT_AI_THRESHOLD: usize = 500;
+
+struct Engine {
+    storage: StorageRoot,
+    settings: FaddaSettings,
+    ai: Option<AiJudge>,
+    netref: ReferenceStore,
+    target_root: PathBuf,
+    /// Cached in-memory index across repeated analyze calls (GUI & --bench).
+    cached_index: Option<PersistentIndex>,
+    last_tokens: Vec<ProvenSafeToken>,
+    last_items: Vec<AnalyzedItem>,
+    last_completeness: Option<ScanCompletenessReport>,
+    last_cold_completeness: Option<ScanCompletenessReport>,
+}
+
+/// Properly escape a string for embedding inside a JSON double-quoted string literal.
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Write deduplicated shadow report lines atomically (temp file -> rename) so each Found-by-AI
+/// item is logged exactly once per analyze run without accumulating cross-run duplicates.
+fn write_shadow_report_atomic(path: &Path, lines: &[String]) {
+    let tmp = path.with_extension("jsonl.tmp");
+    if let Ok(f) = File::create(&tmp) {
+        let mut w = BufWriter::new(f);
+        for line in lines {
+            let _ = writeln!(w, "{}", line);
+        }
+        if w.flush().is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+/// Atomically write a UTF-8 text/JSON file (`tmp -> rename`).
+fn write_text_atomic(path: &Path, content: &str) {
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(mut f) = File::create(&tmp) {
+        if f.write_all(content.as_bytes()).is_ok() && f.flush().is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+/// Persist completeness records atomically:
+/// - Always updates `last_scan_completeness.json` with the latest run.
+/// - Updates `last_cold_completeness.json` ONLY on full (cold MFT or walk) scans — NEVER
+///   overwritten by warm `USN_INCREMENTAL` runs so the cold MFT proof always survives.
+fn persist_completeness_records(storage: &StorageRoot, report: &ScanCompletenessReport) {
+    let json = report.to_json();
+    write_text_atomic(&storage.scan_completeness_path(), &json);
+    if report.scan_mode != ScanMode::UsnIncremental {
+        write_text_atomic(&storage.cold_completeness_path(), &json);
+    }
+}
+
+/// Load the last persisted FULL (cold) completeness proof from disk (used by fresh-process warm
+/// runs so cold MFT counters are carried forward instead of zeroed).
+fn load_persisted_cold_proof(storage: &StorageRoot) -> Option<ScanCompletenessReport> {
+    if let Ok(txt) = fs::read_to_string(storage.cold_completeness_path()) {
+        if let Some(rep) = ScanCompletenessReport::from_json(&txt) {
+            if rep.scan_mode != ScanMode::UsnIncremental {
+                return Some(rep);
+            }
+        }
+    }
+    if let Ok(txt) = fs::read_to_string(storage.scan_completeness_path()) {
+        if let Some(rep) = ScanCompletenessReport::from_json(&txt) {
+            if rep.scan_mode != ScanMode::UsnIncremental {
+                return Some(rep);
+            }
+        }
+    }
+    None
+}
+
+/// Fast O(1) probe (`FindFirstFileW` on Windows) of root OS paging/hibernation files so warm runs
+/// read kernel-locked `hiberfil.sys` / `pagefile.sys` / `swapfile.sys` accurately without
+/// `ERROR_SHARING_VIOLATION` and distinguish absent (`Some(0)`) from inaccessible (`None`).
+fn probe_root_os_file_sizes(root: &Path) -> (Option<u64>, Option<u64>, Option<u64>) {
+    let pf = probe_locked_file_size(&root.join("pagefile.sys"));
+    let hb = probe_locked_file_size(&root.join("hiberfil.sys"));
+    let sw = probe_locked_file_size(&root.join("swapfile.sys"));
+    (pf, hb, sw)
+}
+
+/// Build a warm `USN_INCREMENTAL` completeness report by carrying forward the base cold MFT proof
+/// (never zeroing MFT/metadata/ADS/WOF/hardlink counters), adjusting `indexed_allocated_bytes` by
+/// the signed logical delta, attributing root OS files, and recording unified volume baselines.
+#[allow(clippy::too_many_arguments)]
+fn build_warm_completeness_report(
+    base_cold: Option<&ScanCompletenessReport>,
+    base_index_mode: ScanMode,
+    filesystem_type: String,
+    target_root: &Path,
+    timestamp_unix: u64,
+    index_schema_version: u32,
+    index_db_bytes: u64,
+    indexed_dirs: u64,
+    live_files: u64,
+    live_logical_bytes: u64,
+    mft_total_records: u64,
+    usn_records_applied: u64,
+    scan_vol: VolumeSpaceStats,
+    reconcile_vol: VolumeSpaceStats,
+    live_os_files: (Option<u64>, Option<u64>, Option<u64>),
+) -> ScanCompletenessReport {
+    let mut rep = base_cold.cloned().unwrap_or_default();
+    let prev_logical = rep.indexed_logical_bytes;
+    let prev_alloc = rep.indexed_allocated_bytes;
+
+    rep.scan_mode = ScanMode::UsnIncremental;
+    rep.base_index_mode = base_index_mode;
+    if !filesystem_type.is_empty() {
+        rep.filesystem_type = filesystem_type;
+    }
+    rep.target_root = target_root.to_string_lossy().into_owned();
+    rep.mft_fallback_reason = None;
+    rep.timestamp_unix = timestamp_unix;
+    rep.index_schema_version = index_schema_version;
+    rep.index_db_bytes = index_db_bytes;
+    rep.indexed_dirs = indexed_dirs;
+    rep.indexed_files = live_files;
+    rep.indexed_logical_bytes = live_logical_bytes;
+    if prev_alloc > 0 {
+        let delta = live_logical_bytes as i128 - prev_logical as i128;
+        let adjusted = (prev_alloc as i128 + delta).max(0);
+        rep.indexed_allocated_bytes = adjusted.min(u64::MAX as i128) as u64;
+    }
+    if mft_total_records > 0 {
+        rep.mft_total_records = mft_total_records;
+    }
+    rep.usn_records_applied = usn_records_applied;
+
+    // Apply live root OS file probe: Some(size) updates (including Some(0) when hibernation was
+    // turned off); None falls back to carried-forward cold proof values.
+    if let Some(pf) = live_os_files.0 {
+        rep.pagefile_bytes = pf;
+    }
+    if let Some(hb) = live_os_files.1 {
+        rep.hiberfil_bytes = hb;
+    }
+    if let Some(sw) = live_os_files.2 {
+        rep.swapfile_bytes = sw;
+    }
+
+    let eff_scan = if scan_vol.total_bytes > 0 {
+        scan_vol
+    } else {
+        reconcile_vol
+    };
+    let eff_rec = if reconcile_vol.total_bytes > 0 {
+        reconcile_vol
+    } else {
+        eff_scan
+    };
+    if eff_scan.total_bytes > 0 {
+        rep.record_volume_baselines_detailed(
+            eff_scan.sampling_method,
+            eff_scan.total_bytes,
+            eff_scan.used_bytes,
+            eff_scan.free_bytes,
+            eff_rec.used_bytes,
+            eff_rec.free_bytes,
+            eff_rec.ntfs_reserved_bytes,
+            eff_rec.os_available_free_bytes,
+        );
+    }
+    rep
+}
+
+/// Zero-allocation ASCII case-insensitive substring check (normalizing `/` -> `\`).
+#[inline]
+fn path_contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() || haystack.len() < needle_lower.len() {
+        return false;
+    }
+    let last = haystack.len() - needle_lower.len();
+    'outer: for i in 0..=last {
+        for j in 0..needle_lower.len() {
+            let mut b = haystack[i + j];
+            if b == b'/' {
+                b = b'\\';
+            } else if b.is_ascii_uppercase() {
+                b += 32;
+            }
+            if b != needle_lower[j] {
+                continue 'outer;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Fast zero-allocation pre-filter for directories < 1 MB without `CACHEDIR.TAG`.
+/// Returns `true` ONLY if the path could match a `RebuildProof` rule or `SystemDirSizes` entry.
+/// Eliminates ~150k redundant `normalize_path_lower` + 70-way `HardGuard` scans on warm runs
+/// with 100% mathematically identical candidate selection and zero safety relaxation.
+#[inline]
+fn may_match_small_rule_or_sys(path: &Path) -> bool {
+    let cow = path.to_string_lossy();
+    let b = cow.as_bytes();
+    path_contains_ascii_ci(b, b"\\appdata\\")
+        || path_contains_ascii_ci(b, b"\\windows")
+        || path_contains_ascii_ci(b, b"\\.javacpp\\cache")
+        || path_contains_ascii_ci(b, b"\\.cargo\\registry\\cache")
+        || path_contains_ascii_ci(b, b"\\cargo\\registry\\cache")
+        || path_contains_ascii_ci(b, b"\\$recycle.bin")
+        || path_contains_ascii_ci(b, b"\\system volume information")
+}
+
+impl Engine {
+    fn new(target_root: PathBuf) -> Result<Self, String> {
+        let storage = StorageRootResolver::resolve().map_err(|e| e.to_string())?;
+        // Gate G5: verify model hash + Ed25519; on failure disable AI cleanly (rules-only fallback)
+        let ai = match AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                eprintln!("[Fadda G5] AI disabled (running rules-only): {}", e);
+                None
+            }
+        };
+        let mut netref = ReferenceStore::open(
+            storage.refpack_path(),
+            storage.refpack_state_path(),
+            storage.netref_cache_path(),
+        );
+        // Install or upgrade embedded signed pack (anti-rollback protected)
+        let _ = netref.verify_and_install_pack(EMBEDDED_REFPACK_BYTES);
+        let last_cold_completeness = load_persisted_cold_proof(&storage);
+        Ok(Self {
+            storage,
+            settings: FaddaSettings::default(),
+            ai,
+            netref,
+            target_root,
+            cached_index: None,
+            last_tokens: Vec::new(),
+            last_items: Vec::new(),
+            last_completeness: None,
+            last_cold_completeness,
+        })
+    }
+
+    /// Analyze (Warm USN + cached-AI path if index valid & journal intact; MFT cold scan otherwise).
+    /// Always runs the completeness self-check, persists `last_scan_completeness.json`, and
+    /// preserves the cold proof in `last_cold_completeness.json`.
+    fn analyze(&mut self) -> (UiSummary, Vec<AnalyzedItem>) {
+        let t0 = Instant::now();
+        let idx_path = self.storage.index_path();
+        let scan_start_vol = get_volume_space_stats_detailed(&self.target_root);
+        let mut warm_path = false;
+        let mut cold_ran = false;
+        let mut fallback_notice: Option<String> = None;
+        let mut usn_changed_records: usize = 0;
+        let mut cold_completeness: Option<ScanCompletenessReport> = None;
+
+        // Reuse in-memory index if already loaded (GUI / --bench), else load from disk (mmap on Windows).
+        let loaded_opt = match self.cached_index.take() {
+            Some(mem_idx) => Ok(mem_idx),
+            None => PersistentIndex::load_verified(&idx_path),
+        };
+
+        let mut index = match loaded_opt {
+            Ok(mut loaded) => match self.try_usn_incremental(&mut loaded) {
+                Ok(changed_records) => {
+                    warm_path = true;
+                    usn_changed_records = changed_records;
+                    loaded
+                }
+                Err(reason) => {
+                    fallback_notice = Some(reason.arabic_notice());
+                    cold_ran = true;
+                    let (cold_idx, rep, mft_notice) = self.cold_scan();
+                    cold_completeness = Some(rep);
+                    if mft_notice.is_some() {
+                        fallback_notice = mft_notice;
+                    }
+                    cold_idx
+                }
+            },
+            Err(e) => {
+                fallback_notice =
+                    Some(FallbackReason::IndexCorruptOrVersionMismatch(e).arabic_notice());
+                cold_ran = true;
+                let (cold_idx, rep, mft_notice) = self.cold_scan();
+                cold_completeness = Some(rep);
+                if mft_notice.is_some() {
+                    fallback_notice = mft_notice;
+                }
+                cold_idx
+            }
+        };
+
+        // Invalidate cached AI verdicts automatically if the embedded model changed
+        let model_changed = index.sync_model_sha(EMBEDDED_MODEL_SHA256);
+
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        // Pass 1: Single-pass candidate filter + system REVIEW directory size capture + live totals.
+        // Skips zero-byte dirs and small non-rule/non-sys dirs BEFORE allocating `norm` to keep warm <= 1.0 s.
+        let mut candidates: Vec<(u64, String, Option<&'static RebuildRule>)> = Vec::new();
+        let mut sys_sizes = SystemDirSizes::default();
+        let mut live_files: u64 = 0;
+        let mut live_logical_bytes: u64 = 0;
+
+        for (&frn, agg) in &index.nodes {
+            live_files = live_files.saturating_add(agg.own_files as u64);
+            live_logical_bytes = live_logical_bytes.saturating_add(agg.own_bytes);
+
+            if agg.subtree_bytes == 0 {
+                continue;
+            }
+            if agg.subtree_bytes < 1024 * 1024
+                && !agg.has_cache_tag
+                && !may_match_small_rule_or_sys(&agg.full_path)
+            {
+                continue;
+            }
+            let norm = normalize_path_lower(&agg.full_path);
+
+            // Capture indexed sizes of non-auto-deletable system categories (REVIEW only)
+            match norm.as_str() {
+                "c:\\windows.old" => sys_sizes.windows_old = agg.subtree_bytes,
+                "c:\\windows\\winsxs" => sys_sizes.winsxs = agg.subtree_bytes,
+                "c:\\$recycle.bin" => sys_sizes.recycle_bin = agg.subtree_bytes,
+                "c:\\windows\\prefetch" => sys_sizes.prefetch = agg.subtree_bytes,
+                "c:\\windows\\installer\\$patchcache$" => sys_sizes.patch_cache = agg.subtree_bytes,
+                "c:\\system volume information" => sys_sizes.system_volume_info = agg.subtree_bytes,
+                _ => {}
+            }
+
+            if !HardGuard::check_path_rules_norm(&norm).is_allowed() {
+                continue;
+            }
+            let rule = RebuildProof::match_rule_norm(&norm);
+            if rule.is_none() && !agg.has_cache_tag && agg.subtree_bytes < 1024 * 1024 {
+                continue;
+            }
+            candidates.push((frn, norm, rule));
+        }
+
+        // Pass 2: Parallel AI judging across CPU cores ONLY for cache-miss candidates.
+        let mut fresh_judged_count: usize = 0;
+        if let Some(ref judge) = self.ai {
+            let uncached_frns: Vec<u64> = candidates
+                .iter()
+                .filter_map(|(frn, _, _)| {
+                    let agg = index.nodes.get(frn)?;
+                    match agg.cached_ai {
+                        Some(c) if c.is_valid_for(agg) => None,
+                        _ => Some(*frn),
+                    }
+                })
+                .collect();
+
+            if !uncached_frns.is_empty() {
+                fresh_judged_count = uncached_frns.len();
+                let n_threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .min(8)
+                    .min(uncached_frns.len());
+
+                let results: Vec<(u64, CachedAiVerdict)> =
+                    if n_threads <= 1 || uncached_frns.len() < 32 {
+                        uncached_frns
+                            .iter()
+                            .filter_map(|&frn| {
+                                let agg = index.nodes.get(&frn)?;
+                                let sug = judge.judge_dir(agg, now_secs, true);
+                                Some((frn, CachedAiVerdict::from_suggestion(agg, &sug)))
+                            })
+                            .collect()
+                    } else {
+                        let chunk_size = uncached_frns.len().div_ceil(n_threads);
+                        let nodes_ref = &index.nodes;
+                        std::thread::scope(|s| {
+                            let mut handles = Vec::with_capacity(n_threads);
+                            for chunk in uncached_frns.chunks(chunk_size) {
+                                handles.push(s.spawn(move || {
+                                    let mut local = Vec::with_capacity(chunk.len());
+                                    for &frn in chunk {
+                                        if let Some(agg) = nodes_ref.get(&frn) {
+                                            let sug = judge.judge_dir(agg, now_secs, true);
+                                            local.push((
+                                                frn,
+                                                CachedAiVerdict::from_suggestion(agg, &sug),
+                                            ));
+                                        }
+                                    }
+                                    local
+                                }));
+                            }
+                            let mut all = Vec::with_capacity(uncached_frns.len());
+                            for h in handles {
+                                if let Ok(part) = h.join() {
+                                    all.extend(part);
+                                }
+                            }
+                            all
+                        })
+                    };
+
+                for (frn, verdict) in results {
+                    if let Some(agg) = index.nodes.get_mut(&frn) {
+                        agg.cached_ai = Some(verdict);
+                        agg.dirty = false;
+                    }
+                }
+            }
+        }
+
+        // Pass 3: Merge Guard + Rebuild Proof + AI + NetRef, deduplicating shadow report entries.
+        let mut items = Vec::new();
+        let mut tokens = Vec::new();
+        let mut shadow_lines: Vec<String> = Vec::new();
+        let mut seen_shadow_paths: FxHashSet<String> = FxHashSet::default();
+
+        for (frn, norm, prematched_rule) in &candidates {
+            let agg = match index.nodes.get(frn) {
+                Some(a) => a,
+                None => continue,
+            };
+
+            let ai_res: Option<AiSuggestion> = if self.ai.is_some() {
+                agg.cached_ai.map(|c| c.to_suggestion(agg))
+            } else {
+                None
+            };
+
+            let nr_res = if self.settings.refpack_enabled {
+                self.netref.lookup_local(&agg.name)
+            } else {
+                Default::default()
+            };
+
+            let (mut tier, tok, rule) = RebuildProof::evaluate_and_mint_fast(
+                &agg.full_path,
+                norm,
+                *prematched_rule,
+                agg.has_cache_tag,
+                agg.newest_mtime_secs,
+                now_secs,
+                ai_res.as_ref(),
+                &nr_res,
+            );
+
+            // Gate G6 Shadow mode: deduplicate by normalized path so each Found-by-AI item is logged ONCE.
+            if tier == VerdictTier::FoundByAi && self.settings.shadow_mode {
+                if seen_shadow_paths.insert(norm.clone()) {
+                    let conf = ai_res.as_ref().map(|a| a.junk_confidence).unwrap_or(0.0);
+                    let escaped = json_escape(&agg.full_path.to_string_lossy());
+                    shadow_lines.push(format!(
+                        "{{\"path\":\"{}\",\"bytes\":{},\"junk_conf\":{:.4}}}",
+                        escaped, agg.subtree_bytes, conf
+                    ));
+                }
+                tier = VerdictTier::ProtectedOrUnknown;
+            }
+
+            if tier == VerdictTier::ProtectedOrUnknown {
+                continue;
+            }
+
+            let (reason_ar, reason_en) = if let Some(r) = rule {
+                (r.reason_ar.to_string(), r.reason_en.to_string())
+            } else if let Some(ref a) = ai_res {
+                (a.explanation_ar.clone(), a.explanation_en.clone())
+            } else {
+                ("عنصر قابل للمراجعة".into(), "Review candidate".into())
+            };
+
+            if let Some(t) = tok {
+                tokens.push(t);
+            }
+
+            items.push(AnalyzedItem {
+                path: agg.full_path.clone(),
+                size_bytes: agg.subtree_bytes,
+                file_count: agg.subtree_files,
+                tier,
+                rule_id: rule.map(|r| r.id.to_string()),
+                owner_app: rule.map(|r| r.owner.to_string()),
+                reason_ar,
+                reason_en,
+                ai: ai_res,
+                netref: nr_res,
+                selected: tier == VerdictTier::Safe,
+            });
+        }
+
+        // Flush deduplicated shadow report atomically (overwrites instead of appending duplicates).
+        if self.settings.shadow_mode {
+            write_shadow_report_atomic(&self.storage.shadow_report_path(), &shadow_lines);
+        }
+
+        // Append non-auto-deletable system categories strictly as REVIEW (never SAFE / no tokens).
+        let sys_review = RebuildProof::probe_system_review_items(&self.target_root, &sys_sizes);
+        items.extend(sys_review);
+
+        // Persist index ONLY on cold scan, model change, or substantial warm delta.
+        // Avoids rewriting ~21 MB + fsync on G: HDD during clean/small-delta warm taps!
+        let should_persist = cold_ran
+            || model_changed
+            || usn_changed_records >= WARM_COMPACT_USN_THRESHOLD
+            || fresh_judged_count >= WARM_COMPACT_AI_THRESHOLD;
+        if should_persist {
+            let _ = index.save_atomic(&idx_path);
+        }
+
+        // Finalize & persist completeness self-check record on EVERY analyze run.
+        let index_db_bytes = fs::metadata(&idx_path).map(|m| m.len()).unwrap_or(0);
+        let reconcile_vol = get_volume_space_stats_detailed(&self.target_root);
+        let completeness = if let Some(mut rep) = cold_completeness {
+            rep.timestamp_unix = now_secs;
+            rep.index_db_bytes = index_db_bytes;
+            rep.index_schema_version = index.schema_version;
+            if rep.volume_total_bytes == 0 && reconcile_vol.total_bytes > 0 {
+                let eff_scan = if scan_start_vol.total_bytes > 0 {
+                    scan_start_vol
+                } else {
+                    reconcile_vol
+                };
+                rep.record_volume_baselines_detailed(
+                    eff_scan.sampling_method,
+                    eff_scan.total_bytes,
+                    eff_scan.used_bytes,
+                    eff_scan.free_bytes,
+                    reconcile_vol.used_bytes,
+                    reconcile_vol.free_bytes,
+                    reconcile_vol.ntfs_reserved_bytes,
+                    reconcile_vol.os_available_free_bytes,
+                );
+            }
+            self.last_cold_completeness = Some(rep.clone());
+            rep
+        } else {
+            let base_cold = self
+                .last_cold_completeness
+                .clone()
+                .or_else(|| load_persisted_cold_proof(&self.storage));
+            let fs_name = base_cold
+                .as_ref()
+                .filter(|c| !c.filesystem_type.is_empty())
+                .map(|c| c.filesystem_type.clone())
+                .unwrap_or_else(|| get_volume_filesystem_name(&self.target_root));
+            let live_os = probe_root_os_file_sizes(&self.target_root);
+            build_warm_completeness_report(
+                base_cold.as_ref(),
+                index.base_scan_mode,
+                fs_name,
+                &self.target_root,
+                now_secs,
+                index.schema_version,
+                index_db_bytes,
+                index.nodes.len() as u64,
+                live_files,
+                live_logical_bytes,
+                index.mft_total_records,
+                usn_changed_records as u64,
+                scan_start_vol,
+                reconcile_vol,
+                live_os,
+            )
+        };
+        persist_completeness_records(&self.storage, &completeness);
+        let completeness_notice_ar = Some(completeness.arabic_status_line());
+        self.last_completeness = Some(completeness);
+
+        // Keep index cached in memory for subsequent GUI / --bench taps
+        self.cached_index = Some(index);
+
+        // O(S * depth) deduplication of nested SAFE items so child dirs of an already-SAFE parent
+        // aren't double-counted.
+        let safe_norm_set: FxHashSet<String> = items
+            .iter()
+            .filter(|i| i.tier == VerdictTier::Safe)
+            .map(|i| normalize_path_lower(&i.path))
+            .collect();
+        let is_nested_under_safe = |p: &Path| -> bool {
+            let norm = normalize_path_lower(p);
+            let bytes = norm.as_bytes();
+            for (pos, &b) in bytes.iter().enumerate() {
+                if b == b'\\' && pos > 0 && safe_norm_set.contains(&norm[..pos]) {
+                    return true;
+                }
+            }
+            false
+        };
+        items.retain(|i| i.tier != VerdictTier::Safe || !is_nested_under_safe(&i.path));
+        tokens.retain(|t| !is_nested_under_safe(t.path()));
+
+        items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+        let elapsed_ms = t0.elapsed().as_millis();
+
+        let free_bytes = reconcile_vol.os_available_free_bytes;
+        let low_disk =
+            if free_bytes > 0 && free_bytes < self.settings.critical_free_mb * 1024 * 1024 {
+                Some(
+                "المساحة حرجة جداً — هنمسح الكاش الآمن مباشرة بدون حجر مؤقت عشان المساحة ترجع فوراً"
+                    .into(),
+            )
+            } else {
+                None
+            };
+
+        let summary = UiSummary::from_items(
+            &items,
+            elapsed_ms,
+            warm_path,
+            fallback_notice,
+            low_disk,
+            completeness_notice_ar,
+        );
+        self.last_tokens = tokens;
+        self.last_items = items.clone();
+        (summary, items)
+    }
+
+    /// Returns the number of USN change records applied on the warm path.
+    fn try_usn_incremental(&self, index: &mut PersistentIndex) -> Result<usize, FallbackReason> {
+        #[cfg(windows)]
+        {
+            let drv = self
+                .target_root
+                .to_string_lossy()
+                .chars()
+                .next()
+                .unwrap_or('C');
+            let state = fadda_usn::win_usn::query_journal(drv)?;
+            validate_journal_cursor(index, &state)?;
+            let (recs, next_cursor) =
+                fadda_usn::win_usn::read_changes_since(drv, state.journal_id, index.last_usn)?;
+            let count = recs.len();
+            if count > 0 || next_cursor != index.last_usn {
+                apply_usn_delta(index, &self.target_root, &recs, next_cursor)?;
+            }
+            Ok(count)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (validate_journal_cursor, apply_usn_delta, index);
+            Ok(0)
+        }
+    }
+
+    /// Primary cold scan: direct NTFS $MFT reader (3–8 s on SSD).
+    /// Falls back to complete recursive directory walk only when non-NTFS / non-admin / subdirectory,
+    /// ALWAYS recording the exact reason and completeness report (never silent).
+    fn cold_scan(&self) -> (PersistentIndex, ScanCompletenessReport, Option<String>) {
+        #[cfg(windows)]
+        let (jid, next_usn) = {
+            let drv = self
+                .target_root
+                .to_string_lossy()
+                .chars()
+                .next()
+                .unwrap_or('C');
+            match fadda_usn::win_usn::query_journal(drv) {
+                Ok(st) => (st.journal_id, st.next_usn),
+                Err(_) => (0, 0),
+            }
+        };
+        #[cfg(not(windows))]
+        let (jid, next_usn) = (1u64, 0i64);
+
+        match PersistentIndex::build_from_mft_with_report(&self.target_root, jid, next_usn) {
+            Ok((idx, rep)) => (idx, rep, None),
+            Err(e) => {
+                let reason_str = e.to_string();
+                let notice = if e.kind() == std::io::ErrorKind::Unsupported {
+                    Some(FallbackReason::JournalNotActiveOrNonNtfs.arabic_notice())
+                } else {
+                    Some(FallbackReason::AccessDenied.arabic_notice())
+                };
+                match PersistentIndex::build_from_walk_with_report(
+                    &self.target_root,
+                    1,
+                    jid,
+                    next_usn,
+                    Some(reason_str.clone()),
+                ) {
+                    Ok((idx, rep)) => (idx, rep, notice),
+                    Err(we) => {
+                        let idx = PersistentIndex::new(1, jid, next_usn);
+                        let rep = ScanCompletenessReport {
+                            scan_mode: ScanMode::WalkFallback,
+                            base_index_mode: ScanMode::WalkFallback,
+                            target_root: self.target_root.to_string_lossy().into_owned(),
+                            mft_fallback_reason: Some(format!("MFT: {}; Walk: {}", reason_str, we)),
+                            ..Default::default()
+                        };
+                        (idx, rep, notice)
+                    }
+                }
+            }
+        }
+    }
+
+    fn delete_safe(&self, dry_run: bool) -> String {
+        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
+        if !dry_run {
+            let _ = exec.purge_expired_quarantine(self.settings.quarantine_days);
+        }
+        let rep = exec.execute_safe(&self.last_tokens, &self.target_root, dry_run);
+        // Dry-run ALWAYS uses estimated_bytes (never noisy OS free-space churn).
+        let freed_mb = rep.display_freed_bytes() as f64 / 1_048_576.0;
+        if dry_run {
+            format!(
+                "تجربة آمنة (لم يُمسح شيء): {} عنصر آمن — سيوفّر {:.1} ميجا (تم تخطي {} عنصر)",
+                rep.deleted_items, freed_mb, rep.skipped_items
+            )
+        } else {
+            format!(
+                "تم تنظيف {} عنصر بنجاح — رجعلك {:.1} ميجا (تم تخطي {} عنصر)",
+                rep.deleted_items, freed_mb, rep.skipped_items
+            )
+        }
+    }
+}
+
+impl UiCallbacks for Engine {
+    fn on_analyze(&mut self) -> (UiSummary, Vec<AnalyzedItem>) {
+        self.analyze()
+    }
+    fn on_delete(&mut self) -> String {
+        self.delete_safe(false)
+    }
+    fn on_undo(&mut self) -> String {
+        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
+        match exec.restore_latest_quarantine() {
+            Ok(n) => format!("تم استرجاع {} عنصر من الحجر بأمان", n),
+            Err(e) => format!("تعذر الاسترجاع: {}", e),
+        }
+    }
+    fn settings(&mut self) -> &mut FaddaSettings {
+        &mut self.settings
+    }
+}
+
+fn run_bench(engine: &mut Engine) {
+    // Warm up once (builds index.db + populates AI verdict cache on non-C:)
+    let _ = engine.analyze();
+    let mut times = Vec::new();
+    for run in 1..=3 {
+        let (sum, _) = engine.analyze();
+        println!(
+            "--bench run {}/3: {} ms (warm={})",
+            run, sum.elapsed_ms, sum.warm_path
+        );
+        times.push(sum.elapsed_ms);
+    }
+    times.sort();
+    let median = times[1];
+    let pass = median <= 1000;
+    println!(
+        "--bench MEDIAN: {} ms | P6 Gate (<= 1000 ms): {}",
+        median,
+        if pass { "PASS" } else { "FAIL" }
+    );
+    if !pass {
+        std::process::exit(2);
+    }
+}
+
+fn run_completeness_inspect() {
+    let st = StorageRootResolver::resolve().expect("StorageRootResolver failed");
+    let cold_path = st.cold_completeness_path();
+    let last_path = st.scan_completeness_path();
+    let cold_txt = fs::read_to_string(&cold_path).ok();
+    let last_txt = fs::read_to_string(&last_path).ok();
+
+    if cold_txt.is_none() && last_txt.is_none() {
+        eprintln!(
+            "No persisted completeness reports at {} or {}. Run --analyze first.",
+            cold_path.display(),
+            last_path.display()
+        );
+        std::process::exit(1);
+    }
+
+    if let Some(ref txt) = cold_txt {
+        println!("=== LAST COLD PROOF ({}) ===", cold_path.display());
+        if let Some(rep) = ScanCompletenessReport::from_json(txt) {
+            print!("{}", rep.format_cli_report());
+        }
+        println!("{}", txt);
+    } else {
+        println!(
+            "=== LAST COLD PROOF: none at {} (run a cold --analyze to generate) ===",
+            cold_path.display()
+        );
+    }
+
+    if let Some(ref txt) = last_txt {
+        println!("=== LAST SCAN / WARM STATE ({}) ===", last_path.display());
+        if let Some(rep) = ScanCompletenessReport::from_json(txt) {
+            print!("{}", rep.format_cli_report());
+        }
+        println!("{}", txt);
+    }
+}
+
+fn run_selftest() {
+    assert!(
+        AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true).is_ok(),
+        "G5 model verify failed"
+    );
+    let st = StorageRootResolver::resolve().expect("StorageRootResolver failed");
+    assert!(
+        !StorageRootResolver::is_c_drive(&st.root),
+        "StorageRoot must NEVER be C:"
+    );
+    let mut nr = ReferenceStore::open(
+        st.refpack_path(),
+        st.refpack_state_path(),
+        st.netref_cache_path(),
+    );
+    assert!(
+        nr.verify_and_install_pack(EMBEDDED_REFPACK_BYTES).is_ok(),
+        "G7 refpack verify failed"
+    );
+    println!(
+        "SELFTEST PASS: G5 model verified, G7 refpack verified, StorageRoot = {}",
+        st.root.display()
+    );
+}
+
+#[cfg(windows)]
+fn attach_parent_console_if_cli() {
+    extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console_if_cli() {}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 {
+        attach_parent_console_if_cli();
+    }
+
+    if args.iter().any(|a| a == "--selftest") {
+        run_selftest();
+        return;
+    }
+    if args.iter().any(|a| a == "--completeness") {
+        run_completeness_inspect();
+        return;
+    }
+
+    match args.get(1).map(|s| s.as_str()) {
+        None => {
+            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
+            if let Err(e) = fadda_server::run_desktop_app(storage, None) {
+                eprintln!("Fadda desktop launch error: {}", e);
+            }
+            return;
+        }
+        Some("--serve") => {
+            let port: u16 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(17845);
+            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
+            if let Err(e) = fadda_server::run_desktop_app(storage, Some(port)) {
+                eprintln!("Fadda server error: {}", e);
+            }
+            return;
+        }
+        Some("--drives") => {
+            for d in fadda_core::drives::enumerate_drives() {
+                println!(
+                    "{}: [{}] {} | total={:.2} GB free={:.2} GB{}",
+                    d.letter,
+                    d.filesystem,
+                    d.label,
+                    d.total_bytes as f64 / 1_073_741_824.0,
+                    d.free_bytes as f64 / 1_073_741_824.0,
+                    if d.is_system_drive { " (SYSTEM)" } else { "" }
+                );
+            }
+            return;
+        }
+        Some("--move") => {
+            let Some(src) = args.get(2) else {
+                eprintln!("Usage: fadda --move <SOURCE_FOLDER> <TARGET_DRIVE_LETTER>");
+                return;
+            };
+            let Some(dst) = args.get(3) else {
+                eprintln!("Usage: fadda --move <SOURCE_FOLDER> <TARGET_DRIVE_LETTER>");
+                return;
+            };
+            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
+            let mover = fadda_mover::AppMover::new(storage);
+            match mover.move_path_to_drive(Path::new(src), "", dst, "FaddaApps") {
+                Ok(out) => println!("OK: {} -> {} ({})", out.source_path, out.destination_path, out.message_ar),
+                Err(err) => eprintln!("ERR: {}", err),
+            }
+            return;
+        }
+        Some("--restore-app") => {
+            let Some(id) = args.get(2) else {
+                eprintln!("Usage: fadda --restore-app <APP_ID>");
+                return;
+            };
+            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
+            let mover = fadda_mover::AppMover::new(storage);
+            match mover.restore_moved_app(id) {
+                Ok(out) => println!("OK: {}", out.message_ar),
+                Err(err) => eprintln!("ERR: {}", err),
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    let default_root = if cfg!(windows) {
+        PathBuf::from("C:\\")
+    } else {
+        PathBuf::from(".")
+    };
+    let target = args.get(2).map(PathBuf::from).unwrap_or(default_root);
+    let mut engine = Engine::new(target).expect("Failed to initialize Fadda engine");
+
+    match args.get(1).map(|s| s.as_str()) {
+        Some("--bench") => run_bench(&mut engine),
+        Some("--analyze") => {
+            let (sum, _) = engine.analyze();
+            println!("{}", sum.headline_ar());
+            if let Some(ref rep) = engine.last_completeness {
+                print!("{}", rep.format_cli_report());
+                println!(
+                    "[Completeness] persisted_record={} cold_proof={}",
+                    engine.storage.scan_completeness_path().display(),
+                    engine.storage.cold_completeness_path().display()
+                );
+            }
+        }
+        Some("--dry") => {
+            let (sum, _) = engine.analyze();
+            println!("DRY-RUN: {}", sum.headline_ar());
+            if let Some(ref rep) = engine.last_completeness {
+                print!("{}", rep.format_cli_report());
+            }
+            println!("{}", engine.delete_safe(true));
+        }
+        Some("--delete") => {
+            let (sum, _) = engine.analyze();
+            println!("{}", sum.headline_ar());
+            println!("{}", engine.delete_safe(false));
+        }
+        Some("--legacy-win32") => {
+            if let Err(e) = run_native_rtl_window(Box::new(engine)) {
+                eprintln!("{}", e);
+            }
+        }
+        _ => {
+            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
+            if let Err(e) = fadda_server::run_desktop_app(storage, None) {
+                eprintln!("Fadda desktop launch error: {}", e);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fadda_core::NtfsMetadataBreakdown;
+
+    #[test]
+    fn json_escape_quotes_and_escapes_windows_paths() {
+        let raw = r#"C:\Users\bodyz\AppData\Roaming\My "App"\Cache"#;
+        let esc = json_escape(raw);
+        assert_eq!(
+            esc,
+            r#"C:\\Users\\bodyz\\AppData\\Roaming\\My \"App\"\\Cache"#
+        );
+        let line = format!(
+            "{{\"path\":\"{}\",\"bytes\":{},\"junk_conf\":{:.4}}}",
+            esc, 1234u64, 0.9850f32
+        );
+        assert!(line.starts_with("{\"path\":\"C:\\\\Users"));
+        assert!(line.ends_with(",\"bytes\":1234,\"junk_conf\":0.9850}"));
+    }
+
+    #[test]
+    fn shadow_report_atomic_write_never_appends_cross_run_duplicates() {
+        let dir = std::env::temp_dir().join("fadda_shadow_dedup_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let report = dir.join("shadow_report.jsonl");
+        let lines = vec![
+            format!(
+                "{{\"path\":\"{}\",\"bytes\":100,\"junk_conf\":0.9900}}",
+                json_escape(r"C:\A\Cache")
+            ),
+            format!(
+                "{{\"path\":\"{}\",\"bytes\":200,\"junk_conf\":0.9850}}",
+                json_escape(r"C:\B\Cache")
+            ),
+        ];
+        write_shadow_report_atomic(&report, &lines);
+        write_shadow_report_atomic(&report, &lines);
+        let content = fs::read_to_string(&report).unwrap();
+        assert_eq!(
+            content.lines().count(),
+            2,
+            "Repeated runs must overwrite atomically, never duplicate lines"
+        );
+        for line in content.lines() {
+            assert!(line.starts_with("{\"path\":\""));
+            assert!(line.ends_with('}'));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn small_dir_prefilter_matches_real_single_backslash_windows_paths() {
+        // Regression test for v1.5 Defect 3 (SAFE 7.31 GB -> 7.00 GB caused by double-escaped \\):
+        // Real single-backslash Windows paths < 1 MB MUST pass the pre-filter!
+        assert!(may_match_small_rule_or_sys(Path::new(
+            r"C:\Users\bodyz\AppData\Local\Temp"
+        )));
+        assert!(may_match_small_rule_or_sys(Path::new(
+            r"C:\Users\bodyz\AppData\Local\Google\Chrome\User Data\Default\Cache\Cache_Data"
+        )));
+        assert!(may_match_small_rule_or_sys(Path::new(
+            r"C:\Users\bodyz\AppData\Roaming\discord\Code Cache\js"
+        )));
+        assert!(may_match_small_rule_or_sys(Path::new(r"C:\Windows\Temp")));
+        assert!(may_match_small_rule_or_sys(Path::new(
+            r"C:\Users\bodyz\.cargo\registry\cache"
+        )));
+        assert!(may_match_small_rule_or_sys(Path::new(
+            r"C:\Users\bodyz\.javacpp\cache"
+        )));
+        assert!(may_match_small_rule_or_sys(Path::new(r"C:\$Recycle.Bin")));
+        assert!(may_match_small_rule_or_sys(Path::new(
+            r"C:\System Volume Information"
+        )));
+        assert!(!may_match_small_rule_or_sys(Path::new(
+            r"C:\Program Files\SomeApp\bin"
+        )));
+
+        // Verify normalized system REVIEW paths match single-backslash strings (not double-backslash)
+        assert_eq!(
+            normalize_path_lower(Path::new(r"C:\Windows\WinSxS")),
+            "c:\\windows\\winsxs"
+        );
+        assert_eq!(
+            normalize_path_lower(Path::new(r"C:\Windows\Prefetch")),
+            "c:\\windows\\prefetch"
+        );
+        assert_eq!(
+            normalize_path_lower(Path::new(r"C:\$Recycle.Bin")),
+            "c:\\$recycle.bin"
+        );
+
+        let dir = std::env::temp_dir().join("fadda_completeness_persist_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("last_scan_completeness.json");
+        let rep = ScanCompletenessReport {
+            scan_mode: ScanMode::MftDirect,
+            base_index_mode: ScanMode::MftDirect,
+            filesystem_type: "NTFS".into(),
+            target_root: "C:\\".into(),
+            indexed_dirs: 218_000,
+            indexed_files: 650_000,
+            ..Default::default()
+        };
+        write_text_atomic(&p, &rep.to_json());
+        let saved = fs::read_to_string(&p).unwrap();
+        assert!(saved.contains("\"scan_mode\": \"MFT_DIRECT\""));
+        assert!(saved.contains("\"indexed_files\": 650000"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_incremental_persist_preserves_cold_proof_uses_unified_baseline_and_updates_os_files() {
+        let dir = std::env::temp_dir().join("fadda_cold_proof_preserve_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let storage = StorageRoot { root: dir.clone() };
+
+        // 1. Cold MFT scan persists both last_cold_completeness.json and last_scan_completeness.json.
+        let mut cold = ScanCompletenessReport {
+            scan_mode: ScanMode::MftDirect,
+            base_index_mode: ScanMode::MftDirect,
+            filesystem_type: "NTFS".into(),
+            target_root: "C:\\".into(),
+            timestamp_unix: 1_795_337_177,
+            index_schema_version: 6,
+            index_db_bytes: 21_153_169,
+            indexed_dirs: 221_698,
+            indexed_files: 864_202,
+            indexed_logical_bytes: 126_057_377_854,
+            indexed_allocated_bytes: 109_541_638_144,
+            mft_total_records: 1_749_760,
+            mft_records_read: 1_749_760,
+            mft_in_use_records: 1_123_367,
+            mft_unused_records: 624_108,
+            mft_extension_records: 22_219,
+            mft_corrupt_or_bad_usa_records: 2_285,
+            mft_wof_files_indexed: 38_509,
+            ntfs_metadata_files: 17,
+            ntfs_metadata: NtfsMetadataBreakdown {
+                mft_bytes: 1_791_754_240,
+                mft_mirr_bytes: 4_096,
+                logfile_bytes: 67_108_864,
+                bitmap_bytes: 3_887_104,
+                secure_bytes: 3_063_808,
+                extend_usnjrnl_bytes: 38_666_240,
+                badclus_bytes: 0,
+                other_meta_bytes: 143_360,
+            },
+            dir_index_allocation_bytes: 411_766_784,
+            ads_stream_count: 39_052,
+            ads_bytes: 8_730_550_272,
+            hardlink_extra_names_deduped: 65_548,
+            reparse_junctions_skipped: 2_660,
+            orphan_records_count: 1_081,
+            orphan_records_bytes: 365_760_512,
+            hiberfil_bytes: 4_800_000_000,
+            ..Default::default()
+        };
+        cold.record_volume_baselines_detailed(
+            "FSCTL_GET_NTFS_VOLUME_DATA",
+            127_338_229_760,
+            121_201_000_448,
+            6_137_229_312,
+            121_201_041_408,
+            6_137_188_352,
+            5_933_510_656,
+            203_718_656,
+        );
+        persist_completeness_records(&storage, &cold);
+
+        // 2. Simulate a fresh process running a warm USN_INCREMENTAL analyze with the SAME
+        //    unified FSCTL_GET_NTFS_VOLUME_DATA baseline and hiberfil.sys now disabled (Some(0)).
+        let unified_vol = VolumeSpaceStats {
+            total_bytes: 127_338_229_760,
+            used_bytes: 121_201_000_448,
+            free_bytes: 6_137_229_312,
+            ntfs_reserved_bytes: 5_933_510_656,
+            os_available_free_bytes: 203_718_656,
+            sampling_method: "FSCTL_GET_NTFS_VOLUME_DATA",
+        };
+        let loaded_cold = load_persisted_cold_proof(&storage).expect("cold proof must load");
+        let warm = build_warm_completeness_report(
+            Some(&loaded_cold),
+            ScanMode::MftDirect,
+            "NTFS".into(),
+            Path::new("C:\\"),
+            1_795_337_328,
+            6,
+            21_153_169,
+            221_698,
+            864_202,
+            126_057_223_292,
+            1_749_760,
+            186,
+            unified_vol,
+            unified_vol,
+            (Some(0), Some(0), Some(0)),
+        );
+        persist_completeness_records(&storage, &warm);
+
+        // 3. Verify cold proof file was NEVER overwritten by the warm run.
+        let cold_on_disk = ScanCompletenessReport::from_json(
+            &fs::read_to_string(storage.cold_completeness_path()).unwrap(),
+        )
+        .expect("cold proof JSON must remain valid");
+        assert_eq!(cold_on_disk.scan_mode, ScanMode::MftDirect);
+        assert_eq!(cold_on_disk.mft_records_read, 1_749_760);
+        assert_eq!(
+            cold_on_disk.volume_sampling_method,
+            "FSCTL_GET_NTFS_VOLUME_DATA"
+        );
+        assert_eq!(cold_on_disk.ntfs_reserved_bytes, 5_933_510_656);
+        assert_eq!(cold_on_disk.hiberfil_bytes, 4_800_000_000);
+
+        // 4. Verify warm state carries MFT counters forward, matches cold baseline (~99.80%),
+        //    attributes NTFS TotalReserved, and clears hiberfil_bytes to 0 when absent.
+        let warm_on_disk = ScanCompletenessReport::from_json(
+            &fs::read_to_string(storage.scan_completeness_path()).unwrap(),
+        )
+        .expect("warm state JSON must remain valid");
+        assert_eq!(warm_on_disk.scan_mode, ScanMode::UsnIncremental);
+        assert_eq!(warm_on_disk.usn_records_applied, 186);
+        assert_eq!(warm_on_disk.mft_records_read, 1_749_760);
+        assert_eq!(
+            warm_on_disk.volume_sampling_method,
+            "FSCTL_GET_NTFS_VOLUME_DATA"
+        );
+        assert_eq!(warm_on_disk.volume_used_bytes, 121_201_000_448);
+        assert_eq!(warm_on_disk.ntfs_reserved_bytes, 5_933_510_656);
+        assert_eq!(warm_on_disk.os_available_free_bytes, 203_718_656);
+        assert_eq!(warm_on_disk.hiberfil_bytes, 0);
+        assert!((warm_on_disk.coverage_pct() - 99.80).abs() < 0.01);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

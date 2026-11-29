@@ -1,0 +1,1067 @@
+use std::path::PathBuf;
+
+/// The 10 semantic folder classes from Spec v2/v3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum FolderClass {
+    Cache = 0,
+    TempLog = 1,
+    DeadLeftover = 2,
+    LiveAppData = 3,
+    PortableProgram = 4,
+    PersonalData = 5,
+    InstallerArchive = 6,
+    MediaGameAsset = 7,
+    BigBackupVm = 8,
+    System = 9,
+}
+
+impl FolderClass {
+    pub fn from_index(i: usize) -> Option<Self> {
+        match i {
+            0 => Some(Self::Cache),
+            1 => Some(Self::TempLog),
+            2 => Some(Self::DeadLeftover),
+            3 => Some(Self::LiveAppData),
+            4 => Some(Self::PortableProgram),
+            5 => Some(Self::PersonalData),
+            6 => Some(Self::InstallerArchive),
+            7 => Some(Self::MediaGameAsset),
+            8 => Some(Self::BigBackupVm),
+            9 => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub fn is_junk(self) -> bool {
+        matches!(self, Self::Cache | Self::TempLog)
+    }
+
+    pub fn is_protected_veto(self) -> bool {
+        matches!(
+            self,
+            Self::LiveAppData
+                | Self::PortableProgram
+                | Self::PersonalData
+                | Self::MediaGameAsset
+                | Self::System
+        )
+    }
+
+    pub fn arabic_name(self) -> &'static str {
+        match self {
+            Self::Cache => "كاش مؤقت",
+            Self::TempLog => "ملفات مؤقتة وسجلات",
+            Self::DeadLeftover => "بقايا برنامج ممسوح",
+            Self::LiveAppData => "بيانات برنامج شغال",
+            Self::PortableProgram => "برنامج محمول",
+            Self::PersonalData => "ملفات شخصية",
+            Self::InstallerArchive => "ملف تثبيت أو أرشيف",
+            Self::MediaGameAsset => "ملفات ميديا أو ألعاب",
+            Self::BigBackupVm => "نسخة احتياطية أو جهاز وهمي",
+            Self::System => "ملفات نظام ويندوز",
+        }
+    }
+}
+
+/// Final UI bucket for an analyzed folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerdictTier {
+    /// Guard pass + Rebuild Proof pass (x2) + AI cache/temp >= 0.98 + Internet no veto.
+    Safe,
+    /// Rule-backed or high-size item requiring user decision (unticked by default).
+    Review,
+    /// No rule, Guard pass, AI cache/temp >= 0.97, Internet no veto (unticked, REVIEW only).
+    FoundByAi,
+    /// Vetoed or unknown — never offered for deletion.
+    ProtectedOrUnknown,
+}
+
+/// Read-only output from fadda-ai (cannot be passed to fadda-exec).
+#[derive(Debug, Clone)]
+pub struct AiSuggestion {
+    pub probs: [f32; 10],
+    pub top_class: FolderClass,
+    pub top_confidence: f32,
+    pub junk_confidence: f32,
+    pub veto_confidence: f32,
+    pub abstained: bool,
+    pub explanation_ar: String,
+    pub explanation_en: String,
+}
+
+/// Compact persisted AI verdict cached per FRN + mtime + subtree_bytes in index.db.
+/// Eliminates re-judging unchanged directories on warm runs (P6 <= 1.0 s gate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CachedAiVerdict {
+    /// Folder's newest_mtime_secs at the time this verdict was computed.
+    pub mtime_secs: u64,
+    /// Folder's subtree_bytes at the time this verdict was computed.
+    pub subtree_bytes: u64,
+    /// Predicted top FolderClass index (0..=9).
+    pub top_class: u8,
+    /// Bit 0 = abstained, Bit 1 = cache entry populated/valid.
+    pub flags: u8,
+    /// Calibrated junk_confidence in basis points (0..=10000).
+    pub junk_conf_bp: u16,
+    /// Calibrated veto_confidence in basis points (0..=10000).
+    pub veto_conf_bp: u16,
+    /// Calibrated top_confidence in basis points (0..=10000).
+    pub top_conf_bp: u16,
+}
+
+impl CachedAiVerdict {
+    pub const FLAG_ABSTAINED: u8 = 1 << 0;
+    pub const FLAG_VALID: u8 = 1 << 1;
+
+    pub fn from_suggestion(agg: &DirAggregate, s: &AiSuggestion) -> Self {
+        let mut flags = Self::FLAG_VALID;
+        if s.abstained {
+            flags |= Self::FLAG_ABSTAINED;
+        }
+        Self {
+            mtime_secs: agg.newest_mtime_secs,
+            subtree_bytes: agg.subtree_bytes,
+            top_class: s.top_class as u8,
+            flags,
+            junk_conf_bp: (s.junk_confidence.clamp(0.0, 1.0) * 10000.0).round() as u16,
+            veto_conf_bp: (s.veto_confidence.clamp(0.0, 1.0) * 10000.0).round() as u16,
+            top_conf_bp: (s.top_confidence.clamp(0.0, 1.0) * 10000.0).round() as u16,
+        }
+    }
+
+    pub fn is_valid_for(&self, agg: &DirAggregate) -> bool {
+        (self.flags & Self::FLAG_VALID) != 0
+            && !agg.dirty
+            && self.mtime_secs == agg.newest_mtime_secs
+            && self.subtree_bytes == agg.subtree_bytes
+    }
+
+    pub fn to_suggestion(&self, agg: &DirAggregate) -> AiSuggestion {
+        let top_class =
+            FolderClass::from_index(self.top_class as usize).unwrap_or(FolderClass::System);
+        let top_p = (self.top_conf_bp as f32) / 10000.0;
+        let junk_confidence = (self.junk_conf_bp as f32) / 10000.0;
+        let veto_confidence = (self.veto_conf_bp as f32) / 10000.0;
+        let abstained = (self.flags & Self::FLAG_ABSTAINED) != 0;
+        let mut probs = [0.0f32; 10];
+        probs[top_class as usize] = top_p;
+
+        let mb = (agg.subtree_bytes as f64) / (1024.0 * 1024.0);
+        let explanation_ar = if abstained {
+            format!(
+                "مجلد غير معروف ({} ملف، {:.1} ميجا) — متروك بأمان",
+                agg.subtree_files, mb
+            )
+        } else {
+            format!(
+                "{} — {} ملف ({:.1} ميجا)، ثقة الذكاء {:.0}%",
+                top_class.arabic_name(),
+                agg.subtree_files,
+                mb,
+                top_p * 100.0
+            )
+        };
+        let explanation_en = format!(
+            "{:?} ({} files, {:.1} MB, conf {:.1}%)",
+            top_class,
+            agg.subtree_files,
+            mb,
+            top_p * 100.0
+        );
+
+        AiSuggestion {
+            probs,
+            top_class,
+            top_confidence: top_p,
+            junk_confidence,
+            veto_confidence,
+            abstained,
+            explanation_ar,
+            explanation_en,
+        }
+    }
+}
+
+/// Read-only label from fadda-netref (cannot grant SAFE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NetRefLabel {
+    Unknown = 0,
+    KnownCache = 1,
+    KnownUserData = 2,
+    KnownSystem = 3,
+}
+
+impl NetRefLabel {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::KnownCache,
+            2 => Self::KnownUserData,
+            3 => Self::KnownSystem,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn is_veto(self) -> bool {
+        matches!(self, Self::KnownUserData | Self::KnownSystem)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NetRefVerdict {
+    pub label: NetRefLabel,
+    pub source: String,
+    pub from_live_query: bool,
+}
+
+impl Default for NetRefVerdict {
+    fn default() -> Self {
+        Self {
+            label: NetRefLabel::Unknown,
+            source: String::new(),
+            from_live_query: false,
+        }
+    }
+}
+
+/// Per-folder aggregate stored in index.db (keyed by 64-bit NTFS FRN).
+#[derive(Debug, Clone)]
+pub struct DirAggregate {
+    pub frn: u64,
+    pub parent_frn: u64,
+    pub name: String,
+    pub full_path: PathBuf,
+    pub own_bytes: u64,
+    pub own_files: u32,
+    pub subtree_bytes: u64,
+    pub subtree_files: u32,
+    pub newest_mtime_secs: u64,
+    pub oldest_mtime_secs: u64,
+    pub ext_hist: [u32; 16],
+    pub has_cache_tag: bool,
+    pub has_executables: bool,
+    pub dirty: bool,
+    pub cached_ai: Option<CachedAiVerdict>,
+}
+
+/// Analyzed item displayed in one of the three UI cards.
+#[derive(Debug, Clone)]
+pub struct AnalyzedItem {
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub file_count: u32,
+    pub tier: VerdictTier,
+    pub rule_id: Option<String>,
+    pub owner_app: Option<String>,
+    pub reason_ar: String,
+    pub reason_en: String,
+    pub ai: Option<AiSuggestion>,
+    pub netref: NetRefVerdict,
+    pub selected: bool,
+}
+
+/// Which scan engine produced the current index or analyze pass.
+/// Never hidden or silent — always persisted in index.db and last_scan_completeness.json.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ScanMode {
+    /// Direct raw NTFS $MFT volume reader (WizTree-class complete enumeration).
+    MftDirect = 1,
+    /// Recursive directory walk fallback (non-NTFS, non-admin, or subdirectory scan).
+    #[default]
+    WalkFallback = 2,
+    /// Warm incremental NTFS USN journal delta applied on top of persisted index.db.
+    UsnIncremental = 3,
+}
+
+impl ScanMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::MftDirect,
+            3 => Self::UsnIncremental,
+            _ => Self::WalkFallback,
+        }
+    }
+
+    pub fn from_str_label(s: &str) -> Option<Self> {
+        match s {
+            "MFT_DIRECT" => Some(Self::MftDirect),
+            "WALK_FALLBACK" => Some(Self::WalkFallback),
+            "USN_INCREMENTAL" => Some(Self::UsnIncremental),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MftDirect => "MFT_DIRECT",
+            Self::WalkFallback => "WALK_FALLBACK",
+            Self::UsnIncremental => "USN_INCREMENTAL",
+        }
+    }
+
+    pub fn arabic_label(self) -> &'static str {
+        match self {
+            Self::MftDirect => "فحص MFT مباشر كامل",
+            Self::WalkFallback => "فحص مجلدات احتياطي (بدون MFT)",
+            Self::UsnIncremental => "تحديث سريع عبر سجل USN",
+        }
+    }
+}
+
+/// Explicit per-metafile byte accounting for NTFS internal system records (< 16 & $Extend).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NtfsMetadataBreakdown {
+    pub mft_bytes: u64,
+    pub mft_mirr_bytes: u64,
+    pub logfile_bytes: u64,
+    pub bitmap_bytes: u64,
+    pub secure_bytes: u64,
+    pub extend_usnjrnl_bytes: u64,
+    /// Actual non-sparse bad-cluster bytes on `$BadClus` (MFT record #8).
+    /// Healthy volumes have 0 bytes (sparse `$Bad` runs are never counted as allocated space).
+    pub badclus_bytes: u64,
+    /// Remaining non-resident metadata files (`$AttrDef`, `$Boot`, `$UpCase`, `$Volume`, etc.).
+    pub other_meta_bytes: u64,
+}
+
+impl NtfsMetadataBreakdown {
+    pub fn total_bytes(&self) -> u64 {
+        self.mft_bytes
+            .saturating_add(self.mft_mirr_bytes)
+            .saturating_add(self.logfile_bytes)
+            .saturating_add(self.bitmap_bytes)
+            .saturating_add(self.secure_bytes)
+            .saturating_add(self.extend_usnjrnl_bytes)
+            .saturating_add(self.badclus_bytes)
+            .saturating_add(self.other_meta_bytes)
+    }
+}
+
+/// Verifiable scan completeness & volume-space reconciliation report produced on EVERY analyze run.
+/// Cold runs persist to both `last_cold_completeness.json` and `last_scan_completeness.json`;
+/// warm runs update `last_scan_completeness.json` while leaving `last_cold_completeness.json` intact.
+#[derive(Debug, Clone, Default)]
+pub struct ScanCompletenessReport {
+    pub scan_mode: ScanMode,
+    pub base_index_mode: ScanMode,
+    pub filesystem_type: String,
+    pub target_root: String,
+    pub mft_fallback_reason: Option<String>,
+    pub timestamp_unix: u64,
+    pub index_schema_version: u32,
+    pub index_db_bytes: u64,
+
+    // Indexed tree totals
+    pub indexed_dirs: u64,
+    pub indexed_files: u64,
+    pub indexed_logical_bytes: u64,
+    pub indexed_allocated_bytes: u64,
+
+    // MFT record reconciliation (0 when WalkFallback)
+    pub mft_total_records: u64,
+    pub mft_records_read: u64,
+    pub mft_in_use_records: u64,
+    pub mft_unused_records: u64,
+    pub mft_extension_records: u64,
+    pub mft_corrupt_or_bad_usa_records: u64,
+    pub mft_wof_files_indexed: u64,
+
+    // Volume-level capacity (primary baseline = unified scan-time snapshot)
+    pub volume_sampling_method: String,
+    pub volume_total_bytes: u64,
+    pub volume_used_bytes: u64,
+    pub volume_free_bytes: u64,
+    /// NTFS TotalReserved * cluster_size (unallocated in $Bitmap, withheld from GetDiskFreeSpaceExW).
+    pub ntfs_reserved_bytes: u64,
+    /// OS caller-available free space (GetDiskFreeSpaceExW / Windows Explorer free space).
+    pub os_available_free_bytes: u64,
+
+    // Dual-snapshot baseline drift tracking (scan-time vs reconciliation-time)
+    pub scan_time_volume_used_bytes: u64,
+    pub scan_time_volume_free_bytes: u64,
+    pub reconcile_time_volume_used_bytes: u64,
+    pub reconcile_time_volume_free_bytes: u64,
+    pub volume_baseline_drift_bytes: i64,
+    pub volume_baseline_moved: bool,
+
+    // Legitimate exclusions & special accounting (non-overlapping, named and sized)
+    pub ntfs_metadata_files: u64,
+    pub ntfs_metadata: NtfsMetadataBreakdown,
+    /// Non-resident `$INDEX_ALLOCATION` (0xA0) B-tree blocks of reachable directories.
+    pub dir_index_allocation_bytes: u64,
+    pub reparse_junctions_skipped: u64,
+    pub cloud_placeholders_skipped: u64,
+    pub cloud_placeholder_logical_bytes: u64,
+    pub hardlink_extra_names_deduped: u64,
+    pub ads_stream_count: u64,
+    pub ads_bytes: u64,
+    pub orphan_records_count: u64,
+    pub orphan_records_bytes: u64,
+    pub permission_denied_dirs: u64,
+
+    // Large root OS files (already included in indexed_* when MFT runs; explicitly named for clarity)
+    pub pagefile_bytes: u64,
+    pub hiberfil_bytes: u64,
+    pub swapfile_bytes: u64,
+
+    // Incremental USN metadata
+    pub usn_records_applied: u64,
+}
+
+fn json_escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Find the raw value slice immediately following `"key":` in a JSON object string.
+fn json_find_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{}\"", key);
+    let mut search = json;
+    while let Some(idx) = search.find(&needle) {
+        let after_key = &search[idx + needle.len()..];
+        let trimmed = after_key.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(':') {
+            return Some(rest.trim_start());
+        }
+        search = after_key;
+    }
+    None
+}
+
+fn json_get_u64(json: &str, key: &str) -> Option<u64> {
+    let rest = json_find_value_start(json, key)?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    rest[..end].parse::<u64>().ok()
+}
+
+fn json_get_i64(json: &str, key: &str) -> Option<i64> {
+    let rest = json_find_value_start(json, key)?;
+    let mut end = 0usize;
+    for (i, ch) in rest.char_indices() {
+        if ch.is_ascii_digit() || (i == 0 && ch == '-') {
+            end = i + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    rest[..end].parse::<i64>().ok()
+}
+
+fn json_get_bool(json: &str, key: &str) -> Option<bool> {
+    let rest = json_find_value_start(json, key)?;
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn json_get_opt_string(json: &str, key: &str) -> Option<Option<String>> {
+    let rest = json_find_value_start(json, key)?;
+    if rest.starts_with("null") {
+        return Some(None);
+    }
+    let bytes = rest.as_bytes();
+    if bytes.first().copied() != Some(b'"') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = rest[1..].chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(Some(out)),
+            '\\' => match chars.next()? {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        hex.push(chars.next()?);
+                    }
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(c) = char::from_u32(code) {
+                            out.push(c);
+                        }
+                    }
+                }
+                other => out.push(other),
+            },
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+impl ScanCompletenessReport {
+    /// Minimum mid-run volume used-space delta (16 MiB) that flags `volume_baseline_moved = true`.
+    pub const BASELINE_DRIFT_THRESHOLD_BYTES: i64 = 16 * 1024 * 1024;
+
+    /// Record both scan-time and reconciliation-time volume snapshots and flag mid-run drift.
+    pub fn record_volume_baselines(
+        &mut self,
+        total_bytes: u64,
+        scan_used_bytes: u64,
+        scan_free_bytes: u64,
+        reconcile_used_bytes: u64,
+        reconcile_free_bytes: u64,
+    ) {
+        self.volume_total_bytes = total_bytes;
+        self.volume_used_bytes = scan_used_bytes;
+        self.volume_free_bytes = scan_free_bytes;
+        self.scan_time_volume_used_bytes = scan_used_bytes;
+        self.scan_time_volume_free_bytes = scan_free_bytes;
+        self.reconcile_time_volume_used_bytes = reconcile_used_bytes;
+        self.reconcile_time_volume_free_bytes = reconcile_free_bytes;
+        let drift = (reconcile_used_bytes as i128 - scan_used_bytes as i128)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        self.volume_baseline_drift_bytes = drift;
+        self.volume_baseline_moved = drift.abs() >= Self::BASELINE_DRIFT_THRESHOLD_BYTES;
+    }
+
+    /// Record unified volume baselines together with the sampling API, NTFS TotalReserved, and
+    /// OS caller-available free space (Windows Explorer free space).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_volume_baselines_detailed(
+        &mut self,
+        sampling_method: &str,
+        total_bytes: u64,
+        scan_used_bytes: u64,
+        scan_free_bytes: u64,
+        reconcile_used_bytes: u64,
+        reconcile_free_bytes: u64,
+        ntfs_reserved_bytes: u64,
+        os_available_free_bytes: u64,
+    ) {
+        self.volume_sampling_method = sampling_method.to_string();
+        self.ntfs_reserved_bytes = ntfs_reserved_bytes;
+        self.os_available_free_bytes = os_available_free_bytes;
+        self.record_volume_baselines(
+            total_bytes,
+            scan_used_bytes,
+            scan_free_bytes,
+            reconcile_used_bytes,
+            reconcile_free_bytes,
+        );
+    }
+
+    /// Total on-disk bytes accounted for by non-overlapping categories:
+    /// `indexed_allocated_bytes` (or logical in WalkFallback) + `ntfs_metadata.total_bytes()`
+    /// + `dir_index_allocation_bytes` + `ads_bytes` + `orphan_records_bytes`.
+    pub fn accounted_bytes(&self) -> u64 {
+        let base_files = if self.indexed_allocated_bytes > 0 {
+            self.indexed_allocated_bytes
+        } else {
+            self.indexed_logical_bytes
+        };
+        base_files
+            .saturating_add(self.ntfs_metadata.total_bytes())
+            .saturating_add(self.dir_index_allocation_bytes)
+            .saturating_add(self.ads_bytes)
+            .saturating_add(self.orphan_records_bytes)
+    }
+
+    /// Signed difference: `volume_used_bytes - accounted_bytes`.
+    /// Positive means space not accounted for (e.g. VSS shadow copies, cluster slack, corrupt MFT records).
+    /// Slightly negative can occur due to sparse/compressed cluster sharing or live OS churn.
+    pub fn reconciled_gap_bytes(&self) -> i64 {
+        if self.volume_used_bytes == 0 {
+            return 0;
+        }
+        (self.volume_used_bytes as i128 - self.accounted_bytes() as i128)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64
+    }
+
+    /// Percentage of `volume_used_bytes` accounted for by this scan (0.0 if volume size unavailable).
+    pub fn coverage_pct(&self) -> f64 {
+        if self.volume_used_bytes == 0 {
+            return 0.0;
+        }
+        (self.accounted_bytes() as f64 / self.volume_used_bytes as f64) * 100.0
+    }
+
+    /// Honest, concise Arabic status line for the UI notice bar.
+    pub fn arabic_status_line(&self) -> String {
+        let mode = self.scan_mode.arabic_label();
+        if self.volume_used_bytes > 0 {
+            format!(
+                "{} — {} ملف ({} مجلد) | تغطية المساحة: {:.1}%",
+                mode,
+                self.indexed_files,
+                self.indexed_dirs,
+                self.coverage_pct()
+            )
+        } else {
+            format!(
+                "{} — {} ملف ({} مجلد)",
+                mode, self.indexed_files, self.indexed_dirs
+            )
+        }
+    }
+
+    /// Human-readable CLI completeness self-check report printed on `--analyze` / `--dry` / `--completeness`.
+    pub fn format_cli_report(&self) -> String {
+        let gb = |b: u64| (b as f64) / 1_073_741_824.0;
+        let mb = |b: u64| (b as f64) / 1_048_576.0;
+        let mut s = String::new();
+        s.push_str(&format!(
+            "[Completeness] scan_mode={} (base_index={}) fs={} root={}\n",
+            self.scan_mode.as_str(),
+            self.base_index_mode.as_str(),
+            if self.filesystem_type.is_empty() {
+                "unknown"
+            } else {
+                &self.filesystem_type
+            },
+            self.target_root
+        ));
+        if let Some(ref reason) = self.mft_fallback_reason {
+            s.push_str(&format!("[Completeness] mft_fallback_reason={}\n", reason));
+        }
+        s.push_str(&format!(
+            "[Completeness] indexed: dirs={} files={} logical={:.2} GB allocated={:.2} GB (index.db={} B, schema=v{})\n",
+            self.indexed_dirs,
+            self.indexed_files,
+            gb(self.indexed_logical_bytes),
+            gb(self.indexed_allocated_bytes),
+            self.index_db_bytes,
+            self.index_schema_version
+        ));
+        if self.mft_total_records > 0 {
+            s.push_str(&format!(
+                "[Completeness] MFT records: total={} read={} in_use={} unused={} ext_merged={} corrupt_usa={} wof_indexed={}\n",
+                self.mft_total_records,
+                self.mft_records_read,
+                self.mft_in_use_records,
+                self.mft_unused_records,
+                self.mft_extension_records,
+                self.mft_corrupt_or_bad_usa_records,
+                self.mft_wof_files_indexed
+            ));
+        }
+        if self.volume_used_bytes > 0 {
+            let gap = self.reconciled_gap_bytes();
+            let gap_mb = (gap as f64) / 1_048_576.0;
+            let method = if self.volume_sampling_method.is_empty() {
+                "unspecified"
+            } else {
+                &self.volume_sampling_method
+            };
+            s.push_str(&format!(
+                "[Completeness] Volume reconciliation ({}): used={:.2} GB accounted={:.2} GB ({:.2}%) gap={:+.1} MB\n",
+                method,
+                gb(self.volume_used_bytes),
+                gb(self.accounted_bytes()),
+                self.coverage_pct(),
+                gap_mb
+            ));
+            if self.ntfs_reserved_bytes > 0 || self.os_available_free_bytes > 0 {
+                s.push_str(&format!(
+                    "[Completeness] Volume free breakdown: bitmap_unallocated={:.2} GB | ntfs_reserved={:.2} GB ({:.1} MB) | os_available_free={:.2} GB ({:.1} MB)\n",
+                    gb(self.volume_free_bytes),
+                    gb(self.ntfs_reserved_bytes),
+                    mb(self.ntfs_reserved_bytes),
+                    gb(self.os_available_free_bytes),
+                    mb(self.os_available_free_bytes)
+                ));
+            }
+        }
+        if self.volume_baseline_moved {
+            let drift_mb = (self.volume_baseline_drift_bytes as f64) / 1_048_576.0;
+            s.push_str(&format!(
+                "[Completeness] WARNING: volume baseline moved mid-run: scan_time used={:.2} GB (free={:.2} GB) -> reconcile_time used={:.2} GB (free={:.2} GB) drift={:+.1} MB\n",
+                gb(self.scan_time_volume_used_bytes),
+                gb(self.scan_time_volume_free_bytes),
+                gb(self.reconcile_time_volume_used_bytes),
+                gb(self.reconcile_time_volume_free_bytes),
+                drift_mb
+            ));
+        }
+        s.push_str(&format!(
+            "[Completeness] Exclusions/special: ntfs_meta={:.1} MB ($MFT={:.1} MB, $LogFile={:.1} MB, $Bitmap={:.1} MB, $Secure={:.1} MB, $Extend/$UsnJrnl={:.1} MB, $BadClus={:.1} MB, other={:.2} MB) | dir_index_alloc={:.1} MB | ADS={} ({:.1} MB) | junctions_skipped={} | cloud_placeholders={} ({:.1} MB logical) | hardlinks_deduped={} | orphans={} ({:.1} MB) | perm_denied_dirs={}\n",
+            mb(self.ntfs_metadata.total_bytes()),
+            mb(self.ntfs_metadata.mft_bytes),
+            mb(self.ntfs_metadata.logfile_bytes),
+            mb(self.ntfs_metadata.bitmap_bytes),
+            mb(self.ntfs_metadata.secure_bytes),
+            mb(self.ntfs_metadata.extend_usnjrnl_bytes),
+            mb(self.ntfs_metadata.badclus_bytes),
+            mb(self.ntfs_metadata.other_meta_bytes),
+            mb(self.dir_index_allocation_bytes),
+            self.ads_stream_count,
+            mb(self.ads_bytes),
+            self.reparse_junctions_skipped,
+            self.cloud_placeholders_skipped,
+            mb(self.cloud_placeholder_logical_bytes),
+            self.hardlink_extra_names_deduped,
+            self.orphan_records_count,
+            mb(self.orphan_records_bytes),
+            self.permission_denied_dirs
+        ));
+        if self.pagefile_bytes > 0 || self.hiberfil_bytes > 0 || self.swapfile_bytes > 0 {
+            s.push_str(&format!(
+                "[Completeness] Root OS files (included in indexed bytes on MFT): pagefile.sys={:.1} MB | hiberfil.sys={:.1} MB | swapfile.sys={:.1} MB\n",
+                mb(self.pagefile_bytes),
+                mb(self.hiberfil_bytes),
+                mb(self.swapfile_bytes)
+            ));
+        }
+        if self.usn_records_applied > 0 {
+            s.push_str(&format!(
+                "[Completeness] Incremental USN records applied: {}\n",
+                self.usn_records_applied
+            ));
+        }
+        s
+    }
+
+    /// Serialize to pretty JSON for persistent operator verification.
+    pub fn to_json(&self) -> String {
+        let reason_json = match &self.mft_fallback_reason {
+            Some(r) => format!("\"{}\"", json_escape_str(r)),
+            None => "null".to_string(),
+        };
+        format!(
+            concat!(
+                "{{\n",
+                "  \"scan_mode\": \"{}\",\n",
+                "  \"base_index_mode\": \"{}\",\n",
+                "  \"filesystem_type\": \"{}\",\n",
+                "  \"target_root\": \"{}\",\n",
+                "  \"mft_fallback_reason\": {},\n",
+                "  \"timestamp_unix\": {},\n",
+                "  \"index_schema_version\": {},\n",
+                "  \"index_db_bytes\": {},\n",
+                "  \"indexed_dirs\": {},\n",
+                "  \"indexed_files\": {},\n",
+                "  \"indexed_logical_bytes\": {},\n",
+                "  \"indexed_allocated_bytes\": {},\n",
+                "  \"mft_total_records\": {},\n",
+                "  \"mft_records_read\": {},\n",
+                "  \"mft_in_use_records\": {},\n",
+                "  \"mft_unused_records\": {},\n",
+                "  \"mft_extension_records\": {},\n",
+                "  \"mft_corrupt_or_bad_usa_records\": {},\n",
+                "  \"mft_wof_files_indexed\": {},\n",
+                "  \"volume_sampling_method\": \"{}\",\n",
+                "  \"volume_total_bytes\": {},\n",
+                "  \"volume_used_bytes\": {},\n",
+                "  \"volume_free_bytes\": {},\n",
+                "  \"ntfs_reserved_bytes\": {},\n",
+                "  \"os_available_free_bytes\": {},\n",
+                "  \"scan_time_volume_used_bytes\": {},\n",
+                "  \"scan_time_volume_free_bytes\": {},\n",
+                "  \"reconcile_time_volume_used_bytes\": {},\n",
+                "  \"reconcile_time_volume_free_bytes\": {},\n",
+                "  \"volume_baseline_drift_bytes\": {},\n",
+                "  \"volume_baseline_moved\": {},\n",
+                "  \"accounted_bytes\": {},\n",
+                "  \"reconciled_gap_bytes\": {},\n",
+                "  \"coverage_pct\": {:.2},\n",
+                "  \"ntfs_metadata_files\": {},\n",
+                "  \"ntfs_metadata_total_bytes\": {},\n",
+                "  \"ntfs_metadata_breakdown\": {{\n",
+                "    \"mft_bytes\": {},\n",
+                "    \"mft_mirr_bytes\": {},\n",
+                "    \"logfile_bytes\": {},\n",
+                "    \"bitmap_bytes\": {},\n",
+                "    \"secure_bytes\": {},\n",
+                "    \"extend_usnjrnl_bytes\": {},\n",
+                "    \"badclus_bytes\": {},\n",
+                "    \"other_meta_bytes\": {}\n",
+                "  }},\n",
+                "  \"dir_index_allocation_bytes\": {},\n",
+                "  \"reparse_junctions_skipped\": {},\n",
+                "  \"cloud_placeholders_skipped\": {},\n",
+                "  \"cloud_placeholder_logical_bytes\": {},\n",
+                "  \"hardlink_extra_names_deduped\": {},\n",
+                "  \"ads_stream_count\": {},\n",
+                "  \"ads_bytes\": {},\n",
+                "  \"ads_policy\": \"explicitly_counted_and_reconciled_excluded_from_regular_file_count\",\n",
+                "  \"orphan_records_count\": {},\n",
+                "  \"orphan_records_bytes\": {},\n",
+                "  \"permission_denied_dirs\": {},\n",
+                "  \"pagefile_bytes\": {},\n",
+                "  \"hiberfil_bytes\": {},\n",
+                "  \"swapfile_bytes\": {},\n",
+                "  \"usn_records_applied\": {}\n",
+                "}}\n"
+            ),
+            self.scan_mode.as_str(),
+            self.base_index_mode.as_str(),
+            json_escape_str(&self.filesystem_type),
+            json_escape_str(&self.target_root),
+            reason_json,
+            self.timestamp_unix,
+            self.index_schema_version,
+            self.index_db_bytes,
+            self.indexed_dirs,
+            self.indexed_files,
+            self.indexed_logical_bytes,
+            self.indexed_allocated_bytes,
+            self.mft_total_records,
+            self.mft_records_read,
+            self.mft_in_use_records,
+            self.mft_unused_records,
+            self.mft_extension_records,
+            self.mft_corrupt_or_bad_usa_records,
+            self.mft_wof_files_indexed,
+            json_escape_str(&self.volume_sampling_method),
+            self.volume_total_bytes,
+            self.volume_used_bytes,
+            self.volume_free_bytes,
+            self.ntfs_reserved_bytes,
+            self.os_available_free_bytes,
+            self.scan_time_volume_used_bytes,
+            self.scan_time_volume_free_bytes,
+            self.reconcile_time_volume_used_bytes,
+            self.reconcile_time_volume_free_bytes,
+            self.volume_baseline_drift_bytes,
+            self.volume_baseline_moved,
+            self.accounted_bytes(),
+            self.reconciled_gap_bytes(),
+            self.coverage_pct(),
+            self.ntfs_metadata_files,
+            self.ntfs_metadata.total_bytes(),
+            self.ntfs_metadata.mft_bytes,
+            self.ntfs_metadata.mft_mirr_bytes,
+            self.ntfs_metadata.logfile_bytes,
+            self.ntfs_metadata.bitmap_bytes,
+            self.ntfs_metadata.secure_bytes,
+            self.ntfs_metadata.extend_usnjrnl_bytes,
+            self.ntfs_metadata.badclus_bytes,
+            self.ntfs_metadata.other_meta_bytes,
+            self.dir_index_allocation_bytes,
+            self.reparse_junctions_skipped,
+            self.cloud_placeholders_skipped,
+            self.cloud_placeholder_logical_bytes,
+            self.hardlink_extra_names_deduped,
+            self.ads_stream_count,
+            self.ads_bytes,
+            self.orphan_records_count,
+            self.orphan_records_bytes,
+            self.permission_denied_dirs,
+            self.pagefile_bytes,
+            self.hiberfil_bytes,
+            self.swapfile_bytes,
+            self.usn_records_applied
+        )
+    }
+
+    /// Zero-dependency parser for persisted `last_cold_completeness.json` / `last_scan_completeness.json`.
+    /// Allows warm runs in fresh processes to carry forward the cold MFT proof without zeroing counters.
+    pub fn from_json(json: &str) -> Option<Self> {
+        let scan_mode = json_get_opt_string(json, "scan_mode")??;
+        let scan_mode = ScanMode::from_str_label(&scan_mode)?;
+        let base_index_mode = json_get_opt_string(json, "base_index_mode")
+            .and_then(|o| o)
+            .and_then(|s| ScanMode::from_str_label(&s))
+            .unwrap_or(scan_mode);
+
+        let vol_used = json_get_u64(json, "volume_used_bytes").unwrap_or(0);
+        let vol_free = json_get_u64(json, "volume_free_bytes").unwrap_or(0);
+        let scan_used = json_get_u64(json, "scan_time_volume_used_bytes").unwrap_or(vol_used);
+        let scan_free = json_get_u64(json, "scan_time_volume_free_bytes").unwrap_or(vol_free);
+        let rec_used = json_get_u64(json, "reconcile_time_volume_used_bytes").unwrap_or(vol_used);
+        let rec_free = json_get_u64(json, "reconcile_time_volume_free_bytes").unwrap_or(vol_free);
+
+        Some(Self {
+            scan_mode,
+            base_index_mode,
+            filesystem_type: json_get_opt_string(json, "filesystem_type")
+                .and_then(|o| o)
+                .unwrap_or_default(),
+            target_root: json_get_opt_string(json, "target_root")
+                .and_then(|o| o)
+                .unwrap_or_default(),
+            mft_fallback_reason: json_get_opt_string(json, "mft_fallback_reason").unwrap_or(None),
+            timestamp_unix: json_get_u64(json, "timestamp_unix").unwrap_or(0),
+            index_schema_version: json_get_u64(json, "index_schema_version").unwrap_or(0) as u32,
+            index_db_bytes: json_get_u64(json, "index_db_bytes").unwrap_or(0),
+            indexed_dirs: json_get_u64(json, "indexed_dirs").unwrap_or(0),
+            indexed_files: json_get_u64(json, "indexed_files").unwrap_or(0),
+            indexed_logical_bytes: json_get_u64(json, "indexed_logical_bytes").unwrap_or(0),
+            indexed_allocated_bytes: json_get_u64(json, "indexed_allocated_bytes").unwrap_or(0),
+            mft_total_records: json_get_u64(json, "mft_total_records").unwrap_or(0),
+            mft_records_read: json_get_u64(json, "mft_records_read").unwrap_or(0),
+            mft_in_use_records: json_get_u64(json, "mft_in_use_records").unwrap_or(0),
+            mft_unused_records: json_get_u64(json, "mft_unused_records").unwrap_or(0),
+            mft_extension_records: json_get_u64(json, "mft_extension_records").unwrap_or(0),
+            mft_corrupt_or_bad_usa_records: json_get_u64(json, "mft_corrupt_or_bad_usa_records")
+                .unwrap_or(0),
+            mft_wof_files_indexed: json_get_u64(json, "mft_wof_files_indexed").unwrap_or(0),
+            volume_sampling_method: json_get_opt_string(json, "volume_sampling_method")
+                .and_then(|o| o)
+                .unwrap_or_default(),
+            volume_total_bytes: json_get_u64(json, "volume_total_bytes").unwrap_or(0),
+            volume_used_bytes: vol_used,
+            volume_free_bytes: vol_free,
+            ntfs_reserved_bytes: json_get_u64(json, "ntfs_reserved_bytes").unwrap_or(0),
+            os_available_free_bytes: json_get_u64(json, "os_available_free_bytes").unwrap_or(0),
+            scan_time_volume_used_bytes: scan_used,
+            scan_time_volume_free_bytes: scan_free,
+            reconcile_time_volume_used_bytes: rec_used,
+            reconcile_time_volume_free_bytes: rec_free,
+            volume_baseline_drift_bytes: json_get_i64(json, "volume_baseline_drift_bytes")
+                .unwrap_or(0),
+            volume_baseline_moved: json_get_bool(json, "volume_baseline_moved").unwrap_or(false),
+            ntfs_metadata_files: json_get_u64(json, "ntfs_metadata_files").unwrap_or(0),
+            ntfs_metadata: NtfsMetadataBreakdown {
+                mft_bytes: json_get_u64(json, "mft_bytes").unwrap_or(0),
+                mft_mirr_bytes: json_get_u64(json, "mft_mirr_bytes").unwrap_or(0),
+                logfile_bytes: json_get_u64(json, "logfile_bytes").unwrap_or(0),
+                bitmap_bytes: json_get_u64(json, "bitmap_bytes").unwrap_or(0),
+                secure_bytes: json_get_u64(json, "secure_bytes").unwrap_or(0),
+                extend_usnjrnl_bytes: json_get_u64(json, "extend_usnjrnl_bytes").unwrap_or(0),
+                badclus_bytes: json_get_u64(json, "badclus_bytes").unwrap_or(0),
+                other_meta_bytes: json_get_u64(json, "other_meta_bytes").unwrap_or(0),
+            },
+            dir_index_allocation_bytes: json_get_u64(json, "dir_index_allocation_bytes")
+                .unwrap_or(0),
+            reparse_junctions_skipped: json_get_u64(json, "reparse_junctions_skipped").unwrap_or(0),
+            cloud_placeholders_skipped: json_get_u64(json, "cloud_placeholders_skipped")
+                .unwrap_or(0),
+            cloud_placeholder_logical_bytes: json_get_u64(json, "cloud_placeholder_logical_bytes")
+                .unwrap_or(0),
+            hardlink_extra_names_deduped: json_get_u64(json, "hardlink_extra_names_deduped")
+                .unwrap_or(0),
+            ads_stream_count: json_get_u64(json, "ads_stream_count").unwrap_or(0),
+            ads_bytes: json_get_u64(json, "ads_bytes").unwrap_or(0),
+            orphan_records_count: json_get_u64(json, "orphan_records_count").unwrap_or(0),
+            orphan_records_bytes: json_get_u64(json, "orphan_records_bytes").unwrap_or(0),
+            permission_denied_dirs: json_get_u64(json, "permission_denied_dirs").unwrap_or(0),
+            pagefile_bytes: json_get_u64(json, "pagefile_bytes").unwrap_or(0),
+            hiberfil_bytes: json_get_u64(json, "hiberfil_bytes").unwrap_or(0),
+            swapfile_bytes: json_get_u64(json, "swapfile_bytes").unwrap_or(0),
+            usn_records_applied: json_get_u64(json, "usn_records_applied").unwrap_or(0),
+        })
+    }
+}
+
+/// User settings stored in non-C: data directory.
+#[derive(Debug, Clone)]
+pub struct FaddaSettings {
+    pub refpack_enabled: bool,
+    pub live_query_opt_in: bool,
+    pub shadow_mode: bool,
+    pub quarantine_days: u32,
+    pub language_ar: bool,
+    pub critical_free_mb: u64,
+}
+
+impl Default for FaddaSettings {
+    fn default() -> Self {
+        Self {
+            refpack_enabled: true,
+            live_query_opt_in: false, // Owner Decision 1(c): pack-only default, live query opt-in
+            shadow_mode: true,        // Gate G6: shadow mode on until owner approves
+            quarantine_days: 30,
+            language_ar: true,
+            critical_free_mb: 512,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completeness_report_json_roundtrip_and_baseline_drift() {
+        let mut rep = ScanCompletenessReport {
+            scan_mode: ScanMode::MftDirect,
+            base_index_mode: ScanMode::MftDirect,
+            filesystem_type: "NTFS".into(),
+            target_root: "C:\\".into(),
+            timestamp_unix: 1_795_300_234,
+            index_schema_version: 6,
+            index_db_bytes: 21_103_948,
+            indexed_dirs: 221_086,
+            indexed_files: 864_685,
+            indexed_logical_bytes: 125_982_780_889,
+            indexed_allocated_bytes: 109_421_244_416,
+            mft_total_records: 1_749_760,
+            mft_records_read: 1_749_760,
+            mft_in_use_records: 1_123_217,
+            mft_unused_records: 624_175,
+            mft_extension_records: 22_201,
+            mft_corrupt_or_bad_usa_records: 2_368,
+            mft_wof_files_indexed: 39_011,
+            ntfs_metadata_files: 17,
+            ntfs_metadata: NtfsMetadataBreakdown {
+                mft_bytes: 1_791_754_240,
+                mft_mirr_bytes: 4_096,
+                logfile_bytes: 67_108_864,
+                bitmap_bytes: 3_887_104,
+                secure_bytes: 3_026_944,
+                extend_usnjrnl_bytes: 33_947_648,
+                badclus_bytes: 0,
+                other_meta_bytes: 143_360,
+            },
+            dir_index_allocation_bytes: 128_000_000,
+            ads_stream_count: 39_554,
+            ads_bytes: 8_853_143_552,
+            hardlink_extra_names_deduped: 59_755,
+            orphan_records_count: 1_078,
+            orphan_records_bytes: 366_122_343,
+            pagefile_bytes: 2_147_483_648,
+            ..Default::default()
+        };
+        rep.record_volume_baselines_detailed(
+            "FSCTL_GET_NTFS_VOLUME_DATA",
+            127_338_229_760,
+            121_199_063_040,
+            6_139_166_720,
+            127_132_545_024,
+            205_684_736,
+            5_933_481_984,
+            205_684_736,
+        );
+        assert!(rep.volume_baseline_moved);
+        assert_eq!(rep.volume_baseline_drift_bytes, 5_933_481_984);
+
+        let json = rep.to_json();
+        let parsed =
+            ScanCompletenessReport::from_json(&json).expect("from_json must parse to_json");
+        assert_eq!(parsed.scan_mode, ScanMode::MftDirect);
+        assert_eq!(parsed.target_root, "C:\\");
+        assert_eq!(parsed.mft_records_read, 1_749_760);
+        assert_eq!(parsed.mft_wof_files_indexed, 39_011);
+        assert_eq!(parsed.ntfs_metadata.other_meta_bytes, 143_360);
+        assert_eq!(parsed.ntfs_metadata.badclus_bytes, 0);
+        assert_eq!(parsed.dir_index_allocation_bytes, 128_000_000);
+        assert_eq!(parsed.ads_bytes, 8_853_143_552);
+        assert_eq!(parsed.pagefile_bytes, 2_147_483_648);
+        assert!(parsed.volume_baseline_moved);
+        assert_eq!(parsed.volume_baseline_drift_bytes, 5_933_481_984);
+        assert_eq!(parsed.volume_sampling_method, "FSCTL_GET_NTFS_VOLUME_DATA");
+        assert_eq!(parsed.ntfs_reserved_bytes, 5_933_481_984);
+        assert_eq!(parsed.os_available_free_bytes, 205_684_736);
+        assert_eq!(parsed.accounted_bytes(), rep.accounted_bytes());
+    }
+}

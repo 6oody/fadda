@@ -1,0 +1,1048 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.2.0
+  description: Fadda (فضّي) Smart Disk Cleaner, Instant Drive Scanner & NTFS Junction App Mover API
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: drives
+    description: Multi-drive overview and WizTree-style instant MFT scanning
+  - name: cleaner
+    description: One-second smart disk analysis, per-item safe delete, and undo quarantine
+  - name: mover
+    description: Zero-breakage cross-drive program and folder mover using NTFS directory junctions
+  - name: system
+    description: Audit activity log and native Windows fadda.exe download metadata
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /drives:
+    get:
+      operationId: listDrives
+      tags: [drives]
+      summary: List all system drives with space stats and engine metadata
+      responses:
+        "200":
+          description: Drives overview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DrivesOverview"
+
+  /drives/{letter}/scan:
+    post:
+      operationId: scanDrive
+      tags: [drives]
+      summary: Run an instant WizTree-style scan on a drive (or ALL drives)
+      parameters:
+        - name: letter
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Drive letter (e.g. C, D, E, G, or ALL)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScanRequest"
+      responses:
+        "200":
+          description: Completed drive scan with folder tree, treemap nodes, and largest files
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResult"
+
+  /drive-tree:
+    get:
+      operationId: getDriveTree
+      tags: [drives]
+      summary: Get scanned folder/file tree and largest files for a drive
+      parameters:
+        - name: letter
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: sortBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [size, files, name]
+      responses:
+        "200":
+          description: Drive scan tree data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResult"
+
+  /analyze:
+    post:
+      operationId: runSmartAnalyze
+      tags: [cleaner]
+      summary: Run 1-second smart safety analysis on a drive or all drives
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnalyzeRequest"
+      responses:
+        "200":
+          description: Smart analysis results grouped by safety tier with per-item reasons
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisResult"
+
+  /analyze/latest:
+    get:
+      operationId: getLatestAnalysis
+      tags: [cleaner]
+      summary: Get the latest smart analysis result for a drive or all drives
+      parameters:
+        - name: driveLetter
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Latest analysis result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisResult"
+
+  /clean/item:
+    post:
+      operationId: deleteSingleItem
+      tags: [cleaner]
+      summary: Safely delete a single analyzed item (with quarantine for undo)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CleanItemRequest"
+      responses:
+        "200":
+          description: Single item cleanup result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteActionResult"
+        "400":
+          description: Blocked by HardGuard or invalid item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /clean/batch:
+    post:
+      operationId: deleteBatchItems
+      tags: [cleaner]
+      summary: Safely delete all SAFE items or a selected set of items in one click
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CleanBatchRequest"
+      responses:
+        "200":
+          description: Batch cleanup result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteActionResult"
+
+  /quarantine:
+    get:
+      operationId: listQuarantine
+      tags: [cleaner]
+      summary: List quarantined items eligible for one-click Undo restoration
+      responses:
+        "200":
+          description: Quarantine list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuarantineListResponse"
+
+  /quarantine/{id}/restore:
+    post:
+      operationId: restoreQuarantineItem
+      tags: [cleaner]
+      summary: Restore a specific quarantined item back to its original path
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Restoration result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreResult"
+
+  /quarantine/restore-last:
+    post:
+      operationId: restoreLastCleanup
+      tags: [cleaner]
+      summary: Undo the most recent cleanup operation
+      responses:
+        "200":
+          description: Undo result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreResult"
+
+  /apps:
+    get:
+      operationId: listInstalledApps
+      tags: [mover]
+      summary: List detected installed programs, games, and movable folders across all drives
+      parameters:
+        - name: driveLetter
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Installed apps and movable folders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstalledAppsResponse"
+
+  /apps/move:
+    post:
+      operationId: moveAppOrFolder
+      tags: [mover]
+      summary: Safely move an installed program or custom folder to another drive via NTFS Directory Junction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppMoveRequest"
+      responses:
+        "200":
+          description: Program move completed with active NTFS junction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveAppResult"
+        "400":
+          description: Validation error (insufficient space, protected system folder, or running process)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /apps/{id}/restore:
+    post:
+      operationId: restoreMovedApp
+      tags: [mover]
+      summary: Reverse the NTFS junction and restore a moved program back to its original drive
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Program restored to original path
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveAppResult"
+        "400":
+          description: Cannot restore program
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /activity:
+    get:
+      operationId: listActivity
+      tags: [system]
+      summary: List audit history and lifetime space-saved statistics
+      responses:
+        "200":
+          description: Activity log and summary metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityResponse"
+
+  /windows-build:
+    get:
+      operationId: getWindowsBuildInfo
+      tags: [system]
+      summary: Get metadata and download info for the native Windows fadda.exe executable
+      responses:
+        "200":
+          description: Windows executable build details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowsBuildInfo"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        code:
+          type: ["string", "null"]
+
+    DriveInfo:
+      type: object
+      required:
+        - letter
+        - label
+        - filesystem
+        - driveType
+        - totalBytes
+        - usedBytes
+        - freeBytes
+        - isSystemDrive
+        - scanMode
+        - lastScanMs
+        - totalFiles
+        - totalFolders
+        - reclaimableSafeBytes
+      properties:
+        letter:
+          type: string
+        label:
+          type: string
+        filesystem:
+          type: string
+        driveType:
+          type: string
+          enum: [NVMe, SSD, HDD, External]
+        totalBytes:
+          type: number
+        usedBytes:
+          type: number
+        freeBytes:
+          type: number
+        isSystemDrive:
+          type: boolean
+        scanMode:
+          type: string
+          enum: [MFT_DIRECT, USN_INCREMENTAL, FAST_WALK]
+        lastScanMs:
+          type: number
+        totalFiles:
+          type: integer
+        totalFolders:
+          type: integer
+        reclaimableSafeBytes:
+          type: number
+
+    DrivesOverview:
+      type: object
+      required:
+        - runtimeMode
+        - drives
+        - totalCapacityBytes
+        - totalUsedBytes
+        - totalFreeBytes
+        - totalReclaimableSafeBytes
+        - lifetimeFreedBytes
+        - lifetimeMovedBytes
+        - activeJunctionsCount
+      properties:
+        runtimeMode:
+          type: string
+          enum: [windows_native, interactive_demo]
+        drives:
+          type: array
+          items:
+            $ref: "#/components/schemas/DriveInfo"
+        totalCapacityBytes:
+          type: number
+        totalUsedBytes:
+          type: number
+        totalFreeBytes:
+          type: number
+        totalReclaimableSafeBytes:
+          type: number
+        lifetimeFreedBytes:
+          type: number
+        lifetimeMovedBytes:
+          type: number
+        activeJunctionsCount:
+          type: integer
+
+    ScanRequest:
+      type: object
+      properties:
+        forceColdMft:
+          type: boolean
+
+    FileTreeNode:
+      type: object
+      required:
+        - id
+        - name
+        - path
+        - driveLetter
+        - isDir
+        - sizeBytes
+        - fileCount
+        - folderCount
+        - percentOfParent
+        - percentOfDrive
+        - category
+        - safetyTier
+        - isJunction
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        driveLetter:
+          type: string
+        isDir:
+          type: boolean
+        sizeBytes:
+          type: number
+        fileCount:
+          type: integer
+        folderCount:
+          type: integer
+        percentOfParent:
+          type: number
+        percentOfDrive:
+          type: number
+        category:
+          type: string
+          enum: [system, apps, games, cache, media, dev, personal, other]
+        safetyTier:
+          type: string
+          enum: [SAFE, REVIEW, PROTECTED, NORMAL]
+        isJunction:
+          type: boolean
+        junctionTarget:
+          type: ["string", "null"]
+        cleanupItemId:
+          type: ["string", "null"]
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileTreeNode"
+
+    LargeFileItem:
+      type: object
+      required:
+        - id
+        - name
+        - path
+        - driveLetter
+        - extension
+        - sizeBytes
+        - lastModified
+        - safetyTier
+        - category
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        driveLetter:
+          type: string
+        extension:
+          type: string
+        sizeBytes:
+          type: number
+        lastModified:
+          type: string
+        safetyTier:
+          type: string
+          enum: [SAFE, REVIEW, PROTECTED, NORMAL]
+        category:
+          type: string
+        reasonAr:
+          type: ["string", "null"]
+        cleanupItemId:
+          type: ["string", "null"]
+
+    ScanResult:
+      type: object
+      required:
+        - driveLetter
+        - driveLabel
+        - scanMode
+        - elapsedMs
+        - totalFiles
+        - totalFolders
+        - totalScannedBytes
+        - driveTotalBytes
+        - driveUsedBytes
+        - driveFreeBytes
+        - tree
+        - largestFiles
+      properties:
+        driveLetter:
+          type: string
+        driveLabel:
+          type: string
+        scanMode:
+          type: string
+          enum: [MFT_DIRECT, USN_INCREMENTAL, FAST_WALK]
+        elapsedMs:
+          type: number
+        totalFiles:
+          type: integer
+        totalFolders:
+          type: integer
+        totalScannedBytes:
+          type: number
+        driveTotalBytes:
+          type: number
+        driveUsedBytes:
+          type: number
+        driveFreeBytes:
+          type: number
+        tree:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileTreeNode"
+        largestFiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/LargeFileItem"
+
+    AnalyzeRequest:
+      type: object
+      properties:
+        driveLetter:
+          type: string
+
+    CategorySummary:
+      type: object
+      required:
+        - id
+        - nameAr
+        - nameEn
+        - tier
+        - itemCount
+        - totalBytes
+      properties:
+        id:
+          type: string
+        nameAr:
+          type: string
+        nameEn:
+          type: string
+        tier:
+          type: string
+          enum: [SAFE, REVIEW, PROTECTED]
+        itemCount:
+          type: integer
+        totalBytes:
+          type: number
+
+    CleanupItem:
+      type: object
+      required:
+        - id
+        - driveLetter
+        - path
+        - name
+        - ownerApp
+        - categoryId
+        - categoryAr
+        - tier
+        - sizeBytes
+        - fileCount
+        - reasonAr
+        - reasonEn
+        - ruleId
+        - autoRebuilds
+        - confidence
+        - isDeleted
+      properties:
+        id:
+          type: string
+        driveLetter:
+          type: string
+        path:
+          type: string
+        name:
+          type: string
+        ownerApp:
+          type: string
+        categoryId:
+          type: string
+        categoryAr:
+          type: string
+        tier:
+          type: string
+          enum: [SAFE, REVIEW, PROTECTED]
+        sizeBytes:
+          type: number
+        fileCount:
+          type: integer
+        reasonAr:
+          type: string
+        reasonEn:
+          type: string
+        ruleId:
+          type: string
+        autoRebuilds:
+          type: boolean
+        confidence:
+          type: number
+        isDeleted:
+          type: boolean
+        deletedAt:
+          type: ["string", "null"]
+
+    AnalysisResult:
+      type: object
+      required:
+        - driveLetter
+        - elapsedMs
+        - safeBytes
+        - safeCount
+        - reviewBytes
+        - reviewCount
+        - protectedCount
+        - protectedBytes
+        - categories
+        - items
+        - guardRulesCount
+        - proofRulesCount
+      properties:
+        driveLetter:
+          type: string
+        elapsedMs:
+          type: number
+        safeBytes:
+          type: number
+        safeCount:
+          type: integer
+        reviewBytes:
+          type: number
+        reviewCount:
+          type: integer
+        protectedCount:
+          type: integer
+        protectedBytes:
+          type: number
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/CategorySummary"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CleanupItem"
+        guardRulesCount:
+          type: integer
+        proofRulesCount:
+          type: integer
+
+    CleanItemRequest:
+      type: object
+      required: [itemId]
+      properties:
+        itemId:
+          type: string
+        bypassQuarantine:
+          type: boolean
+
+    CleanBatchRequest:
+      type: object
+      properties:
+        itemIds:
+          type: array
+          items:
+            type: string
+        allSafe:
+          type: boolean
+        driveLetter:
+          type: string
+
+    DeleteActionResult:
+      type: object
+      required:
+        - deletedCount
+        - skippedCount
+        - freedBytes
+        - elapsedMs
+        - quarantined
+        - messageAr
+      properties:
+        deletedCount:
+          type: integer
+        skippedCount:
+          type: integer
+        freedBytes:
+          type: number
+        elapsedMs:
+          type: number
+        quarantined:
+          type: boolean
+        quarantineIds:
+          type: array
+          items:
+            type: string
+        messageAr:
+          type: string
+
+    QuarantineEntry:
+      type: object
+      required:
+        - id
+        - itemId
+        - name
+        - ownerApp
+        - originalPath
+        - driveLetter
+        - quarantinePath
+        - sizeBytes
+        - fileCount
+        - deletedAt
+        - expiresAt
+        - restored
+      properties:
+        id:
+          type: string
+        itemId:
+          type: string
+        name:
+          type: string
+        ownerApp:
+          type: string
+        originalPath:
+          type: string
+        driveLetter:
+          type: string
+        quarantinePath:
+          type: string
+        sizeBytes:
+          type: number
+        fileCount:
+          type: integer
+        deletedAt:
+          type: string
+        expiresAt:
+          type: string
+        restored:
+          type: boolean
+
+    QuarantineListResponse:
+      type: object
+      required:
+        - totalBytes
+        - activeCount
+        - entries
+      properties:
+        totalBytes:
+          type: number
+        activeCount:
+          type: integer
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuarantineEntry"
+
+    RestoreResult:
+      type: object
+      required:
+        - restoredCount
+        - restoredBytes
+        - messageAr
+      properties:
+        restoredCount:
+          type: integer
+        restoredBytes:
+          type: number
+        messageAr:
+          type: string
+
+    InstalledApp:
+      type: object
+      required:
+        - id
+        - name
+        - publisher
+        - category
+        - driveLetter
+        - originalDriveLetter
+        - installPath
+        - sizeBytes
+        - fileCount
+        - isMovable
+        - isMoved
+        - junctionActive
+        - isRunning
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        publisher:
+          type: string
+        category:
+          type: string
+          enum: [game, creative, dev, browser, utility, media]
+        driveLetter:
+          type: string
+        originalDriveLetter:
+          type: string
+        installPath:
+          type: string
+        sizeBytes:
+          type: number
+        fileCount:
+          type: integer
+        isMovable:
+          type: boolean
+        blockReasonAr:
+          type: ["string", "null"]
+        isMoved:
+          type: boolean
+        movedToPath:
+          type: ["string", "null"]
+        movedAt:
+          type: ["string", "null"]
+        junctionActive:
+          type: boolean
+        isRunning:
+          type: boolean
+
+    InstalledAppsResponse:
+      type: object
+      required:
+        - apps
+        - totalMovableBytes
+        - movedCount
+        - movedBytes
+      properties:
+        apps:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstalledApp"
+        totalMovableBytes:
+          type: number
+        movedCount:
+          type: integer
+        movedBytes:
+          type: number
+
+    AppMoveRequest:
+      type: object
+      required: [targetDrive]
+      properties:
+        appId:
+          type: string
+        customSourcePath:
+          type: string
+        customName:
+          type: string
+        targetDrive:
+          type: string
+        targetSubfolder:
+          type: string
+
+    MoveStepLog:
+      type: object
+      required:
+        - step
+        - labelAr
+        - status
+        - durationMs
+      properties:
+        step:
+          type: string
+        labelAr:
+          type: string
+        status:
+          type: string
+          enum: [done, verified, skipped]
+        durationMs:
+          type: number
+
+    MoveAppResult:
+      type: object
+      required:
+        - appId
+        - appName
+        - sourcePath
+        - destinationPath
+        - junctionPath
+        - movedBytes
+        - elapsedMs
+        - junctionCreated
+        - steps
+        - messageAr
+      properties:
+        appId:
+          type: string
+        appName:
+          type: string
+        sourcePath:
+          type: string
+        destinationPath:
+          type: string
+        junctionPath:
+          type: string
+        movedBytes:
+          type: number
+        elapsedMs:
+          type: number
+        junctionCreated:
+          type: boolean
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/MoveStepLog"
+        messageAr:
+          type: string
+
+    ActivityLogEntry:
+      type: object
+      required:
+        - id
+        - actionType
+        - titleAr
+        - detailAr
+        - driveLetter
+        - bytesAffected
+        - timestamp
+        - status
+      properties:
+        id:
+          type: string
+        actionType:
+          type: string
+          enum: [scan, analyze, delete, restore, move_app, restore_app]
+        titleAr:
+          type: string
+        detailAr:
+          type: string
+        driveLetter:
+          type: string
+        bytesAffected:
+          type: number
+        timestamp:
+          type: string
+        status:
+          type: string
+          enum: [success, warning]
+
+    ActivityResponse:
+      type: object
+      required:
+        - lifetimeFreedBytes
+        - lifetimeMovedBytes
+        - totalOperations
+        - activeJunctions
+        - entries
+      properties:
+        lifetimeFreedBytes:
+          type: number
+        lifetimeMovedBytes:
+          type: number
+        totalOperations:
+          type: integer
+        activeJunctions:
+          type: integer
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActivityLogEntry"
+
+    WindowsBuildInfo:
+      type: object
+      required:
+        - available
+        - version
+        - filename
+        - targetTriple
+        - sizeBytes
+        - sha256
+        - downloadUrl
+        - sourceRepoUrl
+        - featuresAr
+        - quickStartStepsAr
+      properties:
+        available:
+          type: boolean
+        version:
+          type: string
+        filename:
+          type: string
+        targetTriple:
+          type: string
+        sizeBytes:
+          type: number
+        sha256:
+          type: string
+        downloadUrl:
+          type: string
+        sourceRepoUrl:
+          type: string
+        featuresAr:
+          type: array
+          items:
+            type: string
+        quickStartStepsAr:
+          type: array
+          items:
+            type: string

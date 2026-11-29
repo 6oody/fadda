@@ -1,0 +1,14 @@
+[package]
+name = "fadda-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fadda-core = { path = "../fadda-core" }
+fadda-guard = { path = "../fadda-guard" }
+fadda-proof = { path = "../fadda-proof" }
+fadda-index = { path = "../fadda-index" }
+fadda-ai = { path = "../fadda-ai" }
+fadda-netref = { path = "../fadda-netref" }
+fadda-exec = { path = "../fadda-exec" }
+fadda-mover = { path = "../fadda-mover" }
