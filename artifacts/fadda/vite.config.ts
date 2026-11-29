@@ -72,6 +72,13 @@ export default defineConfig({
     fs: {
       strict: true,
     },
+    // Local development: the API runs separately from the UI, so forward /api to it.
+    proxy: {
+      '/api': {
+        target: process.env.API_URL ?? 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
+    },
   },
   preview: {
     port,

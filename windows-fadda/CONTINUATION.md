@@ -6,48 +6,60 @@
 
 تطبيق تنظيف أقراص Windows خفيف، عربي أولًا، مبني بـRust. يحتوي المستودع كذلك على واجهة React/Vite للتطوير، ومحلل متعدد الأقراص، ومستكشف ملفات مرئي، وتنظيف آمن، ونقل برامج باستخدام NTFS directory junctions.
 
-## الحالة الحالية بدقة
+## الحالة الحالية (متحقق منه في هذه الجلسة)
 
-- أُعيد تصميم واجهة `artifacts/fadda` بطابع macOS بسيط، مع التنظيف ومستكشف المساحة ونقل البرامج وصفحة التنزيل.
-- مساحة العمل `windows-fadda` تشمل محرك Rust وخادم API مضمّن وملفات الواجهة التي يضمّنها البناء.
-- `fadda-cli` وُصل لإطلاق التطبيق المضمّن افتراضيًا، مع أوضاع `--serve` و`--drives` و`--move` و`--restore-app`. هذا التوصيل **لم يُتحقق من بنائه بعد**.
-- لا يوجد حاليًا ملف Windows تنفيذي (`fadda.exe`) في المشروع؛ زر التنزيل يعرض أن الملف غير متاح.
-- تشغيل `cargo test --workspace` على Linux **فشل أثناء الترجمة** في `crates/fadda-server/src/lib.rs`. لم تبدأ الاختبارات.
-- آخر حالة مسجلة للـworkflows في Replit: واجهة الويب وخادم API متوقفان/فاشلان. لقطة الواجهة السابقة أظهرت التصميم، لكنها لا تثبت أن الخدمات تعمل الآن.
+- `cargo test --workspace` ينجح: 41 اختبارًا، 0 فشل، في 10 حِزم اختبار. راجع «سجل التحقق» أدناه للأوامر.
+- `fadda-server` صار متوافقًا مع الأنواع الحالية. أُزيلت قيم AI/NetRef الوهمية، ويستخدم الخادم الآن `AiJudge` الحقيقي (بعد تحقق G5 من النموذج) و`ReferenceStore` المحلي عبر `RebuildProof::evaluate_and_mint_fast`. العناصر التي يعيدها HardGuard أو فيتو الذكاء/الإنترنت لا تظهر كقابلة للتنظيف.
+- الحقول الاختيارية `owner_app` و`rule_id` في عناصر مراجعة النظام تُعالَج دون قيم وهمية.
+- أُصلح خللان في `fadda-mover`: اسم المجلد ومسار الوجهة يُشتقان الآن من مسار Windows المطبَّع بدل `Path::file_name()` (كان `C:\Program Files\Windows Defender` يمر عبر HardGuard، وكان اسم الوجهة يخرج `Dsrc` بدل `src`).
+- CLI: أُضيف `--help`، ورفض الوسائط غير المعروفة، وأكواد خروج (0 نجاح، 1 فشل تنفيذ، 2 خطأ وسائط)، والتحقق من منفذ `--serve`، وطباعة `app_id` بعد `--move` لتسهيل `--restore-app`. اسم الحزمة `fadda` (لا `fadda-cli`)؛ ابنِها بـ`cargo build --bin fadda`.
+- `/api/windows-build` يعرض الحجم وSHA-256 الفعليين للملف التنفيذي، و`/api/windows-build/download` يرسل البايتات نفسها. إن ضُبط `FADDA_EXE_PATH` فهو مرجع نهائي ولا رجوع لمسارات أخرى.
+- الواجهة تعمل مع الـAPI محليًا: كل مسارات `/api` المستخدمة ترجع 200 بعد تهيئة قاعدة Postgres (`pnpm --filter @workspace/db push`). فحص المتصفح على 390 و1440 بلا أخطاء صفحة ولا تجاوز أفقي. ملاحظات تصميمية متبقية (advisory): نص 10px في شرائح الأقراص، تباين منخفض لبعض التسميات الرمادية، وانزلاق تخطيط بعد تحميل البيانات.
+- `fadda.exe` مبني ومتحقق كـPE32+ (Windows GUI، x86-64): 1,841,152 بايت. الملف غير مرفوع للمستودع (مستثنى).
+- **لم يُتحقق منه بعد: تشغيل `fadda.exe` على Windows حقيقي أو NTFS.** لا يوجد Windows أو Wine في بيئة العمل، فمسار Junction الحقيقي وقراءة `$MFT` وحذف NTFS الفعلي تحتاج جهاز Windows.
 
-## أول عائق يجب حله
-
-حدّث `crates/fadda-server/src/lib.rs` ليتوافق مع أنواع وواجهات Rust الحالية. أخطاء الترجمة التي ظهرت:
-
-1. إنشاء `AiSuggestion` يستخدم حقولًا قديمة (`label`, `confidence`, `veto`) بدل حقول النوع الحالية.
-2. إنشاء `NetRefVerdict` يستخدم `NetRefLabel::SafeRebuild` وحقولًا غير موجودة؛ راجع الأنواع الحالية في `fadda-core`.
-3. استدعاء `RebuildProof::evaluate_and_mint` يستخدم توقيعًا قديمًا؛ الحالي يأخذ المسار و`Option<&AiSuggestion>` و`&NetRefVerdict` ويعيد ثلاثة عناصر.
-4. حقول عناصر مراجعة النظام `owner_app` و`rule_id` أصبحت اختيارية، بينما DTO يتطلب نصوصًا.
-5. يوجد استيراد غير مستخدم لـ`AuditLog`؛ نظّفه أثناء تعديل الاستدعاء.
-
-بعد الإصلاح شغّل من مجلد `windows-fadda`:
+## سجل التحقق (أوامر فعلية)
 
 ```bash
-cargo test --workspace
+cd windows-fadda && cargo test --workspace --no-fail-fast   # 41 passed, 0 failed
+cd windows-fadda && cargo test -p fadda-server              # 1 passed (HTTP: health + windows-build + download)
+pnpm --filter @workspace/fadda run build                    # الواجهة إلى artifacts/fadda/dist/public
+pnpm install --frozen-lockfile && pnpm --filter @workspace/db push
+PORT=8080 pnpm --filter @workspace/api-server dev           # كل المسارات 200
+PATH=/tmp/wbin:$PATH cargo build --release --target x86_64-pc-windows-gnu --bin fadda
 ```
 
-ثم أصلح أي أخطاء إضافية تظهر في CLI أو اختبارات الوحدات قبل المتابعة.
+بناء Windows: البيئة لا تحتوي mingw ولا تسمح بمستودعات apt، فاستُخدم `zig cc` (عبر `pip install ziglang`) كبديل لـ`x86_64-w64-mingw32-gcc`:
 
-## خطوات الاستكمال والتحقق
+```bash
+printf '#!/bin/bash\nargs=()\nfor a in "$@"; do\n  case "$a" in\n    -l:libpthread.a|-lmsvcrt|-lgcc|-lmingwex|-lmingw32|-Wl,--disable-auto-image-base|-fno-use-linker-plugin|-no-pie) ;;\n    -lgcc_eh) args+=("-lunwind") ;;\n    *) args+=("$a") ;;\n  esac\ndone\nexec python3 -m ziglang cc -target x86_64-windows-gnu "${args[@]}"\n' > /tmp/wbin/x86_64-w64-mingw32-gcc
+chmod +x /tmp/wbin/x86_64-w64-mingw32-gcc
+PATH=/tmp/wbin:$PATH cargo build --release --target x86_64-pc-windows-gnu --bin fadda
+```
 
-1. حل أخطاء توافق API المذكورة أعلاه، ثم اجعل `cargo test --workspace` ينجح.
-2. أعد بناء واجهة الويب لإنتاج الملفات التي يحتاجها `fadda-server/build.rs`:
-   ```bash
-   pnpm --filter @workspace/fadda run build
-   ```
-3. تحقّق من CLI على Windows: الإطلاق الافتراضي، `--serve`, `--drives`, `--move`, و`--restore-app`. راجع وسيطات `--move` وتأكد أنها تطابق الواجهة الفعلية لـ`AppMover`.
-4. ابنِ إصدار Windows x64، ثم تحقق أن الناتج PE32+ وأن `/api/windows-build` يعرض الحجم وSHA-256 الحقيقيين، وأن مسار التنزيل يرسل الملف.
-5. اختبر على جهاز Windows وNTFS: تحليل الأقراص، الحذف الآمن والحجر/Undo، نقل برنامج ثم استعادته. لا تعتبر هذه المسارات متحققة بمجرد نجاح الترجمة.
-6. أعد تشغيل خدمات الويب وAPI في Replit، وافحص سجلاتها والواجهة وصفحة التنزيل بعد إنشاء الملف التنفيذي.
-7. حدّث هذا الملف و`README.md` بنتائج الاختبارات الفعلية وأي خطوات متبقية.
+اختبارات النقل/الاستعادة على مجلدات مؤقتة قابلة للحذف (Linux، بمسارات نسبية بأسماء `D:\...` لأن HardGuard يرفض مسارات POSIX):
+
+```
+fadda --move 'D:\src' E     → OK app_id=app-cbfd620c534556d9، ربط محلي (symlink بديل لـJunction على Linux)، البايتات متطابقة
+fadda --restore-app app-…   → OK، D:\src عاد مجلدًا حقيقيًا بملفاته
+--move 'C:\Windows' E       → ERR HardGuard (exit 1)
+--move '…Windows Defender'  → ERR مكون نظام محمي (exit 1)
+--move 'D:\nope' E          → ERR المجلد غير موجود (exit 1)، المصدر سليم
+--move 'D:\src' D           → ERR نفس الدرايف (exit 1)
+```
+
+`quarantine` و`restore_latest_quarantine` مغطّيان باختبار وحدة قائم في `fadda-exec` (الحجر ثم Undo يعيد بايتات مطابقة).
+
+## ما بقي على جهاز Windows
+
+1. شغّل `fadda.exe` كمسؤول وتأكد من قراءة `$MFT` لكل قرص ومن إنشاء Junction حقيقي بعد `--move`، ثم `--restore-app`.
+2. نفّذ حذفًا آمنًا لعنصر SAFE واحد على قرص تجريبي وتأكد من الحجر 30 يومًا ثم Undo.
+3. اختبر حالة فشل أثناء النسخ (نقص مساحة/قفل ملف) للتأكد من التراجع الكامل؛ هذه الحالة لم تُثر على Linux.
+4. أعد تشغيل خدمات Replit بعد رفع المصدر وتحقق من الشاشات الأربع هناك.
 
 ## ملاحظات تنفيذية
 
-- ملفات البناء مثل `windows-fadda/target/` و`windows-fadda/dist/` مستثناة من Git ومن حزم النشر؛ لا ترفع مجلدات البناء أو ملفات تنفيذية كبيرة مع المصدر.
-- ملفات النموذج ومرجع التصنيف الصغيرة داخل `windows-fadda/assets/` مطلوبة للبناء وموجودة بالمستودع.
-- لا تجرّب حذف ملفات حقيقية أو نقل تثبيت برامج على جهاز المستخدم قبل التحقق من الحماية والنسخ والاستعادة.
+- `windows-fadda/target/` و`windows-fadda/dist/` مستثناة من Git؛ لا ترفع مجلدات البناء أو الملفات التنفيذية.
+- ملفات النموذج ومرجع التصنيف داخل `windows-fadda/assets/` مطلوبة للبناء وموجودة بالمستودع.
+- لا تجرّب حذف ملفات حقيقية أو نقل تثبيت برامج حقيقي قبل التحقق من الحماية والنسخ والاستعادة.
+- لتشغيل الواجهة محليًا مع الـAPI أُضيف proxy تطويري لـ`/api` في `artifacts/fadda/vite.config.ts` (يوجَّه إلى `API_URL` أو `http://127.0.0.1:8080`).

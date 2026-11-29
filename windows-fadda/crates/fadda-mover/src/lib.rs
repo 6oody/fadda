@@ -129,10 +129,12 @@ pub fn check_move_allowed(path: &Path) -> Result<(), String> {
         return Err("HardGuard يمنع نقل مجلدات نظام ويندوز الأساسية للحفاظ على إقلاع الجهاز".into());
     }
 
-    if let Some(leaf) = path.file_name().and_then(|n| n.to_str()) {
-        let leaf_l = leaf.to_ascii_lowercase();
+    // Leaf name must come from the normalized Windows path: `Path::file_name()` only splits on the
+    // host separator, so on non-Windows hosts it returned the whole `C:\...` string and let system
+    // folders such as `C:\Program Files\Windows Defender` through the guard.
+    if let Some(leaf) = norm.rsplit('\\').next().filter(|s| !s.is_empty()) {
         for blocked in MOVE_BLOCKED_EXACT {
-            if leaf_l == *blocked {
+            if leaf == *blocked {
                 return Err(format!(
                     "مكون نظام محمي ({}) — ممنوع نقله لضمان استقرار الويندوز",
                     leaf
@@ -620,11 +622,21 @@ impl AppMover {
             ));
         }
 
+        // Derive the leaf from the Windows-shaped path string: `Path::file_name()` only understands
+        // the host separator, so on non-Windows hosts it returned `D:\src` as one name.
+        let source_leaf = source_path
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_string();
         let folder_leaf = sanitize_name(if app_name.trim().is_empty() {
-            source_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("MovedApp")
+            if source_leaf.is_empty() {
+                "MovedApp"
+            } else {
+                source_leaf.as_str()
+            }
         } else {
             app_name
         });
@@ -633,7 +645,7 @@ impl AppMover {
         } else {
             subfolder.trim()
         };
-        let dest_path = dst_root.join(sub).join(&folder_leaf);
+        let dest_path = PathBuf::from(format!("{}:\\{}\\{}", dst_drive, sub, folder_leaf));
         if dest_path.exists() {
             return Err(format!(
                 "المجلد الهدف موجود بالفعل: {}",

@@ -903,10 +903,51 @@ fn attach_parent_console_if_cli() {
 #[cfg(not(windows))]
 fn attach_parent_console_if_cli() {}
 
+const HELP_TEXT: &str = "\
+Fadda (فضّي) — منظّف أقراص Windows الذكي وناقل البرامج عبر NTFS Junction
+
+الاستخدام:
+  fadda                                   فتح التطبيق بواجهته الرسومية (الافتراضي)
+  fadda --serve [PORT]                    تشغيل الـAPI والواجهة المحلية على PORT (افتراضي 17845)
+  fadda --drives                          عرض الأقراص المتاحة ومساحتها
+  fadda --analyze [ROOT]                  تحليل الذاكرة/القرص وطباعة التقرير
+  fadda --dry [ROOT]                      نفس التحليل دون حذف (معاينة)
+  fadda --delete [ROOT]                   حذف العناصر الآمنة الموثقة فقط
+  fadda --move <SOURCE_FOLDER> <DRIVE>    نقل مجلد/برنامج إلى درايف آخر مع Junction
+  fadda --restore-app <APP_ID>            استعادة برنامج منقول إلى مكانه الأصلي
+  fadda --bench [ROOT]                    قياس أداء المحرك
+  fadda --selftest                        التحقق من نموذج G5 وحزمة G7
+  fadda --completeness                    تقرير اكتمال مسح NTFS
+  fadda -h, --help                        هذه المساعدة
+
+ملاحظات:
+  - أمر --move يرفض مجلدات النظام (Windows/Program Files/System32...) عبر HardGuard.
+  - DRIVE ب حرف واحد مثل D أو D:.
+  - أكواد الخروج: 0 نجاح، 1 فشل تنفيذ، 2 خطأ في الوسائط.
+
+أمثلة:
+  fadda --drives
+  fadda --serve 3000
+  fadda --move \"D:\\Games\\OldGame\" E
+  fadda --restore-app app_1f3c9a
+";
+
+/// Prints a usage error on stderr and exits with the documented usage code (2).
+fn usage_error(msg: &str) -> ! {
+    eprintln!("ERR: {}\n", msg);
+    eprintln!("جرّب: fadda --help");
+    std::process::exit(2);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         attach_parent_console_if_cli();
+    }
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{}", HELP_TEXT);
+        return;
     }
 
     if args.iter().any(|a| a == "--selftest") {
@@ -927,10 +968,23 @@ fn main() {
             return;
         }
         Some("--serve") => {
-            let port: u16 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(17845);
+            let port: u16 = match args.get(2) {
+                None => 17845,
+                Some(raw) => match raw.parse::<u16>() {
+                    Ok(p) if p > 0 => p,
+                    _ => usage_error(&format!(
+                        "منفذ غير صالح '{}' — أدخل رقمًا بين 1 و65535",
+                        raw
+                    )),
+                },
+            };
+            if args.len() > 3 {
+                usage_error("--serve يقبل منفذًا واحدًا فقط");
+            }
             let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
             if let Err(e) = fadda_server::run_desktop_app(storage, Some(port)) {
                 eprintln!("Fadda server error: {}", e);
+                std::process::exit(1);
             }
             return;
         }
@@ -950,33 +1004,49 @@ fn main() {
         }
         Some("--move") => {
             let Some(src) = args.get(2) else {
-                eprintln!("Usage: fadda --move <SOURCE_FOLDER> <TARGET_DRIVE_LETTER>");
-                return;
+                usage_error("--move يحتاج مصدرًا ودرايف هدف: fadda --move <SOURCE_FOLDER> <DRIVE>");
             };
             let Some(dst) = args.get(3) else {
-                eprintln!("Usage: fadda --move <SOURCE_FOLDER> <TARGET_DRIVE_LETTER>");
-                return;
+                usage_error("--move يحتاج درايف هدف: fadda --move <SOURCE_FOLDER> <DRIVE>");
             };
+            if args.len() > 4 {
+                usage_error("--move يقبل وسيطين فقط: <SOURCE_FOLDER> <DRIVE>");
+            }
             let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
             let mover = fadda_mover::AppMover::new(storage);
             match mover.move_path_to_drive(Path::new(src), "", dst, "FaddaApps") {
-                Ok(out) => println!("OK: {} -> {} ({})", out.source_path, out.destination_path, out.message_ar),
-                Err(err) => eprintln!("ERR: {}", err),
+                Ok(out) => println!(
+                    "OK: {} -> {} ({}) app_id={}",
+                    out.source_path, out.destination_path, out.message_ar, out.app_id
+                ),
+                Err(err) => {
+                    eprintln!("ERR: {}", err);
+                    std::process::exit(1);
+                }
             }
             return;
         }
         Some("--restore-app") => {
             let Some(id) = args.get(2) else {
-                eprintln!("Usage: fadda --restore-app <APP_ID>");
-                return;
+                usage_error("--restore-app يحتاج معرّف البرنامج: fadda --restore-app <APP_ID>");
             };
+            if args.len() > 3 {
+                usage_error("--restore-app يقبل معرّفًا واحدًا فقط");
+            }
             let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
             let mover = fadda_mover::AppMover::new(storage);
             match mover.restore_moved_app(id) {
                 Ok(out) => println!("OK: {}", out.message_ar),
-                Err(err) => eprintln!("ERR: {}", err),
+                Err(err) => {
+                    eprintln!("ERR: {}", err);
+                    std::process::exit(1);
+                }
             }
             return;
+        }
+        Some(flag) if flag.starts_with('-') && flag != "--bench" && flag != "--analyze"
+            && flag != "--dry" && flag != "--delete" && flag != "--legacy-win32" => {
+            usage_error(&format!("وسيط غير معروف '{}'", flag));
         }
         _ => {}
     }

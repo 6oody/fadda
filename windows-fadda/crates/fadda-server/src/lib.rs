@@ -5,11 +5,13 @@
 //! NTFS `$MFT` scanner, `HardGuard`, 46-rule `RebuildProof`, `SafeExecutor` (30-day quarantine
 //! & Undo), and `AppMover` (real `FSCTL_SET_REPARSE_POINT` NTFS Directory Junctions).
 
+use fadda_ai::AiJudge;
 use fadda_core::{
     drives::{enumerate_drives, NativeDriveInfo},
-    AuditLog, DirAggregate, StorageRoot, VerdictTier,
+    DirAggregate, StorageRoot, VerdictTier,
 };
 use fadda_exec::SafeExecutor;
+use fadda_netref::ReferenceStore;
 use fadda_guard::{normalize_path_lower, HardGuard};
 use fadda_index::PersistentIndex;
 use fadda_mover::{AppMover, DetectedApp, MoveOutcome};
@@ -75,10 +77,32 @@ struct AppState {
     last_analyze_ms: u64,
     activities: Vec<ActivityEntry>,
     apps_cache: Vec<DetectedApp>,
+    /// Real on-device classifier, `None` when the embedded model fails G5 verification.
+    ai: Option<AiJudge>,
+    /// Local reference pack used for internet-derived vetoes (no live query from the API).
+    netref: ReferenceStore,
 }
+
+const EMBEDDED_MODEL_BYTES: &[u8] = include_bytes!("../../../assets/fadda_model.bin");
+const EMBEDDED_REFPACK_BYTES: &[u8] = include_bytes!("../../../assets/refpack.bin");
 
 impl AppState {
     fn new(storage: StorageRoot) -> Self {
+        let ai = match AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                eprintln!("[fadda-server] AI model disabled (rules-only): {}", e);
+                None
+            }
+        };
+        let mut netref = ReferenceStore::open(
+            storage.refpack_path(),
+            storage.refpack_state_path(),
+            storage.netref_cache_path(),
+        );
+        if let Err(e) = netref.verify_and_install_pack(EMBEDDED_REFPACK_BYTES) {
+            eprintln!("[fadda-server] reference pack not installed: {}", e);
+        }
         Self {
             storage,
             scans: HashMap::new(),
@@ -88,6 +112,8 @@ impl AppState {
             last_analyze_ms: 0,
             activities: Vec::new(),
             apps_cache: Vec::new(),
+            ai,
+            netref,
         }
     }
 
@@ -243,6 +269,11 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
 
     if method == "OPTIONS" {
         write_http(&mut stream, 204, "text/plain", b"");
+        return;
+    }
+
+    if path == "/api/windows-build/download" && (method == "GET" || method == "HEAD") {
+        let _ = write_windows_exe_download(&mut stream, method == "HEAD");
         return;
     }
 
@@ -699,33 +730,39 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
             if let Some(rule) = RebuildProof::match_rule_norm(&norm_p) {
                 seen_paths.insert(norm_p.clone());
                 let id = format!("cln-{:x}", fnv1a_64(norm_p.as_bytes()));
-                let ai = fadda_core::AiSuggestion {
-                    label: "TEMP_CACHE".into(),
-                    confidence: 0.99,
-                    veto: false,
+                let now_secs = unix_now_secs();
+                // Real signals only: the on-device classifier (if its G5 verification passed) and the
+                // installed reference pack. No live internet query is made from this API path.
+                let (ai_sug, net_verdict) = {
+                    let st = state.lock().unwrap();
+                    let ai_sug = st.ai.as_ref().map(|j| j.judge_dir(agg, now_secs, true));
+                    let net_verdict = st.netref.lookup_local(&agg.name);
+                    (ai_sug, net_verdict)
                 };
-                let net = fadda_core::NetRefVerdict {
-                    label: fadda_core::NetRefLabel::SafeRebuild,
-                    confidence: 0.99,
-                    source: "local_rule".into(),
-                    is_veto: false,
-                };
-                let (item, tok_opt) = RebuildProof::evaluate_and_mint(
+                let (tier, tok_opt, matched_rule) = RebuildProof::evaluate_and_mint_fast(
                     &agg.full_path,
-                    agg.subtree_bytes,
-                    agg.subtree_files,
-                    &ai,
-                    &net,
-                    false,
-                    &mut fadda_core::AuditLog::new(
-                        state.lock().unwrap().storage.audit_log_path(),
-                    ),
+                    &norm_p,
+                    Some(rule),
+                    agg.has_cache_tag,
+                    agg.newest_mtime_secs,
+                    now_secs,
+                    ai_sug.as_ref(),
+                    &net_verdict,
                 );
-                let tier_str = match (&item.tier, &tok_opt) {
-                    (VerdictTier::Safe, Some(_)) => "SAFE",
+                if tier == VerdictTier::ProtectedOrUnknown {
+                    // HardGuard, AI veto or internet veto — never surfaced as cleanable.
+                    continue;
+                }
+                let rule = matched_rule.unwrap_or(rule);
+                let tier_str = match (tier, tok_opt.is_some()) {
+                    (VerdictTier::Safe, true) => "SAFE",
                     (VerdictTier::Review, _) => "REVIEW",
                     _ => "PROTECTED",
                 };
+                let confidence = ai_sug
+                    .as_ref()
+                    .map(|a| a.junk_confidence as f64)
+                    .unwrap_or(0.0);
                 if let Some(tok) = tok_opt {
                     minted_tokens.insert(id.clone(), tok);
                 }
@@ -744,7 +781,7 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                     reason_ar: rule.reason_ar.into(),
                     rebuilds_auto: true,
                     rule_id: rule.id.into(),
-                    confidence: 0.99,
+                    confidence,
                     is_deleted: false,
                 });
             }
@@ -765,21 +802,25 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                 }
                 seen_paths.insert(np.clone());
                 let id = format!("rev-{:x}", fnv1a_64(np.as_bytes()));
+                let owner = sr
+                    .owner_app
+                    .clone()
+                    .unwrap_or_else(|| sr.path.display().to_string());
                 analyzed.push(AnalyzedItemDto {
                     id,
                     drive_letter: drv.letter.clone(),
                     path: sr.path.to_string_lossy().into_owned(),
-                    name: sr.owner_app.clone(),
+                    name: owner.clone(),
                     category: "review_large".into(),
                     category_ar: "للمراجعة".into(),
-                    owner_app: sr.owner_app,
+                    owner_app: owner,
                     tier: "REVIEW".into(),
                     size_bytes: sr.size_bytes,
                     file_count: sr.file_count as u64,
                     reason_ar: sr.reason_ar,
                     rebuilds_auto: false,
-                    rule_id: sr.rule_id,
-                    confidence: 0.85,
+                    rule_id: sr.rule_id.unwrap_or_default(),
+                    confidence: 0.0,
                     is_deleted: false,
                 });
             }
@@ -792,6 +833,12 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
     let elapsed_ms = t0.elapsed().as_millis().max(1) as u64;
     {
         let mut st = state.lock().unwrap();
+        let item_count = analyzed.len();
+        let safe_bytes: u64 = analyzed
+            .iter()
+            .filter(|i| i.tier == "SAFE")
+            .map(|i| i.size_bytes)
+            .sum();
         st.items = analyzed;
         st.tokens = minted_tokens;
         st.last_analyze_drive = norm.clone();
@@ -799,9 +846,9 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
         st.push_activity(
             "analyze",
             format!("تحليل ذكي ({})", norm),
-            format!("{} عنصر في {} ms", st.items.len(), elapsed_ms),
+            format!("{} عنصر في {} ms", item_count, elapsed_ms),
             &norm,
-            st.items.iter().filter(|i| i.tier == "SAFE").map(|i| i.size_bytes).sum(),
+            safe_bytes,
             "success",
         );
     }
@@ -1291,8 +1338,116 @@ fn handle_activity(state: &Arc<Mutex<AppState>>) -> String {
     format!("{{\"entries\":[{}]}}", entries.join(","))
 }
 
+const BUILD_FEATURES_AR: &[&str] = &[
+    "قراءة NTFS $MFT مباشرة في أقل من ثانية",
+    "دعم كل الأقراص (C:, D:, E:, G:)",
+    "حماية HardGuard + 46 قاعدة RebuildProof",
+    "نقل البرامج بدون كسر عبر NTFS Directory Junctions",
+    "حجر آمن 30 يوم وتراجع فوري",
+];
+
+const BUILD_STEPS_AR: &[&str] = &[
+    "حمّل fadda.exe واحفظه خارج C: (مثل D:\\Tools).",
+    "شغّله كمسؤول (Run as Administrator) لقراءة $MFT وإنشاء Junctions.",
+    "افتح الصفحة من المتصفح على 127.0.0.1:17845 بعد التشغيل.",
+];
+
+/// Every place a real `fadda.exe` may live: explicit override, the running binary on Windows, then
+/// the build outputs inside this repository. Nothing is synthesised — a missing file means "not available".
+fn windows_exe_candidates() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::current_exe() {
+        if p.extension().map(|e| e.eq_ignore_ascii_case("exe")).unwrap_or(false) {
+            candidates.push(p);
+        }
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "../../dist/fadda.exe",
+        "../../target/x86_64-pc-windows-gnu/release/fadda.exe",
+        "fadda.exe",
+    ] {
+        candidates.push(manifest.join(rel));
+    }
+    candidates
+}
+
+fn resolve_windows_exe() -> Option<PathBuf> {
+    // An explicit override is authoritative: when it is set, a missing file means "not available"
+    // instead of silently falling back to some other build.
+    if let Ok(p) = std::env::var("FADDA_EXE_PATH") {
+        if !p.trim().is_empty() {
+            let path = PathBuf::from(p);
+            return path.is_file().then_some(path);
+        }
+    }
+    windows_exe_candidates()
+        .into_iter()
+        .find(|p| p.is_file() && p.metadata().map(|m| m.len() > 0).unwrap_or(false))
+}
+
+/// Size + SHA-256 of the real executable, recomputed when the file changes.
+fn windows_exe_digest(path: &Path) -> Option<(u64, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut hex = fadda_core::sha256_hex(&bytes).to_uppercase();
+    hex.shrink_to_fit();
+    Some((bytes.len() as u64, hex))
+}
+
 fn handle_windows_build_info() -> String {
-    r#"{"available":true,"version":"2.0.0","filename":"fadda.exe","sizeBytes":0,"sha256":"NATIVE_RUNNING","architecture":"x86_64-pc-windows-gnu","downloadUrl":"/api/windows-build/download","features":["قراءة NTFS $MFT مباشرة في أقل من ثانية","دعم كل الأقراص (C:, D:, E:, G:)","حماية HardGuard + 46 قاعدة RebuildProof","نقل البرامج بدون كسر عبر NTFS Directory Junctions","حجر آمن 30 يوم وتراجع فوري"]}"#.into()
+    let features = BUILD_FEATURES_AR
+        .iter()
+        .map(|f| format!("\"{}\"", f.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join(",");
+    match resolve_windows_exe().and_then(|p| windows_exe_digest(&p).map(|d| (p, d))) {
+        Some((_path, (size, sha))) => {
+            let steps = BUILD_STEPS_AR
+                .iter()
+                .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{{\"available\":true,\"version\":\"{}\",\"filename\":\"fadda.exe\",\"targetTriple\":\"x86_64-pc-windows-gnu\",\"sizeBytes\":{},\"sha256\":\"{}\",\"architecture\":\"x86_64\",\"downloadUrl\":\"/api/windows-build/download\",\"sourceRepoUrl\":\"https://github.com/6oody/fadda\",\"featuresAr\":[{}],\"quickStartStepsAr\":[{}],\"features\":[{}]}}",
+                env!("CARGO_PKG_VERSION"),
+                size,
+                sha,
+                features,
+                steps,
+                features
+            )
+        }
+        None => format!(
+            "{{\"available\":false,\"version\":\"{}\",\"filename\":\"fadda.exe\",\"targetTriple\":\"x86_64-pc-windows-gnu\",\"sizeBytes\":0,\"sha256\":\"\",\"architecture\":\"x86_64\",\"downloadUrl\":\"/api/windows-build/download\",\"sourceRepoUrl\":\"https://github.com/6oody/fadda\",\"featuresAr\":[{}],\"quickStartStepsAr\":[],\"features\":[{}]}}",
+            env!("CARGO_PKG_VERSION"),
+            features,
+            features
+        ),
+    }
+}
+
+fn write_windows_exe_download(stream: &mut TcpStream, head_only: bool) -> std::io::Result<()> {
+    let Some(path) = resolve_windows_exe() else {
+        write_http(
+            stream,
+            404,
+            "application/json; charset=utf-8",
+            br#"{"error":"Windows build is not available on this host"}"#,
+        );
+        return Ok(());
+    };
+    let bytes = std::fs::read(&path)?;
+    let sha = fadda_core::sha256_hex(&bytes).to_uppercase();
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"fadda.exe\"\r\nX-Fadda-Sha256: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: X-Fadda-Sha256, Content-Disposition\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        bytes.len(),
+        sha
+    );
+    stream.write_all(header.as_bytes())?;
+    if !head_only {
+        stream.write_all(&bytes)?;
+    }
+    stream.flush()
 }
 
 fn categorize_rule(rule_id: &str) -> (&'static str, &'static str) {
@@ -1422,6 +1577,13 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn unix_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1435,4 +1597,105 @@ fn unix_now_iso() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     format!("2026-11-29T00:00:00Z#{}", secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn raw_request(port: u16, request: &str) -> Vec<u8> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream.write_all(request.as_bytes()).expect("write");
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).expect("read");
+        out
+    }
+
+    fn free_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        l.local_addr().expect("addr").port()
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fadda-srv-{}-{}-{}",
+            tag,
+            std::process::id(),
+            unix_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// End-to-end over a real socket: health, the build descriptor built from the real file on disk,
+    /// and the download route returning exactly those bytes.
+    #[test]
+    fn windows_build_endpoints_serve_the_real_file() {
+        let dir = temp_dir("dl");
+        let exe = dir.join("fadda-test.exe");
+        let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&exe, &payload).expect("write exe");
+        let expected_sha = fadda_core::sha256_hex(&payload).to_uppercase();
+        std::env::set_var("FADDA_EXE_PATH", &exe);
+
+        let port = free_port();
+        let storage = StorageRoot { root: dir.join("store") };
+        std::fs::create_dir_all(&storage.root).expect("store dir");
+        let state = Arc::new(Mutex::new(AppState::new(storage)));
+        {
+            let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+            let server_state = Arc::clone(&state);
+            thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let st = Arc::clone(&server_state);
+                    thread::spawn(move || handle_connection(stream, st));
+                }
+            });
+        }
+
+        let health = raw_request(
+            port,
+            "GET /api/healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        assert!(String::from_utf8_lossy(&health).starts_with("HTTP/1.1 200"));
+
+        let info = raw_request(
+            port,
+            "GET /api/windows-build HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        let info = String::from_utf8_lossy(&info).into_owned();
+        assert!(info.contains("\"available\":true"), "{}", info);
+        assert!(
+            info.contains(&format!("\"sizeBytes\":{}", payload.len())),
+            "{}",
+            info
+        );
+        assert!(info.contains(&expected_sha), "{}", info);
+
+        let raw = raw_request(
+            port,
+            "GET /api/windows-build/download HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("headers end");
+        let headers = String::from_utf8_lossy(&raw[..split]).into_owned();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{}", headers);
+        assert!(headers.contains("attachment; filename=\"fadda.exe\""), "{}", headers);
+        assert_eq!(&raw[split + 4..], &payload[..], "download must be byte-identical");
+
+        std::fs::remove_file(&exe).expect("rm exe");
+        let missing = raw_request(
+            port,
+            "GET /api/windows-build/download HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        assert!(String::from_utf8_lossy(&missing).starts_with("HTTP/1.1 404"));
+        let gone = raw_request(
+            port,
+            "GET /api/windows-build HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        assert!(String::from_utf8_lossy(&gone).contains("\"available\":false"));
+    }
 }

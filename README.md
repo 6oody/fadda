@@ -13,12 +13,15 @@
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm --filter @workspace/api-server run dev
-pnpm --filter @workspace/fadda run dev
+pnpm --filter @workspace/db push        # يحتاج DATABASE_URL إلى Postgres
+DATABASE_URL=... pnpm --filter @workspace/api-server run dev   # المنفذ 8080
+pnpm --filter @workspace/fadda run dev                        # يوجّه /api إلى 8080
 ```
 
-## حالة تسليم Windows
+## حالة Windows
 
-هذا الرفع يحفظ الحالة الحالية للمصدر، وليس إصدارًا جاهزًا للاستخدام. **لم ينجح `cargo test --workspace` بعد، ولا يوجد `fadda.exe` مبني ضمن هذا الرفع.** توجد أخطاء توافق في `fadda-server` تمنع التحقق من مساحة العمل والبناء التنفيذي.
+مساحة عمل Rust تترجم وتنجح اختباراتها: `cargo test --workspace` يمر بـ41 اختبارًا بلا فشل، والواجهة مضمّنة في الخادم. `fadda.exe` يُبنى لهدف `x86_64-pc-windows-gnu` ويُتحقق منه كـPE32+ GUI (مقاسه في آخر بناء 1,841,152 بايت) وليس مرفوعًا للمستودع لأنه مستثنى.
 
-ابدأ من [`windows-fadda/CONTINUATION.md`](windows-fadda/CONTINUATION.md)؛ يحتوي على نتيجة آخر اختبار، الأخطاء المعروفة، وخطوات الاستكمال والتحقق على Windows.
+`/api/windows-build` يعرض الحجم وSHA-256 الفعليين، و`/api/windows-build/download` يرسل الملف نفسه. حدّد `FADDA_EXE_PATH` لتوجيه الخادم إلى نسخة محددة.
+
+غير متحقق بعد: تشغيل الملف على Windows/NTFS حقيقي (قراءة `$MFT`، Junction فعلي، حذف NTFS، الحجر والـUndo على قرص Windows). التفاصيل وسجل الأوامر في [`windows-fadda/CONTINUATION.md`](windows-fadda/CONTINUATION.md).
