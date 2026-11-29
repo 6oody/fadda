@@ -28,13 +28,20 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
+mod report_text;
+
+#[cfg(windows)]
+mod native_window;
+
 /// Monotonic-ish milliseconds since the Unix epoch, used only to decide when the desktop
 /// window session has ended. Zero means "nothing recorded yet".
 static LAST_REQUEST_MS: AtomicU64 = AtomicU64::new(0);
 static BYE_AT_MS: AtomicU64 = AtomicU64::new(0);
 
 const STARTUP_GRACE_MS: u64 = 120_000;
+#[allow(dead_code)]
 const BYE_GRACE_MS: u64 = 4_000;
+#[allow(dead_code)]
 const IDLE_BACKSTOP_MS: u64 = 6 * 60 * 60 * 1000;
 
 fn now_ms() -> u64 {
@@ -51,6 +58,7 @@ fn now_ms() -> u64 {
 ///   * the page said goodbye (`/api/session/bye`) and no new request arrived since, or
 ///   * the browser never loaded the page at all within the startup grace, or
 ///   * the process has been silent for the idle backstop.
+#[allow(dead_code)]
 fn session_should_exit(now: u64, started: u64, last_request: u64, bye_at: u64) -> bool {
     if bye_at != 0 && now.saturating_sub(bye_at) > BYE_GRACE_MS {
         return true;
@@ -199,29 +207,38 @@ pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std:
         std::thread::park();
         return Ok(());
     }
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    let url = format!("http://127.0.0.1:{}", port);
-
     let state = Arc::new(Mutex::new(AppState::new(storage)));
-    let server_state = Arc::clone(&state);
 
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let st = Arc::clone(&server_state);
-            thread::spawn(move || handle_connection(stream, st));
-        }
-    });
+    // Windows opens its own native window: no browser, no WebView2, no HTML at all.
+    #[cfg(windows)]
+    {
+        return native_window::run(state);
+    }
 
-    // Launch the chromeless desktop window (WebView2/Edge --app -> Chrome -> default browser).
-    // The browser process is only a viewer: the server below keeps the process alive so the
-    // window can always load its page, even after the browser launcher has already exited.
-    launch_native_app_window(&url);
-    wait_for_desktop_session();
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let url = format!("http://127.0.0.1:{}", port);
+        let server_state = Arc::clone(&state);
+
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let st = Arc::clone(&server_state);
+                thread::spawn(move || handle_connection(stream, st));
+            }
+        });
+
+        // Outside Windows the page is shown in the system browser; the server below keeps the
+        // process alive so the window can always reach it.
+        launch_native_app_window(&url);
+        wait_for_desktop_session();
+        Ok(())
+    }
 }
 
 /// Serves the window until it is gone. See `session_should_exit` for the stop rules.
+#[allow(dead_code)]
 fn wait_for_desktop_session() {
     let started = now_ms();
     loop {
@@ -235,49 +252,15 @@ fn wait_for_desktop_session() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(windows))]
 fn launch_native_app_window(url: &str) {
     use std::process::Command;
 
-    // A fresh profile per run: reusing one leaves stale lock files behind after a crash, and
-    // Edge then opens a window that never renders.
-    let profile_dir =
-        std::env::temp_dir().join(format!("fadda-desktop-{}", std::process::id()));
-    let _ = fs::create_dir_all(&profile_dir);
-
-    let edge_candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    ];
-    let chrome_candidates = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ];
-
-    for exe in edge_candidates.iter().chain(chrome_candidates.iter()) {
-        if Path::new(exe).is_file() {
-            let child = Command::new(exe)
-                .arg(format!("--app={}", url))
-                .arg("--window-size=1140,760")
-                .arg(format!("--user-data-dir={}", profile_dir.display()))
-                .arg("--no-first-run")
-                .arg("--no-default-browser-check")
-                .arg("--disable-extensions")
-                .spawn();
-            // Deliberately no wait(): the launcher hands the window to another process and
-            // exits immediately, which used to take the whole server down with it.
-            if child.is_ok() {
-                return;
-            }
+    for exe in ["xdg-open", "open"] {
+        if Command::new(exe).arg(url).spawn().is_ok() {
+            return;
         }
     }
-
-    // Fallback: open in the default browser; the session loop keeps serving it.
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-}
-
-#[cfg(not(windows))]
-fn launch_native_app_window(url: &str) {
     println!("Fadda Native Desktop Server running at {}", url);
 }
 
@@ -1672,6 +1655,30 @@ fn unix_now_iso() -> String {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn native_window_contract_matches_the_api() {
+        let dir = std::env::temp_dir().join(format!("fadda-native-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let state = Arc::new(Mutex::new(AppState::new(StorageRoot {
+            root: dir.join("store"),
+        })));
+
+        let (code, drives) = route_api("GET", "/api/drives", "", "", &state);
+        assert_eq!(code, 200);
+        let body = report_text::array_body(&drives, "drives").expect("drives array");
+        assert!(body.contains("\"letter\""));
+
+        let (code, cleaned) = route_api(
+            "POST",
+            "/api/clean/batch",
+            "",
+            "{\"driveLetter\":\"ALL\"}",
+            &state,
+        );
+        assert_eq!(code, 200);
+        assert!(report_text::field_raw(&cleaned, "freedBytes").is_some());
+    }
 
     #[test]
     fn desktop_session_survives_after_the_browser_launcher_exits() {
