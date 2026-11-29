@@ -20,7 +20,7 @@ pnpm --filter @workspace/fadda run dev                        # يوجّه /api 
 
 ## حالة Windows
 
-مساحة عمل Rust تترجم وتنجح اختباراتها: `cargo test --workspace --no-fail-fast` يمر بـ43 اختبارًا بلا فشل، والواجهة مضمّنة في الخادم. `fadda.exe` يُبنى لهدف `x86_64-pc-windows-gnu` ويُتحقق منه كـPE32+ GUI (آخر بناء: 2,901,504 بايت، SHA-256 `424F1531ECFF9DA94B9FD824D196CEC8289A401E74F7AF60AF2E4F5B2F78B520`) وليس مرفوعًا للمستودع لأنه مستثنى.
+مساحة عمل Rust تترجم وتنجح اختباراتها: `cargo test --workspace --no-fail-fast` يمر بـ43 اختبارًا بلا فشل، والواجهة مضمّنة في الخادم. `fadda.exe` يُبنى لهدف `x86_64-pc-windows-gnu` ويُتحقق منه كـPE32+ GUI (آخر بناء: 2,901,504 بايت، SHA-256 `A6433C7B8033FF01B8CE9BA92ACC71FEB47CA3A7C001FA9AF2A100EAED200E8B`) وليس مرفوعًا للمستودع لأنه مستثنى.
 
 `/api/windows-build` يعرض الحجم وSHA-256 الفعليين، و`/api/windows-build/download` يرسل الملف نفسه بايتًا ببايت. يبحث الخادم عن الملف في مخرجات البناء الحديثة أولًا ثم `dist/`، فنسخة `dist` القديمة لا تحجب بناءً أحدث. حدّد `FADDA_EXE_PATH` لتوجيه الخادم إلى نسخة محددة.
 
