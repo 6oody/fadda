@@ -14,6 +14,18 @@ import '@fontsource/jetbrains-mono/700.css';
 
 import './index.css';
 
+// The Windows exe serves this page from its own process and keeps running until the window is
+// gone; this beacon is what tells it the window closed.
+if (typeof window !== 'undefined' && window.location.hostname === '127.0.0.1') {
+  window.addEventListener('pagehide', () => {
+    try {
+      navigator.sendBeacon('/api/session/bye', '');
+    } catch {
+      // Non-fatal: the server also has an idle backstop.
+    }
+  });
+}
+
 createRoot(document.getElementById('root')!, {
   // Keeps caught errors off reportError(), which would raise the dev overlay.
   onCaughtError: (error, errorInfo) => {

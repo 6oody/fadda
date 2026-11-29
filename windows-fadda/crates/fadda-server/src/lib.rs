@@ -21,11 +21,45 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
+
+/// Monotonic-ish milliseconds since the Unix epoch, used only to decide when the desktop
+/// window session has ended. Zero means "nothing recorded yet".
+static LAST_REQUEST_MS: AtomicU64 = AtomicU64::new(0);
+static BYE_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+const STARTUP_GRACE_MS: u64 = 120_000;
+const BYE_GRACE_MS: u64 = 4_000;
+const IDLE_BACKSTOP_MS: u64 = 6 * 60 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Decides whether the desktop process should stop serving.
+///
+/// The window is a child browser process: it can exit at any moment (the launcher hands off and
+/// quits), so the server must never tie its own lifetime to it. It stops only when either
+///   * the page said goodbye (`/api/session/bye`) and no new request arrived since, or
+///   * the browser never loaded the page at all within the startup grace, or
+///   * the process has been silent for the idle backstop.
+fn session_should_exit(now: u64, started: u64, last_request: u64, bye_at: u64) -> bool {
+    if bye_at != 0 && now.saturating_sub(bye_at) > BYE_GRACE_MS {
+        return true;
+    }
+    if last_request == 0 {
+        return now.saturating_sub(started) > STARTUP_GRACE_MS;
+    }
+    now.saturating_sub(last_request) > IDLE_BACKSTOP_MS
+}
 
 #[derive(Clone)]
 struct CachedScan {
@@ -179,16 +213,36 @@ pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std:
         }
     });
 
-    // Launch native chromeless desktop app window (Edge WebView --app mode -> Chrome -> default browser)
+    // Launch the chromeless desktop window (WebView2/Edge --app -> Chrome -> default browser).
+    // The browser process is only a viewer: the server below keeps the process alive so the
+    // window can always load its page, even after the browser launcher has already exited.
     launch_native_app_window(&url);
+    wait_for_desktop_session();
     Ok(())
+}
+
+/// Serves the window until it is gone. See `session_should_exit` for the stop rules.
+fn wait_for_desktop_session() {
+    let started = now_ms();
+    loop {
+        thread::sleep(std::time::Duration::from_millis(250));
+        let now = now_ms();
+        let last = LAST_REQUEST_MS.load(Ordering::Relaxed);
+        let bye = BYE_AT_MS.load(Ordering::Relaxed);
+        if session_should_exit(now, started, last, bye) {
+            return;
+        }
+    }
 }
 
 #[cfg(windows)]
 fn launch_native_app_window(url: &str) {
     use std::process::Command;
 
-    let profile_dir = std::env::temp_dir().join("fadda-desktop-profile");
+    // A fresh profile per run: reusing one leaves stale lock files behind after a crash, and
+    // Edge then opens a window that never renders.
+    let profile_dir =
+        std::env::temp_dir().join(format!("fadda-desktop-{}", std::process::id()));
     let _ = fs::create_dir_all(&profile_dir);
 
     let edge_candidates = [
@@ -210,24 +264,21 @@ fn launch_native_app_window(url: &str) {
                 .arg("--no-default-browser-check")
                 .arg("--disable-extensions")
                 .spawn();
-            if let Ok(mut ch) = child {
-                let _ = ch.wait();
+            // Deliberately no wait(): the launcher hands the window to another process and
+            // exits immediately, which used to take the whole server down with it.
+            if child.is_ok() {
                 return;
             }
         }
     }
 
-    // Fallback: open in default browser and keep server alive
+    // Fallback: open in the default browser; the session loop keeps serving it.
     let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    loop {
-        thread::sleep(std::time::Duration::from_secs(3600));
-    }
 }
 
 #[cfg(not(windows))]
 fn launch_native_app_window(url: &str) {
     println!("Fadda Native Desktop Server running at {}", url);
-    thread::sleep(std::time::Duration::from_secs(1));
 }
 
 fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
@@ -274,6 +325,17 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
         Some((p, q)) => (p, q),
         None => (raw_target, ""),
     };
+
+    if path == "/api/session/bye" {
+        BYE_AT_MS.store(now_ms(), Ordering::Relaxed);
+        write_http(&mut stream, 204, "text/plain", b"");
+        return;
+    }
+    LAST_REQUEST_MS.store(now_ms(), Ordering::Relaxed);
+    // Reloading the page means the window is still there: cancel a pending goodbye.
+    if path == "/" || path == "/index.html" {
+        BYE_AT_MS.store(0, Ordering::Relaxed);
+    }
 
     if method == "OPTIONS" {
         write_http(&mut stream, 204, "text/plain", b"");
@@ -1610,6 +1672,25 @@ fn unix_now_iso() -> String {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn desktop_session_survives_after_the_browser_launcher_exits() {
+        // Page loaded, then the user kept the window open with no traffic: must keep serving.
+        assert!(!session_should_exit(1_000_000, 0, 990_000, 0));
+    }
+
+    #[test]
+    fn desktop_session_exits_when_the_page_says_goodbye() {
+        let bye = 1_000_000;
+        assert!(!session_should_exit(bye + 1_000, 0, bye, bye));
+        assert!(session_should_exit(bye + BYE_GRACE_MS + 1, 0, bye, bye));
+    }
+
+    #[test]
+    fn desktop_session_exits_when_the_window_never_loaded() {
+        assert!(!session_should_exit(50_000, 0, 0, 0));
+        assert!(session_should_exit(STARTUP_GRACE_MS + 1, 0, 0, 0));
+    }
 
     fn raw_request(port: u16, request: &str) -> Vec<u8> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
