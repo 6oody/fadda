@@ -1,59 +1,53 @@
-# Fadda (فضّي) v1.7 — continuation notes for the next agent
+# تسليم الاستكمال — فضّي (Fadda)
 
-Smart Disk Cleaner for Windows, pure Rust, zero-dependency workspace.
-This repo is the v1.7 source tree as of 29 Nov 2026, published so other agents can continue it.
+آخر تحديث: 29 نوفمبر 2026
 
-## Layout
+## الهدف
 
-- `crates/` — fadda-cli, fadda-core, fadda-guard, fadda-ai, fadda-exec, fadda-index, fadda-netref, fadda-proof, fadda-ui, fadda-usn
-- `assets/` — fadda_model.bin (~80 KB, Ed25519-verified at startup), refpack.bin, gate_report.json
-- `ml/train_and_verify.py` — training/verification for the on-device judge
-- `scripts/build_windows.sh` — Linux → Windows cross-build; `scripts/sign_and_release.ps1` — sign on Windows
-- `installer/fadda.iss` — installer script
+تطبيق تنظيف أقراص Windows خفيف، عربي أولًا، مبني بـRust. يحتوي المستودع كذلك على واجهة React/Vite للتطوير، ومحلل متعدد الأقراص، ومستكشف ملفات مرئي، وتنظيف آمن، ونقل برامج باستخدام NTFS directory junctions.
 
-## What it is
+## الحالة الحالية بدقة
 
-- **fadda-guard** — deterministic NEVER list (WinSxS, Installer, DriverStore, System32, pagefile, Program Files, personal folders…). StorageRootResolver NEVER writes to C:, defaults to G:\FaddaData.
-- **fadda-ai** — on-device int8 neural judge (shadow mode).
-- **fadda-exec** — safe executor requiring ProvenSafeToken, 30-day non-C: quarantine with Undo.
-- **fadda-ui** — native Win32 Arabic-first RTL GUI with two big buttons («حلّل» & «امسح»).
-- **fadda-cli** — main binary (fadda.exe): GUI, --analyze, --delete, --dry, --bench, --selftest.
+- أُعيد تصميم واجهة `artifacts/fadda` بطابع macOS بسيط، مع التنظيف ومستكشف المساحة ونقل البرامج وصفحة التنزيل.
+- مساحة العمل `windows-fadda` تشمل محرك Rust وخادم API مضمّن وملفات الواجهة التي يضمّنها البناء.
+- `fadda-cli` وُصل لإطلاق التطبيق المضمّن افتراضيًا، مع أوضاع `--serve` و`--drives` و`--move` و`--restore-app`. هذا التوصيل **لم يُتحقق من بنائه بعد**.
+- لا يوجد حاليًا ملف Windows تنفيذي (`fadda.exe`) في المشروع؛ زر التنزيل يعرض أن الملف غير متاح.
+- تشغيل `cargo test --workspace` على Linux **فشل أثناء الترجمة** في `crates/fadda-server/src/lib.rs`. لم تبدأ الاختبارات.
+- آخر حالة مسجلة للـworkflows في Replit: واجهة الويب وخادم API متوقفان/فاشلان. لقطة الواجهة السابقة أظهرت التصميم، لكنها لا تثبت أن الخدمات تعمل الآن.
 
-## Build & deploy (verified route)
+## أول عائق يجب حله
 
-Devbox cross-compile (mingw-w64 installed, Rust target x86_64-pc-windows-gnu installed):
+حدّث `crates/fadda-server/src/lib.rs` ليتوافق مع أنواع وواجهات Rust الحالية. أخطاء الترجمة التي ظهرت:
 
+1. إنشاء `AiSuggestion` يستخدم حقولًا قديمة (`label`, `confidence`, `veto`) بدل حقول النوع الحالية.
+2. إنشاء `NetRefVerdict` يستخدم `NetRefLabel::SafeRebuild` وحقولًا غير موجودة؛ راجع الأنواع الحالية في `fadda-core`.
+3. استدعاء `RebuildProof::evaluate_and_mint` يستخدم توقيعًا قديمًا؛ الحالي يأخذ المسار و`Option<&AiSuggestion>` و`&NetRefVerdict` ويعيد ثلاثة عناصر.
+4. حقول عناصر مراجعة النظام `owner_app` و`rule_id` أصبحت اختيارية، بينما DTO يتطلب نصوصًا.
+5. يوجد استيراد غير مستخدم لـ`AuditLog`؛ نظّفه أثناء تعديل الاستدعاء.
+
+بعد الإصلاح شغّل من مجلد `windows-fadda`:
+
+```bash
+cargo test --workspace
 ```
-export RUSTUP_HOME=/tmp/mlai-empty/.rust/rustup
-export CARGO_HOME=/tmp/mlai-empty/.rust/cargo
-export PATH="/tmp/mlai-empty/.rust/cargo/bin:$PATH"
-cargo build --release --target x86_64-pc-windows-gnu
-```
 
-Deploy ONLY the compiled .exe to the PC on **G:** (NEVER C:) via `pc-fs put` → `G:\FaddaTask\bin\fadda.exe`.
-Temp → `G:\FaddaTask\tmp`; gate outputs → `G:\FaddaTask\gates\`.
+ثم أصلح أي أخطاء إضافية تظهر في CLI أو اختبارات الوحدات قبل المتابعة.
 
-## Gate state — fresh 6-gate run, 27 Nov 2026 21:24
+## خطوات الاستكمال والتحقق
 
-- G1 cold scan: PASS, 18,840 ms
-- G2 warm scan: PASS, 738/707 ms
-- G3 bench: PASS, median 407 ms
-- G5 false positives: PASS, 0/0 over 53 shadow lines
-- G4 SAFE: 473.8 MB residual, 13 items
-- **G6 GUI: FAIL** — process exits ~4 s, "window has no area", no screenshot.
+1. حل أخطاء توافق API المذكورة أعلاه، ثم اجعل `cargo test --workspace` ينجح.
+2. أعد بناء واجهة الويب لإنتاج الملفات التي يحتاجها `fadda-server/build.rs`:
+   ```bash
+   pnpm --filter @workspace/fadda run build
+   ```
+3. تحقّق من CLI على Windows: الإطلاق الافتراضي، `--serve`, `--drives`, `--move`, و`--restore-app`. راجع وسيطات `--move` وتأكد أنها تطابق الواجهة الفعلية لـ`AppMover`.
+4. ابنِ إصدار Windows x64، ثم تحقق أن الناتج PE32+ وأن `/api/windows-build` يعرض الحجم وSHA-256 الحقيقيين، وأن مسار التنزيل يرسل الملف.
+5. اختبر على جهاز Windows وNTFS: تحليل الأقراص، الحذف الآمن والحجر/Undo، نقل برنامج ثم استعادته. لا تعتبر هذه المسارات متحققة بمجرد نجاح الترجمة.
+6. أعد تشغيل خدمات الويب وAPI في Replit، وافحص سجلاتها والواجهة وصفحة التنزيل بعد إنشاء الملف التنفيذي.
+7. حدّث هذا الملف و`README.md` بنتائج الاختبارات الفعلية وأي خطوات متبقية.
 
-Cause (per agent): `crates/fadda-cli/src/main.rs` falls through unknown args to `run_native_rtl_window(...)`; no `--help`.
+## ملاحظات تنفيذية
 
-## What remains (in order)
-
-1. Real arg parsing + `--help`; unknown args exit 2.
-2. Diagnose the GUI exit on AgentDesktop (launch via pc-ui-agent on the hidden desktop, verify live window handle + screenshot).
-3. Re-run all 6 gates on the PC and update `assets/gate_report.json`.
-
-Reference build from the 27 Nov run: fadda.exe 839,168 B, sha256 `5D637894F1A02DA5923DA0CEBCEB3442804E3B880B5FE4B0AF200D2640ACC988`.
-
-## Standing rules
-
-- **NEVER write anything to C:** — builds, index, test saves all go to G: or any drive except C:.
-- GUI work only via pc-ui-agent launch/screenshot on the hidden AgentDesktop; never run fadda.exe or any GUI from a shell.
-- An earlier "all 6 gates PASS" claim (25 Nov) was an unverified session claim — superseded by the 27 Nov run above. Never repeat it as fact.
+- ملفات البناء مثل `windows-fadda/target/` و`windows-fadda/dist/` مستثناة من Git ومن حزم النشر؛ لا ترفع مجلدات البناء أو ملفات تنفيذية كبيرة مع المصدر.
+- ملفات النموذج ومرجع التصنيف الصغيرة داخل `windows-fadda/assets/` مطلوبة للبناء وموجودة بالمستودع.
+- لا تجرّب حذف ملفات حقيقية أو نقل تثبيت برامج على جهاز المستخدم قبل التحقق من الحماية والنسخ والاستعادة.

@@ -53,3 +53,7 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# Windows Rust build outputs
+/windows-fadda/target/
+/windows-fadda/dist/
