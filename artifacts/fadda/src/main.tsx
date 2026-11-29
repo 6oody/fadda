@@ -14,9 +14,9 @@ import '@fontsource/jetbrains-mono/700.css';
 
 import './index.css';
 
-// The Windows exe serves this page from its own process and keeps running until the window is
-// gone; this beacon is what tells it the window closed.
-if (typeof window !== 'undefined' && window.location.hostname === '127.0.0.1') {
+// Tells the local app server the window is gone so it can shut down; any server without the
+// route simply ignores the request.
+if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     try {
       navigator.sendBeacon('/api/session/bye', '');
