@@ -144,32 +144,41 @@ impl AppState {
     }
 }
 
+/// Binds and serves on `port` (0 = any free port) in the background, returning the bound port.
+/// The accept loop lives for the process lifetime.
+pub fn start_headless(storage: StorageRoot, port: u16) -> std::io::Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let bound = listener.local_addr()?.port();
+    let state = Arc::new(Mutex::new(AppState::new(storage)));
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let st = Arc::clone(&state);
+            thread::spawn(move || handle_connection(stream, st));
+        }
+    });
+    Ok(bound)
+}
+
 pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std::io::Result<()> {
-    let bind_addr = match headless_port {
-        Some(p) => format!("127.0.0.1:{}", p),
-        None => "127.0.0.1:0".to_string(),
-    };
-    let listener = TcpListener::bind(&bind_addr)?;
+    if let Some(port) = headless_port {
+        let bound = start_headless(storage, port)?;
+        println!("Fadda Native Engine listening on http://127.0.0.1:{}", bound);
+        std::thread::park();
+        return Ok(());
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let url = format!("http://127.0.0.1:{}", port);
 
     let state = Arc::new(Mutex::new(AppState::new(storage)));
     let server_state = Arc::clone(&state);
 
-    let accept_thread = thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(stream) = stream {
-                let st = Arc::clone(&server_state);
-                thread::spawn(move || handle_connection(stream, st));
-            }
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let st = Arc::clone(&server_state);
+            thread::spawn(move || handle_connection(stream, st));
         }
     });
-
-    if headless_port.is_some() {
-        println!("Fadda Native Engine listening on {}", url);
-        let _ = accept_thread.join();
-        return Ok(());
-    }
 
     // Launch native chromeless desktop app window (Edge WebView --app mode -> Chrome -> default browser)
     launch_native_app_window(&url);
