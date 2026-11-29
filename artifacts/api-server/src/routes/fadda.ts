@@ -311,10 +311,10 @@ async function buildScanPayload(
 
 function locateWindowsExe(): { filePath: string; sizeBytes: number; sha256: string } | null {
   const candidates = [
-    path.resolve(process.cwd(), "windows-fadda/dist/fadda.exe"),
     path.resolve(process.cwd(), "windows-fadda/target/x86_64-pc-windows-gnu/release/fadda.exe"),
-    path.resolve(process.cwd(), "../../windows-fadda/dist/fadda.exe"),
+    path.resolve(process.cwd(), "windows-fadda/dist/fadda.exe"),
     path.resolve(process.cwd(), "../../windows-fadda/target/x86_64-pc-windows-gnu/release/fadda.exe"),
+    path.resolve(process.cwd(), "../../windows-fadda/dist/fadda.exe"),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) {

@@ -29,7 +29,6 @@ include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
 #[derive(Clone)]
 struct CachedScan {
-    drive_letter: String,
     scan_mode: String,
     elapsed_ms: u64,
     total_files: u64,
@@ -463,7 +462,6 @@ fn scan_single_drive_now(letter: &str) -> CachedScan {
     let total_files: u64 = idx.nodes.values().map(|n| n.own_files as u64).sum();
 
     CachedScan {
-        drive_letter: up,
         scan_mode,
         elapsed_ms,
         total_files,
@@ -1372,8 +1370,8 @@ fn windows_exe_candidates() -> Vec<PathBuf> {
     }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     for rel in [
-        "../../dist/fadda.exe",
         "../../target/x86_64-pc-windows-gnu/release/fadda.exe",
+        "../../dist/fadda.exe",
         "fadda.exe",
     ] {
         candidates.push(manifest.join(rel));
@@ -1706,5 +1704,17 @@ mod tests {
             "GET /api/windows-build HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
         );
         assert!(String::from_utf8_lossy(&gone).contains("\"available\":false"));
+    }
+
+    /// A stale hand-copied `dist/fadda.exe` must never shadow the freshly built release binary.
+    #[test]
+    fn release_build_is_preferred_over_dist_copy() {
+        let candidates = windows_exe_candidates();
+        let release = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/x86_64-pc-windows-gnu/release/fadda.exe");
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/fadda.exe");
+        let release_at = candidates.iter().position(|p| p == &release).expect("release candidate");
+        let dist_at = candidates.iter().position(|p| p == &dist).expect("dist candidate");
+        assert!(release_at < dist_at, "release build must be tried before dist: {:?}", candidates);
     }
 }

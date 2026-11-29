@@ -98,12 +98,12 @@
   --popover: 0 0% 100%;
   --popover-foreground: 240 6% 10%;
   --popover-border: 240 6% 88%;
-  --primary: 211 100% 50%;
+  --primary: 211 100% 42%;
   --primary-foreground: 0 0% 100%;
   --secondary: 240 6% 93%;
   --secondary-foreground: 240 6% 10%;
   --muted: 240 6% 94%;
-  --muted-foreground: 240 4% 46%;
+  --muted-foreground: 240 4% 40%;
   --accent: 211 100% 95%;
   --accent-foreground: 211 100% 40%;
   --destructive: 4 100% 59%;
@@ -115,13 +115,13 @@
   --chart-3: 0 70% 55%;
   --chart-4: 190 60% 45%;
   --chart-5: 260 45% 58%;
-  --safe: 135 59% 40%;
-  --review: 35 100% 45%;
-  --protected: 4 90% 55%;
+  --safe: 135 62% 28%;
+  --review: 32 95% 30%;
+  --protected: 4 78% 36%;
 
-  --app-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --app-font-sans: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
   --app-font-serif: Georgia, serif;
-  --app-font-mono: 'SF Mono', ui-monospace, 'JetBrains Mono', monospace;
+  --app-font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
   --radius: 0.5rem; /* 8px */
   --shadow-2xs: 0px 2px 0px 0px hsl(202.8169 89.1213% 53.1373% / 0); /*replace with H S L */
   --shadow-xs: 0px 2px 0px 0px hsl(202.8169 89.1213% 53.1373% / 0); /*replace with H S L */
@@ -224,7 +224,7 @@
   --popover-foreground: 240 5% 93%;
   --popover-border: 240 4% 24%;
   --primary: 211 100% 55%;
-  --primary-foreground: 0 0% 100%;
+  --primary-foreground: 211 100% 10%;
   --secondary: 240 4% 21%;
   --secondary-foreground: 240 5% 93%;
   --muted: 240 4% 19%;
@@ -242,7 +242,7 @@
   --chart-5: 260 50% 68%;
   --safe: 135 59% 49%;
   --review: 35 100% 52%;
-  --protected: 4 100% 64%;
+  --protected: 4 100% 68%;
 
   --shadow-2xs: 0px 2px 0px 0px hsl(202.8169 89.1213% 53.1373% / 0);
   --shadow-xs: 0px 2px 0px 0px hsl(202.8169 89.1213% 53.1373% / 0);

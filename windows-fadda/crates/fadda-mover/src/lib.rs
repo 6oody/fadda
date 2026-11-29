@@ -102,11 +102,12 @@ const MOVE_BLOCKED_EXACT: &[&str] = &[
 ];
 
 pub fn check_move_allowed(path: &Path) -> Result<(), String> {
-    let norm = path
+    let raw = path
         .to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')
-        .to_ascii_lowercase();
+        .to_string();
+    let norm = raw.to_ascii_lowercase();
 
     if norm.len() < 4 || norm.as_bytes().get(1) != Some(&b':') {
         return Err("المسار غير صالح للنقل".into());
@@ -133,11 +134,12 @@ pub fn check_move_allowed(path: &Path) -> Result<(), String> {
     // host separator, so on non-Windows hosts it returned the whole `C:\...` string and let system
     // folders such as `C:\Program Files\Windows Defender` through the guard.
     if let Some(leaf) = norm.rsplit('\\').next().filter(|s| !s.is_empty()) {
+        let display = raw.rsplit('\\').next().unwrap_or(leaf);
         for blocked in MOVE_BLOCKED_EXACT {
             if leaf == *blocked {
                 return Err(format!(
                     "مكون نظام محمي ({}) — ممنوع نقله لضمان استقرار الويندوز",
-                    leaf
+                    display
                 ));
             }
         }
