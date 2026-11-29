@@ -1,0 +1,10 @@
+[package]
+name = "fadda-exec"
+version.workspace = true
+edition.workspace = true
+
+# COMPILE-TIME SAFETY: depends ONLY on core, guard, proof — NEVER fadda-ai or fadda-netref.
+[dependencies]
+fadda-core = { path = "../fadda-core" }
+fadda-guard = { path = "../fadda-guard" }
+fadda-proof = { path = "../fadda-proof" }

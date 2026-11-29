@@ -1,0 +1,9 @@
+[package]
+name = "fadda-netref"
+version.workspace = true
+edition.workspace = true
+
+# COMPILE-TIME SAFETY INVARIANT: fadda-netref depends ONLY on fadda-core.
+# It has NO reference to fadda-exec or fadda-proof.
+[dependencies]
+fadda-core = { path = "../fadda-core" }

@@ -1,0 +1,19 @@
+# Build outputs
+/target/
+**/target/
+*.exe
+*.pdb
+*.dll
+# Editor/OS
+.DS_Store
+Thumbs.db
+*.swp
+# Secrets (never commit)
+.env
+*.pem
+*.pfx
+*.p12
+*.key
+*credential*
+# Local state
+*.log

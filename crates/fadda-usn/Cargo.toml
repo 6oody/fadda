@@ -1,0 +1,8 @@
+[package]
+name = "fadda-usn"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fadda-core = { path = "../fadda-core" }
+fadda-index = { path = "../fadda-index" }

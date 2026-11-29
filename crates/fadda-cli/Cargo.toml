@@ -1,0 +1,19 @@
+[package]
+name = "fadda"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "fadda"
+path = "src/main.rs"
+
+[dependencies]
+fadda-core = { path = "../fadda-core" }
+fadda-guard = { path = "../fadda-guard" }
+fadda-proof = { path = "../fadda-proof" }
+fadda-index = { path = "../fadda-index" }
+fadda-usn = { path = "../fadda-usn" }
+fadda-ai = { path = "../fadda-ai" }
+fadda-netref = { path = "../fadda-netref" }
+fadda-exec = { path = "../fadda-exec" }
+fadda-ui = { path = "../fadda-ui" }
