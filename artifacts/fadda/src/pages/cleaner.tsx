@@ -125,10 +125,10 @@ export default function Cleaner() {
               const open = openId === it.id;
               return (
                 <li key={it.id} data-testid={`row-item-${it.id}`} className="ms-14">
-                  <div className="-ms-14 flex h-12 items-center gap-3 ps-4 pe-4">
+                  <div className="-ms-14 flex min-h-12 items-center gap-3 py-1.5 ps-4 pe-4">
                     <IconTile hue={h}><I className="size-4" /></IconTile>
                     <button data-testid={`button-expand-${it.id}`} onClick={() => setOpenId(open ? null : it.id)} className="flex min-w-0 flex-1 items-center gap-1.5 text-right">
-                      <span className="truncate text-[13px]">{it.name}</span>
+                      <span className="line-clamp-2 break-words text-[13px] leading-snug">{it.name}</span>
                       <ChevronDown className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition", open && "rotate-180")} />
                     </button>
                     <TierBadge tier={it.tier} />
