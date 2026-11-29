@@ -31,6 +31,8 @@ pnpm --filter @workspace/fadda run build                    # الواجهة إ�
 pnpm install --frozen-lockfile && pnpm --filter @workspace/db push
 PORT=8080 pnpm --filter @workspace/api-server dev           # كل المسارات 200
 PATH=/tmp/wbin:$PATH cargo build --release --target x86_64-pc-windows-gnu --bin fadda
+./target/debug/fadda --serve 17899   # / 200، /assets/index-BKtPbnTf.js 200 (نسخة الواجهة الحالية)، /api/healthz 200،
+                                     # /api/windows-build 200، والتنزيل مطابق بايتًا لبناء release (cmp)
 ```
 
 بناء Windows: البيئة لا تحتوي mingw ولا تسمح بمستودعات apt، فاستُخدم `zig cc` (عبر `pip install ziglang`) كبديل لـ`x86_64-w64-mingw32-gcc`:
