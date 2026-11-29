@@ -9,17 +9,22 @@ export function Ltr({ children, className }: { children: ReactNode; className?: 
 
 export function TierBadge({ tier }: { tier: Tier }) {
   const m = tierMeta[tier];
-  return <span className={cn("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium", m.cls)}>{m.ar}</span>;
+  return <span className={cn("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium", m.cls)}>{m.ar}</span>;
 }
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
   return <section className={cn("overflow-hidden rounded-2xl border border-card-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04),0_1px_8px_rgba(0,0,0,0.03)] dark:shadow-none", className)}>{children}</section>;
 }
 
-export function SkeletonRows({ n = 5, h = "h-11" }: { n?: number; h?: string }) {
+export function SkeletonRows({ n = 5 }: { n?: number }) {
   return (
-    <div className="space-y-1.5 p-3">
-      {Array.from({ length: n }).map((_, i) => <div key={i} className={cn("animate-pulse rounded-md bg-muted", h)} />)}
+    <div className="divide-y divide-border" aria-hidden>
+      {Array.from({ length: n }).map((_, i) => (
+        <div key={i} className="flex h-12 items-center gap-3 px-4">
+          <div className="size-8 shrink-0 animate-pulse rounded-lg bg-muted" />
+          <div className="h-3 w-2/5 animate-pulse rounded bg-muted" />
+        </div>
+      ))}
     </div>
   );
 }

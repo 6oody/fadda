@@ -62,7 +62,7 @@ export default function Mover() {
               return (
                 <li key={a.id} data-testid={`row-app-${a.id}`} className="grid h-14 grid-cols-[1fr_56px_80px_140px] items-center gap-3 px-4 hover:bg-secondary/50">
                   <span className="flex min-w-0 items-center gap-3"><IconTile hue={catHue[a.category] ?? 211}><span className="text-xs font-semibold">{a.name.slice(0, 1).toUpperCase()}</span></IconTile><span className="truncate text-[13px]" title={a.installPath}>{a.name}</span></span>
-                  <Ltr className="w-fit rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">{a.driveLetter}:</Ltr>
+                  <Ltr className="w-fit rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">{a.driveLetter}:</Ltr>
                   <Ltr className="text-left text-sm text-foreground/80">{bytes(a.sizeBytes)}</Ltr>
                   <div className="flex items-center justify-end gap-1.5">
                     {a.isMoved ? (

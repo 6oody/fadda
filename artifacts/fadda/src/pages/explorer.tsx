@@ -137,7 +137,7 @@ export default function Explorer() {
       )}
 
       <Card className="p-1">
-        {tree.isLoading ? <div className="h-[320px] animate-pulse rounded-md bg-muted" /> : !d ? (
+        {tree.isLoading ? <div className="divide-y divide-border" aria-hidden>{Array.from({ length: 5 }).map((_, i) => <div key={i} className="h-9 px-4 py-1"><div className="h-3 w-1/3 animate-pulse rounded bg-muted" /></div>)}</div> : !d ? (
           <EmptyState icon={<ScanSearch className="size-6" />} title="لم يُفحص بعد">
             <button onClick={runScan} data-testid="button-scan-empty" className={btnGhost}>فحص فوري</button>
           </EmptyState>
@@ -152,7 +152,7 @@ export default function Explorer() {
                   className={cn("absolute overflow-hidden border-[3px] border-card p-2 text-left transition hover:brightness-95", drill ? "cursor-pointer" : "cursor-default")}
                   style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`, borderRadius: 10, background: `hsl(${h} 70% ${82 - (i % 4) * 3}%)` }}>
                   {r.w * r.h > 70 && (
-                    <div className="text-[11px] leading-tight text-black/75">
+                    <div className="text-xs leading-tight text-black/75">
                       <div dir="auto" className="truncate font-medium" style={{ fontFamily: "var(--app-font-sans)" }}>{r.n.name}</div>
                       <div className="ltr opacity-75">{bytes(r.n.sizeBytes)}</div>
                     </div>

@@ -28,7 +28,7 @@ export default function DownloadPage() {
         <button data-testid="button-copy-hash" onClick={() => { navigator.clipboard?.writeText(d.sha256); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
           className="mt-3 flex w-full items-start gap-2 rounded-lg bg-muted px-3 py-2 text-foreground/75 hover:text-foreground">
           {copied ? <Check className="mt-0.5 size-3.5 shrink-0 text-safe" /> : <Copy className="mt-0.5 size-3.5 shrink-0" />}
-          <span dir="ltr" className="ltr min-w-0 break-all text-left text-[11px] leading-tight">SHA-256 {d.sha256}</span>
+          <span dir="ltr" className="ltr min-w-0 break-all text-left text-xs leading-tight">SHA-256 {d.sha256}</span>
         </button>
       </Card>
       {d.quickStartStepsAr.length > 0 && (

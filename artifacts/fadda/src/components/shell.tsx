@@ -35,7 +35,7 @@ function DriveStrip() {
         drive === key ? "bg-card shadow-[0_1px_3px_rgba(0,0,0,0.12)] dark:bg-secondary" : "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]")}>
       <span className="flex items-baseline justify-between gap-1 text-xs">
         <span className="font-semibold">{label}</span>
-        <Ltr className="text-[11px] text-foreground/70">{free}</Ltr>
+        <Ltr className="text-xs text-foreground/75">{free}</Ltr>
       </span>
       <span className="h-[3px] w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/10">
         <span className={cn("block h-full rounded-full", used > 0.88 ? "bg-protected" : "bg-primary")} style={{ width: `${used * 100}%` }} />

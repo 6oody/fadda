@@ -8,21 +8,22 @@
 
 ## الحالة الحالية (متحقق منه في هذه الجلسة)
 
-- `cargo test --workspace --no-fail-fast` ينجح: 43 اختبارًا، 0 فشل. راجع «سجل التحقق» أدناه للأوامر.
+- `cargo test --workspace --no-fail-fast --lib --bins --tests` ينجح: 43 اختبارًا في 13 مجموعة، 0 فشل. ملاحظة مهمة: التشغيل بدون `--lib --bins --tests` قد ينتهي بسطور `Doc-tests … running 0 tests`، وهي اختبارات توثيق فارغة، فلا تُقرأ كأنها صفر اختبارات. راجع «سجل التحقق» أدناه.
 - `fadda-server` صار متوافقًا مع الأنواع الحالية. أُزيلت قيم AI/NetRef الوهمية، ويستخدم الخادم الآن `AiJudge` الحقيقي (بعد تحقق G5 من النموذج) و`ReferenceStore` المحلي عبر `RebuildProof::evaluate_and_mint_fast`. العناصر التي يعيدها HardGuard أو فيتو الذكاء/الإنترنت لا تظهر كقابلة للتنظيف.
 - الحقول الاختيارية `owner_app` و`rule_id` في عناصر مراجعة النظام تُعالَج دون قيم وهمية.
 - أُصلح خللان في `fadda-mover`: اسم المجلد ومسار الوجهة يُشتقان الآن من مسار Windows المطبَّع بدل `Path::file_name()` (كان `C:\Program Files\Windows Defender` يمر عبر HardGuard، وكان اسم الوجهة يخرج `Dsrc` بدل `src`).
 - CLI: أُضيف `--help`، ورفض الوسائط غير المعروفة، وأكواد خروج (0 نجاح، 1 فشل تنفيذ، 2 خطأ وسائط)، والتحقق من منفذ `--serve`، وطباعة `app_id` بعد `--move` لتسهيل `--restore-app`. اسم الحزمة `fadda` (لا `fadda-cli`)؛ ابنِها بـ`cargo build --bin fadda`.
 - `/api/windows-build` يعرض الحجم وSHA-256 الفعليين للملف التنفيذي، و`/api/windows-build/download` يرسل البايتات نفسها. إن ضُبط `FADDA_EXE_PATH` فهو مرجع نهائي ولا رجوع لمسارات أخرى.
-- الواجهة تعمل مع الـAPI محليًا: كل مسارات `/api` المستخدمة ترجع 200 بعد تهيئة قاعدة Postgres (`pnpm --filter @workspace/db push`). فحص المتصفح على 390 و768 و1440 للشاشات الخمس بلا أخطاء صفحة أو console، ولا تجاوز أفقي، ولا نص منخفض التباين (أُصلحت ألوان شرائح الأقراص وشارات التصنيف وحجم خط الشرائح).
-- `fadda.exe` مبني ومتحقق كـPE32+ (Windows GUI، x86-64): 2,901,504 بايت، SHA-256 `A6433C7B8033FF01B8CE9BA92ACC71FEB47CA3A7C001FA9AF2A100EAED200E8B`. الملف غير مرفوع للمستودع (مستثنى).
+- الواجهة تعمل مع الـAPI محليًا: كل مسارات `/api` المستخدمة ترجع 200 بعد تهيئة قاعدة Postgres (`pnpm --filter @workspace/db push`). فحص المتصفح على 390 و768 و1440 للشاشات الخمس بلا أخطاء صفحة أو console، ولا تجاوز أفقي، ولا نص مقصوص أو متراكب، ولا نص منخفض التباين. آخر تحسينات: هيكل تحميل (skeleton) بارتفاع صفوف القوائم نفسه لتقليل القفز، وحد أدنى 12px لكل نص ثانوي، ووصف `<meta>` حقيقي بدل نص Replit المؤقت.
+- ملاحظتان متبقيتان من فحص المتصفح (إرشاديتان): مربّع صغير داخل خريطة المساحة (`$Recycle.Bin` بارتفاع 22px) لأن الحجم يتبع مساحة المجلد، ودرجة انتقال تخطيط 0.41 على سطح المكتب بعد التحميل (أغلب الظن بسبب استبدال خط الويب العربي بعد الرسم الأول؛ لم يُثبت ذلك).
+- `fadda.exe` مبني ومتحقق كـPE32+ (Windows GUI، x86-64): 2,902,016 بايت، SHA-256 `5EAD50AE0A68DE054522F27B31F1DEBAEFB742C150CC6DC7597847CF6871DF2E`. الملف غير مرفوع للمستودع (مستثنى). نقطتا النهاية في الخادمين (`/api/windows-build` و`/download`) تعيدان هذه البايتات نفسها.
 - الخادمان (Rust والـNode) يبحثان عن `fadda.exe` في مخرجات البناء الحديثة أولًا ثم `dist/`، فنسخة `dist` القديمة لا تحجب بناءً أحدث. اختبار `release_build_is_preferred_over_dist_copy` يثبّت هذا الترتيب.
 - **لم يُتحقق منه بعد: تشغيل `fadda.exe` على Windows حقيقي أو NTFS.** لا يوجد Windows أو Wine في بيئة العمل، فمسار Junction الحقيقي وقراءة `$MFT` وحذف NTFS الفعلي تحتاج جهاز Windows.
 
 ## سجل التحقق (أوامر فعلية)
 
 ```bash
-cd windows-fadda && cargo test --workspace --no-fail-fast   # 43 passed, 0 failed
+cd windows-fadda && cargo test --workspace --no-fail-fast --lib --bins --tests   # 43 passed, 0 failed (13 suites)
 cd windows-fadda && cargo test -p fadda-server              # 2 passed (HTTP: health + windows-build + download, unit + tests/api_http.rs)
 pnpm --filter @workspace/fadda run build                    # الواجهة إلى artifacts/fadda/dist/public
 pnpm install --frozen-lockfile && pnpm --filter @workspace/db push
@@ -41,13 +42,17 @@ PATH=/tmp/wbin:$PATH cargo build --release --target x86_64-pc-windows-gnu --bin 
 اختبارات النقل/الاستعادة على مجلدات مؤقتة قابلة للحذف (Linux، بمسارات نسبية بأسماء `D:\...` لأن HardGuard يرفض مسارات POSIX):
 
 ```
-fadda --move 'D:\src' E     → OK app_id=app-cbfd620c534556d9، ربط محلي (symlink بديل لـJunction على Linux)، البايتات متطابقة
-fadda --restore-app app-…   → OK، D:\src عاد مجلدًا حقيقيًا بملفاته
+fadda --move 'D:\Apps\OldGame' E  → OK، نسخ إلى E:\FaddaApps\OldGame، ثم symlink بديل لـJunction على Linux
+fadda --restore-app <app_id>      → OK، عاد D:\Apps\OldGame مجلدًا حقيقيًا
+sha256(المصدر قبل النقل) == sha256(بعد الاستعادة)  → ROUNDTRIP_BYTE_IDENTICAL=YES
 --move 'C:\Windows' E       → ERR HardGuard (exit 1)
---move '…Windows Defender'  → ERR مكون نظام محمي (exit 1)
---move 'D:\nope' E          → ERR المجلد غير موجود (exit 1)، المصدر سليم
---move 'D:\src' D           → ERR نفس الدرايف (exit 1)
+--move 'D:\nope' E          → ERR المجلد غير موجود (exit 1)
+--bogus                     → ERR وسيط غير معروف (exit 2)
+--selftest                  → PASS (G5 + G7 + StorageRoot)، exit 0
+--serve 17899               → /api/healthz=200، /api/windows-build يطابق ملف البناء، الواجهة المضمّنة على / = 200
 ```
+
+تنبيه عند إعادة التجربة: `Path::new("D:\Apps\OldGame")` على Linux اسم ملف واحد بشرطة مائلة عكسية، لذلك تُنشأ المجلدات بأسماء تحتوي `\` فعليًا (مثلًا عبر `os.makedirs`)، لا بـ`mkdir -p` الذي ينشئ تداخلًا مختلفًا.
 
 `quarantine` و`restore_latest_quarantine` مغطّيان باختبار وحدة قائم في `fadda-exec` (الحجر ثم Undo يعيد بايتات مطابقة).
 

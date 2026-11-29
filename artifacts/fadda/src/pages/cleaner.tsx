@@ -112,7 +112,7 @@ export default function Cleaner() {
             </button>
           ))}
         </div></div>
-        {analysis.isLoading ? <SkeletonRows n={7} /> : !a ? (
+        {analysis.isLoading ? <SkeletonRows n={10} /> : !a ? (
           <EmptyState icon={<Sparkles className="size-6" />} title="لم يُحلَّل بعد">
             <button data-testid="button-analyze-empty" onClick={runAnalyze} className={btnPrimary}>حلّل</button>
           </EmptyState>
@@ -144,7 +144,7 @@ export default function Cleaner() {
                   {open && (
                     <div className="rise -ms-14 space-y-1 pb-3 pe-4 ps-[60px]">
                       <div className="text-xs text-muted-foreground">{it.reasonAr}</div>
-                      <div dir="ltr" className="ltr break-all text-left text-[11px] text-muted-foreground/80">{it.path}</div>
+                      <div dir="ltr" className="ltr break-all text-left text-xs text-muted-foreground/80">{it.path}</div>
                     </div>
                   )}
                 </li>
