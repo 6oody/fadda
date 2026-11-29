@@ -57,3 +57,7 @@ Thumbs.db
 # Windows Rust build outputs
 /windows-fadda/target/
 /windows-fadda/dist/
+
+# Session artefacts produced by tooling, not project sources
+/.mlai/browser/
+/.mlai/learned/runs/
