@@ -42,6 +42,32 @@ fn rtl_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R 
     .inner
 }
 
+// Diagnostic captures come from this application's own rendered framebuffer,
+// never the user's screen. BMP avoids adding any image encoder/runtime.
+fn save_framebuffer(path: &Path, image: &egui::ColorImage) -> std::io::Result<()> {
+    use std::io::Write;
+    let width = image.size[0] as u32;
+    let height = image.size[1] as u32;
+    let size = width * height * 4;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(b"BM")?;
+    file.write_all(&(54 + size).to_le_bytes())?;
+    file.write_all(&[0; 4])?;
+    file.write_all(&54u32.to_le_bytes())?;
+    file.write_all(&40u32.to_le_bytes())?;
+    file.write_all(&width.to_le_bytes())?;
+    file.write_all(&height.to_le_bytes())?;
+    file.write_all(&1u16.to_le_bytes())?;
+    file.write_all(&32u16.to_le_bytes())?;
+    file.write_all(&[0; 24])?;
+    for row in image.pixels.chunks_exact(width as usize).rev() {
+        for pixel in row {
+            file.write_all(&[pixel.b(), pixel.g(), pixel.r(), 255])?;
+        }
+    }
+    Ok(())
+}
+
 /// Backend interface connecting the native `egui/eframe` GUI to the real Rust engines.
 pub trait DesktopGuiBackend {
     fn list_drives(&mut self) -> Vec<NativeDriveInfo>;
@@ -139,6 +165,10 @@ struct FaddaDesktopApp {
     selected_undelete_ids: HashSet<String>,
     undelete_status: String,
     undelete_outcomes: Vec<RecoveryOutcome>,
+    capture_dir: Option<PathBuf>,
+    capture_index: usize,
+    capture_frames: u32,
+    capture_requested: bool,
 }
 
 impl FaddaDesktopApp {
@@ -175,6 +205,12 @@ impl FaddaDesktopApp {
                 "اختر القرص المصدر ومجلد الاستعادة على قرص آخر، ثم اضغط «مسح سريع (MFT)» أو «مسح عميق»."
                     .into(),
             undelete_outcomes: Vec::new(),
+            capture_dir: std::env::var_os("FADDA_GUI_CAPTURE_DIR")
+                .map(PathBuf::from)
+                .filter(|p| !fadda_core::StorageRootResolver::is_c_drive(p)),
+            capture_index: 0,
+            capture_frames: 0,
+            capture_requested: false,
         }
     }
 
@@ -964,6 +1000,45 @@ impl FaddaDesktopApp {
 
 impl eframe::App for FaddaDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(dir) = self.capture_dir.clone() {
+            let image = ctx.input(|input| {
+                input.events.iter().find_map(|event| {
+                    if let egui::Event::Screenshot { image, .. } = event {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(image) = image {
+                let names = ["cleaner", "appmove", "undelete", "settings"];
+                let result = std::fs::create_dir_all(&dir).and_then(|()| {
+                    save_framebuffer(
+                        &dir.join(format!("native-{}.bmp", names[self.capture_index])),
+                        &image,
+                    )
+                });
+                if let Err(error) = result {
+                    let _ = std::fs::write(dir.join("capture-error.txt"), error.to_string());
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                self.capture_index += 1;
+                self.capture_frames = 0;
+                self.capture_requested = false;
+                if self.capture_index == names.len() {
+                    let _ = std::fs::write(dir.join("capture-complete.txt"), "Captured four native Rust tabs; no actions executed, no browser or HTTP UI used.");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                self.tab = [
+                    ActiveTab::Cleaner,
+                    ActiveTab::AppMove,
+                    ActiveTab::Undelete,
+                    ActiveTab::Settings,
+                ][self.capture_index];
+            }
+        }
         egui::TopBottomPanel::top("fadda_top_nav")
             .frame(
                 egui::Frame::none()
@@ -983,6 +1058,14 @@ impl eframe::App for FaddaDesktopApp {
             .show(ctx, |ui| {
                 self.render_content(ui);
             });
+        if self.capture_dir.is_some() {
+            self.capture_frames += 1;
+            if self.capture_frames >= 5 && !self.capture_requested {
+                self.capture_requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            }
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -1081,6 +1164,19 @@ mod tests {
                 "toolbar was vertically centered: {bounds:?}"
             );
         }
+    }
+
+    #[test]
+    fn framebuffer_bmp_has_valid_header_and_pixel_order() {
+        let image = egui::ColorImage::new([2, 1], Color32::from_rgb(12, 34, 56));
+        let path =
+            std::env::temp_dir().join(format!("fadda-framebuffer-{}.bmp", std::process::id()));
+        save_framebuffer(&path, &image).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..2], b"BM");
+        assert_eq!(bytes.len(), 54 + 2 * 4);
+        assert_eq!(&bytes[54..58], &[56, 34, 12, 255]);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
