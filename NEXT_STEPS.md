@@ -5,14 +5,14 @@
 - المستودع: `https://github.com/6oody/fadda`
 - الفرع: `agent-handoff/2026-11-29`
 - آخر التزام كود مؤكد: `5493794` (ثم يُضاف التزام توثيق التسليم على هذا الفرع).
-- Windows CI Run [`46623187150`](https://github.com/6oody/fadda/actions/runs/46623187150) نجح على `e27304a`:
+- Windows CI Run [`46624113388`](https://github.com/6oody/fadda/actions/runs/46624113388) نجح على `db31b47`:
   - `cargo fmt --check` — PASS.
   - `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
   - `cargo test --workspace` — PASS، 58/58.
   - `cargo build --release --bin fadda` — PASS.
-  - تجميع `fadda-v1.8-src.zip` ورفع Artifact `fadda-v1.8-windows-x86_64` — PASS، ID `15473138158`.
+  - تجميع `fadda-v1.8-src.zip` ورفع Artifact `fadda-v1.8-windows-x86_64` — PASS، ID `15473723044`.
 - الملف الناتج: `fadda.exe`، حجم `4,667,904` بايت، SHA-256:
-  `F079BB798B863DE4C297E9E0AB8E9E379D8CCCF6720AB3B17804F02F8851B675`.
+  `4E5524F2F0F4D4E90AEA6A00A7A7A3796A80C5620070D425FE5F2C0CC58E7809`.
 - جرى التحقق من ترويسة الملف كـ PE32+ لـ x86_64 (`MZ`, `PE\0\0`, machine `0x8664`, optional-header magic `0x020b`).
 - Linux: `cargo fmt --check` و`cargo clippy` اجتازا. إعادة تشغيل `cargo test --workspace` تجاوزت مهلة التنفيذ المحلية البالغة 300 ثانية أثناء التجميع؛ لا تُسجّل كنجاح Linux. اختبار Windows CI الكامل هو دليل اجتياز workspace.
 - كانت نتيجة CI السابقة مضللة لأن PowerShell جمع الأوامر في خطوة واحدة ولم يُظهر فشل Clippy بوضوح. أُصلح ذلك بفصل خطوات التحقق؛ الفشل الذي كشفته المراجعة عولج ثم نجح التشغيل أعلاه.
