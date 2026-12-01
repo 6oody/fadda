@@ -1030,12 +1030,13 @@ impl FaddaDesktopApp {
                         .as_ref()
                         .map(|s| format_bytes_human(s.safe_bytes))
                         .unwrap_or_else(|| "0 MB".into());
-                    ui.label(
-                        RichText::new(total)
-                            .size(44.0)
-                            .strong()
-                            .color(if self.summary.is_some() { p.ink } else { p.muted }),
-                    );
+                    ui.label(RichText::new(total).size(44.0).strong().color(
+                        if self.summary.is_some() {
+                            p.ink
+                        } else {
+                            p.muted
+                        },
+                    ));
                 }
 
                 if let Some(ref status) = self.cleaner_status {
@@ -1785,14 +1786,13 @@ impl FaddaDesktopApp {
                                 .inner_margin(egui::Margin::same(2.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")] {
+                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")]
+                                        {
                                             let active = self.dark_mode == dark;
                                             let b = egui::Button::new(
-                                                RichText::new(ar(lbl)).size(12.0).color(if active {
-                                                    p.ink
-                                                } else {
-                                                    p.muted
-                                                }),
+                                                RichText::new(ar(lbl))
+                                                    .size(12.0)
+                                                    .color(if active { p.ink } else { p.muted }),
                                             )
                                             .fill(if active {
                                                 p.pill_active
@@ -1987,7 +1987,11 @@ impl eframe::App for FaddaDesktopApp {
 
         let p = self.palette();
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(p.bg).inner_margin(egui::Margin::same(0.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::same(0.0)),
+            )
             .show(ctx, |ui| {
                 self.render_top_nav(ctx, ui);
                 egui::Frame::none()
