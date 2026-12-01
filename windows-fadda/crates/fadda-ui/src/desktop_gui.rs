@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_elevation {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -197,7 +198,7 @@ impl Palette {
 fn card_frame(p: Palette) -> egui::Frame {
     egui::Frame::none()
         .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0_f32, p.border))
         .rounding(Rounding::same(16.0))
         .inner_margin(egui::Margin::same(0.0))
 }
@@ -224,7 +225,7 @@ fn pill_primary(label: &str, p: Palette, enabled: bool) -> egui::Button<'static>
 fn pill_ghost(label: &str, p: Palette) -> egui::Button<'static> {
     egui::Button::new(RichText::new(ar(label)).size(13.5).color(p.ink))
         .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0_f32, p.border))
         .rounding(Rounding::same(18.0))
         .min_size(Vec2::new(88.0, 34.0))
 }
@@ -525,7 +526,7 @@ impl FaddaDesktopApp {
                                 Color32::TRANSPARENT
                             })
                             .stroke(if selected {
-                                Stroke::new(0.5, p.border)
+                                Stroke::new(0.5_f32, p.border)
                             } else {
                                 Stroke::NONE
                             })
@@ -609,7 +610,7 @@ impl FaddaDesktopApp {
                                     Color32::TRANSPARENT
                                 })
                                 .stroke(if active {
-                                    Stroke::new(0.5, p.border)
+                                    Stroke::new(0.5_f32, p.border)
                                 } else {
                                     Stroke::NONE
                                 })
@@ -744,7 +745,7 @@ impl FaddaDesktopApp {
                 ui.add_space(12.0);
                 egui::Frame::none()
                     .fill(p.danger_bg)
-                    .stroke(Stroke::new(1.0, p.danger_fg.linear_multiply(0.35)))
+                    .stroke(Stroke::new(1.0_f32, p.danger_fg.linear_multiply(0.35)))
                     .rounding(Rounding::same(14.0))
                     .inner_margin(egui::Margin::symmetric(18.0, 12.0))
                     .show(ui, |ui| {
@@ -1007,7 +1008,7 @@ impl FaddaDesktopApp {
                 ui.add_space(10.0);
                 egui::Frame::none()
                     .fill(p.card)
-                    .stroke(Stroke::new(1.0, p.blue))
+                    .stroke(Stroke::new(1.0_f32, p.blue))
                     .rounding(Rounding::same(14.0))
                     .inner_margin(egui::Margin::symmetric(18.0, 12.0))
                     .show(ui, |ui| {
@@ -1688,7 +1689,7 @@ impl eframe::App for FaddaDesktopApp {
             .frame(
                 egui::Frame::none()
                     .fill(p.toolbar)
-                    .stroke(Stroke::new(1.0, p.hairline))
+                    .stroke(Stroke::new(1.0_f32, p.hairline))
                     .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
             )
             .show(ctx, |ui| {
@@ -1730,7 +1731,7 @@ fn apply_palette(ctx: &egui::Context, p: Palette, dark: bool) {
         style.visuals.window_fill = p.card;
         style.visuals.override_text_color = Some(p.ink);
         style.visuals.selection.bg_fill = p.blue.linear_multiply(0.2);
-        style.visuals.selection.stroke = Stroke::new(1.0, p.blue);
+        style.visuals.selection.stroke = Stroke::new(1.0_f32, p.blue);
         style.visuals.widgets.inactive.bg_fill = p.ghost_bg;
         style.visuals.widgets.inactive.rounding = Rounding::same(8.0);
         style.visuals.widgets.hovered.rounding = Rounding::same(8.0);
@@ -1804,8 +1805,8 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         bounds = rtl_row(ui, |ui| {
-                            ui.button("Analyze");
-                            ui.button("Delete Safe");
+                            let _ = ui.button("Analyze");
+                            let _ = ui.button("Delete Safe");
                             ui.min_rect()
                         });
                     });
