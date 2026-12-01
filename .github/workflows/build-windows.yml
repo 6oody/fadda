@@ -15,6 +15,29 @@ jobs:
         working-directory: windows-fadda
     steps:
       - uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Build embedded Web UI (artifacts/fadda)
+        shell: pwsh
+        working-directory: .
+        env:
+          NODE_ENV: production
+          PORT: "3000"
+          BASE_PATH: "/"
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts --filter @workspace/fadda...
+          pnpm --filter @workspace/fadda build
+          if (-not (Test-Path "artifacts/fadda/dist/public/index.html")) {
+            throw "Embedded Web UI build missing artifacts/fadda/dist/public/index.html"
+          }
+          Get-ChildItem "artifacts/fadda/dist/public" -Recurse | Select-Object FullName, Length
       - name: Install Rust stable (MSVC x86_64)
         uses: dtolnay/rust-toolchain@stable
         with:

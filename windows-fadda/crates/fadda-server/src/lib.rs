@@ -128,6 +128,7 @@ pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std:
     let port = listener.local_addr()?.port();
     let url = format!("http://127.0.0.1:{port}");
 
+    let storage_root_dir = storage.root.clone();
     let state = Arc::new(Mutex::new(AppState::new(storage)));
     let server_state = Arc::clone(&state);
 
@@ -145,15 +146,16 @@ pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std:
     }
 
     // Launch native chromeless desktop app window (Edge WebView --app mode -> Chrome -> default browser)
-    launch_native_app_window(&url);
+    launch_native_app_window(&url, &storage_root_dir);
     Ok(())
 }
 
 #[cfg(windows)]
-fn launch_native_app_window(url: &str) {
+fn launch_native_app_window(url: &str, storage_root_dir: &Path) {
     use std::process::Command;
 
-    let profile_dir = std::env::temp_dir().join("fadda-desktop-profile");
+    // Keep browser app profile inside Fadda's non-C: storage root so nothing writes to C:
+    let profile_dir = storage_root_dir.join("desktop-profile");
     let _ = fs::create_dir_all(&profile_dir);
 
     let edge_candidates = [
@@ -190,7 +192,7 @@ fn launch_native_app_window(url: &str) {
 }
 
 #[cfg(not(windows))]
-fn launch_native_app_window(url: &str) {
+fn launch_native_app_window(url: &str, _storage_root_dir: &Path) {
     println!("Fadda Native Desktop Server running at {url}");
     thread::sleep(std::time::Duration::from_secs(1));
 }

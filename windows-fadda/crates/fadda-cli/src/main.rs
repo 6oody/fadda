@@ -1002,6 +1002,13 @@ fn main() {
 
     match args.get(1).map(|s| s.as_str()) {
         None => {
+            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
+            if let Err(e) = fadda_server::run_desktop_app(storage, None) {
+                eprintln!("Fadda desktop app launch error: {e}");
+            }
+            return;
+        }
+        Some("--egui") => {
             let default_root = if cfg!(windows) {
                 PathBuf::from("C:\\")
             } else {
