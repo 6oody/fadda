@@ -158,10 +158,8 @@ fn reorder_line_rtl(shaped: &[char]) -> String {
             i += 1;
             while i < shaped.len() {
                 let nc = shaped[i];
-                if is_ltr_token_char(nc) {
-                    buf.push(nc);
-                    i += 1;
-                } else if nc == ' ' && i + 1 < shaped.len() && shaped[i + 1].is_ascii_alphanumeric()
+                if is_ltr_token_char(nc)
+                    || (nc == ' ' && i + 1 < shaped.len() && shaped[i + 1].is_ascii_alphanumeric())
                 {
                     buf.push(nc);
                     i += 1;
