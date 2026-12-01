@@ -84,6 +84,7 @@ pub trait UiCallbacks {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
