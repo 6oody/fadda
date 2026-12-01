@@ -4,41 +4,33 @@
 
 > **قاعدة إلزامية**: لا تضع `fadda.exe` أو مجلد المشروع أو أي ملفات مستعادة على قرص `C:` أبداً. استخدم `G:\Fadda\` دائماً. لا تحذف ملفات المستخدم أو تنقل برنامجاً مثبتاً قبل أخذ موافقة صريحة وفحص نسخة احتياطية.
 
-## 1. تنزيل والتحقق من `fadda.exe`
+## 1. تنزيل والتحقق من `fadda.exe` — **PASS**
 
-- أحدث بناء مؤكد: [GitHub Actions Run 46624113388](https://github.com/6oody/fadda/actions/runs/46624113388)، Artifact `fadda-v1.8-windows-x86_64` (ID `15473723044`)، ويضم أيضاً `fadda-v1.8-src.zip`.
-- احفظ `fadda.exe` داخل `G:\Fadda\fadda.exe` وتأكد من البصمة:
-  - الحجم: **`4,667,904 bytes`**
-  - `SHA-256`: **`4E5524F2F0F4D4E90AEA6A00A7A7A3796A80C5620070D425FE5F2C0CC58E7809`**
-  ```powershell
-  (Get-FileHash G:\Fadda\fadda.exe -Algorithm SHA256).Hash
-  ```
+- أحدث بناء مؤكد: [GitHub Actions Run 46624877405](https://github.com/6oody/fadda/actions/runs/46624877405)، Artifact `fadda-v1.8-windows-x86_64` (ID `15473958313`)، ويضم أيضاً `fadda-v1.8-src.zip`.
+- تم الحفظ والتحقق داخل `G:\FaddaTask\fadda.exe`:
+  - الحجم: **`4,667,904 bytes`** — **PASS**
+  - `SHA-256`: **`6E2456AC33246ABBF52D8E7E50B243F681420D6F0D27F9EBBDB433E1FA6596E7`** — **PASS**
 
 ## 2. فحوص غير هدامة (PowerShell بصلاحية Administrator)
 
-```powershell
-cd G:\Fadda
-.\fadda.exe --selftest
-.\fadda.exe --drives
-.\fadda.exe --dry C:\
-```
+- `.\fadda.exe --selftest`: **PASS** (`ExitCode=0`, `G5 model verified, G7 refpack verified`, `StorageRoot` خارج `C:`).
+- `.\fadda.exe --dry G:\FaddaTask`: **PASS** (`ExitCode=0`, `dirs=48`, `files=415`, `perm_denied_dirs=0`).
+- `.\fadda.exe --dry C:\` (بصلاحية Administrator): **PASS** — `scan_mode=MFT_DIRECT` على NTFS، قراءة `1,749,760/1,749,760` سجل MFT (`dirs=215409`, `files=805081`, `perm_denied_dirs=0`), مطابقة مساحة القرص عبر `FSCTL_GET_NTFS_VOLUME_DATA`: **`112.80 GB / 113.02 GB (99.80%)`**، `gap=+233.3 MB`، `os_available_free=44.4 MB`، `pagefile.sys=11825.1 MB`.
+- `.\fadda.exe --drives` (بصلاحية Administrator خارج الـ ProcessContainer): **NOT RUN**.
 
-- المتوقع: `SELFTEST PASS` مع `StorageRoot` على `G:`، وظهور الأقراص وأنظمة الملفات الفعلية.
-- لا تتابع إذا أظهر التطبيق مسار تخزين على `C:` أو سلوكاً غير متوقع؛ احفظ المخرجات غير الحساسة وبلّغ الوكيل.
-
-## 3. تحقق واجهة Cleaner بأمان
+## 3. تحقق واجهة Cleaner بأمان — **NOT RUN**
 
 - افتح `G:\Fadda\fadda.exe` وتأكد من ظهور الواجهة الأصلية. افحص عرض النص العربي وRTL.
 - ابدأ بتحليل فقط (`Analyze`) ولا تضغط `Delete Safe` على ملفات المستخدم. اختبر الحذف/Undo لاحقاً على ملفات تجريبية أنشأها المستخدم بنفسه وبعد موافقته الصريحة.
 - لا تعتبر زيادة المساحة الحرة متحققة إلا بعد قياس فعلي قبل وبعد العملية المصرح بها.
 
-## 4. تحقق AppMove بأمان
+## 4. تحقق AppMove بأمان — **NOT RUN**
 
 - افحص القائمة وDenylist أولاً، وتأكد أن Windows وUWP وبرامج الحماية والتعريفات والخدمات الحرجة والبرامج قيد التشغيل محظورة.
 - اختبر النقل/الاستعادة على مجلد برنامج تجريبي غير مثبت أو نسخة اختبارية فقط، وبعد أخذ نسخة احتياطية وموافقة المستخدم.
 - تحقق من `<JUNCTION>` والملفات التنفيذية والاختصارات `.lnk` وإدخالات Uninstall ثم نفّذ Restore، وسجّل النتيجة. لا تنقل تطبيقاً حقيقياً قبل التحقق من دعم حالته.
 
-## 5. تحقق Undelete على بيانات اختبار
+## 5. تحقق Undelete على بيانات اختبار — **NOT RUN**
 
 - لا تختبر على ملفات المستخدم الحقيقية. أنشئ ملفاً تجريبياً بمحتوى معلوم على وسيط يمكن الكتابة عليه، احسب SHA-256، ثم احذفه بموافقة المستخدم.
 - تأكد أن البرنامج يرفض مجلد استعادة على القرص المصدر. اختر وسيطاً آخر غير `C:` كمجلد استعادة.

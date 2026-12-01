@@ -29,7 +29,7 @@ cargo build --release --bin fadda
 
 ## آخر تحقق وتسليم
 
-- Windows CI Run [`46624113388`](https://github.com/6oody/fadda/actions/runs/46624113388) على الالتزام `db31b47`: `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع المصدر ورفع Artifact كلها **PASS**؛ 58/58 اختبار ناجح.
-- حجم `fadda.exe`: `4,667,904` بايت؛ SHA-256: `4E5524F2F0F4D4E90AEA6A00A7A7A3796A80C5620070D425FE5F2C0CC58E7809`.
-- راجع [`NEXT_STEPS.md`](NEXT_STEPS.md) لخطة التحقق الحي، و[`AGENT_HANDOFF_PROMPT.md`](AGENT_HANDOFF_PROMPT.md) لبرومت الوكيل الذي سيكمل العمل.
-- Artifact `15473723044` يضم `fadda.exe` وملف SHA-256 و`fadda-v1.8-src.zip` الذي يتضمن خطة الاستكمال وبرومت التسليم.
+- Windows CI Run [`46624877405`](https://github.com/6oody/fadda/actions/runs/46624877405) على الالتزام `c8c6d3b`: `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع المصدر ورفع Artifact كلها **PASS**؛ 58/58 اختبار ناجح.
+- حجم `fadda.exe`: `4,667,904` بايت؛ SHA-256: `6E2456AC33246ABBF52D8E7E50B243F681420D6F0D27F9EBBDB433E1FA6596E7` (Artifact `15473958313`).
+- التحقق الحي على **DESKTOP-SHT4V9P** (`G:\FaddaTask\fadda.exe`): `--selftest` **PASS**، و`--dry C:\` بصلاحية Administrator **PASS** بوضع `MFT_DIRECT` (`1,749,760/1,749,760` سجل MFT، مطابقة مساحة **99.80%** عبر `FSCTL_GET_NTFS_VOLUME_DATA`).
+- راجع [`DESKTOP-SHT4V9P-CHECKLIST.md`](DESKTOP-SHT4V9P-CHECKLIST.md) و[`gate_report.json`](gate_report.json) لبقية الخطوات (`NOT RUN`: `--drives`، GUI، Cleaner Delete/Undo، AppMove، Undelete).
