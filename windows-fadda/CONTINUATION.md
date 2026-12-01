@@ -1,30 +1,26 @@
-# تسليم الاستكمال التقني — Fadda Native Desktop
+# تسليم الاستكمال — Fadda Native Desktop
 
-آخر تحديث 1 ديسمبر 2026. الفرع agent-handoff/2026-11-29. مرجع الحالة: gate_report.json، والخطة NEXT_STEPS.md، وSTARTUP-INVESTIGATION.md، والبرومت AGENT_HANDOFF_PROMPT.md.
+آخر تحقق حي 1 ديسمبر 2026؛ الفرع `agent-handoff/2026-11-29`. اقرأ `gate_report.json` و`NEXT_STEPS.md` وأحدث Git/Actions قبل التنفيذ.
 
-## أحدث source وCI
+## مصدر الأدلة
 
-- الكود المرجعي b7eff42، وcommit التوثيق 910540a. GitHub Actions Run 46678897097 SUCCESS: https://github.com/6oody/fadda/actions/runs/46678897097، Artifact 15504212868.
-- fmt، Clippy، workspace tests، release build كلها PASS؛ عدد الاختبارات 64. واجهة fadda-ui فيها 8 اختبارات.
-- artifact b7eff42: 4,709,888 bytes، SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
-- لم يُنزّل Artifact b7eff42 إلى جهاز المستخدم بعد. G:\FaddaTask\fadda.exe هو build bd98ced: 4,697,600 bytes، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E. نسخة ما قبل الاستبدال محفوظة في bin\backups.
+كود التطبيق `b7eff42`، binary من commit `910540a` وRun `46678897097`، Artifact `15504212868`. fmt وClippy و64 اختبارًا وrelease build نجحت. التوثيق والأدلة اللاحقة لا تغير كود Rust ولا تثبت تشغيل binary أُعيد بناؤه ببصمة مختلفة.
 
-## قرار واجهة المستخدم
+الملف المنشور `G:\FaddaTask\fadda.exe`: `4709888` بايت، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت بصمة ZIP الرسمية وبصمة exe المرفقة وPE32+ x64. backup فريد:
+`G:\FaddaTask\bin\backups\fadda-before-ci46678897097-20261201-182343.exe`.
 
-المستخدم طلب واجهة سطح مكتب أصلية بلا browser/WebView. واجهة الويب القديمة مرجع لتصميم macOS-style فقط. لا تستخدم React/WebView في default app. default main.rs يشغل run_desktop_gui؛ --serve API اختياري للمطور.
+## PASS حي على هذا الملف
 
-التغييرات: native RTL navbar/cards، ألوان ومسافات قريبة من الويب، بطاقة المساحة القابلة للتحرير، أزرار وفلاتر، بطاقات فاضية، drive strip ورسائل واضحة حين لا ترى البيئة الأقراص، وإصلاح toolbar الذي كان يتمدد عمودياً. توجد آلية FADDA_GUI_CAPTURE_DIR للتقاط framebuffer لأربع تبويبات؛ الالتقاط لا يشغّل أي actions.
+- `--selftest`: G5/G7 وStorageRoot على `G:\FaddaTask\data`.
+- Native Rust egui/eframe، بلا متصفح/WebView؛ أربع صور framebuffer راجعها الوكيل، عربية متصلة وRTL وحالات فارغة ورسالة تعذر قراءة الأقراص. Analyze معطل بلا أقراص. الصور في `evidence/native-b7eff42/` وليست صور سطح المكتب.
+- Cleaner: ملف عشوائي `.tmp` حجمه 4096 بايت داخل fixture معزول على G:، تخزين مستقل، dry-run SAFE وسبب `user_temp`، حذف إلى slot حجر واحد، ثم Undo عبر API التطويري داخل ProcessContainer؛ SHA قبل/في الحجر/بعد الاستعادة:
+`0D14D4CDC125E9F4A26E2C28C1E5C15833CE72ADBA732876B741959F7378D200`.
+- الحجر فارغ بعد Undo؛ نُظفت بيانات fixture بعد التحقق؛ لم تُمس بيانات مستخدم ولم يُدّعَ freed space أو قياس C:. هذا اختبار للمحرك وUndo وليس لتفاعل زر GUI.
 
-## أدلة live
+## BLOCKED
 
-- نسخة bd98ced فتحت على DESKTOP-SHT4V9P وصوّرت Cleaner/AppMove/Undelete/Settings. مراجعة الصور أكدت ظهور العربية وRTL وعدم تمركز أزرار Cleaner في منتصف النافذة.
-- النسخة b7eff42 لم تنشر أو تلتقط بعد. أعِد النشر والتصوير قبل اعتماد تغيير رسالة الأقراص والبطاقات الجديدة.
-- --selftest على bd98ced PASS، storage تحت G:\FaddaTask\data.
-- --drives في ProcessContainer لم يطبع أي قرص؛ هذا قيد رؤية العزل، وليس نتيجة host. تشغيل Admin منفصل سابقاً سجّل C/E/G/H/I.
-- --move C:\Windows G: منعته HardGuard؛ لا يعني أن عملية junction حية نجحت.
-- --undelete-recover G: إلى وجهة على G: رُفضت، و--undelete-quick G: طلب Admin. لم تنفذ استعادة حقيقية.
-- لا يزال Cleaner Delete/Undo، AppMove على junction تجريبي، Undelete Quick/Deep مع SHA غير مختبرة حياً.
+- `--drives`: صفر أسطر، مع أن Environment.GetLogicalDrives عدّد C/E/G/H/I/J. لا تستنتج السبب التفصيلي أو غياب الأقراص من ذلك.
+- AppMove: المصدر التجريبي على G: لا يملك هدفًا مشتركًا على قرص ثانٍ. اطلب فقط مجلد اختبار محددًا عبر Desktop؛ المقترح `E:\FaddaApps\FaddaFixture-20261201` لأن CLI يستخدم `<drive>:\FaddaApps\<leaf>`. تحقق من المشاركة قبل أي نقل.
+- Undelete: Administrator=false، لا وسيط اختبار خام مخصص ووجهة مختلفة مصرح بها. Quick/Deep واستعادة SHA لم تُنفذ؛ لم يُحذف payload. لا تفحص قرص المستخدم كبديل، ولا ترفع الصلاحيات أو تتجاوز العزل.
 
-## الخطوة التالية
-
-اقرأ AGENT_HANDOFF_PROMPT.md. باختصار: نزّل artifact الأخضر 15504212868، تحقق من SHA ثم انشره مع backup إلى G:\FaddaTask؛ أعد التقاط التبويبات الأربع وراجعها بنفسك؛ ثم نفّذ الاختبارات فقط على fixtures يولدها الوكيل خارج C:، وسجل BLOCKED عند صلاحيات/درايف غير متاحة. لا تطلب من المستخدم معاينة يدوية ولا تتجاوز عزل Desktop.
+كل التفاصيل والأدلة في `evidence/native-b7eff42/README.md`. لا تطلب من المستخدم فتح التطبيق أو فحص الصور. لا تُعد الاختبارات الناجحة بلا تغيير في مدخلاتها.

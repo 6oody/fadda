@@ -29,7 +29,9 @@ cargo build --release --bin fadda
 
 ## آخر تحقق وتسليم
 
-- Windows CI Run [`46624877405`](https://github.com/6oody/fadda/actions/runs/46624877405) على الالتزام `c8c6d3b`: `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع المصدر ورفع Artifact كلها **PASS**؛ 58/58 اختبار ناجح.
-- حجم `fadda.exe`: `4,667,904` بايت؛ SHA-256: `6E2456AC33246ABBF52D8E7E50B243F681420D6F0D27F9EBBDB433E1FA6596E7` (Artifact `15473958313`).
-- التحقق الحي على **DESKTOP-SHT4V9P** (`G:\FaddaTask\fadda.exe`): `--selftest` **PASS**، و`--dry C:\` بصلاحية Administrator **PASS** بوضع `MFT_DIRECT` (`1,749,760/1,749,760` سجل MFT، مطابقة مساحة **99.80%** عبر `FSCTL_GET_NTFS_VOLUME_DATA`).
-- راجع [`DESKTOP-SHT4V9P-CHECKLIST.md`](DESKTOP-SHT4V9P-CHECKLIST.md) و[`gate_report.json`](gate_report.json) لبقية الخطوات (`NOT RUN`: `--drives`، GUI، Cleaner Delete/Undo، AppMove، Undelete).
+- البناء الذي اختُبر حيًا في 1 ديسمبر 2026: [Windows CI 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، commit `910540a`، كود التطبيق `b7eff42`، Artifact `15504212868`. نجحت fmt وClippy والاختبارات **64/64** وبناء الإصدار. تغييرات التسليم اللاحقة توثيق وأدلة فقط؛ راجع Actions لمعرفة أحدث تشغيل.
+- نُشر هذا البناء بالفعل على `G:\FaddaTask\fadda.exe`: **4,709,888 بايت**، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت البصمة وترويسة PE32+ x64 وحُفظت نسخة احتياطية فريدة.
+- **PASS**: `--selftest`، وتشغيل الواجهة الأصلية وفحص صور تبويباتها الأربعة والعربية وRTL ورسالة تعذر رؤية الأقراص. الصور من framebuffer التطبيق نفسه وليست تصويرًا لسطح المكتب.
+- **PASS**: Cleaner dry-run → Delete إلى الحجر → Undo على ملف عشوائي واحد حجمه 4096 بايت داخل fixture معزول على G:. تطابقت SHA-256 قبل الحذف وفي الحجر وبعد الاستعادة؛ نُظفت بيانات الاختبار. استُخدم API التطويري لـ Undo فقط دون متصفح.
+- **BLOCKED**: تعداد الأقراص في التطبيق أعاد صفر أسطر رغم أن API آخر للنظام عدّد أحرف الأقراص. AppMove يحتاج مجلد هدف مشتركًا على قرص ثانٍ غير C:. Undelete يحتاج Administrator ووسيط اختبار مخصصًا ووجهة على قرص مختلف؛ لم تُفحص بيانات المستخدم الخام.
+- لا ادعاء بمساحة محررة ولا بقياس مساحة C:. راجع [أدلة البناء المختبَر](evidence/native-b7eff42/README.md)، و[قائمة التحقق](DESKTOP-SHT4V9P-CHECKLIST.md)، و[التقرير](gate_report.json).

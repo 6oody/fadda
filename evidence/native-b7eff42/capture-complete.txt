@@ -1,0 +1,1 @@
+Captured four native Rust tabs; no actions executed, no browser or HTTP UI used.

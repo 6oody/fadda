@@ -1,41 +1,33 @@
-# قائمة التحقق — DESKTOP-SHT4V9P / Fadda Native
+# قائمة التحقق — DESKTOP-SHT4V9P
 
-الجهاز Windows 10 Home. كل ملفات Fadda والاختبار على G:\FaddaTask، لا C:.
+آخر تحقق 1 ديسمبر 2026، ProcessContainer، غير Administrator. كل ملفات Windows الجديدة تحت `G:\FaddaTask`، لا C:.
 
-## الحالة الحالية
+## البناء المختبَر والمنشور
 
-- الكود المرجعي b7eff42؛ commit التوثيق 910540a على الفرع نفسه. تحقق من HEAD الحالي.
-- CI أخضر: [Run 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، Artifact 15504212868.
-- artifact: 4,709,888 bytes، SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
-- هذا artifact لم ينشر بعد على الجهاز. الموجود حالياً build bd98ced، 4,697,600 bytes، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E.
-- آخر نسخة قبل استبدال binary محفوظة تحت G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe.
+- المصدر `910540a`، كود التطبيق `b7eff42`، [CI 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، Artifact `15504212868`، CI **PASS** (64 اختبارًا).
+- `G:\FaddaTask\fadda.exe`: الحجم `4709888`، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`، **PASS** مع ملف SHA المرفق وترويسة x64.
+- ZIP SHA-256 الرسمي **PASS**: `DD1028CEC433BF85E59621B2257F11B261546BD423E4CACF0F90260FAA309AF9`.
+- backup موثّق: `G:\FaddaTask\bin\backups\fadda-before-ci46678897097-20261201-182343.exe`؛ بصمة النسخة السابقة `960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E`.
 
-## تشغيل وتصميم الواجهة
+## البوابات الحية
 
-- bd98ced: **PASS** — شُغّل exe كنافذة Rust أصلية، بدون browser/WebView، والتقط framebuffer لأربع تبويبات. العربية المتصلة وRTL ظاهران، والـ toolbar أعلى الصفحة وليس منتصفها.
-- آخر صور الالتقاط توضح أنه لا تظهر أقراص داخل ProcessContainer. b7eff42 أضاف رسالة تحذير/بطاقة غياب الأقراص وصفحات فارغة أوضح وتمركزاً؛ **أعد نشر b7eff42 والتقط وراجع الصور قبل PASS نهائي**.
-- وضع الالتقاط: TEMP وTMP وFADDA_DATA_DIR وFADDA_GUI_CAPTURE_DIR تحت G:؛ يكتب native-cleaner.bmp وnative-appmove.bmp وnative-undelete.bmp وnative-settings.bmp ثم capture-complete.txt. لا ينفذ إجراءات تنظيف أو نقل أو استعادة.
+| البوابة | الحالة | الدليل والنطاق |
+| --- | --- | --- |
+| Native GUI والعربية وRTL | PASS | أربع صور framebuffer للبناء المنشور؛ لا Browser/WebView؛ رسالة غياب الأقراص واضحة وAnalyze معطل بلا أقراص |
+| selftest | PASS | G5/G7 وStorageRoot تحت G: |
+| Cleaner dry-run/حجر/Undo | PASS | ملف `.tmp` عشوائي واحد 4096 بايت؛ SAFE و`user_temp`؛ slot واحد؛ تطابق SHA ثلاث مرات؛ API Undo دون متصفح |
+| تنظيف fixture | PASS | تحقق hash بعد Undo؛ الحجر فارغ؛ أزيلت بيانات الاختبار المملوكة للوكيل؛ لا عمليات Fadda باقية عند نهاية الفحص |
+| `--drives` داخل العزل | BLOCKED | stdout صفر بايت؛ API آخر للنظام عدّد C/E/G/H/I/J؛ السبب التفصيلي غير مؤكد |
+| AppMove junction/restore | BLOCKED | لا مجلد هدف اختبار مشترك على قرص ثانٍ؛ لم يُنقل أي برنامج |
+| Undelete Quick/Deep/SHA | BLOCKED | لا Administrator ولا وسيط اختبار خام مخصص ووجهة منفصلة؛ لم يُحذف payload ولم يُفحص raw volume |
+| تفاعل أزرار GUI لتنفيذ العمليات | NOT RUN | الاختبار البصري للصور؛ Cleaner التشغيلي عبر CLI وAPI للمحرك |
 
-## بوابات CLI المرصودة على bd98ced
+SHA payload قبل الحذف وفي الحجر وبعد Undo:
+`0D14D4CDC125E9F4A26E2C28C1E5C15833CE72ADBA732876B741959F7378D200`.
 
-- --selftest: **PASS**، G5/G7 verified، StorageRoot = G:\FaddaTask\data.
-- --drives داخل ProcessContainer: **BLOCKED/NOT VISIBLE**، خرج بلا أقراص. اختبار منفصل سابق بصلاحية Administrator سجّل C: SYSTEM NTFS وE/G/H/I NTFS. لا تخلط الاختبارين.
-- --move C:\Windows G:: **PASS للحماية فقط**؛ HardGuard رفض نقل مسار نظام Windows.
-- --undelete-recover G: إلى مجلد على G:: **PASS للحماية فقط**؛ الاستعادة على نفس قرص المصدر رُفضت.
-- --undelete-quick G:: **PASS للحماية فقط**؛ أظهر الحاجة إلى Run as Administrator، لا يوجد Quick Scan فعلي.
+## الدليل والخطوة المصرح بها التالية
 
-## غير منفذ — لا تسجله PASS
+الأدلة في `evidence/native-b7eff42/`. صور `evidence/native-bd98ced/` تاريخية ولا تُنسب للبناء الجديد.
+مجلد هدف AppMove المقترح للمشاركة عبر Desktop: `E:\FaddaApps\FaddaFixture-20261201`، لا القرص كاملًا. لا تعني مشاركة مجلد إتاحة raw volume أو Administrator لـ Undelete.
 
-- ب7: نشر على الجهاز، selftest وصور framebuffer والتحقق من رسالة غياب الأقراص.
-- Cleaner Analyze/Delete/Undo على fixture أنشأه الاختبار بنفسه ومقارنة SHA قبل وبعد Undo.
-- AppMove/Restore على مجلد dummy أنشأه الاختبار، إثبات junction، عدم نقل برنامج مثبت قط. يتطلب target non-C: مرئياً.
-- Undelete Quick/Deep على ملف اختبار بعد حذفه من test media، واستعادة إلى volume مختلف غير C: ومقارنة SHA. Raw NTFS يتطلب Admin.
-
-## قواعد الاختبار
-
-1. لا تختبر على user data أو البرامج المثبتة أو Windows. ضع fixtures فقط تحت G:\FaddaTask\fixtures مع أسماء فريدة.
-2. احسب SHA للملفات التي أنشأها الاختبار قبل وبعد العمليات. أعدها/احذفها فقط بعد إثبات أنها fixtures من إنشائه.
-3. لا تبنِ أو تفك zip أو تخزن recovered output على C:.
-4. لا تتجاوز ProcessContainer باستخدام scheduled tasks أو host terminals أو browser. إذا تعذرت مشاركة test drive أو الصلاحيات، دوّن BLOCKED بدليل.
-5. تحقق من latest CI وArtifact وhash قبل النشر. خذ backup فريداً من fadda.exe الموجود.
-6. سجّل كل خطوة PASS أو FAIL أو NOT RUN أو BLOCKED في gate_report.json وNEXT_STEPS.md وCONTINUATION.md.
+لا تفحص أو تقِس مساحة C:، ولا تدّعِ مساحة محررة. لا تمس بيانات المستخدم ولا تغيّر Registry أو النظام. لا scheduled tasks أو host terminal أو browser لتجاوز العزل. أي إصدار جديد ببصمة مختلفة يحتاج تحققًا والتقاطًا خاصًا به.

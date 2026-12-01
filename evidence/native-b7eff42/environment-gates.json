@@ -1,0 +1,13 @@
+{
+    "administrator":  false,
+    "containment":  "processcontainer",
+    "writable_user_test_root":  "G:\\FaddaTask",
+    "appmove_status":  "BLOCKED",
+    "appmove_reason":  "Only G:\\FaddaTask is shared read/write as a test root; target must be a different non-C drive. No cross-drive move attempted.",
+    "requested_target":  "E:\\FaddaApps\\FaddaFixture-20261201",
+    "undelete_status":  "BLOCKED",
+    "undelete_reason":  "Non-administrator token; no dedicated disposable test volume or separately shared non-C recovery destination. No raw scan or payload deletion attempted.",
+    "cli_drive_enumeration_status":  "BLOCKED",
+    "cli_drive_enumeration_reason":  "--drives produced zero bytes; Environment.GetLogicalDrives does list host letters. This is an API/container visibility discrepancy, not proof host has no drives.",
+    "no_system_changes":  true
+}

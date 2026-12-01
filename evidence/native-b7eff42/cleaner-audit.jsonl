@@ -1,0 +1,2 @@
+{"ts":1796142502,"event":"dry_run_safe","target":"G:\\FaddaTask\\fixtures\\native-b7eff42-20261201-1828\\scan\\AppData\\Local\\Temp","verdict":"SAFE","detail":"user_temp"}
+{"ts":1796142530,"event":"delete_safe","target":"G:\\FaddaTask\\fixtures\\native-b7eff42-20261201-1828\\scan\\AppData\\Local\\Temp","verdict":"DELETED","detail":"user_temp"}

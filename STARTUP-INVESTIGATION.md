@@ -1,46 +1,32 @@
-# Desktop startup and native UI verification — 1 December 2026
+# Native startup verification — 1 December 2026
 
-## User requirement and architecture decision
+## Architecture
 
-The user rejected the browser-based desktop executable. Fadda must be a real Windows desktop application with Rust egui/eframe controls. The old React web application is only a visual reference. No browser, WebView, embedded web app, or browser automation may be used as the UI.
+The required desktop UI is native Rust egui/eframe, not React, a browser, a WebView, or a localhost website. The old web design is a visual reference only. `--serve` is an explicit developer API, not the desktop UI.
 
-## Current source and CI
+The former browser launcher was abandoned after silent browser-discovery/fallback failures. Historical HTTP 200 results did not prove a desktop window. Do not deploy browser runs 46671841830 or 46667304596.
 
-- Code commit b7eff42; handoff/documentation commit 910540a passed Windows CI. Verify current branch HEAD before edits.
-- Green Windows CI: run 46678897097. All formatting, clippy, workspace tests (64 total), and release build passed.
-- Artifact ID 15504212868; exe size 4,709,888 bytes; SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
-- This newest artifact has not yet been copied to the Desktop machine. G:\FaddaTask\fadda.exe is bd98ced (4,697,600 bytes, SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E). Preserve a unique backup before deploying a newer artifact.
+## Exact live-tested build
 
-## Root cause of the former non-opening build
+- Application code: `b7eff42`; build source `910540a`.
+- Windows Actions [46678897097](https://github.com/6oody/fadda/actions/runs/46678897097): fmt, Clippy, 64 workspace tests, release build and upload passed. Artifact `15504212868`.
+- Artifact ZIP SHA-256: `DD1028CEC433BF85E59621B2257F11B261546BD423E4CACF0F90260FAA309AF9`, independently obtained from GitHub API and matched on Windows. Windows download used nightly.link as transport; the official digest was verified before extraction.
+- Deployed `G:\FaddaTask\fadda.exe`: 4,709,888 bytes; SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`; supplied checksum and MZ/PE/x64/PE32+ checked.
+- Previous bd98ced binary was copied to a unique backup and its checksum matched before replacement. See `gate_report.json`.
 
-The React launcher looked only for browsers at fixed C: paths, did not validate the child process, and could silently enter an indefinite cmd/start fallback. The Desktop ProcessContainer restricts host loopback and unshared application folders. An HTTP 200 from the embedded server did not prove a visible UI. This architecture was abandoned, not repaired. Do not deploy run 46671841830 or the older browser executable.
+## Observed live results
 
-## Native corrections already implemented
+The deployed executable completed native framebuffer capture of Cleaner, AppMove, Undelete and Settings. The agent inspected all four images under `evidence/native-b7eff42/`. Arabic glyphs are connected, RTL navigation is visible, the no-drive error card is explicit and Analyze is disabled with an empty drive list. Capture mode performed no Analyze/Delete/Move/Recover actions. These are application framebuffer captures, not host desktop screenshots or evidence of button interaction.
 
-- Default startup launches native egui directly. Browser discovery/launch and hidden infinite fallback were removed. --serve remains optional developer API only.
-- Writable application data is placed under non-C: storage; C: fallback is rejected. On the test device FADDA_DATA_DIR is G:\FaddaTask\data.
-- Release startup failures have a visible Windows error dialog.
-- UI approximates the former web design with native Arabic/RTL controls, compact navigation, native cards, cleaner hero actions, filters, drive strip and settings.
-- egui toolbar layout was fixed and has viewport regression coverage. Capture diagnostics render the app's own framebuffer for Cleaner, AppMove, Undelete, Settings, then exit. They do not invoke scan/delete/move/recovery.
-- Commit b7eff42 adds scrollable content, centered rows, no-drive permission messaging, and explicit empty-state cards. CI is green, but the exact b7 binary still needs a live capture.
+`--selftest` passed with data on G:. TEMP/TMP and the capture output were on G:.
 
-## Live evidence and limitations
+Cleaner was then exercised separately on an agent-created fixture under `G:\FaddaTask\fixtures`, with its own storage. A single random 4096-byte `.tmp` payload produced SAFE / `user_temp` in dry-run. Actual deletion produced one quarantine slot with the expected origin. The opt-in developer API restored it using `POST /api/quarantine/restore-last`, entirely within ProcessContainer and without a browser. Payload hashes before deletion, in quarantine and after Undo matched. The quarantine was empty, the test fixture was cleaned, and no Fadda process remained. No reclaimed-space claim or C: measurement was made.
 
-- bd98ced launched as a native window. Its four app-owned framebuffer images are committed under evidence/native-bd98ced/. Visual inspection confirmed connected Arabic glyphs, RTL, native top navigation, and Cleaner actions positioned at the top of content rather than vertically centered in the empty viewport.
-- In the Desktop ProcessContainer, drive enumeration returned no rows. This is evidence of container visibility limits, not evidence that the host has no drives. The b7 build should render a clear permission/visibility state instead of treating an empty drive list as normal.
-- bd98ced --selftest passed and resolved StorageRoot to G:\FaddaTask\data.
-- bd98ced HardGuard correctly refused C:\Windows; recovery to the same source drive was refused; Quick Scan clearly required Administrator. These are safety refusals only, not successful AppMove or Undelete operations.
-- A prior separate elevated --drives run found C/E/G/H/I. Historical C: MFT dry-run results came from an older build and are not validation of b7.
-- Cleaner Delete/Undo, real disposable AppMove junction/restore, and elevated Quick/Deep recovery with SHA have not been completed.
+## Environment limitations, not successful operations
 
-## Remaining acceptance gates
+- `--drives` returned empty stdout. `[Environment]::GetLogicalDrives()` nevertheless returned C/E/G/H/I/J. This is a discrepancy between APIs inside containment, not proof the host has no disks; its precise cause is unconfirmed.
+- Only `G:\FaddaTask` is shared as a writable user test root. AppMove requires a second non-C: target. No dummy move or junction/restore operation has been attempted. A specifically shared target folder can unblock that test.
+- The process token is not Administrator. No dedicated disposable raw test volume or separately permitted recovery destination is available. Undelete Quick/Deep and real recovery are BLOCKED; no payload was deleted and no raw user volume was scanned.
+- Earlier bd98ced safety refusals and older elevated MFT/drives results are historical only, not validation of these operational gates.
 
-1. Download artifact 15504212868 to G:\FaddaTask\tmp, verify its supplied SHA-256 and PE x64 header, back up existing exe, deploy exact b7 build.
-2. Launch b7 with TEMP/TMP, FADDA_DATA_DIR and FADDA_GUI_CAPTURE_DIR all under G:. Inspect the four framebuffer captures; confirm no browser, no blank centered toolbar, clear no-drive message, scroll and empty-state cards.
-3. Run --selftest and record actual output. Treat --drives as blocked/not visible if the container returns no rows; do not route around isolation.
-4. Exercise Cleaner Analyze/Delete/Undo using only test files created by the agent in G:\FaddaTask\fixtures, with pre/post SHA and complete restore/cleanup.
-5. Exercise AppMove only on an agent-created dummy folder/program, never an installed app. Confirm junction, target and restore. If a second permitted non-C: drive or rights are unavailable, record BLOCKED.
-6. Exercise Undelete only on an agent-created throwaway payload and separate non-C: source/recovery media. Confirm Quick/Deep and recovered SHA. Raw volume may require Administrator; if Desktop boundary blocks it, record exact error and stop rather than bypassing.
-7. Update gate_report.json, checklist, handoff, NEXT_STEPS, CONTINUATION, CHANGES, push, and verify a green CI run packages the final docs/source.
-
-Never test on C: data, installed applications, user files, or real recovery candidates. Never use scheduled tasks, host terminals, browser automation, or other methods to bypass Desktop isolation. The user asked not to do manual GUI review; carry out all tests available to the agent and report only genuine blockers.
+No Rust changes were needed for the verified native layout. Later documentation/CI packaging revisions must not silently inherit exact-binary runtime evidence if the binary checksum changes. Follow `NEXT_STEPS.md`; do not ask the user to inspect the GUI or route around Desktop containment.
