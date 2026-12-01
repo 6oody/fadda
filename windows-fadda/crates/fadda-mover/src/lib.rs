@@ -241,6 +241,14 @@ pub fn check_move_allowed(path: &Path) -> Result<(), String> {
 /// Checks on-disk indicators that make a folder unsafe to move (UWP AppxManifest.xml,
 /// `.sys` kernel drivers, or registered Windows services whose ImagePath lives in this folder).
 pub fn check_move_allowed_on_disk(path: &Path) -> Result<(), String> {
+    let services = snapshot_windows_services();
+    check_move_allowed_on_disk_with_services(path, &services)
+}
+
+fn check_move_allowed_on_disk_with_services(
+    path: &Path,
+    services: &[(String, String)],
+) -> Result<(), String> {
     if path.join("AppxManifest.xml").is_file() {
         return Err("تطبيق Microsoft Store (UWP) — ممنوع نقله عبر Junctions".into());
     }
@@ -249,7 +257,7 @@ pub fn check_move_allowed_on_disk(path: &Path) -> Result<(), String> {
             "يحتوي البرنامج على تعريف نواة ({sys_file}) — ممنوع نقله لتفادي تعطل الإقلاع أو الخدمات"
         ));
     }
-    if let Some(svc_name) = find_registered_windows_service_in_dir(path) {
+    if let Some(svc_name) = match_registered_service_in_dir(path, services) {
         return Err(format!(
             "المجلد يستضيف خدمة ويندوز مسجّلة ({svc_name}) — ممنوع نقله لتفادي تعطل خدمات النظام"
         ));
@@ -257,9 +265,7 @@ pub fn check_move_allowed_on_disk(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn find_registered_windows_service_in_dir(dir: &Path) -> Option<String> {
-    use std::process::Command;
+fn match_registered_service_in_dir(dir: &Path, services: &[(String, String)]) -> Option<String> {
     let needle = dir
         .to_string_lossy()
         .replace('/', "\\")
@@ -268,7 +274,22 @@ fn find_registered_windows_service_in_dir(dir: &Path) -> Option<String> {
     if needle.len() < 4 {
         return None;
     }
-    let out = Command::new("reg")
+    for (svc_name, img_path) in services {
+        if img_path.contains(&needle) {
+            return Some(svc_name.clone());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn snapshot_windows_services() -> Vec<(String, String)> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(out) = Command::new("reg")
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "query",
             r"HKLM\SYSTEM\CurrentControlSet\Services",
@@ -277,11 +298,14 @@ fn find_registered_windows_service_in_dir(dir: &Path) -> Option<String> {
             "/s",
         ])
         .output()
-        .ok()?;
+    else {
+        return Vec::new();
+    };
     if !out.status.success() {
-        return None;
+        return Vec::new();
     }
     let text = String::from_utf8_lossy(&out.stdout);
+    let mut services = Vec::new();
     let mut current_svc = String::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -289,19 +313,17 @@ fn find_registered_windows_service_in_dir(dir: &Path) -> Option<String> {
             trimmed.strip_prefix(r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\")
         {
             current_svc = rest.split('\\').next().unwrap_or("").to_string();
-        } else if trimmed.to_ascii_lowercase().contains("imagepath") {
+        } else if trimmed.to_ascii_lowercase().contains("imagepath") && !current_svc.is_empty() {
             let line_l = trimmed.replace('/', "\\").to_ascii_lowercase();
-            if line_l.contains(&needle) && !current_svc.is_empty() {
-                return Some(current_svc);
-            }
+            services.push((current_svc.clone(), line_l));
         }
     }
-    None
+    services
 }
 
 #[cfg(not(windows))]
-fn find_registered_windows_service_in_dir(_dir: &Path) -> Option<String> {
-    None
+fn snapshot_windows_services() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 fn find_kernel_driver_sys(dir: &Path, max_depth: usize) -> Option<String> {
@@ -694,7 +716,9 @@ pub fn verify_shortcuts_for_junction(
 
 #[cfg(windows)]
 fn discover_uninstall_refs_for_path(junction_path: &Path) -> Vec<String> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let needle = junction_path
         .to_string_lossy()
         .replace('/', "\\")
@@ -708,6 +732,7 @@ fn discover_uninstall_refs_for_path(junction_path: &Path) -> Vec<String> {
     ] {
         for val_name in ["InstallLocation", "UninstallString"] {
             let Ok(out) = Command::new("reg")
+                .creation_flags(CREATE_NO_WINDOW)
                 .args(["query", key, "/v", val_name, "/s"])
                 .output()
             else {
@@ -1127,6 +1152,9 @@ impl AppMover {
             }
         }
 
+        // Query Windows services once (hidden, no CMD window) instead of once per folder.
+        let services = snapshot_windows_services();
+
         for (root, default_cat) in candidate_roots {
             let Ok(entries) = fs::read_dir(&root) else {
                 continue;
@@ -1140,6 +1168,10 @@ impl AppMover {
                 if seen_paths.contains(&key) {
                     continue;
                 }
+                // Skip blocked system/denylisted folders before walking their files.
+                if check_move_allowed(&p).is_err() {
+                    continue;
+                }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let (size_bytes, file_count) = measure_dir(&p);
                 // Only show substantial folders >= 150 MB to keep the list clean and fast
@@ -1151,7 +1183,7 @@ impl AppMover {
                 let running_proc = find_running_process_in_dir(&p);
                 let is_running = running_proc.is_some();
                 let (is_movable, block_reason_ar) =
-                    match check_move_allowed(&p).and_then(|()| check_move_allowed_on_disk(&p)) {
+                    match check_move_allowed_on_disk_with_services(&p, &services) {
                         Ok(()) => {
                             if let Some(proc_name) = running_proc {
                                 (

@@ -1,7 +1,9 @@
 //! Pure-Rust Native Windows Desktop GUI (`egui` / `eframe`) for Fadda.
 //!
-//! macOS-inspired minimal layout with Light/Dark theme support, Arabic RTL shaping,
-//! low text density, and native Windows UAC elevation support.
+//! Fast, non-blocking macOS-style interface:
+//! - All disk/registry/scan/move operations run on a background worker thread so the UI never freezes.
+//! - Automatic smart filtering: only actionable safe items and movable apps are shown.
+//! - Native Windows UAC elevation support (`runas`) built in.
 
 use crate::arabic_rtl::shape_arabic_rtl as ar;
 use crate::UiSummary;
@@ -14,6 +16,7 @@ use fadda_undelete::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 #[cfg(windows)]
 #[allow(clippy::upper_case_acronyms)]
@@ -153,11 +156,11 @@ impl Palette {
     fn light() -> Self {
         Self {
             bg: Color32::from_rgb(245, 245, 247),
-            toolbar: Color32::from_rgb(250, 250, 252),
+            toolbar: Color32::from_rgb(251, 251, 253),
             card: Color32::WHITE,
             border: Color32::from_rgb(229, 229, 234),
-            hairline: Color32::from_rgb(236, 236, 240),
-            track: Color32::from_rgb(235, 235, 239),
+            hairline: Color32::from_rgb(235, 235, 240),
+            track: Color32::from_rgb(236, 236, 240),
             pill_active: Color32::WHITE,
             ink: Color32::from_rgb(24, 24, 27),
             muted: Color32::from_rgb(113, 113, 122),
@@ -175,7 +178,7 @@ impl Palette {
     fn dark() -> Self {
         Self {
             bg: Color32::from_rgb(28, 28, 30),
-            toolbar: Color32::from_rgb(36, 36, 38),
+            toolbar: Color32::from_rgb(34, 34, 36),
             card: Color32::from_rgb(44, 44, 46),
             border: Color32::from_rgb(58, 58, 60),
             hairline: Color32::from_rgb(54, 54, 58),
@@ -248,6 +251,24 @@ fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
         });
 }
 
+fn app_avatar(ui: &mut egui::Ui, letter: &str, category: &str) {
+    let color = match category {
+        "game" => Color32::from_rgb(124, 58, 237),
+        "creative" => Color32::from_rgb(236, 72, 153),
+        "dev" => Color32::from_rgb(0, 122, 255),
+        _ => Color32::from_rgb(52, 199, 89),
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, Rounding::same(7.0), color);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        egui::FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+}
+
 fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, p: Palette) -> egui::Response {
     let desired = Vec2::new(38.0, 22.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired, egui::Sense::click());
@@ -301,7 +322,7 @@ fn save_framebuffer(path: &Path, image: &egui::ColorImage) -> std::io::Result<()
 }
 
 /// Backend interface connecting the native `egui/eframe` GUI to the real Rust engines.
-pub trait DesktopGuiBackend {
+pub trait DesktopGuiBackend: Send {
     fn list_drives(&mut self) -> Vec<NativeDriveInfo>;
     fn storage_root_display(&self) -> String;
     fn on_analyze(&mut self, drive_letter: &str) -> (UiSummary, Vec<AnalyzedItem>);
@@ -367,8 +388,177 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
     }
 }
 
+enum WorkerCmd {
+    RefreshDrives,
+    Analyze(String),
+    DeleteSafe,
+    Undo,
+    DiscoverApps,
+    MoveApp {
+        source_path: PathBuf,
+        app_name: String,
+        target_drive: String,
+    },
+    RestoreApp(String),
+    UndeleteQuick(String),
+    UndeleteDeep(String),
+    UndeleteRecover {
+        entries: Vec<DeletedFileEntry>,
+        dest_dir: PathBuf,
+    },
+    UpdateSettings {
+        refpack_enabled: bool,
+        live_query_opt_in: bool,
+    },
+}
+
+enum WorkerEvent {
+    Drives(Vec<NativeDriveInfo>),
+    Analyzed {
+        summary: UiSummary,
+        items: Vec<AnalyzedItem>,
+    },
+    DeletedSafe {
+        msg: String,
+        drives: Vec<NativeDriveInfo>,
+    },
+    Undone {
+        msg: String,
+        drives: Vec<NativeDriveInfo>,
+    },
+    AppsDiscovered(Vec<DetectedApp>),
+    AppMoved {
+        result: Result<MoveOutcome, String>,
+        apps: Vec<DetectedApp>,
+        drives: Vec<NativeDriveInfo>,
+    },
+    AppRestored {
+        result: Result<MoveOutcome, String>,
+        apps: Vec<DetectedApp>,
+        drives: Vec<NativeDriveInfo>,
+    },
+    UndeleteScanned(Result<UndeleteScanReport, String>),
+    UndeleteRecovered {
+        ok_cnt: usize,
+        fail_cnt: usize,
+    },
+}
+
+fn spawn_worker(
+    mut backend: Box<dyn DesktopGuiBackend>,
+    ctx: egui::Context,
+) -> (Sender<WorkerCmd>, Receiver<WorkerEvent>) {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+    let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
+
+    std::thread::spawn(move || {
+        while let Ok(cmd) = cmd_rx.recv() {
+            let evt = match cmd {
+                WorkerCmd::RefreshDrives => Some(WorkerEvent::Drives(backend.list_drives())),
+                WorkerCmd::Analyze(drive) => {
+                    let (summary, mut items) = backend.on_analyze(&drive);
+                    items.retain(|i| matches!(i.tier, VerdictTier::Safe));
+                    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    Some(WorkerEvent::Analyzed { summary, items })
+                }
+                WorkerCmd::DeleteSafe => {
+                    let msg = backend.on_delete_safe();
+                    let drives = backend.list_drives();
+                    Some(WorkerEvent::DeletedSafe { msg, drives })
+                }
+                WorkerCmd::Undo => {
+                    let msg = backend.on_undo();
+                    let drives = backend.list_drives();
+                    Some(WorkerEvent::Undone { msg, drives })
+                }
+                WorkerCmd::DiscoverApps => {
+                    let mut apps = backend.discover_apps(None);
+                    apps.retain(|a| a.is_movable || a.is_moved);
+                    apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    Some(WorkerEvent::AppsDiscovered(apps))
+                }
+                WorkerCmd::MoveApp {
+                    source_path,
+                    app_name,
+                    target_drive,
+                } => {
+                    let result = backend.move_app(&source_path, &app_name, &target_drive);
+                    let mut apps = backend.discover_apps(None);
+                    apps.retain(|a| a.is_movable || a.is_moved);
+                    apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    let drives = backend.list_drives();
+                    Some(WorkerEvent::AppMoved {
+                        result,
+                        apps,
+                        drives,
+                    })
+                }
+                WorkerCmd::RestoreApp(id) => {
+                    let result = backend.restore_app(&id);
+                    let mut apps = backend.discover_apps(None);
+                    apps.retain(|a| a.is_movable || a.is_moved);
+                    apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    let drives = backend.list_drives();
+                    Some(WorkerEvent::AppRestored {
+                        result,
+                        apps,
+                        drives,
+                    })
+                }
+                WorkerCmd::UndeleteQuick(drive) => {
+                    let res = backend.undelete_quick_scan(&drive).map(|mut r| {
+                        r.files
+                            .retain(|f| f.recoverability != Recoverability::Unrecoverable);
+                        r
+                    });
+                    Some(WorkerEvent::UndeleteScanned(res))
+                }
+                WorkerCmd::UndeleteDeep(drive) => {
+                    let res = backend.undelete_deep_scan(&drive).map(|mut r| {
+                        r.files
+                            .retain(|f| f.recoverability != Recoverability::Unrecoverable);
+                        r
+                    });
+                    Some(WorkerEvent::UndeleteScanned(res))
+                }
+                WorkerCmd::UndeleteRecover { entries, dest_dir } => {
+                    let mut ok_cnt = 0usize;
+                    let mut fail_cnt = 0usize;
+                    for entry in &entries {
+                        match backend.undelete_recover(entry, &dest_dir) {
+                            Ok(_) => ok_cnt += 1,
+                            Err(_) => fail_cnt += 1,
+                        }
+                    }
+                    Some(WorkerEvent::UndeleteRecovered { ok_cnt, fail_cnt })
+                }
+                WorkerCmd::UpdateSettings {
+                    refpack_enabled,
+                    live_query_opt_in,
+                } => {
+                    let s = backend.settings();
+                    s.refpack_enabled = refpack_enabled;
+                    s.live_query_opt_in = live_query_opt_in;
+                    None
+                }
+            };
+            if let Some(ev) = evt {
+                let _ = evt_tx.send(ev);
+                ctx.request_repaint();
+            }
+        }
+    });
+
+    (cmd_tx, evt_rx)
+}
+
 struct FaddaDesktopApp {
-    backend: Box<dyn DesktopGuiBackend>,
+    cmd_tx: Sender<WorkerCmd>,
+    evt_rx: Receiver<WorkerEvent>,
+    storage_root_display: String,
+    refpack_enabled: bool,
+    live_query_opt_in: bool,
+
     tab: ActiveTab,
     dark_mode: bool,
     elevated: bool,
@@ -377,15 +567,17 @@ struct FaddaDesktopApp {
 
     // Cleaner state
     cleaner_drive: String,
+    cleaner_busy: bool,
+    can_undo: bool,
     summary: Option<UiSummary>,
     analyzed_items: Vec<AnalyzedItem>,
     expanded_item_idx: Option<usize>,
     confirm_delete_open: bool,
     cleaner_status: Option<String>,
-    cleaner_filter: u8,
 
     // AppMove state
     appmove_target_drive: String,
+    apps_busy: bool,
     apps: Vec<DetectedApp>,
     apps_loaded: bool,
     pending_move_idx: Option<usize>,
@@ -394,11 +586,11 @@ struct FaddaDesktopApp {
     // Undelete state
     undelete_source_drive: String,
     undelete_dest_dir: String,
+    undelete_busy: bool,
     undelete_category_filter: String,
     undelete_report: Option<UndeleteScanReport>,
     selected_undelete_ids: HashSet<String>,
     undelete_status: Option<String>,
-    undelete_outcomes: Vec<RecoveryOutcome>,
 
     // Diagnostic framebuffer capture (opt-in via env var)
     capture_dir: Option<PathBuf>,
@@ -411,42 +603,138 @@ impl FaddaDesktopApp {
     fn new(cc: &eframe::CreationContext<'_>, mut backend: Box<dyn DesktopGuiBackend>) -> Self {
         configure_fonts(&cc.egui_ctx);
         apply_palette(&cc.egui_ctx, Palette::light(), false);
+
+        let storage_root_display = backend.storage_root_display();
+        let refpack_enabled = backend.settings().refpack_enabled;
+        let live_query_opt_in = backend.settings().live_query_opt_in;
         let drives = backend.list_drives();
         let default_target = default_non_c_drive(&drives, "C");
         let default_recover_dir = format!("{default_target}:\\FaddaRecovered");
 
+        let (cmd_tx, evt_rx) = spawn_worker(backend, cc.egui_ctx.clone());
+
         Self {
-            backend,
+            cmd_tx,
+            evt_rx,
+            storage_root_display,
+            refpack_enabled,
+            live_query_opt_in,
             tab: ActiveTab::Cleaner,
             dark_mode: false,
             elevated: win_elevation::is_elevated(),
             toast_msg: None,
             drives,
             cleaner_drive: "C".into(),
+            cleaner_busy: false,
+            can_undo: false,
             summary: None,
             analyzed_items: Vec::new(),
             expanded_item_idx: None,
             confirm_delete_open: false,
             cleaner_status: None,
-            cleaner_filter: 0,
             appmove_target_drive: default_target,
+            apps_busy: false,
             apps: Vec::new(),
             apps_loaded: false,
             pending_move_idx: None,
             appmove_status: None,
             undelete_source_drive: "C".into(),
             undelete_dest_dir: default_recover_dir,
+            undelete_busy: false,
             undelete_category_filter: "all".into(),
             undelete_report: None,
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
-            undelete_outcomes: Vec::new(),
             capture_dir: std::env::var_os("FADDA_GUI_CAPTURE_DIR")
                 .map(PathBuf::from)
                 .filter(|p| !fadda_core::StorageRootResolver::is_c_drive(p)),
             capture_index: 0,
             capture_frames: 0,
             capture_requested: false,
+        }
+    }
+
+    fn poll_worker(&mut self) {
+        while let Ok(evt) = self.evt_rx.try_recv() {
+            match evt {
+                WorkerEvent::Drives(drives) => {
+                    self.drives = drives;
+                }
+                WorkerEvent::Analyzed { summary, items } => {
+                    self.cleaner_busy = false;
+                    self.cleaner_status = None;
+                    self.summary = Some(summary);
+                    self.analyzed_items = items;
+                    self.expanded_item_idx = None;
+                    self.confirm_delete_open = false;
+                }
+                WorkerEvent::DeletedSafe { msg, drives } => {
+                    self.cleaner_busy = false;
+                    self.cleaner_status = Some(msg);
+                    self.can_undo = true;
+                    self.analyzed_items.clear();
+                    self.summary = None;
+                    self.drives = drives;
+                }
+                WorkerEvent::Undone { msg, drives } => {
+                    self.cleaner_busy = false;
+                    self.cleaner_status = Some(msg);
+                    self.can_undo = false;
+                    self.drives = drives;
+                }
+                WorkerEvent::AppsDiscovered(apps) => {
+                    self.apps_busy = false;
+                    self.apps_loaded = true;
+                    self.apps = apps;
+                }
+                WorkerEvent::AppMoved {
+                    result,
+                    apps,
+                    drives,
+                } => {
+                    self.apps_busy = false;
+                    self.apps = apps;
+                    self.drives = drives;
+                    self.appmove_status = Some(match result {
+                        Ok(out) => out.message_ar,
+                        Err(e) => e,
+                    });
+                }
+                WorkerEvent::AppRestored {
+                    result,
+                    apps,
+                    drives,
+                } => {
+                    self.apps_busy = false;
+                    self.apps = apps;
+                    self.drives = drives;
+                    self.appmove_status = Some(match result {
+                        Ok(out) => out.message_ar,
+                        Err(e) => e,
+                    });
+                }
+                WorkerEvent::UndeleteScanned(res) => {
+                    self.undelete_busy = false;
+                    self.selected_undelete_ids.clear();
+                    match res {
+                        Ok(rep) => {
+                            self.undelete_status = Some(format!("{} ملف", rep.files.len()));
+                            self.undelete_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.undelete_status = Some(e);
+                        }
+                    }
+                }
+                WorkerEvent::UndeleteRecovered { ok_cnt, fail_cnt } => {
+                    self.undelete_busy = false;
+                    self.undelete_status = Some(if fail_cnt == 0 {
+                        format!("تمت استعادة {ok_cnt} ملف")
+                    } else {
+                        format!("تمت استعادة {ok_cnt} وفشل {fail_cnt}")
+                    });
+                }
+            }
         }
     }
 
@@ -471,57 +759,66 @@ impl FaddaDesktopApp {
 
     fn render_top_nav(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = self.palette();
-        let full_w = ui.available_width();
-        let seg_w = 382.0_f32;
-        let side_w = ((full_w - seg_w) * 0.5).max(150.0);
+        let (bar_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), egui::Sense::hover());
+        ui.painter().rect_filled(bar_rect, 0.0, p.toolbar);
+        ui.painter().line_segment(
+            [bar_rect.left_bottom(), bar_rect.right_bottom()],
+            Stroke::new(1.0_f32, p.hairline),
+        );
 
-        ui.horizontal_centered(|ui| {
-            // Left side: macOS traffic lights + theme & admin pills
-            ui.allocate_ui_with_layout(
-                Vec2::new(side_w, 34.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
+        // Left zone: macOS traffic lights + theme & admin pills
+        let left_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.left() + 16.0, bar_rect.top()),
+            egui::pos2(bar_rect.left() + 260.0, bar_rect.bottom()),
+        );
+        ui.allocate_new_ui(
+            egui::UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                for c in [
+                    Color32::from_rgb(255, 95, 87),
+                    Color32::from_rgb(254, 188, 46),
+                    Color32::from_rgb(40, 200, 64),
+                ] {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 5.5, c);
+                    ui.add_space(2.0);
+                }
+                ui.add_space(10.0);
+                let theme_lbl = if self.dark_mode {
+                    "فاتح"
+                } else {
+                    "داكن"
+                };
+                if ui.add(pill_small(theme_lbl, p.ghost_bg, p.ink)).clicked() {
+                    self.dark_mode = !self.dark_mode;
+                    apply_palette(ctx, self.palette(), self.dark_mode);
+                }
+                if !self.elevated {
                     ui.add_space(4.0);
-                    for c in [
-                        Color32::from_rgb(255, 95, 87),
-                        Color32::from_rgb(254, 188, 46),
-                        Color32::from_rgb(40, 200, 64),
-                    ] {
-                        let (r, _) =
-                            ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
-                        ui.painter().circle_filled(r.center(), 5.5, c);
-                        ui.add_space(2.0);
+                    if ui
+                        .add(pill_small("مسؤول", p.review_bg, p.review_fg))
+                        .on_hover_text(ar("تشغيل بصلاحية المسؤول"))
+                        .clicked()
+                    {
+                        self.trigger_elevation(ctx);
                     }
-                    ui.add_space(10.0);
-                    let theme_lbl = if self.dark_mode {
-                        "فاتح"
-                    } else {
-                        "داكن"
-                    };
-                    if ui.add(pill_small(theme_lbl, p.ghost_bg, p.ink)).clicked() {
-                        self.dark_mode = !self.dark_mode;
-                        apply_palette(ctx, self.palette(), self.dark_mode);
-                    }
-                    if !self.elevated {
-                        ui.add_space(4.0);
-                        if ui
-                            .add(pill_small("مسؤول", p.review_bg, p.review_fg))
-                            .on_hover_text(ar("تشغيل بصلاحية المسؤول"))
-                            .clicked()
-                        {
-                            self.trigger_elevation(ctx);
-                        }
-                    }
-                },
-            );
+                }
+            },
+        );
 
-            // Center: macOS segmented control
+        // Exact horizontal center: macOS segmented control
+        let seg_w = 382.0_f32;
+        let seg_h = 33.0_f32;
+        let center_rect = egui::Rect::from_center_size(bar_rect.center(), Vec2::new(seg_w, seg_h));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center_rect), |ui| {
             egui::Frame::none()
                 .fill(p.track)
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(3.0))
                 .show(ui, |ui| {
-                    ui.set_width(seg_w - 6.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         let tabs = [
@@ -554,29 +851,33 @@ impl FaddaDesktopApp {
                             if ui.add(btn).clicked() {
                                 self.tab = t;
                                 self.toast_msg = None;
-                                if t == ActiveTab::AppMove && !self.apps_loaded {
-                                    self.apps = self.backend.discover_apps(None);
-                                    self.apps_loaded = true;
+                                if t == ActiveTab::AppMove && !self.apps_loaded && !self.apps_busy {
+                                    self.apps_busy = true;
+                                    let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
                                 }
                             }
                         }
                     });
                 });
-
-            // Right side (RTL brand)
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 34.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(ar("فضّي")).size(15.5).strong().color(p.ink));
-                    ui.add_space(4.0);
-                    let dot_color = if self.elevated { p.safe_fg } else { p.blue };
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.5, dot_color);
-                },
-            );
         });
+
+        // Right zone: Brand title + status dot
+        let right_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.right() - 180.0, bar_rect.top()),
+            egui::pos2(bar_rect.right() - 16.0, bar_rect.bottom()),
+        );
+        ui.allocate_new_ui(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ui.label(RichText::new(ar("فضّي")).size(15.5).strong().color(p.ink));
+                ui.add_space(4.0);
+                let dot_color = if self.elevated { p.safe_fg } else { p.blue };
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, dot_color);
+            },
+        );
     }
 
     fn render_drive_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -599,7 +900,7 @@ impl FaddaDesktopApp {
                                 self.trigger_elevation(ctx);
                             }
                             if ui.add(pill_small("تحديث", p.card, p.ink)).clicked() {
-                                self.drives = self.backend.list_drives();
+                                let _ = self.cmd_tx.send(WorkerCmd::RefreshDrives);
                             }
                             ui.add_space(6.0);
                             ui.label(
@@ -613,7 +914,7 @@ impl FaddaDesktopApp {
             return;
         }
 
-        let strip_w = (self.drives.len() as f32 * 108.0 + 8.0).min(ui.available_width());
+        let strip_w = (self.drives.len() as f32 * 114.0 + 8.0).min(ui.available_width());
         ui.horizontal(|ui| {
             ui.add_space(((ui.available_width() - strip_w) * 0.5).max(0.0));
             egui::Frame::none()
@@ -638,9 +939,9 @@ impl FaddaDesktopApp {
                                     Stroke::NONE
                                 })
                                 .rounding(Rounding::same(9.0))
-                                .inner_margin(egui::Margin::symmetric(11.0, 6.0))
+                                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                                 .show(ui, |ui| {
-                                    ui.set_width(82.0);
+                                    ui.set_width(90.0);
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!("{}:", drive.letter))
@@ -669,7 +970,7 @@ impl FaddaDesktopApp {
                                             .clamp(0.0, 1.0)
                                     };
                                     let (bar_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(82.0, 3.0),
+                                        Vec2::new(90.0, 3.0),
                                         egui::Sense::hover(),
                                     );
                                     ui.painter().rect_filled(
@@ -694,7 +995,7 @@ impl FaddaDesktopApp {
                                 ui.id().with(("drive_chip", &drive.letter)),
                                 egui::Sense::click(),
                             );
-                            if resp.clicked() {
+                            if resp.clicked() && !self.cleaner_busy {
                                 self.cleaner_drive = drive.letter.clone();
                                 self.summary = None;
                                 self.analyzed_items.clear();
@@ -716,43 +1017,60 @@ impl FaddaDesktopApp {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.add_space(28.0);
-                ui.label(RichText::new(ar("قابل للتحرير")).size(12.5).color(p.muted));
-                ui.add_space(4.0);
-                let total = self
-                    .summary
-                    .as_ref()
-                    .map(|s| format_bytes_human(s.safe_bytes))
-                    .unwrap_or_else(|| "—".into());
-                ui.label(RichText::new(total).size(48.0).strong().color(p.ink));
+                ui.label(RichText::new(ar("قابل للتنظيف")).size(12.5).color(p.muted));
+                ui.add_space(6.0);
+
+                if self.cleaner_busy {
+                    ui.add(egui::Spinner::new().size(34.0).color(p.blue));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(ar("جارٍ الفحص...")).size(13.0).color(p.muted));
+                } else {
+                    let total = self
+                        .summary
+                        .as_ref()
+                        .map(|s| format_bytes_human(s.safe_bytes))
+                        .unwrap_or_else(|| "0 MB".into());
+                    ui.label(
+                        RichText::new(total)
+                            .size(44.0)
+                            .strong()
+                            .color(if self.summary.is_some() { p.ink } else { p.muted }),
+                    );
+                }
 
                 if let Some(ref status) = self.cleaner_status {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(ar(status)).size(12.5).color(p.muted));
+                    ui.label(RichText::new(ar(status)).size(12.5).color(p.safe_fg));
                 }
 
-                ui.add_space(16.0);
+                ui.add_space(18.0);
                 let safe_count = self.summary.as_ref().map(|s| s.safe_count).unwrap_or(0);
+                let can_scan = !self.drives.is_empty() && !self.cleaner_busy;
+                let can_clean = safe_count > 0 && !self.cleaner_busy;
+                let row_w = if self.can_undo { 312.0 } else { 212.0 };
                 ui.horizontal(|ui| {
-                    let row_w = 316.0;
                     ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
 
-                    if ui.add(pill_ghost("تراجع", p)).clicked() {
-                        self.cleaner_status = Some(self.backend.on_undo());
-                        self.drives = self.backend.list_drives();
+                    if self.can_undo {
+                        if ui
+                            .add_enabled(!self.cleaner_busy, pill_ghost("تراجع", p))
+                            .clicked()
+                        {
+                            self.cleaner_busy = true;
+                            let _ = self.cmd_tx.send(WorkerCmd::Undo);
+                        }
+                        ui.add_space(8.0);
                     }
-                    ui.add_space(6.0);
-                    let can_analyze = !self.drives.is_empty();
-                    if ui.add_enabled(can_analyze, pill_ghost("حلّل", p)).clicked() {
-                        let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
-                        self.cleaner_status = Some(sum.headline_ar());
-                        self.summary = Some(sum);
-                        self.analyzed_items = items;
-                        self.expanded_item_idx = None;
-                        self.confirm_delete_open = false;
+                    if ui.add_enabled(can_scan, pill_ghost("فحص", p)).clicked() {
+                        self.cleaner_busy = true;
+                        self.cleaner_status = None;
+                        let _ = self
+                            .cmd_tx
+                            .send(WorkerCmd::Analyze(self.cleaner_drive.clone()));
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if ui
-                        .add_enabled(safe_count > 0, pill_primary("امسح الآمن", p, safe_count > 0))
+                        .add_enabled(can_clean, pill_primary("نظّف الآن", p, can_clean))
                         .clicked()
                     {
                         self.confirm_delete_open = true;
@@ -762,7 +1080,7 @@ impl FaddaDesktopApp {
             });
         });
 
-        // Clean inline confirmation strip when Delete Safe is clicked
+        // Clean inline confirmation strip
         if self.confirm_delete_open {
             if let Some(ref s) = self.summary {
                 ui.add_space(12.0);
@@ -776,7 +1094,7 @@ impl FaddaDesktopApp {
                         rtl_row(ui, |ui| {
                             ui.label(
                                 RichText::new(ar(&format!(
-                                    "نقل {} عنصر ({}) إلى الحجر الآمن؟",
+                                    "تنظيف {} عنصر ({})؟ يمكن التراجع لاحقاً.",
                                     s.safe_count,
                                     format_bytes_human(s.safe_bytes)
                                 )))
@@ -795,9 +1113,9 @@ impl FaddaDesktopApp {
                                         .add(pill_small("تأكيد", p.danger_fg, Color32::WHITE))
                                         .clicked()
                                     {
-                                        self.cleaner_status = Some(self.backend.on_delete_safe());
                                         self.confirm_delete_open = false;
-                                        self.drives = self.backend.list_drives();
+                                        self.cleaner_busy = true;
+                                        let _ = self.cmd_tx.send(WorkerCmd::DeleteSafe);
                                     }
                                 },
                             );
@@ -806,93 +1124,55 @@ impl FaddaDesktopApp {
             }
         }
 
-        // Items list card
+        // Cleanable items card (auto-filtered to safe cleanable items only — no Review clutter)
         ui.add_space(16.0);
         card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            // Centered filter segmented bar
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let bar_w = 276.0_f32;
-                ui.add_space(((ui.available_width() - bar_w) * 0.5).max(0.0));
-                egui::Frame::none()
-                    .fill(p.track)
-                    .rounding(Rounding::same(9.0))
-                    .inner_margin(egui::Margin::same(3.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for (val, lbl) in [(3, "محمي"), (2, "مراجعة"), (1, "آمن"), (0, "الكل")]
-                            {
-                                let active = self.cleaner_filter == val;
-                                let b = egui::Button::new(
-                                    RichText::new(ar(lbl)).size(12.0).color(if active {
-                                        p.ink
-                                    } else {
-                                        p.muted
-                                    }),
-                                )
-                                .fill(if active {
-                                    p.pill_active
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(6.5))
-                                .min_size(Vec2::new(66.0, 24.0));
-                                if ui.add(b).clicked() {
-                                    self.cleaner_filter = val;
-                                }
-                            }
-                        });
-                    });
-            });
-            ui.add_space(10.0);
-            hairline(ui, p);
-
-            let filtered: Vec<(usize, &AnalyzedItem)> = self
-                .analyzed_items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| match self.cleaner_filter {
-                    1 => matches!(item.tier, VerdictTier::Safe),
-                    2 => matches!(item.tier, VerdictTier::Review | VerdictTier::FoundByAi),
-                    3 => matches!(item.tier, VerdictTier::ProtectedOrUnknown),
-                    _ => true,
-                })
-                .collect();
-
-            if self.summary.is_none() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(46.0);
-                    ui.label(RichText::new(ar("لم يُحلَّل بعد")).size(14.0).color(p.muted));
-                    ui.add_space(12.0);
-                    let can_analyze = !self.drives.is_empty();
-                    if ui
-                        .add_enabled(can_analyze, pill_primary("حلّل", p, can_analyze))
-                        .clicked()
-                    {
-                        let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
-                        self.cleaner_status = Some(sum.headline_ar());
-                        self.summary = Some(sum);
-                        self.analyzed_items = items;
-                    }
-                    ui.add_space(46.0);
-                });
-            } else if filtered.is_empty() {
+            if self.cleaner_busy {
                 ui.vertical_centered(|ui| {
                     ui.add_space(48.0);
-                    ui.label(RichText::new(ar("نظيف")).size(14.5).color(p.muted));
+                    ui.label(
+                        RichText::new(ar("جارٍ تحليل الملفات المؤقتة والكاش..."))
+                            .size(13.5)
+                            .color(p.muted),
+                    );
+                    ui.add_space(48.0);
+                });
+            } else if self.summary.is_none() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(
+                        RichText::new(ar("اضغط «فحص» للبحث عن الملفات الزائدة"))
+                            .size(14.0)
+                            .color(p.muted),
+                    );
+                    ui.add_space(12.0);
+                    let can_scan = !self.drives.is_empty();
+                    if ui
+                        .add_enabled(can_scan, pill_primary("فحص", p, can_scan))
+                        .clicked()
+                    {
+                        self.cleaner_busy = true;
+                        let _ = self
+                            .cmd_tx
+                            .send(WorkerCmd::Analyze(self.cleaner_drive.clone()));
+                    }
+                    ui.add_space(48.0);
+                });
+            } else if self.analyzed_items.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(RichText::new(ar("جهازك نظيف")).size(14.5).color(p.safe_fg));
                     ui.add_space(48.0);
                 });
             } else {
                 let mut toggle_expand: Option<usize> = None;
-                for (pos, (idx, item)) in filtered.iter().enumerate() {
-                    if pos > 0 {
+                for (idx, item) in self.analyzed_items.iter().enumerate() {
+                    if idx > 0 {
                         hairline(ui, p);
                     }
-                    let expanded = self.expanded_item_idx == Some(*idx);
+                    let expanded = self.expanded_item_idx == Some(idx);
                     egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(18.0, 12.0))
                         .show(ui, |ui| {
@@ -902,16 +1182,13 @@ impl FaddaDesktopApp {
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or_else(|| item.path.to_str().unwrap_or(""));
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(ar(name)).size(13.5).color(p.ink),
-                                        )
-                                        .sense(egui::Sense::click()),
-                                    )
-                                    .clicked()
-                                {
-                                    toggle_expand = Some(*idx);
+                                let lbl = egui::Label::new(
+                                    RichText::new(ar(name)).size(13.5).color(p.ink),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click());
+                                if ui.add(lbl).clicked() {
+                                    toggle_expand = Some(idx);
                                 }
                                 ui.with_layout(
                                     egui::Layout::left_to_right(egui::Align::Center),
@@ -921,29 +1198,12 @@ impl FaddaDesktopApp {
                                                 .size(13.0)
                                                 .color(p.muted),
                                         );
-                                        ui.add_space(10.0);
-                                        match item.tier {
-                                            VerdictTier::Safe => {
-                                                badge(ui, "آمن", p.safe_bg, p.safe_fg)
-                                            }
-                                            VerdictTier::Review | VerdictTier::FoundByAi => {
-                                                badge(ui, "مراجعة", p.review_bg, p.review_fg)
-                                            }
-                                            VerdictTier::ProtectedOrUnknown => {
-                                                badge(ui, "محمي", p.track, p.muted)
-                                            }
-                                        }
                                     },
                                 );
                             });
                             if expanded {
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                                    ui.label(
-                                        RichText::new(ar(&item.reason_ar))
-                                            .size(12.0)
-                                            .color(p.muted),
-                                    );
                                     ui.label(
                                         RichText::new(item.path.to_string_lossy().as_ref())
                                             .size(11.0)
@@ -1011,11 +1271,14 @@ impl FaddaDesktopApp {
             }
 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if ui.add(pill_ghost("تحديث", p)).clicked() {
-                    self.apps = self.backend.discover_apps(None);
-                    self.apps_loaded = true;
+                if ui
+                    .add_enabled(!self.apps_busy, pill_ghost("تحديث", p))
+                    .clicked()
+                {
+                    self.apps_busy = true;
                     self.pending_move_idx = None;
                     self.appmove_status = None;
+                    let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
                 }
             });
         });
@@ -1062,21 +1325,13 @@ impl FaddaDesktopApp {
                                         .add(pill_small("تأكيد", p.blue, Color32::WHITE))
                                         .clicked()
                                     {
-                                        match self.backend.move_app(
-                                            &app.install_path,
-                                            &app.name,
-                                            &self.appmove_target_drive,
-                                        ) {
-                                            Ok(out) => {
-                                                self.appmove_status = Some(out.message_ar);
-                                                self.apps = self.backend.discover_apps(None);
-                                                self.drives = self.backend.list_drives();
-                                            }
-                                            Err(e) => {
-                                                self.appmove_status = Some(e);
-                                            }
-                                        }
                                         self.pending_move_idx = None;
+                                        self.apps_busy = true;
+                                        let _ = self.cmd_tx.send(WorkerCmd::MoveApp {
+                                            source_path: app.install_path,
+                                            app_name: app.name,
+                                            target_drive: self.appmove_target_drive.clone(),
+                                        });
                                     }
                                 },
                             );
@@ -1085,7 +1340,7 @@ impl FaddaDesktopApp {
             }
         }
 
-        // Apps table card
+        // Apps table card (movable apps only, sorted largest first)
         ui.add_space(12.0);
         let mut restore_id: Option<String> = None;
         let mut request_move_idx: Option<usize> = None;
@@ -1098,7 +1353,7 @@ impl FaddaDesktopApp {
                     rtl_row(ui, |ui| {
                         ui.label(RichText::new(ar("البرنامج")).size(12.0).color(p.muted));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add_space(86.0);
+                            ui.add_space(76.0);
                             ui.label(RichText::new(ar("الحجم")).size(12.0).color(p.muted));
                             ui.add_space(34.0);
                             ui.label(RichText::new(ar("القرص")).size(12.0).color(p.muted));
@@ -1107,12 +1362,24 @@ impl FaddaDesktopApp {
                 });
             hairline(ui, p);
 
-            if self.apps.is_empty() {
+            if self.apps_busy {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.add(egui::Spinner::new().size(28.0).color(p.blue));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(ar("جارٍ البحث عن البرامج القابلة للنقل..."))
+                            .size(13.5)
+                            .color(p.muted),
+                    );
+                    ui.add_space(48.0);
+                });
+            } else if self.apps.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(48.0);
                     ui.label(
                         RichText::new(ar(if self.apps_loaded {
-                            "لا توجد برامج"
+                            "لا توجد برامج قابلة للنقل"
                         } else {
                             "اضغط تحديث لعرض البرامج"
                         }))
@@ -1122,8 +1389,8 @@ impl FaddaDesktopApp {
                     if !self.apps_loaded {
                         ui.add_space(12.0);
                         if ui.add(pill_primary("تحديث", p, true)).clicked() {
-                            self.apps = self.backend.discover_apps(None);
-                            self.apps_loaded = true;
+                            self.apps_busy = true;
+                            let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
                         }
                     }
                     ui.add_space(48.0);
@@ -1134,10 +1401,23 @@ impl FaddaDesktopApp {
                         hairline(ui, p);
                     }
                     egui::Frame::none()
-                        .inner_margin(egui::Margin::symmetric(18.0, 12.0))
+                        .inner_margin(egui::Margin::symmetric(18.0, 11.0))
                         .show(ui, |ui| {
                             rtl_row(ui, |ui| {
-                                ui.label(RichText::new(ar(&app.name)).size(13.5).color(p.ink));
+                                let initial = app
+                                    .name
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.to_ascii_uppercase().to_string())
+                                    .unwrap_or_else(|| "A".into());
+                                app_avatar(ui, &initial, &app.category);
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(ar(&app.name)).size(13.5).color(p.ink),
+                                    )
+                                    .truncate(),
+                                );
                                 ui.with_layout(
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
@@ -1148,8 +1428,6 @@ impl FaddaDesktopApp {
                                             {
                                                 restore_id = Some(app.id.clone());
                                             }
-                                        } else if !app.is_movable {
-                                            badge(ui, "محمي", p.track, p.muted);
                                         } else if app
                                             .drive_letter
                                             .eq_ignore_ascii_case(&self.appmove_target_drive)
@@ -1161,7 +1439,7 @@ impl FaddaDesktopApp {
                                         {
                                             request_move_idx = Some(i);
                                         }
-                                        ui.add_space(18.0);
+                                        ui.add_space(16.0);
                                         ui.label(
                                             RichText::new(format_bytes_human(app.size_bytes))
                                                 .size(13.0)
@@ -1186,16 +1464,8 @@ impl FaddaDesktopApp {
             self.pending_move_idx = Some(idx);
         }
         if let Some(id) = restore_id {
-            match self.backend.restore_app(&id) {
-                Ok(out) => {
-                    self.appmove_status = Some(out.message_ar);
-                    self.apps = self.backend.discover_apps(None);
-                    self.drives = self.backend.list_drives();
-                }
-                Err(e) => {
-                    self.appmove_status = Some(e);
-                }
-            }
+            self.apps_busy = true;
+            let _ = self.cmd_tx.send(WorkerCmd::RestoreApp(id));
         }
     }
 
@@ -1212,7 +1482,6 @@ impl FaddaDesktopApp {
             ui.vertical_centered(|ui| {
                 ui.add_space(24.0);
 
-                // Source drive + destination folder
                 ui.horizontal(|ui| {
                     let row_w = 500.0_f32.min(ui.available_width() - 32.0);
                     ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
@@ -1272,7 +1541,7 @@ impl FaddaDesktopApp {
                     ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
 
                     if has_sel {
-                        let can_rec = dest_check.is_ok();
+                        let can_rec = dest_check.is_ok() && !self.undelete_busy;
                         let lbl = format!("استعادة ({})", self.selected_undelete_ids.len());
                         if ui
                             .add_enabled(
@@ -1290,8 +1559,8 @@ impl FaddaDesktopApp {
                             )
                             .clicked()
                         {
-                            let dest = PathBuf::from(&self.undelete_dest_dir);
-                            let to_recover: Vec<DeletedFileEntry> = self
+                            let dest_dir = PathBuf::from(&self.undelete_dest_dir);
+                            let entries: Vec<DeletedFileEntry> = self
                                 .undelete_report
                                 .as_ref()
                                 .map(|r| {
@@ -1302,56 +1571,37 @@ impl FaddaDesktopApp {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            let mut ok_cnt = 0usize;
-                            let mut fail_cnt = 0usize;
-                            self.undelete_outcomes.clear();
-                            for entry in &to_recover {
-                                match self.backend.undelete_recover(entry, &dest) {
-                                    Ok(out) => {
-                                        ok_cnt += 1;
-                                        self.undelete_outcomes.push(out);
-                                    }
-                                    Err(_) => fail_cnt += 1,
-                                }
-                            }
-                            self.undelete_status = Some(if fail_cnt == 0 {
-                                format!("تمت استعادة {ok_cnt} ملف")
-                            } else {
-                                format!("تمت استعادة {ok_cnt} وفشل {fail_cnt}")
-                            });
+                            self.undelete_busy = true;
+                            let _ = self
+                                .cmd_tx
+                                .send(WorkerCmd::UndeleteRecover { entries, dest_dir });
                         }
                         ui.add_space(6.0);
                     }
 
-                    if ui.add(pill_ghost("مسح عميق", p)).clicked() {
-                        match self.backend.undelete_deep_scan(&self.undelete_source_drive) {
-                            Ok(rep) => {
-                                self.undelete_status =
-                                    Some(format!("{} ملف", rep.recoverable_count));
-                                self.selected_undelete_ids.clear();
-                                self.undelete_report = Some(rep);
-                            }
-                            Err(e) => {
-                                self.undelete_status = Some(e);
-                            }
-                        }
+                    if ui
+                        .add_enabled(!self.undelete_busy, pill_ghost("مسح عميق", p))
+                        .clicked()
+                    {
+                        self.undelete_busy = true;
+                        self.undelete_status = None;
+                        let _ = self
+                            .cmd_tx
+                            .send(WorkerCmd::UndeleteDeep(self.undelete_source_drive.clone()));
                     }
                     ui.add_space(6.0);
-                    if ui.add(pill_primary("مسح سريع", p, true)).clicked() {
-                        match self
-                            .backend
-                            .undelete_quick_scan(&self.undelete_source_drive)
-                        {
-                            Ok(rep) => {
-                                self.undelete_status =
-                                    Some(format!("{} قابل للاستعادة", rep.recoverable_count));
-                                self.selected_undelete_ids.clear();
-                                self.undelete_report = Some(rep);
-                            }
-                            Err(e) => {
-                                self.undelete_status = Some(e);
-                            }
-                        }
+                    if ui
+                        .add_enabled(
+                            !self.undelete_busy,
+                            pill_primary("مسح سريع", p, !self.undelete_busy),
+                        )
+                        .clicked()
+                    {
+                        self.undelete_busy = true;
+                        self.undelete_status = None;
+                        let _ = self
+                            .cmd_tx
+                            .send(WorkerCmd::UndeleteQuick(self.undelete_source_drive.clone()));
                     }
                 });
 
@@ -1378,7 +1628,19 @@ impl FaddaDesktopApp {
         ui.add_space(16.0);
         card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if let Some(ref rep) = self.undelete_report {
+            if self.undelete_busy {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.add(egui::Spinner::new().size(28.0).color(p.blue));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(ar("جارٍ البحث عن الملفات المحذوفة..."))
+                            .size(13.5)
+                            .color(p.muted),
+                    );
+                    ui.add_space(48.0);
+                });
+            } else if let Some(ref rep) = self.undelete_report {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let bar_w = 334.0_f32;
@@ -1443,26 +1705,24 @@ impl FaddaDesktopApp {
                         if pos > 0 {
                             hairline(ui, p);
                         }
-                        let selectable = f.recoverability != Recoverability::Unrecoverable;
                         let mut checked = self.selected_undelete_ids.contains(&f.id);
                         egui::Frame::none()
                             .inner_margin(egui::Margin::symmetric(18.0, 11.0))
                             .show(ui, |ui| {
                                 rtl_row(ui, |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            selectable,
-                                            egui::Checkbox::new(&mut checked, ""),
-                                        )
-                                        .changed()
-                                    {
+                                    if ui.checkbox(&mut checked, "").changed() {
                                         if checked {
                                             self.selected_undelete_ids.insert(f.id.clone());
                                         } else {
                                             self.selected_undelete_ids.remove(&f.id);
                                         }
                                     }
-                                    ui.label(RichText::new(ar(&f.name)).size(13.5).color(p.ink));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(ar(&f.name)).size(13.5).color(p.ink),
+                                        )
+                                        .truncate(),
+                                    );
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
@@ -1505,9 +1765,9 @@ impl FaddaDesktopApp {
 
     fn render_settings_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = self.palette();
-        let storage_disp = self.backend.storage_root_display();
         let elevated = self.elevated;
         let mut ask_elevate = false;
+        let mut settings_changed = false;
 
         card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1525,13 +1785,14 @@ impl FaddaDesktopApp {
                                 .inner_margin(egui::Margin::same(2.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")]
-                                        {
+                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")] {
                                             let active = self.dark_mode == dark;
                                             let b = egui::Button::new(
-                                                RichText::new(ar(lbl))
-                                                    .size(12.0)
-                                                    .color(if active { p.ink } else { p.muted }),
+                                                RichText::new(ar(lbl)).size(12.0).color(if active {
+                                                    p.ink
+                                                } else {
+                                                    p.muted
+                                                }),
                                             )
                                             .fill(if active {
                                                 p.pill_active
@@ -1582,14 +1843,16 @@ impl FaddaDesktopApp {
                     rtl_row(ui, |ui| {
                         ui.label(RichText::new(ar("مجلد البيانات")).size(14.0).color(p.ink));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(&storage_disp).size(12.5).color(p.muted));
+                            ui.label(
+                                RichText::new(&self.storage_root_display)
+                                    .size(12.5)
+                                    .color(p.muted),
+                            );
                         });
                     });
                 });
 
             hairline(ui, p);
-
-            let settings = self.backend.settings();
 
             // Row 4: Refpack
             egui::Frame::none()
@@ -1602,7 +1865,9 @@ impl FaddaDesktopApp {
                                 .color(p.ink),
                         );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            toggle_switch(ui, &mut settings.refpack_enabled, p);
+                            if toggle_switch(ui, &mut self.refpack_enabled, p).changed() {
+                                settings_changed = true;
+                            }
                         });
                     });
                 });
@@ -1620,7 +1885,9 @@ impl FaddaDesktopApp {
                                 .color(p.ink),
                         );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            toggle_switch(ui, &mut settings.live_query_opt_in, p);
+                            if toggle_switch(ui, &mut self.live_query_opt_in, p).changed() {
+                                settings_changed = true;
+                            }
                         });
                     });
                 });
@@ -1631,6 +1898,12 @@ impl FaddaDesktopApp {
             ui.label(RichText::new(ar("فضّي 2.0")).size(11.5).color(p.muted));
         });
 
+        if settings_changed {
+            let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
+                refpack_enabled: self.refpack_enabled,
+                live_query_opt_in: self.live_query_opt_in,
+            });
+        }
         if ask_elevate {
             self.trigger_elevation(ctx);
         }
@@ -1667,6 +1940,8 @@ impl FaddaDesktopApp {
 
 impl eframe::App for FaddaDesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_worker();
+
         if let Some(dir) = self.capture_dir.clone() {
             let image = ctx.input(|input| {
                 input.events.iter().find_map(|event| {
@@ -1711,30 +1986,19 @@ impl eframe::App for FaddaDesktopApp {
         }
 
         let p = self.palette();
-        egui::TopBottomPanel::top("fadda_top_nav")
-            .exact_height(52.0)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::none()
-                    .fill(p.toolbar)
-                    .stroke(Stroke::new(1.0_f32, p.hairline))
-                    .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
-            )
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(p.bg).inner_margin(egui::Margin::same(0.0)))
             .show(ctx, |ui| {
                 self.render_top_nav(ctx, ui);
-            });
-
-        egui::CentralPanel::default()
-            .frame(
                 egui::Frame::none()
                     .fill(p.bg)
-                    .inner_margin(egui::Margin::symmetric(24.0, 22.0)),
-            )
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("native_page_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.render_content(ctx, ui));
+                    .inner_margin(egui::Margin::symmetric(24.0, 22.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("native_page_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.render_content(ctx, ui));
+                    });
             });
 
         if self.capture_dir.is_some() {
