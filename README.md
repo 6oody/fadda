@@ -1,4 +1,4 @@
-# فضّي — Fadda v1.8
+# فضّي — Fadda v1.8.4
 
 تطبيق سطح مكتب أصلي لنظام Windows مكتوب بـ **Rust** بواجهة رسومية أصلية (`egui/eframe`) — بدون متصفح، بدون موقع ويب، وبدون الحاجة لسطر الأوامر للمستخدم العادي — يجمع ثلاث وظائف رئيسية بأمان صارم:
 
@@ -26,3 +26,10 @@ cargo build --release --bin fadda
 الناتج: `windows-fadda\target\release\fadda.exe` (نقرة مزدوجة تفتح واجهة سطح المكتب الأصلية مباشرة).
 
 راجع [`windows-fadda/CONTINUATION.md`](windows-fadda/CONTINUATION.md) و[`CHANGES.md`](CHANGES.md) لتفاصيل نتائج الاختبارات وقائمة التحقق الحية على Windows.
+
+## آخر تحقق وتسليم
+
+- Windows CI Run [`46567671941`](https://github.com/6oody/fadda/actions/runs/46567671941) على الالتزام `5493794`: `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار ورفع Artifact كلها **PASS**؛ 58/58 اختبار ناجح.
+- حجم `fadda.exe`: `4,667,904` بايت؛ SHA-256: `EFC3245F26E7732BC136DF2420D950B87B0E3737B300B30582002FB2BAB8CEDB`.
+- راجع [`NEXT_STEPS.md`](NEXT_STEPS.md) لخطة التحقق الحي، و[`AGENT_HANDOFF_PROMPT.md`](AGENT_HANDOFF_PROMPT.md) لبرومت الوكيل الذي سيكمل العمل.
+- يضم مسار البناء الآن خطوة لتجميع المصدر بـ `git archive` ورفع `fadda-v1.8-src.zip` مع `fadda.exe` وملف SHA-256 في Artifact واحد؛ تحقق من Artifact في أول تشغيل CI بعد هذا التحديث.

@@ -1,9 +1,9 @@
 {
   "project": "Fadda",
-  "version": "1.8.1",
+  "version": "1.8.4",
   "branch": "agent-handoff/2026-11-29",
-  "verified_commit": "e2456e9",
-  "generated_at_utc": "2026-12-01T02:38:00Z",
+  "verified_commit": "5493794",
+  "generated_at_utc": "2026-12-01",
   "environments": {
     "linux_sandbox": {
       "os": "linux-x86_64",
@@ -13,9 +13,9 @@
     "windows_ci": {
       "os": "windows-latest (x86_64-pc-windows-msvc)",
       "workflow": ".github/workflows/build-windows.yml",
-      "run_id": 46562030693,
-      "run_url": "https://github.com/6oody/fadda/actions/runs/46562030693",
-      "artifact_id": 15445699453,
+      "run_id": 46567671941,
+      "run_url": "https://github.com/6oody/fadda/actions/runs/46567671941",
+      "artifact_id": 15448058494,
       "artifact_name": "fadda-v1.8-windows-x86_64"
     }
   },
@@ -24,20 +24,23 @@
       "command": "cargo fmt --check",
       "linux_status": "PASS",
       "windows_ci_status": "PASS",
+      "windows_ci_step": "Verify formatting (cargo fmt --check)",
       "exit_code": 0
     },
     "cargo_clippy_all_targets": {
       "command": "cargo clippy --workspace --all-targets -- -D warnings",
       "linux_status": "PASS",
       "windows_ci_status": "PASS",
+      "windows_ci_step": "Verify clippy (-D warnings)",
       "warnings": 0,
       "exit_code": 0
     },
     "cargo_test_workspace": {
       "command": "cargo test --workspace",
-      "linux_status": "PASS",
+      "linux_status": "INCOMPLETE_TIMEOUT_DURING_LOCAL_REBUILD",
       "windows_ci_status": "PASS",
-      "exit_code": 0,
+      "windows_ci_step": "Run unit tests (cargo test --workspace)",
+      "exit_code_windows": 0,
       "total_tests": 58,
       "passed": 58,
       "failed": 0,
@@ -64,9 +67,9 @@
       "pe_format_verified": "PE32+ (MZ, PE\\0\\0, machine=0x8664, opt_magic=0x020b)",
       "fadda_exe_built": true,
       "fadda_exe_size_bytes": 4667904,
-      "fadda_exe_sha256": "CDFAD7F0B2FE032F922B960975F40CA34585257B891E6B71B09651DE1B923193",
-      "github_actions_run_id": 46562030693,
-      "github_actions_artifact_id": 15445699453,
+      "fadda_exe_sha256": "EFC3245F26E7732BC136DF2420D950B87B0E3737B300B30582002FB2BAB8CEDB",
+      "github_actions_run_id": 46567671941,
+      "github_actions_artifact_id": 15448058494,
       "delivered_via_present_asset": true
     }
   },
@@ -76,6 +79,7 @@
     "Live egui/eframe OpenGL/WGL window rendering and Arabic font shaping (Segoe UI / Tahoma) on DESKTOP-SHT4V9P",
     "Live C: free-space delta on DESKTOP-SHT4V9P (128 GB SSD, ~9 MB free)"
   ],
+  "local_linux_validation_note": "cargo fmt --check and cargo clippy --workspace --all-targets -- -D warnings completed successfully; cargo test --workspace was attempted but exceeded the 300-second local execution timeout while compiling. Full Windows CI cargo test --workspace passed with 58 tests.",
   "boundaries_verified": {
     "no_fadda_data_on_c_drive": "Enforced by StorageRootResolver::is_c_drive guard and tested in selftest + default_non_c_drive_never_picks_c_when_another_drive_exists",
     "undelete_refuses_same_drive": "Verified by recovery_refuses_same_drive_destination test and GUI inline validation",

@@ -38,6 +38,10 @@ jobs:
           Write-Output "Size: $($info.Length) bytes"
           Write-Output "SHA256: $hash"
           "$hash  fadda.exe" | Out-File -Encoding ascii "target\release\fadda.exe.sha256"
+      - name: Package source archive
+        shell: pwsh
+        working-directory: .
+        run: git archive --format=zip --output=fadda-v1.8-src.zip HEAD
       - name: Upload fadda.exe artifact
         uses: actions/upload-artifact@v4
         with:
@@ -45,3 +49,4 @@ jobs:
           path: |
             windows-fadda/target/release/fadda.exe
             windows-fadda/target/release/fadda.exe.sha256
+            fadda-v1.8-src.zip
