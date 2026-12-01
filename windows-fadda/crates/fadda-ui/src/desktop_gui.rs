@@ -248,6 +248,23 @@ fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
         });
 }
 
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, p: Palette) -> egui::Response {
+    let desired = Vec2::new(38.0, 22.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let how_on = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let bg = if *on { p.safe_fg } else { p.border };
+    let r = rect.height() * 0.5;
+    ui.painter().rect_filled(rect, Rounding::same(r), bg);
+    let cx = egui::lerp((rect.left() + r)..=(rect.right() - r), how_on);
+    let center = egui::pos2(cx, rect.center().y);
+    ui.painter().circle_filled(center, r - 2.5, Color32::WHITE);
+    resp
+}
+
 fn rtl_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
@@ -455,7 +472,8 @@ impl FaddaDesktopApp {
     fn render_top_nav(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = self.palette();
         let full_w = ui.available_width();
-        let side_w = ((full_w - 430.0) * 0.5).max(150.0);
+        let seg_w = 382.0_f32;
+        let side_w = ((full_w - seg_w) * 0.5).max(150.0);
 
         ui.horizontal_centered(|ui| {
             // Left side: macOS traffic lights + theme & admin pills
@@ -503,6 +521,7 @@ impl FaddaDesktopApp {
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(3.0))
                 .show(ui, |ui| {
+                    ui.set_width(seg_w - 6.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         let tabs = [
@@ -563,7 +582,9 @@ impl FaddaDesktopApp {
     fn render_drive_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = self.palette();
         if self.drives.is_empty() {
-            ui.vertical_centered(|ui| {
+            let pill_w = if self.elevated { 250.0_f32 } else { 355.0_f32 };
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - pill_w) * 0.5).max(0.0));
                 egui::Frame::none()
                     .fill(p.track)
                     .rounding(Rounding::same(18.0))
@@ -580,7 +601,7 @@ impl FaddaDesktopApp {
                             if ui.add(pill_small("تحديث", p.card, p.ink)).clicked() {
                                 self.drives = self.backend.list_drives();
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(ar("الأقراص غير متاحة حالياً"))
                                     .size(12.5)
@@ -592,7 +613,9 @@ impl FaddaDesktopApp {
             return;
         }
 
-        ui.vertical_centered(|ui| {
+        let strip_w = (self.drives.len() as f32 * 108.0 + 8.0).min(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.add_space(((ui.available_width() - strip_w) * 0.5).max(0.0));
             egui::Frame::none()
                 .fill(p.track)
                 .rounding(Rounding::same(12.0))
@@ -790,7 +813,9 @@ impl FaddaDesktopApp {
 
             // Centered filter segmented bar
             ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                let bar_w = 276.0_f32;
+                ui.add_space(((ui.available_width() - bar_w) * 0.5).max(0.0));
                 egui::Frame::none()
                     .fill(p.track)
                     .rounding(Rounding::same(9.0))
@@ -1355,7 +1380,9 @@ impl FaddaDesktopApp {
             ui.set_width(ui.available_width());
             if let Some(ref rep) = self.undelete_report {
                 ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    let bar_w = 334.0_f32;
+                    ui.add_space(((ui.available_width() - bar_w) * 0.5).max(0.0));
                     egui::Frame::none()
                         .fill(p.track)
                         .rounding(Rounding::same(9.0))
@@ -1575,7 +1602,7 @@ impl FaddaDesktopApp {
                                 .color(p.ink),
                         );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.checkbox(&mut settings.refpack_enabled, "");
+                            toggle_switch(ui, &mut settings.refpack_enabled, p);
                         });
                     });
                 });
@@ -1593,7 +1620,7 @@ impl FaddaDesktopApp {
                                 .color(p.ink),
                         );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.checkbox(&mut settings.live_query_opt_in, "");
+                            toggle_switch(ui, &mut settings.live_query_opt_in, p);
                         });
                     });
                 });
@@ -1686,6 +1713,7 @@ impl eframe::App for FaddaDesktopApp {
         let p = self.palette();
         egui::TopBottomPanel::top("fadda_top_nav")
             .exact_height(52.0)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::none()
                     .fill(p.toolbar)
@@ -1729,6 +1757,7 @@ fn apply_palette(ctx: &egui::Context, p: Palette, dark: bool) {
     ctx.style_mut(|style| {
         style.visuals.panel_fill = p.bg;
         style.visuals.window_fill = p.card;
+        style.visuals.extreme_bg_color = p.ghost_bg;
         style.visuals.override_text_color = Some(p.ink);
         style.visuals.selection.bg_fill = p.blue.linear_multiply(0.2);
         style.visuals.selection.stroke = Stroke::new(1.0_f32, p.blue);
