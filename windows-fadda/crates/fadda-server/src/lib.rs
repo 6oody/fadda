@@ -146,55 +146,111 @@ pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std:
     }
 
     // Launch native chromeless desktop app window (Edge WebView --app mode -> Chrome -> default browser)
-    launch_native_app_window(&url, &storage_root_dir);
+    launch_native_app_window(&url, &storage_root_dir)?;
     Ok(())
 }
 
 #[cfg(windows)]
-fn launch_native_app_window(url: &str, storage_root_dir: &Path) {
+fn launch_native_app_window(url: &str, storage_root_dir: &Path) -> std::io::Result<()> {
     use std::process::Command;
 
-    // Keep browser app profile inside Fadda's non-C: storage root so nothing writes to C:
     let profile_dir = storage_root_dir.join("desktop-profile");
-    let _ = fs::create_dir_all(&profile_dir);
-
-    let edge_candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    ];
-    let chrome_candidates = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ];
-
-    for exe in edge_candidates.iter().chain(chrome_candidates.iter()) {
-        if Path::new(exe).is_file() {
-            let child = Command::new(exe)
-                .arg(format!("--app={}", url))
-                .arg("--window-size=1140,760")
-                .arg(format!("--user-data-dir={}", profile_dir.display()))
-                .arg("--no-first-run")
-                .arg("--no-default-browser-check")
-                .arg("--disable-extensions")
-                .spawn();
-            if let Ok(mut ch) = child {
-                let _ = ch.wait();
-                return;
+    fs::create_dir_all(&profile_dir)?;
+    let log_path = storage_root_dir.join("desktop-startup.log");
+    let log = |message: &str| {
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    };
+    log(&format!(
+        "Starting UI at {url}; profile={}",
+        profile_dir.display()
+    ));
+    let mut candidates = Vec::new();
+    // Honor a supplied executable first; all profile/cache/temp data remains under StorageRoot.
+    if let Some(path) = std::env::var_os("FADDA_BROWSER_EXE") {
+        candidates.push(PathBuf::from(path));
+    }
+    for drive in enumerate_drives() {
+        let root = format!("{}:\\", drive.letter.trim_end_matches(':'));
+        for relative in [
+            r"Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Program Files\Google\Chrome\Application\chrome.exe",
+            r"Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ] {
+            candidates.push(Path::new(&root).join(relative));
+        }
+    }
+    for variable in ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
+        if let Some(base) = std::env::var_os(variable) {
+            for relative in [
+                r"Microsoft\Edge\Application\msedge.exe",
+                r"Google\Chrome\Application\chrome.exe",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"Vivaldi\Application\vivaldi.exe",
+            ] {
+                candidates.push(PathBuf::from(&base).join(relative));
             }
         }
     }
-
-    // Fallback: open in default browser and keep server alive
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    loop {
-        thread::sleep(std::time::Duration::from_secs(3600));
+    let mut tried = HashSet::new();
+    for exe in candidates {
+        if !tried.insert(exe.to_string_lossy().to_lowercase()) {
+            continue;
+        }
+        if !exe.is_file() {
+            log(&format!("Unavailable: {}", exe.display()));
+            continue;
+        }
+        log(&format!("Launching: {}", exe.display()));
+        match Command::new(&exe)
+            .arg(format!("--app={}", url))
+            .arg("--window-size=1140,760")
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg(format!(
+                "--disk-cache-dir={}",
+                profile_dir.join("cache").display()
+            ))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-extensions")
+            .env("TEMP", storage_root_dir)
+            .env("TMP", storage_root_dir)
+            .spawn()
+        {
+            Ok(mut child) => {
+                thread::sleep(std::time::Duration::from_secs(2));
+                if let Some(status) = child.try_wait()? {
+                    log(&format!(
+                        "Browser exited before window verification: {status}"
+                    ));
+                    continue;
+                }
+                log("Browser process running (visual rendering not yet verified)");
+                let status = child.wait()?;
+                log(&format!("Browser closed: {status}"));
+                return Ok(());
+            }
+            Err(error) => log(&format!("Launch failed: {error}")),
+        }
     }
+    Err(std::io::Error::other(format!(
+        "No app-window browser could be started. See {}. Install Edge/Chrome/Brave or set FADDA_BROWSER_EXE.",
+        log_path.display()
+    )))
 }
 
 #[cfg(not(windows))]
-fn launch_native_app_window(url: &str, _storage_root_dir: &Path) {
+fn launch_native_app_window(url: &str, _storage_root_dir: &Path) -> std::io::Result<()> {
     println!("Fadda Native Desktop Server running at {url}");
     thread::sleep(std::time::Duration::from_secs(1));
+    Ok(())
 }
 
 fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {

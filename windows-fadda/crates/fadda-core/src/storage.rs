@@ -66,6 +66,17 @@ impl StorageRootResolver {
 
         #[cfg(windows)]
         {
+            // Portable installs must not depend on permission to create a drive-root folder.
+            // In particular, G:\FaddaTask is shared while G:\FaddaData may not be.
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    if !Self::is_c_drive(parent) {
+                        let target = parent.join("data");
+                        fs::create_dir_all(&target)?;
+                        return Ok(StorageRoot { root: target });
+                    }
+                }
+            }
             // Prefer G: (user's 1 TB HDD), then D..Z (never C:)
             let mut candidates = vec!['G'];
             for letter in 'D'..='Z' {
@@ -82,16 +93,10 @@ impl StorageRootResolver {
                     }
                 }
             }
-            // Graceful fallback for single-drive (C:-only) PCs so Fadda still runs cleanly
-            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-                let fallback = PathBuf::from(local_app).join("FaddaData");
-                if fs::create_dir_all(&fallback).is_ok() {
-                    return Ok(StorageRoot { root: fallback });
-                }
-            }
-            let tmp_fallback = std::env::temp_dir().join("FaddaData");
-            fs::create_dir_all(&tmp_fallback)?;
-            Ok(StorageRoot { root: tmp_fallback })
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "No writable non-C: storage. Place fadda.exe on a writable non-C: drive or set FADDA_DATA_DIR.",
+            ))
         }
 
         #[cfg(not(windows))]

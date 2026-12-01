@@ -985,6 +985,26 @@ impl DesktopGuiBackend for Engine {
 #[cfg(not(windows))]
 fn attach_parent_console_if_cli() {}
 
+fn report_startup_error(message: &str) {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = "Fadda - startup error"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // Release builds have no console, so launch errors must also be visible.
+        unsafe {
+            MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x10);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
@@ -1002,9 +1022,11 @@ fn main() {
 
     match args.get(1).map(|s| s.as_str()) {
         None => {
-            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
-            if let Err(e) = fadda_server::run_desktop_app(storage, None) {
-                eprintln!("Fadda desktop app launch error: {e}");
+            match StorageRootResolver::resolve()
+                .and_then(|storage| fadda_server::run_desktop_app(storage, None))
+            {
+                Ok(()) => {}
+                Err(e) => report_startup_error(&format!("Fadda desktop app launch error: {e}")),
             }
             return;
         }
