@@ -1,16 +1,11 @@
-//! Pure-Rust Native Windows Desktop GUI (`egui` / `eframe`) for Fadda v1.8.
+//! Pure-Rust Native Windows Desktop GUI (`egui` / `eframe`) for Fadda.
 //!
-//! Zero browser, zero website, zero CLI required for the end user:
-//! - Tab 1: **التنظيف الآمن (Cleaner)** — Big Analyze + Delete Safe + Undo buttons + SAFE/REVIEW/AI list
-//! - Tab 2: **نقل البرامج (AppMove — EaseUS replacement)** — Safe NTFS Junction moving with Denylist,
-//!   honest space-freed preview, confirmation, and one-click Restore
-//! - Tab 3: **استعادة الملفات (Undelete — Disk Drill replacement)** — Read-only NTFS Quick Scan (MFT)
-//!   & Deep Scan (Carving), honest `$Bitmap` recoverability verdicts, and safe recovery to a different drive
-//! - Tab 4: **الإعدادات والحماية (Settings)** — NetRef / Live Query toggles, HardGuard status, storage root (never C:)
+//! macOS-inspired minimal layout with Light/Dark theme support, Arabic RTL shaping,
+//! low text density, and native Windows UAC elevation support.
 
 use crate::arabic_rtl::shape_arabic_rtl as ar;
 use crate::UiSummary;
-use eframe::egui::{self, Color32, RichText, Rounding, Vec2};
+use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
 use fadda_core::{drives::NativeDriveInfo, AnalyzedItem, FaddaSettings, VerdictTier};
 use fadda_mover::{DetectedApp, MoveOutcome};
 use fadda_undelete::{
@@ -20,20 +15,237 @@ use fadda_undelete::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-const SURFACE: Color32 = Color32::from_rgb(245, 245, 247);
-const INK: Color32 = Color32::from_rgb(24, 24, 27);
-const BLUE: Color32 = Color32::from_rgb(0, 122, 255);
+#[cfg(windows)]
+mod win_elevation {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
 
-fn card() -> egui::Frame {
-    egui::Frame::none()
-        .fill(Color32::WHITE)
-        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(225, 225, 230)))
-        .rounding(Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(18.0))
+    type HANDLE = *mut core::ffi::c_void;
+    type BOOL = i32;
+    type DWORD = u32;
+    type HWND = *mut core::ffi::c_void;
+    type HINSTANCE = *mut core::ffi::c_void;
+
+    const TOKEN_QUERY: DWORD = 0x0008;
+    const TOKEN_ELEVATION_CLASS: DWORD = 20;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: DWORD,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> HANDLE;
+        fn CloseHandle(h: HANDLE) -> BOOL;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: HANDLE,
+            desired_access: DWORD,
+            token_handle: *mut HANDLE,
+        ) -> BOOL;
+        fn GetTokenInformation(
+            token_handle: HANDLE,
+            token_information_class: DWORD,
+            token_information: *mut core::ffi::c_void,
+            token_information_length: DWORD,
+            return_length: *mut DWORD,
+        ) -> BOOL;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: HWND,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> HINSTANCE;
+    }
+
+    fn to_wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn is_elevated() -> bool {
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevation = TokenElevation {
+                token_is_elevated: 0,
+            };
+            let mut ret_len: DWORD = 0;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                (&mut elevation as *mut TokenElevation).cast(),
+                std::mem::size_of::<TokenElevation>() as DWORD,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elevation.token_is_elevated != 0
+        }
+    }
+
+    pub fn relaunch_as_admin() -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let verb = to_wide(OsStr::new("runas"));
+        let file = to_wide(exe.as_os_str());
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            ) as isize
+        };
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err("تم إلغاء صلاحية المسؤول".into())
+        }
+    }
 }
 
-/// A horizontal row must allocate its content height, not the whole remaining
-/// viewport. The latter put the old toolbar in the middle of an empty window.
+#[cfg(not(windows))]
+mod win_elevation {
+    pub fn is_elevated() -> bool {
+        false
+    }
+    pub fn relaunch_as_admin() -> Result<(), String> {
+        Err("متاح على Windows فقط".into())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Color32,
+    toolbar: Color32,
+    card: Color32,
+    border: Color32,
+    hairline: Color32,
+    track: Color32,
+    pill_active: Color32,
+    ink: Color32,
+    muted: Color32,
+    blue: Color32,
+    safe_bg: Color32,
+    safe_fg: Color32,
+    review_bg: Color32,
+    review_fg: Color32,
+    danger_bg: Color32,
+    danger_fg: Color32,
+    ghost_bg: Color32,
+}
+
+impl Palette {
+    fn light() -> Self {
+        Self {
+            bg: Color32::from_rgb(245, 245, 247),
+            toolbar: Color32::from_rgb(250, 250, 252),
+            card: Color32::WHITE,
+            border: Color32::from_rgb(229, 229, 234),
+            hairline: Color32::from_rgb(236, 236, 240),
+            track: Color32::from_rgb(235, 235, 239),
+            pill_active: Color32::WHITE,
+            ink: Color32::from_rgb(24, 24, 27),
+            muted: Color32::from_rgb(113, 113, 122),
+            blue: Color32::from_rgb(0, 122, 255),
+            safe_bg: Color32::from_rgb(232, 248, 236),
+            safe_fg: Color32::from_rgb(26, 135, 58),
+            review_bg: Color32::from_rgb(255, 244, 229),
+            review_fg: Color32::from_rgb(184, 98, 0),
+            danger_bg: Color32::from_rgb(253, 236, 236),
+            danger_fg: Color32::from_rgb(209, 43, 43),
+            ghost_bg: Color32::from_rgb(242, 242, 247),
+        }
+    }
+
+    fn dark() -> Self {
+        Self {
+            bg: Color32::from_rgb(28, 28, 30),
+            toolbar: Color32::from_rgb(36, 36, 38),
+            card: Color32::from_rgb(44, 44, 46),
+            border: Color32::from_rgb(58, 58, 60),
+            hairline: Color32::from_rgb(54, 54, 58),
+            track: Color32::from_rgb(50, 50, 54),
+            pill_active: Color32::from_rgb(72, 72, 76),
+            ink: Color32::from_rgb(245, 245, 247),
+            muted: Color32::from_rgb(152, 152, 157),
+            blue: Color32::from_rgb(10, 132, 255),
+            safe_bg: Color32::from_rgb(28, 56, 38),
+            safe_fg: Color32::from_rgb(64, 212, 110),
+            review_bg: Color32::from_rgb(64, 48, 24),
+            review_fg: Color32::from_rgb(255, 179, 64),
+            danger_bg: Color32::from_rgb(68, 30, 32),
+            danger_fg: Color32::from_rgb(255, 92, 88),
+            ghost_bg: Color32::from_rgb(56, 56, 60),
+        }
+    }
+}
+
+fn card_frame(p: Palette) -> egui::Frame {
+    egui::Frame::none()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
+        .rounding(Rounding::same(16.0))
+        .inner_margin(egui::Margin::same(0.0))
+}
+
+fn hairline(ui: &mut egui::Ui, p: Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.hairline);
+}
+
+fn pill_primary(label: &str, p: Palette, enabled: bool) -> egui::Button<'static> {
+    egui::Button::new(
+        RichText::new(ar(label))
+            .size(13.5)
+            .strong()
+            .color(if enabled { Color32::WHITE } else { p.muted }),
+    )
+    .fill(if enabled { p.blue } else { p.track })
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(18.0))
+    .min_size(Vec2::new(104.0, 34.0))
+}
+
+fn pill_ghost(label: &str, p: Palette) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(ar(label)).size(13.5).color(p.ink))
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
+        .rounding(Rounding::same(18.0))
+        .min_size(Vec2::new(88.0, 34.0))
+}
+
+fn pill_small(label: &str, bg: Color32, fg: Color32) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(ar(label)).size(12.0).strong().color(fg))
+        .fill(bg)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(14.0))
+        .min_size(Vec2::new(56.0, 26.0))
+}
+
+fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    egui::Frame::none()
+        .fill(bg)
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(ar(text)).size(11.0).strong().color(fg));
+        });
+}
+
 fn rtl_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
@@ -41,35 +253,6 @@ fn rtl_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R 
         content,
     )
     .inner
-}
-
-fn centered_rtl_row<R>(
-    ui: &mut egui::Ui,
-    width: f32,
-    content: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    ui.horizontal(|ui| {
-        let width = width.min(ui.available_width());
-        ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
-        ui.allocate_ui(Vec2::new(width, ui.spacing().interact_size.y), |ui| {
-            rtl_row(ui, content)
-        })
-        .inner
-    })
-    .inner
-}
-
-fn content_card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    card()
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.scope_builder(
-                egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Max)),
-                content,
-            )
-            .inner
-        })
-        .inner
 }
 
 // Diagnostic captures come from this application's own rendered framebuffer,
@@ -168,24 +351,26 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 struct FaddaDesktopApp {
     backend: Box<dyn DesktopGuiBackend>,
     tab: ActiveTab,
+    dark_mode: bool,
+    elevated: bool,
+    toast_msg: Option<String>,
     drives: Vec<NativeDriveInfo>,
 
     // Cleaner state
     cleaner_drive: String,
     summary: Option<UiSummary>,
     analyzed_items: Vec<AnalyzedItem>,
+    expanded_item_idx: Option<usize>,
     confirm_delete_open: bool,
-    cleaner_status: String,
+    cleaner_status: Option<String>,
     cleaner_filter: u8,
 
     // AppMove state
-    appmove_filter_drive: String,
     appmove_target_drive: String,
     apps: Vec<DetectedApp>,
     apps_loaded: bool,
     pending_move_idx: Option<usize>,
-    appmove_status: String,
-    appmove_last_outcome: Option<MoveOutcome>,
+    appmove_status: Option<String>,
 
     // Undelete state
     undelete_source_drive: String,
@@ -193,8 +378,10 @@ struct FaddaDesktopApp {
     undelete_category_filter: String,
     undelete_report: Option<UndeleteScanReport>,
     selected_undelete_ids: HashSet<String>,
-    undelete_status: String,
+    undelete_status: Option<String>,
     undelete_outcomes: Vec<RecoveryOutcome>,
+
+    // Diagnostic framebuffer capture (opt-in via env var)
     capture_dir: Option<PathBuf>,
     capture_index: usize,
     capture_frames: u32,
@@ -203,7 +390,8 @@ struct FaddaDesktopApp {
 
 impl FaddaDesktopApp {
     fn new(cc: &eframe::CreationContext<'_>, mut backend: Box<dyn DesktopGuiBackend>) -> Self {
-        configure_fonts_and_style(&cc.egui_ctx);
+        configure_fonts(&cc.egui_ctx);
+        apply_palette(&cc.egui_ctx, Palette::light(), false);
         let drives = backend.list_drives();
         let default_target = default_non_c_drive(&drives, "C");
         let default_recover_dir = format!("{default_target}:\\FaddaRecovered");
@@ -211,29 +399,28 @@ impl FaddaDesktopApp {
         Self {
             backend,
             tab: ActiveTab::Cleaner,
+            dark_mode: false,
+            elevated: win_elevation::is_elevated(),
+            toast_msg: None,
             drives,
             cleaner_drive: "C".into(),
             summary: None,
             analyzed_items: Vec::new(),
+            expanded_item_idx: None,
             confirm_delete_open: false,
-            cleaner_status: "اضغط «حلّل» لفحص القرص بأمان (HardGuard + Rebuild Proof x2).".into(),
+            cleaner_status: None,
             cleaner_filter: 0,
-            appmove_filter_drive: "ALL".into(),
             appmove_target_drive: default_target,
             apps: Vec::new(),
             apps_loaded: false,
             pending_move_idx: None,
-            appmove_status:
-                "اضغط «تحديث قائمة البرامج» لعرض البرامج المثبتة ونقلها عبر NTFS Junctions.".into(),
-            appmove_last_outcome: None,
+            appmove_status: None,
             undelete_source_drive: "C".into(),
             undelete_dest_dir: default_recover_dir,
             undelete_category_filter: "all".into(),
             undelete_report: None,
             selected_undelete_ids: HashSet::new(),
-            undelete_status:
-                "اختر القرص المصدر ومجلد الاستعادة على قرص آخر، ثم اضغط «مسح سريع (MFT)» أو «مسح عميق»."
-                    .into(),
+            undelete_status: None,
             undelete_outcomes: Vec::new(),
             capture_dir: std::env::var_os("FADDA_GUI_CAPTURE_DIR")
                 .map(PathBuf::from)
@@ -244,525 +431,727 @@ impl FaddaDesktopApp {
         }
     }
 
-    fn render_top_nav(&mut self, ui: &mut egui::Ui) {
-        rtl_row(ui, |ui| {
-            ui.label(
-                RichText::new(ar("فضّي"))
-                    .size(18.0)
-                    .strong()
-                    .color(Color32::from_rgb(15, 23, 42)),
-            );
-            ui.add_space(16.0);
+    fn palette(&self) -> Palette {
+        if self.dark_mode {
+            Palette::dark()
+        } else {
+            Palette::light()
+        }
+    }
 
-            let tabs = [
-                (ActiveTab::Cleaner, "تنظيف"),
-                (ActiveTab::AppMove, "نقل البرامج"),
-                (ActiveTab::Undelete, "استعادة الملفات"),
-                (ActiveTab::Settings, "الإعدادات والحماية"),
-            ];
-            for (t, label) in tabs {
-                let selected = self.tab == t;
-                let btn =
-                    egui::Button::new(RichText::new(ar(label)).size(14.0).color(if selected {
-                        INK
-                    } else {
-                        Color32::from_rgb(30, 41, 59)
-                    }))
-                    .fill(if selected { Color32::WHITE } else { SURFACE })
-                    .rounding(Rounding::same(8.0))
-                    .min_size(Vec2::new(105.0, 30.0));
-                if ui.add(btn).clicked() {
-                    self.tab = t;
-                    if t == ActiveTab::AppMove && !self.apps_loaded {
-                        self.apps = self.backend.discover_apps(None);
-                        self.apps_loaded = true;
-                    }
-                }
+    fn trigger_elevation(&mut self, ctx: &egui::Context) {
+        match win_elevation::relaunch_as_admin() {
+            Ok(()) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Err(msg) => {
+                self.toast_msg = Some(msg);
+            }
+        }
+    }
+
+    fn render_top_nav(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = self.palette();
+        let full_w = ui.available_width();
+        let side_w = ((full_w - 430.0) * 0.5).max(150.0);
+
+        ui.horizontal_centered(|ui| {
+            // Left side: macOS traffic lights + theme & admin pills
+            ui.allocate_ui_with_layout(
+                Vec2::new(side_w, 34.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add_space(4.0);
+                    for c in [
+                        Color32::from_rgb(255, 95, 87),
+                        Color32::from_rgb(254, 188, 46),
+                        Color32::from_rgb(40, 200, 64),
+                    ] {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 5.5, c);
+                        ui.add_space(2.0);
+                    }
+                    ui.add_space(10.0);
+                    let theme_lbl = if self.dark_mode { "فاتح" } else { "داكن" };
+                    if ui.add(pill_small(theme_lbl, p.ghost_bg, p.ink)).clicked() {
+                        self.dark_mode = !self.dark_mode;
+                        apply_palette(ctx, self.palette(), self.dark_mode);
+                    }
+                    if !self.elevated {
+                        ui.add_space(4.0);
+                        if ui
+                            .add(pill_small("مسؤول", p.review_bg, p.review_fg))
+                            .on_hover_text(ar("تشغيل بصلاحية المسؤول"))
+                            .clicked()
+                        {
+                            self.trigger_elevation(ctx);
+                        }
+                    }
+                },
+            );
+
+            // Center: macOS segmented control
+            egui::Frame::none()
+                .fill(p.track)
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::same(3.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let tabs = [
+                            (ActiveTab::Settings, "الإعدادات"),
+                            (ActiveTab::Undelete, "الاستعادة"),
+                            (ActiveTab::AppMove, "نقل البرامج"),
+                            (ActiveTab::Cleaner, "تنظيف"),
+                        ];
+                        for (t, label) in tabs {
+                            let selected = self.tab == t;
+                            let btn = egui::Button::new(
+                                RichText::new(ar(label))
+                                    .size(13.0)
+                                    .color(if selected { p.ink } else { p.muted }),
+                            )
+                            .fill(if selected {
+                                p.pill_active
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(if selected {
+                                Stroke::new(0.5, p.border)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .rounding(Rounding::same(7.5))
+                            .min_size(Vec2::new(92.0, 27.0));
+                            if ui.add(btn).clicked() {
+                                self.tab = t;
+                                self.toast_msg = None;
+                                if t == ActiveTab::AppMove && !self.apps_loaded {
+                                    self.apps = self.backend.discover_apps(None);
+                                    self.apps_loaded = true;
+                                }
+                            }
+                        }
+                    });
+                });
+
+            // Right side (RTL brand)
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 34.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(ar("فضّي")).size(15.5).strong().color(p.ink));
+                    ui.add_space(4.0);
+                    let dot_color = if self.elevated {
+                        p.safe_fg
+                    } else {
+                        p.blue
+                    };
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.5, dot_color);
+                },
+            );
         });
     }
 
-    fn render_drive_strip(&mut self, ui: &mut egui::Ui) {
+    fn render_drive_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = self.palette();
         if self.drives.is_empty() {
-            content_card(ui, |ui| {
-                ui.colored_label(
-                    Color32::from_rgb(170, 98, 0),
-                    ar("تعذر قراءة الأقراص ضمن صلاحيات التشغيل الحالية."),
-                );
-                ui.label(
-                    RichText::new(ar("لا توجد إحصاءات متاحة؛ لم يُنفّذ أي فحص أو تغيير للملفات."))
-                        .size(12.0)
-                        .weak(),
-                );
-                if ui.button(ar("إعادة قراءة الأقراص")).clicked() {
-                    self.drives = self.backend.list_drives();
-                }
+            ui.vertical_centered(|ui| {
+                egui::Frame::none()
+                    .fill(p.track)
+                    .rounding(Rounding::same(18.0))
+                    .inner_margin(egui::Margin::symmetric(14.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if !self.elevated
+                                && ui
+                                    .add(pill_small("تشغيل كمسؤول", p.blue, Color32::WHITE))
+                                    .clicked()
+                            {
+                                self.trigger_elevation(ctx);
+                            }
+                            if ui.add(pill_small("تحديث", p.card, p.ink)).clicked() {
+                                self.drives = self.backend.list_drives();
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(ar("الأقراص غير متاحة حالياً"))
+                                    .size(12.5)
+                                    .color(p.muted),
+                            );
+                        });
+                    });
             });
             return;
         }
-        centered_rtl_row(ui, self.drives.len() as f32 * 122.0, |ui| {
-            for drive in &self.drives {
-                let active = self.cleaner_drive == drive.letter;
-                let response = egui::Frame::none()
-                    .fill(if active { Color32::WHITE } else { SURFACE })
-                    .rounding(Rounding::same(9.0))
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_width(88.0);
-                        let selected = ui.selectable_label(active, format!("{}:", drive.letter));
-                        ui.label(
-                            RichText::new(format_bytes_human(drive.free_bytes))
-                                .size(11.0)
-                                .weak(),
-                        );
-                        let fraction = if drive.total_bytes == 0 {
-                            0.0
-                        } else {
-                            drive.used_bytes as f32 / drive.total_bytes as f32
-                        };
-                        ui.add(
-                            egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                                .desired_height(3.0)
-                                .fill(if fraction > 0.88 {
-                                    Color32::from_rgb(255, 59, 48)
+
+        ui.vertical_centered(|ui| {
+            egui::Frame::none()
+                .fill(p.track)
+                .rounding(Rounding::same(12.0))
+                .inner_margin(egui::Margin::same(4.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let drives_snapshot = self.drives.clone();
+                        for drive in &drives_snapshot {
+                            let active = self.cleaner_drive == drive.letter;
+                            let chip = egui::Frame::none()
+                                .fill(if active {
+                                    p.pill_active
                                 } else {
-                                    BLUE
-                                }),
-                        );
-                        selected
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(if active {
+                                    Stroke::new(0.5, p.border)
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .rounding(Rounding::same(9.0))
+                                .inner_margin(egui::Margin::symmetric(11.0, 6.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(82.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}:", drive.letter))
+                                                .size(12.5)
+                                                .strong()
+                                                .color(p.ink),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format_bytes_human(
+                                                        drive.free_bytes,
+                                                    ))
+                                                    .size(10.5)
+                                                    .color(p.muted),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(3.0);
+                                    let fraction = if drive.total_bytes == 0 {
+                                        0.0
+                                    } else {
+                                        (drive.used_bytes as f32 / drive.total_bytes as f32)
+                                            .clamp(0.0, 1.0)
+                                    };
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(82.0, 3.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar_rect,
+                                        Rounding::same(1.5),
+                                        p.border,
+                                    );
+                                    let fill_rect = egui::Rect::from_min_size(
+                                        bar_rect.min,
+                                        Vec2::new(bar_rect.width() * fraction, 3.0),
+                                    );
+                                    let bar_color = if fraction > 0.88 {
+                                        p.danger_fg
+                                    } else {
+                                        p.blue
+                                    };
+                                    ui.painter().rect_filled(
+                                        fill_rect,
+                                        Rounding::same(1.5),
+                                        bar_color,
+                                    );
+                                });
+                            let resp = ui.interact(
+                                chip.response.rect,
+                                ui.id().with(("drive_chip", &drive.letter)),
+                                egui::Sense::click(),
+                            );
+                            if resp.clicked() {
+                                self.cleaner_drive = drive.letter.clone();
+                                self.summary = None;
+                                self.analyzed_items.clear();
+                                self.expanded_item_idx = None;
+                                self.confirm_delete_open = false;
+                                self.cleaner_status = None;
+                            }
+                        }
                     });
-                if response.inner.clicked() {
-                    self.cleaner_drive = drive.letter.clone();
-                    self.summary = None;
-                    self.analyzed_items.clear();
-                    self.confirm_delete_open = false;
-                    self.cleaner_status = "اضغط «حلّل» لفحص القرص المختار.".into();
-                }
-            }
+                });
         });
     }
 
     fn render_cleaner_tab(&mut self, ui: &mut egui::Ui) {
-        card().show(ui, |ui| {
+        let p = self.palette();
+
+        // Hero card
+        card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new(ar("قابل للتحرير")).size(12.0).weak());
+                ui.add_space(28.0);
+                ui.label(RichText::new(ar("قابل للتحرير")).size(12.5).color(p.muted));
+                ui.add_space(4.0);
                 let total = self
                     .summary
                     .as_ref()
                     .map(|s| format_bytes_human(s.safe_bytes))
                     .unwrap_or_else(|| "—".into());
-                ui.label(RichText::new(total).size(46.0).strong().color(INK));
-                ui.label(
-                    RichText::new(ar(&format!("القرص {}:", self.cleaner_drive)))
-                        .size(12.0)
-                        .weak(),
-                );
-                ui.add_space(12.0);
-            });
-            centered_rtl_row(ui, 350.0, |ui| {
-                let analyze_btn = egui::Button::new(RichText::new(ar("حلّل")).size(14.0).color(INK))
-                    .fill(SURFACE)
-                    .rounding(Rounding::same(8.0))
-                    .min_size(Vec2::new(100.0, 34.0));
-                if ui
-                    .add_enabled(!self.drives.is_empty(), analyze_btn)
-                    .clicked()
-                {
-                    let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
-                    self.cleaner_status = sum.headline_ar();
-                    self.summary = Some(sum);
-                    self.analyzed_items = items;
-                    self.confirm_delete_open = false;
+                ui.label(RichText::new(total).size(48.0).strong().color(p.ink));
+
+                if let Some(ref status) = self.cleaner_status {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(ar(status)).size(12.5).color(p.muted));
                 }
 
+                ui.add_space(16.0);
                 let safe_count = self.summary.as_ref().map(|s| s.safe_count).unwrap_or(0);
-                let delete_btn = egui::Button::new(
-                    RichText::new(ar("امسح الآمن"))
-                        .size(14.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(if safe_count > 0 {
-                    BLUE
-                } else {
-                    Color32::from_rgb(148, 163, 184)
-                })
-                .rounding(Rounding::same(8.0))
-                .min_size(Vec2::new(130.0, 34.0));
-                if ui.add_enabled(safe_count > 0, delete_btn).clicked() {
-                    self.confirm_delete_open = true;
-                }
+                ui.horizontal(|ui| {
+                    let row_w = 316.0;
+                    ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
 
-                let undo_btn = egui::Button::new(RichText::new(ar("تراجع")).size(14.0))
-                    .rounding(Rounding::same(8.0))
-                    .min_size(Vec2::new(85.0, 34.0));
-                if ui.add(undo_btn).clicked() {
-                    self.cleaner_status = self.backend.on_undo();
-                    self.drives = self.backend.list_drives();
-                }
-            });
-            ui.add_space(12.0);
-        });
-
-        ui.add_space(8.0);
-        content_card(ui, |ui| {
-            ui.label(RichText::new(ar(&self.cleaner_status)).size(15.0).strong());
-            if let Some(ref s) = self.summary {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(ar(&format!(
-                        "آمن (SAFE): {} ({} عنصر)",
-                        format_bytes_human(s.safe_bytes),
-                        s.safe_count
-                    )));
-                    ui.separator();
-                    ui.label(ar(&format!(
-                        "للمراجعة (REVIEW): {} ({} عنصر)",
-                        format_bytes_human(s.review_bytes),
-                        s.review_count
-                    )));
-                    ui.separator();
-                    ui.label(ar(&format!(
-                        "بالذكاء الاصطناعي (AI): {} ({} عنصر)",
-                        format_bytes_human(s.ai_bytes),
-                        s.ai_count
-                    )));
-                    ui.separator();
-                    ui.label(ar(&format!(
-                        "الزمن: {} ms ({})",
-                        s.elapsed_ms,
-                        if s.warm_path { "Warm USN" } else { "Cold Scan" }
-                    )));
+                    if ui.add(pill_ghost("تراجع", p)).clicked() {
+                        self.cleaner_status = Some(self.backend.on_undo());
+                        self.drives = self.backend.list_drives();
+                    }
+                    ui.add_space(6.0);
+                    let can_analyze = !self.drives.is_empty();
+                    if ui
+                        .add_enabled(can_analyze, pill_ghost("حلّل", p))
+                        .clicked()
+                    {
+                        let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
+                        self.cleaner_status = Some(sum.headline_ar());
+                        self.summary = Some(sum);
+                        self.analyzed_items = items;
+                        self.expanded_item_idx = None;
+                        self.confirm_delete_open = false;
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(safe_count > 0, pill_primary("امسح الآمن", p, safe_count > 0))
+                        .clicked()
+                    {
+                        self.confirm_delete_open = true;
+                    }
                 });
-                if let Some(ref n) = s.low_disk_notice_ar {
-                    ui.colored_label(Color32::from_rgb(180, 83, 9), ar(n));
-                }
-                if let Some(ref n) = s.completeness_notice_ar {
-                    ui.colored_label(Color32::from_rgb(30, 64, 175), ar(n));
-                }
-                if let Some(ref n) = s.fallback_notice_ar {
-                    ui.colored_label(Color32::from_rgb(100, 116, 139), ar(n));
-                }
-            }
+                ui.add_space(28.0);
+            });
         });
 
+        // Clean inline confirmation strip when Delete Safe is clicked
         if self.confirm_delete_open {
             if let Some(ref s) = self.summary {
-                ui.add_space(6.0);
-                egui::Frame::group(ui.style())
-                    .fill(Color32::from_rgb(254, 242, 242))
+                ui.add_space(12.0);
+                egui::Frame::none()
+                    .fill(p.danger_bg)
+                    .stroke(Stroke::new(1.0, p.danger_fg.linear_multiply(0.35)))
+                    .rounding(Rounding::same(14.0))
+                    .inner_margin(egui::Margin::symmetric(18.0, 12.0))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(ar(&format!(
-                                "تأكيد الحذف الآمن: سيتم نقل {} عنصر ({}) إلى حجر 30 يوم (يمكن التراجع بضغطة Undo). هل تريد المتابعة؟",
-                                s.safe_count,
-                                format_bytes_human(s.safe_bytes)
-                            )))
-                            .strong()
-                            .color(Color32::from_rgb(153, 27, 27)),
-                        );
+                        ui.set_width(ui.available_width());
                         rtl_row(ui, |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(ar("نعم، امسح الآمن الآن"))
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgb(220, 38, 38)),
-                                )
-                                .clicked()
-                            {
-                                self.cleaner_status = self.backend.on_delete_safe();
-                                self.confirm_delete_open = false;
-                                self.drives = self.backend.list_drives();
-                            }
-                            if ui.button(ar("إلغاء")).clicked() {
-                                self.confirm_delete_open = false;
-                            }
+                            ui.label(
+                                RichText::new(ar(&format!(
+                                    "نقل {} عنصر ({}) إلى الحجر الآمن؟",
+                                    s.safe_count,
+                                    format_bytes_human(s.safe_bytes)
+                                )))
+                                .size(13.5)
+                                .strong()
+                                .color(p.danger_fg),
+                            );
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                if ui.add(pill_small("إلغاء", p.card, p.ink)).clicked() {
+                                    self.confirm_delete_open = false;
+                                }
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(pill_small("تأكيد", p.danger_fg, Color32::WHITE))
+                                    .clicked()
+                                {
+                                    self.cleaner_status = Some(self.backend.on_delete_safe());
+                                    self.confirm_delete_open = false;
+                                    self.drives = self.backend.list_drives();
+                                }
+                            });
                         });
                     });
             }
         }
 
-        ui.add_space(8.0);
-        centered_rtl_row(ui, 300.0, |ui| {
-            for (filter, label) in [(0, "الكل"), (1, "آمن"), (2, "مراجعة"), (3, "محمي")]
-            {
-                ui.selectable_value(&mut self.cleaner_filter, filter, ar(label));
+        // Items list card
+        ui.add_space(16.0);
+        card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // Centered filter segmented bar
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                egui::Frame::none()
+                    .fill(p.track)
+                    .rounding(Rounding::same(9.0))
+                    .inner_margin(egui::Margin::same(3.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (val, lbl) in [(3, "محمي"), (2, "مراجعة"), (1, "آمن"), (0, "الكل")]
+                            {
+                                let active = self.cleaner_filter == val;
+                                let b = egui::Button::new(
+                                    RichText::new(ar(lbl))
+                                        .size(12.0)
+                                        .color(if active { p.ink } else { p.muted }),
+                                )
+                                .fill(if active {
+                                    p.pill_active
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(6.5))
+                                .min_size(Vec2::new(66.0, 24.0));
+                                if ui.add(b).clicked() {
+                                    self.cleaner_filter = val;
+                                }
+                            }
+                        });
+                    });
+            });
+            ui.add_space(10.0);
+            hairline(ui, p);
+
+            let filtered: Vec<(usize, &AnalyzedItem)> = self
+                .analyzed_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| match self.cleaner_filter {
+                    1 => matches!(item.tier, VerdictTier::Safe),
+                    2 => matches!(item.tier, VerdictTier::Review | VerdictTier::FoundByAi),
+                    3 => matches!(item.tier, VerdictTier::ProtectedOrUnknown),
+                    _ => true,
+                })
+                .collect();
+
+            if self.summary.is_none() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(46.0);
+                    ui.label(RichText::new(ar("لم يُحلَّل بعد")).size(14.0).color(p.muted));
+                    ui.add_space(12.0);
+                    let can_analyze = !self.drives.is_empty();
+                    if ui
+                        .add_enabled(can_analyze, pill_primary("حلّل", p, can_analyze))
+                        .clicked()
+                    {
+                        let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
+                        self.cleaner_status = Some(sum.headline_ar());
+                        self.summary = Some(sum);
+                        self.analyzed_items = items;
+                    }
+                    ui.add_space(46.0);
+                });
+            } else if filtered.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(RichText::new(ar("نظيف")).size(14.5).color(p.muted));
+                    ui.add_space(48.0);
+                });
+            } else {
+                let mut toggle_expand: Option<usize> = None;
+                for (pos, (idx, item)) in filtered.iter().enumerate() {
+                    if pos > 0 {
+                        hairline(ui, p);
+                    }
+                    let expanded = self.expanded_item_idx == Some(*idx);
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin::symmetric(18.0, 12.0))
+                        .show(ui, |ui| {
+                            rtl_row(ui, |ui| {
+                                let name = item
+                                    .path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or_else(|| item.path.to_str().unwrap_or(""));
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(ar(name)).size(13.5).color(p.ink),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    toggle_expand = Some(*idx);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format_bytes_human(item.size_bytes))
+                                                .size(13.0)
+                                                .color(p.muted),
+                                        );
+                                        ui.add_space(10.0);
+                                        match item.tier {
+                                            VerdictTier::Safe => {
+                                                badge(ui, "آمن", p.safe_bg, p.safe_fg)
+                                            }
+                                            VerdictTier::Review | VerdictTier::FoundByAi => {
+                                                badge(ui, "مراجعة", p.review_bg, p.review_fg)
+                                            }
+                                            VerdictTier::ProtectedOrUnknown => {
+                                                badge(ui, "محمي", p.track, p.muted)
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                            if expanded {
+                                ui.add_space(6.0);
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Max),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(ar(&item.reason_ar))
+                                                .size(12.0)
+                                                .color(p.muted),
+                                        );
+                                        ui.label(
+                                            RichText::new(item.path.to_string_lossy().as_ref())
+                                                .size(11.0)
+                                                .color(p.muted),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                }
+                if let Some(idx) = toggle_expand {
+                    self.expanded_item_idx = if self.expanded_item_idx == Some(idx) {
+                        None
+                    } else {
+                        Some(idx)
+                    };
+                }
             }
         });
-        ui.add_space(8.0);
-        if self.analyzed_items.is_empty() {
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    ui.add_space(30.0);
-                    ui.label(
-                        RichText::new(ar(if self.summary.is_some() {
-                            "لا توجد عناصر في نتيجة الفحص"
-                        } else {
-                            "لم يُحلَّل بعد"
-                        }))
-                        .size(18.0)
-                        .strong(),
-                    );
-                    ui.label(
-                        RichText::new(ar("الفحص لا يحذف أي ملف. ستراجع النتائج قبل تأكيد المسح."))
-                            .weak(),
-                    );
-                    ui.add_space(30.0);
-                });
-            });
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("cleaner_items_scroll")
-            .show(ui, |ui| {
-                for item in &self.analyzed_items {
-                    let show = match self.cleaner_filter {
-                        1 => matches!(item.tier, VerdictTier::Safe),
-                        2 => matches!(item.tier, VerdictTier::Review | VerdictTier::FoundByAi),
-                        3 => matches!(item.tier, VerdictTier::ProtectedOrUnknown),
-                        _ => true,
-                    };
-                    if !show {
-                        continue;
-                    }
-                    let (badge, color) = match item.tier {
-                        VerdictTier::Safe => ("SAFE", Color32::from_rgb(22, 163, 74)),
-                        VerdictTier::Review => ("REVIEW", Color32::from_rgb(217, 119, 6)),
-                        VerdictTier::FoundByAi => ("AI-REVIEW", Color32::from_rgb(37, 99, 235)),
-                        VerdictTier::ProtectedOrUnknown => {
-                            ("PROTECTED", Color32::from_rgb(100, 116, 139))
-                        }
-                    };
-                    card().show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(color, RichText::new(format!("[{badge}]")).strong());
-                            ui.label(RichText::new(format_bytes_human(item.size_bytes)).strong());
-                            ui.label(item.path.to_string_lossy().as_ref());
-                        });
-                        ui.label(
-                            RichText::new(ar(&item.reason_ar))
-                                .size(12.5)
-                                .color(Color32::from_rgb(71, 85, 105)),
-                        );
-                    });
-                }
-            });
     }
 
     fn render_appmove_tab(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+
+        // Compact top bar: target drive pills + refresh
         rtl_row(ui, |ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(ar("تحديث قائمة البرامج"))
-                            .size(14.0)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(37, 99, 235))
-                    .min_size(Vec2::new(150.0, 34.0)),
-                )
-                .clicked()
-            {
-                let filter = if self.appmove_filter_drive == "ALL" {
-                    None
-                } else {
-                    Some(self.appmove_filter_drive.as_str())
-                };
-                self.apps = self.backend.discover_apps(filter);
-                self.apps_loaded = true;
-                self.pending_move_idx = None;
-                self.appmove_status = format!("تم العثور على {} برنامج/مجلد.", self.apps.len());
+            ui.label(RichText::new(ar("انقل إلى:")).size(13.0).color(p.muted));
+            ui.add_space(6.0);
+            let drives_snapshot = self.drives.clone();
+            if drives_snapshot.is_empty() {
+                badge(
+                    ui,
+                    &format!("{}:", self.appmove_target_drive),
+                    p.track,
+                    p.muted,
+                );
+            } else {
+                egui::Frame::none()
+                    .fill(p.track)
+                    .rounding(Rounding::same(9.0))
+                    .inner_margin(egui::Margin::same(3.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for d in &drives_snapshot {
+                                let active = self.appmove_target_drive == d.letter;
+                                let b = egui::Button::new(
+                                    RichText::new(format!("{}:", d.letter))
+                                        .size(12.0)
+                                        .color(if active { p.ink } else { p.muted }),
+                                )
+                                .fill(if active {
+                                    p.pill_active
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(6.5))
+                                .min_size(Vec2::new(40.0, 24.0));
+                                if ui.add(b).clicked() {
+                                    self.appmove_target_drive = d.letter.clone();
+                                }
+                            }
+                        });
+                    });
             }
 
-            ui.add_space(8.0);
-            ui.label(ar("القرص الهدف للنقل:"));
-            egui::ComboBox::from_id_salt("appmove_target_combo")
-                .selected_text(format!("{}:", self.appmove_target_drive))
-                .show_ui(ui, |ui| {
-                    for d in &self.drives {
-                        ui.selectable_value(
-                            &mut self.appmove_target_drive,
-                            d.letter.clone(),
-                            ar(&format!(
-                                "{}: ({} متاح)",
-                                d.letter,
-                                format_bytes_human(d.free_bytes)
-                            )),
-                        );
-                    }
-                });
-        });
-
-        ui.add_space(6.0);
-        content_card(ui, |ui| {
-            ui.label(RichText::new(ar(&self.appmove_status)).strong());
-            if let Some(ref out) = self.appmove_last_outcome {
-                ui.label(ar(&format!(
-                    "المساحة المحررة: {} | المسار الجديد: {}",
-                    format_bytes_human(out.moved_bytes),
-                    out.destination_path
-                )));
-                for st in &out.steps {
-                    ui.label(ar(&format!(
-                        "  - [{}] {} ({} ms)",
-                        st.status, st.label_ar, st.duration_ms
-                    )));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if ui.add(pill_ghost("تحديث", p)).clicked() {
+                    self.apps = self.backend.discover_apps(None);
+                    self.apps_loaded = true;
+                    self.pending_move_idx = None;
+                    self.appmove_status = None;
                 }
-            }
+            });
         });
-        if self.apps.is_empty() {
-            ui.add_space(12.0);
-            content_card(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(28.0);
-                    ui.label(
-                        RichText::new(ar(if self.apps_loaded {
-                            "لا توجد برامج متاحة ضمن صلاحيات التشغيل الحالية"
-                        } else {
-                            "لم تُحمّل قائمة البرامج بعد"
-                        }))
-                        .size(18.0)
-                        .strong(),
-                    );
-                    ui.label(
-                        RichText::new(ar(
-                            "تحديث القائمة للقراءة فقط؛ النقل لا يبدأ دون تأكيد صريح.",
-                        ))
-                        .weak(),
-                    );
-                    ui.add_space(28.0);
-                });
+
+        if let Some(ref msg) = self.appmove_status {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(ar(msg)).size(12.5).color(p.muted));
             });
         }
 
-        // Pre-move confirmation panel with honest size & source -> destination preview
+        // Inline confirmation card
         if let Some(idx) = self.pending_move_idx {
             if let Some(app) = self.apps.get(idx).cloned() {
-                ui.add_space(6.0);
-                egui::Frame::group(ui.style())
-                    .fill(Color32::from_rgb(239, 246, 255))
+                ui.add_space(10.0);
+                egui::Frame::none()
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.0, p.blue))
+                    .rounding(Rounding::same(14.0))
+                    .inner_margin(egui::Margin::symmetric(18.0, 12.0))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(ar(&format!(
-                                "تأكيد النقل الآمن (NTFS Junction): «{}» | الحجم الحقيقي: {} | من {}: إلى {}: | المساحة التي سيستفيد بها {}:: {}",
-                                app.name,
-                                format_bytes_human(app.size_bytes),
-                                app.drive_letter,
-                                self.appmove_target_drive,
-                                app.drive_letter,
-                                format_bytes_human(app.size_bytes)
-                            )))
-                            .strong()
-                            .color(Color32::from_rgb(30, 58, 138)),
-                        );
+                        ui.set_width(ui.available_width());
                         rtl_row(ui, |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(ar("تأكيد النقل الآن")).color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgb(22, 163, 74)),
-                                )
-                                .clicked()
-                            {
-                                match self.backend.move_app(
-                                    &app.install_path,
-                                    &app.name,
-                                    &self.appmove_target_drive,
-                                ) {
-                                    Ok(out) => {
-                                        self.appmove_status = out.message_ar.clone();
-                                        self.appmove_last_outcome = Some(out);
-                                        self.apps = self.backend.discover_apps(None);
-                                        self.drives = self.backend.list_drives();
-                                    }
-                                    Err(e) => {
-                                        self.appmove_status = format!("تعذر النقل: {e}");
-                                    }
+                            ui.label(
+                                RichText::new(ar(&format!(
+                                    "نقل {} ({}) من {}: إلى {}:؟",
+                                    app.name,
+                                    format_bytes_human(app.size_bytes),
+                                    app.drive_letter,
+                                    self.appmove_target_drive
+                                )))
+                                .size(13.5)
+                                .strong()
+                                .color(p.ink),
+                            );
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                if ui.add(pill_small("إلغاء", p.track, p.ink)).clicked() {
+                                    self.pending_move_idx = None;
                                 }
-                                self.pending_move_idx = None;
-                            }
-                            if ui.button(ar("إلغاء")).clicked() {
-                                self.pending_move_idx = None;
-                            }
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(pill_small("تأكيد", p.blue, Color32::WHITE))
+                                    .clicked()
+                                {
+                                    match self.backend.move_app(
+                                        &app.install_path,
+                                        &app.name,
+                                        &self.appmove_target_drive,
+                                    ) {
+                                        Ok(out) => {
+                                            self.appmove_status = Some(out.message_ar);
+                                            self.apps = self.backend.discover_apps(None);
+                                            self.drives = self.backend.list_drives();
+                                        }
+                                        Err(e) => {
+                                            self.appmove_status = Some(e);
+                                        }
+                                    }
+                                    self.pending_move_idx = None;
+                                }
+                            });
                         });
                     });
             }
         }
 
-        ui.add_space(6.0);
+        // Apps table card
+        ui.add_space(12.0);
         let mut restore_id: Option<String> = None;
         let mut request_move_idx: Option<usize> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("appmove_list_scroll")
-            .show(ui, |ui| {
-                for (i, app) in self.apps.iter().enumerate() {
-                    ui.group(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(ar(&app.name)).size(15.0).strong());
-                            ui.label(ar(&format!(
-                                "({}) | القرص {}: | {}",
-                                format_bytes_human(app.size_bytes),
-                                app.drive_letter,
-                                app.install_path.display()
-                            )));
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            if app.is_moved {
-                                ui.colored_label(
-                                    Color32::from_rgb(22, 163, 74),
-                                    ar(&format!(
-                                        "منقول بـ NTFS Junction {}",
-                                        if app.junction_active {
-                                            "(نشط)"
-                                        } else {
-                                            "(غير نشط)"
-                                        }
-                                    )),
-                                );
-                                if ui.button(ar("إرجاع للقرص الأصلي (Restore)")).clicked()
-                                {
-                                    restore_id = Some(app.id.clone());
-                                }
-                            } else if !app.is_movable {
-                                ui.colored_label(
-                                    Color32::from_rgb(185, 28, 28),
-                                    ar(app
-                                        .block_reason_ar
-                                        .as_deref()
-                                        .unwrap_or("ممنوع نقله حسب قائمة الحماية (Denylist)")),
-                                );
-                            } else if app
-                                .drive_letter
-                                .eq_ignore_ascii_case(&self.appmove_target_drive)
-                            {
-                                ui.colored_label(
-                                    Color32::from_rgb(100, 116, 139),
-                                    ar("موجود بالفعل على القرص الهدف — اختر قرصاً آخر"),
-                                );
-                            } else if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(ar(&format!(
-                                            "نقل إلى {}: (يوفر {})",
-                                            self.appmove_target_drive,
-                                            format_bytes_human(app.size_bytes)
-                                        )))
-                                        .color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgb(37, 99, 235)),
-                                )
-                                .clicked()
-                            {
-                                request_move_idx = Some(i);
-                            }
+
+        card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(18.0, 10.0))
+                .show(ui, |ui| {
+                    rtl_row(ui, |ui| {
+                        ui.label(RichText::new(ar("البرنامج")).size(12.0).color(p.muted));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add_space(86.0);
+                            ui.label(RichText::new(ar("الحجم")).size(12.0).color(p.muted));
+                            ui.add_space(34.0);
+                            ui.label(RichText::new(ar("القرص")).size(12.0).color(p.muted));
                         });
                     });
+                });
+            hairline(ui, p);
+
+            if self.apps.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(
+                        RichText::new(ar(if self.apps_loaded {
+                            "لا توجد برامج"
+                        } else {
+                            "اضغط تحديث لعرض البرامج"
+                        }))
+                        .size(14.0)
+                        .color(p.muted),
+                    );
+                    if !self.apps_loaded {
+                        ui.add_space(12.0);
+                        if ui.add(pill_primary("تحديث", p, true)).clicked() {
+                            self.apps = self.backend.discover_apps(None);
+                            self.apps_loaded = true;
+                        }
+                    }
+                    ui.add_space(48.0);
+                });
+            } else {
+                for (i, app) in self.apps.iter().enumerate() {
+                    if i > 0 {
+                        hairline(ui, p);
+                    }
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin::symmetric(18.0, 12.0))
+                        .show(ui, |ui| {
+                            rtl_row(ui, |ui| {
+                                ui.label(RichText::new(ar(&app.name)).size(13.5).color(p.ink));
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if app.is_moved {
+                                            if ui
+                                                .add(pill_small("رجّع", p.safe_bg, p.safe_fg))
+                                                .clicked()
+                                            {
+                                                restore_id = Some(app.id.clone());
+                                            }
+                                        } else if !app.is_movable {
+                                            badge(ui, "محمي", p.track, p.muted);
+                                        } else if app
+                                            .drive_letter
+                                            .eq_ignore_ascii_case(&self.appmove_target_drive)
+                                        {
+                                            badge(ui, "هنا", p.track, p.muted);
+                                        } else if ui
+                                            .add(pill_small("انقل", p.ghost_bg, p.blue))
+                                            .clicked()
+                                        {
+                                            request_move_idx = Some(i);
+                                        }
+                                        ui.add_space(18.0);
+                                        ui.label(
+                                            RichText::new(format_bytes_human(app.size_bytes))
+                                                .size(13.0)
+                                                .color(p.muted),
+                                        );
+                                        ui.add_space(20.0);
+                                        badge(
+                                            ui,
+                                            &format!("{}:", app.drive_letter),
+                                            p.track,
+                                            p.muted,
+                                        );
+                                    },
+                                );
+                            });
+                        });
                 }
-            });
+            }
+        });
 
         if let Some(idx) = request_move_idx {
             self.pending_move_idx = Some(idx);
@@ -770,323 +1159,466 @@ impl FaddaDesktopApp {
         if let Some(id) = restore_id {
             match self.backend.restore_app(&id) {
                 Ok(out) => {
-                    self.appmove_status = out.message_ar.clone();
-                    self.appmove_last_outcome = Some(out);
+                    self.appmove_status = Some(out.message_ar);
                     self.apps = self.backend.discover_apps(None);
                     self.drives = self.backend.list_drives();
                 }
                 Err(e) => {
-                    self.appmove_status = format!("فشل الاستعادة: {e}");
+                    self.appmove_status = Some(e);
                 }
             }
         }
     }
 
-    fn render_undelete_tab(&mut self, ui: &mut egui::Ui) {
-        rtl_row(ui, |ui| {
-            ui.label(RichText::new(ar("القرص المصدر (قراءة فقط):")).strong());
-            egui::ComboBox::from_id_salt("undelete_src_combo")
-                .selected_text(format!("{}:", self.undelete_source_drive))
-                .show_ui(ui, |ui| {
-                    for d in &self.drives {
-                        ui.selectable_value(
-                            &mut self.undelete_source_drive,
-                            d.letter.clone(),
-                            format!("{}: ({})", d.letter, format_bytes_human(d.total_bytes)),
-                        );
-                    }
-                });
-
-            ui.add_space(8.0);
-            ui.label(RichText::new(ar("مجلد الاستعادة (قرص مختلف):")).strong());
-            ui.add(egui::TextEdit::singleline(&mut self.undelete_dest_dir).desired_width(220.0));
-        });
-
+    fn render_undelete_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = self.palette();
         let dest_check = validate_recovery_destination(
             &self.undelete_source_drive,
             Path::new(&self.undelete_dest_dir),
         );
-        if let Err(ref msg) = dest_check {
-            ui.colored_label(Color32::from_rgb(185, 28, 28), ar(msg));
-        }
 
-        ui.add_space(6.0);
-        rtl_row(ui, |ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(ar("مسح سريع (NTFS MFT)"))
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(37, 99, 235))
-                    .min_size(Vec2::new(180.0, 36.0)),
-                )
-                .clicked()
-            {
-                match self
-                    .backend
-                    .undelete_quick_scan(&self.undelete_source_drive)
-                {
-                    Ok(rep) => {
-                        self.undelete_status = format!(
-                            "مسح MFT السريع: {} قابل للاستعادة | {} جزئي | {} غير قابل للاستعادة ({} ms)",
-                            rep.recoverable_count,
-                            rep.partial_count,
-                            rep.unrecoverable_count,
-                            rep.elapsed_ms
-                        );
-                        self.selected_undelete_ids.clear();
-                        self.undelete_report = Some(rep);
-                    }
-                    Err(e) => {
-                        self.undelete_status = e;
-                    }
-                }
-            }
+        // Hero card
+        card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(24.0);
 
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(ar("مسح عميق (Deep Carving)"))
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(124, 58, 237))
-                    .min_size(Vec2::new(190.0, 36.0)),
-                )
-                .clicked()
-            {
-                match self.backend.undelete_deep_scan(&self.undelete_source_drive) {
-                    Ok(rep) => {
-                        self.undelete_status = format!(
-                            "المسح العميق: تم العثور على {} ملف في الكلاسترات الفارغة ({} ms)",
-                            rep.recoverable_count, rep.elapsed_ms
-                        );
-                        self.selected_undelete_ids.clear();
-                        self.undelete_report = Some(rep);
-                    }
-                    Err(e) => {
-                        self.undelete_status = e;
-                    }
-                }
-            }
-
-            let can_recover = dest_check.is_ok() && !self.selected_undelete_ids.is_empty();
-            if ui
-                .add_enabled(
-                    can_recover,
-                    egui::Button::new(
-                        RichText::new(ar(&format!(
-                            "استعادة المحدد ({})",
-                            self.selected_undelete_ids.len()
-                        )))
-                        .size(15.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                    )
-                    .fill(if can_recover {
-                        Color32::from_rgb(22, 163, 74)
-                    } else {
-                        Color32::from_rgb(148, 163, 184)
-                    })
-                    .min_size(Vec2::new(165.0, 36.0)),
-                )
-                .clicked()
-            {
-                let dest = PathBuf::from(&self.undelete_dest_dir);
-                let to_recover: Vec<DeletedFileEntry> = self
-                    .undelete_report
-                    .as_ref()
-                    .map(|r| {
-                        r.files
-                            .iter()
-                            .filter(|f| self.selected_undelete_ids.contains(&f.id))
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mut ok_cnt = 0usize;
-                let mut fail_msgs = Vec::new();
-                self.undelete_outcomes.clear();
-                for entry in &to_recover {
-                    match self.backend.undelete_recover(entry, &dest) {
-                        Ok(out) => {
-                            ok_cnt += 1;
-                            self.undelete_outcomes.push(out);
-                        }
-                        Err(e) => fail_msgs.push(e),
-                    }
-                }
-                if fail_msgs.is_empty() {
-                    self.undelete_status =
-                        format!("تمت استعادة {} ملف بنجاح إلى {}!", ok_cnt, dest.display());
-                } else {
-                    self.undelete_status = format!(
-                        "تمت استعادة {} ملف، وفشل {}: {}",
-                        ok_cnt,
-                        fail_msgs.len(),
-                        fail_msgs.join(" | ")
+                // Source drive + destination folder
+                ui.horizontal(|ui| {
+                    let row_w = 500.0_f32.min(ui.available_width() - 32.0);
+                    ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.undelete_dest_dir)
+                            .desired_width(210.0)
+                            .margin(egui::Margin::symmetric(10.0, 6.0)),
                     );
-                }
-            }
-        });
+                    ui.label(RichText::new(ar("الحفظ في:")).size(12.5).color(p.muted));
+                    ui.add_space(16.0);
 
-        ui.add_space(6.0);
-        content_card(ui, |ui| {
-            ui.label(RichText::new(ar(&self.undelete_status)).strong());
-            if let Some(ref rep) = self.undelete_report {
-                ui.label(
-                    RichText::new(ar(&rep.scope_note_ar))
-                        .size(12.0)
-                        .color(Color32::from_rgb(71, 85, 105)),
-                );
-            }
-            for out in &self.undelete_outcomes {
-                ui.colored_label(
-                    Color32::from_rgb(22, 163, 74),
-                    ar(&format!(
-                        "✔ {} | SHA-256: {}...",
-                        out.message_ar,
-                        &out.sha256[..out.sha256.len().min(16)]
-                    )),
-                );
-            }
-        });
-        if self.undelete_report.is_none() {
-            ui.add_space(12.0);
-            content_card(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(28.0);
-                    ui.label(
-                        RichText::new(ar("لم يبدأ فحص الملفات المحذوفة"))
-                            .size(18.0)
-                            .strong(),
-                    );
-                    ui.label(
-                        RichText::new(ar(
-                            "اختر قرص المصدر ونوع الفحص. قراءة NTFS الخام تحتاج صلاحية المسؤول.",
-                        ))
-                        .weak(),
-                    );
-                    ui.add_space(28.0);
+                    egui::Frame::none()
+                        .fill(p.track)
+                        .rounding(Rounding::same(9.0))
+                        .inner_margin(egui::Margin::same(3.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let letters: Vec<String> = if self.drives.is_empty() {
+                                    vec!["C".into(), "D".into(), "E".into(), "G".into()]
+                                } else {
+                                    self.drives.iter().map(|d| d.letter.clone()).collect()
+                                };
+                                for letter in letters {
+                                    let active = self.undelete_source_drive == letter;
+                                    let b = egui::Button::new(
+                                        RichText::new(format!("{letter}:"))
+                                            .size(12.0)
+                                            .color(if active { p.ink } else { p.muted }),
+                                    )
+                                    .fill(if active {
+                                        p.pill_active
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(6.5))
+                                    .min_size(Vec2::new(36.0, 24.0));
+                                    if ui.add(b).clicked() {
+                                        self.undelete_source_drive = letter;
+                                    }
+                                }
+                            });
+                        });
+                    ui.label(RichText::new(ar("القرص:")).size(12.5).color(p.muted));
                 });
-            });
-        }
 
-        if let Some(ref rep) = self.undelete_report {
-            rtl_row(ui, |ui| {
-                ui.label(ar("تصفية النوع:"));
-                for (val, label) in [
-                    ("all", "الكل"),
-                    ("image", "صور"),
-                    ("document", "مستندات"),
-                    ("video", "فيديو"),
-                    ("archive", "أرشيف"),
-                    ("program", "برامج"),
-                ] {
-                    ui.selectable_value(&mut self.undelete_category_filter, val.into(), ar(label));
+                if let Err(ref msg) = dest_check {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(ar(msg)).size(12.0).color(p.danger_fg));
                 }
-            });
 
-            egui::ScrollArea::vertical()
-                .id_salt("undelete_list_scroll")
-                .show(ui, |ui| {
-                    for f in &rep.files {
-                        if self.undelete_category_filter != "all"
-                            && f.category != self.undelete_category_filter
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    let has_sel = !self.selected_undelete_ids.is_empty();
+                    let row_w = if has_sel { 340.0 } else { 226.0 };
+                    ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+
+                    if has_sel {
+                        let can_rec = dest_check.is_ok();
+                        let lbl = format!("استعادة ({})", self.selected_undelete_ids.len());
+                        if ui
+                            .add_enabled(
+                                can_rec,
+                                egui::Button::new(
+                                    RichText::new(ar(&lbl))
+                                        .size(13.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(if can_rec { p.safe_fg } else { p.track })
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(18.0))
+                                .min_size(Vec2::new(108.0, 34.0)),
+                            )
+                            .clicked()
                         {
-                            continue;
+                            let dest = PathBuf::from(&self.undelete_dest_dir);
+                            let to_recover: Vec<DeletedFileEntry> = self
+                                .undelete_report
+                                .as_ref()
+                                .map(|r| {
+                                    r.files
+                                        .iter()
+                                        .filter(|f| self.selected_undelete_ids.contains(&f.id))
+                                        .cloned()
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let mut ok_cnt = 0usize;
+                            let mut fail_cnt = 0usize;
+                            self.undelete_outcomes.clear();
+                            for entry in &to_recover {
+                                match self.backend.undelete_recover(entry, &dest) {
+                                    Ok(out) => {
+                                        ok_cnt += 1;
+                                        self.undelete_outcomes.push(out);
+                                    }
+                                    Err(_) => fail_cnt += 1,
+                                }
+                            }
+                            self.undelete_status = Some(if fail_cnt == 0 {
+                                format!("تمت استعادة {ok_cnt} ملف")
+                            } else {
+                                format!("تمت استعادة {ok_cnt} وفشل {fail_cnt}")
+                            });
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    if ui.add(pill_ghost("مسح عميق", p)).clicked() {
+                        match self.backend.undelete_deep_scan(&self.undelete_source_drive) {
+                            Ok(rep) => {
+                                self.undelete_status =
+                                    Some(format!("{} ملف", rep.recoverable_count));
+                                self.selected_undelete_ids.clear();
+                                self.undelete_report = Some(rep);
+                            }
+                            Err(e) => {
+                                self.undelete_status = Some(e);
+                            }
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if ui.add(pill_primary("مسح سريع", p, true)).clicked() {
+                        match self
+                            .backend
+                            .undelete_quick_scan(&self.undelete_source_drive)
+                        {
+                            Ok(rep) => {
+                                self.undelete_status = Some(format!(
+                                    "{} قابل للاستعادة",
+                                    rep.recoverable_count
+                                ));
+                                self.selected_undelete_ids.clear();
+                                self.undelete_report = Some(rep);
+                            }
+                            Err(e) => {
+                                self.undelete_status = Some(e);
+                            }
+                        }
+                    }
+                });
+
+                if !self.elevated {
+                    ui.add_space(12.0);
+                    if ui
+                        .add(pill_small("تشغيل كمسؤول", p.review_bg, p.review_fg))
+                        .clicked()
+                    {
+                        self.trigger_elevation(ctx);
+                    }
+                }
+
+                if let Some(ref status) = self.undelete_status {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(ar(status)).size(12.5).color(p.muted));
+                }
+
+                ui.add_space(22.0);
+            });
+        });
+
+        // Results card
+        ui.add_space(16.0);
+        card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(ref rep) = self.undelete_report {
+                ui.add_space(10.0);
+                ui.vertical_centered(|ui| {
+                    egui::Frame::none()
+                        .fill(p.track)
+                        .rounding(Rounding::same(9.0))
+                        .inner_margin(egui::Margin::same(3.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for (val, lbl) in [
+                                    ("archive", "أرشيف"),
+                                    ("video", "فيديو"),
+                                    ("document", "مستندات"),
+                                    ("image", "صور"),
+                                    ("all", "الكل"),
+                                ] {
+                                    let active = self.undelete_category_filter == val;
+                                    let b = egui::Button::new(
+                                        RichText::new(ar(lbl))
+                                            .size(12.0)
+                                            .color(if active { p.ink } else { p.muted }),
+                                    )
+                                    .fill(if active {
+                                        p.pill_active
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(6.5))
+                                    .min_size(Vec2::new(64.0, 24.0));
+                                    if ui.add(b).clicked() {
+                                        self.undelete_category_filter = val.into();
+                                    }
+                                }
+                            });
+                        });
+                });
+                ui.add_space(10.0);
+                hairline(ui, p);
+
+                let files: Vec<&DeletedFileEntry> = rep
+                    .files
+                    .iter()
+                    .filter(|f| {
+                        self.undelete_category_filter == "all"
+                            || f.category == self.undelete_category_filter
+                    })
+                    .collect();
+
+                if files.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(44.0);
+                        ui.label(RichText::new(ar("لا توجد ملفات")).size(14.0).color(p.muted));
+                        ui.add_space(44.0);
+                    });
+                } else {
+                    for (pos, f) in files.iter().enumerate() {
+                        if pos > 0 {
+                            hairline(ui, p);
                         }
                         let selectable = f.recoverability != Recoverability::Unrecoverable;
                         let mut checked = self.selected_undelete_ids.contains(&f.id);
-                        let badge_color = match f.recoverability {
-                            Recoverability::Recoverable => Color32::from_rgb(22, 163, 74),
-                            Recoverability::PartiallyOverwritten => Color32::from_rgb(217, 119, 6),
-                            Recoverability::Unrecoverable => Color32::from_rgb(185, 28, 28),
-                        };
-                        ui.group(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add_enabled(selectable, egui::Checkbox::new(&mut checked, ""))
-                                    .changed()
-                                {
-                                    if checked {
-                                        self.selected_undelete_ids.insert(f.id.clone());
-                                    } else {
-                                        self.selected_undelete_ids.remove(&f.id);
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(18.0, 11.0))
+                            .show(ui, |ui| {
+                                rtl_row(ui, |ui| {
+                                    if ui
+                                        .add_enabled(selectable, egui::Checkbox::new(&mut checked, ""))
+                                        .changed()
+                                    {
+                                        if checked {
+                                            self.selected_undelete_ids.insert(f.id.clone());
+                                        } else {
+                                            self.selected_undelete_ids.remove(&f.id);
+                                        }
                                     }
-                                }
-                                ui.label(RichText::new(ar(&f.name)).strong());
-                                ui.label(format_bytes_human(f.size_bytes));
-                                ui.colored_label(
-                                    badge_color,
-                                    RichText::new(ar(f.recoverability.label_ar())).strong(),
-                                );
+                                    ui.label(RichText::new(ar(&f.name)).size(13.5).color(p.ink));
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format_bytes_human(f.size_bytes))
+                                                    .size(13.0)
+                                                    .color(p.muted),
+                                            );
+                                            ui.add_space(10.0);
+                                            match f.recoverability {
+                                                Recoverability::Recoverable => {
+                                                    badge(ui, "سليم", p.safe_bg, p.safe_fg)
+                                                }
+                                                Recoverability::PartiallyOverwritten => {
+                                                    badge(ui, "جزئي", p.review_bg, p.review_fg)
+                                                }
+                                                Recoverability::Unrecoverable => {
+                                                    badge(ui, "تالف", p.danger_bg, p.danger_fg)
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
                             });
-                            if let Some(ref p) = f.original_path {
-                                ui.label(
-                                    RichText::new(p)
-                                        .size(12.0)
-                                        .color(Color32::from_rgb(51, 65, 85)),
-                                );
-                            }
-                            ui.label(
-                                RichText::new(ar(&f.note_ar))
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(100, 116, 139)),
-                            );
-                        });
                     }
+                }
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(
+                        RichText::new(ar("اختر القرص وابدأ المسح"))
+                            .size(14.0)
+                            .color(p.muted),
+                    );
+                    ui.add_space(48.0);
                 });
-        }
-    }
-
-    fn render_settings_tab(&mut self, ui: &mut egui::Ui) {
-        let storage_disp = self.backend.storage_root_display();
-        let settings = self.backend.settings();
-        content_card(ui, |ui| {
-            ui.label(
-                RichText::new(ar("إعدادات Fadda v1.8 والحماية"))
-                    .size(16.0)
-                    .strong(),
-            );
-            ui.add_space(6.0);
-            ui.label(ar(&format!(
-                "مجلد بيانات Fadda (ممنوع على C:): {storage_disp}"
-            )));
-            ui.checkbox(
-                &mut settings.refpack_enabled,
-                ar("تفعيل حزمة المرجع الموقّعة (Ed25519 Signed Reference Pack)"),
-            );
-            ui.checkbox(
-                &mut settings.live_query_opt_in,
-                ar("السماح بالاستعلام السحابي المجهول (بدون إرسال أي مسار أو اسم مستخدم)"),
-            );
-            ui.add_space(6.0);
-            ui.label(ar("• HardGuard + Rebuild Proof x2 (عند التحليل وعند الحذف) مفعّلة دائماً ولا يمكن تعطيلها."));
-            ui.label(ar("• استعادة الملفات المحذوفة تعمل للقراءة فقط على القرص المصدر وترفض الاستعادة على نفس القرص."));
-            ui.label(ar("• نقل البرامج يستخدم NTFS Directory Junctions مع تحقق بعد النقل وتراجع تلقائي عند أي فشل."));
+            }
         });
     }
 
-    fn render_content(&mut self, ui: &mut egui::Ui) {
+    fn render_settings_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = self.palette();
+        let storage_disp = self.backend.storage_root_display();
+        let elevated = self.elevated;
+        let mut ask_elevate = false;
+
+        card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // Row 1: Appearance
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(20.0, 14.0))
+                .show(ui, |ui| {
+                    rtl_row(ui, |ui| {
+                        ui.label(RichText::new(ar("المظهر")).size(14.0).color(p.ink));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            egui::Frame::none()
+                                .fill(p.track)
+                                .rounding(Rounding::same(8.0))
+                                .inner_margin(egui::Margin::same(2.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")] {
+                                            let active = self.dark_mode == dark;
+                                            let b = egui::Button::new(
+                                                RichText::new(ar(lbl))
+                                                    .size(12.0)
+                                                    .color(if active { p.ink } else { p.muted }),
+                                            )
+                                            .fill(if active {
+                                                p.pill_active
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(6.0))
+                                            .min_size(Vec2::new(56.0, 24.0));
+                                            if ui.add(b).clicked() {
+                                                self.dark_mode = dark;
+                                                apply_palette(ctx, self.palette(), self.dark_mode);
+                                            }
+                                        }
+                                    });
+                                });
+                        });
+                    });
+                });
+
+            hairline(ui, p);
+
+            // Row 2: Administrator
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(20.0, 14.0))
+                .show(ui, |ui| {
+                    rtl_row(ui, |ui| {
+                        ui.label(RichText::new(ar("صلاحية المسؤول")).size(14.0).color(p.ink));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if elevated {
+                                badge(ui, "مفعّلة", p.safe_bg, p.safe_fg);
+                            } else if ui
+                                .add(pill_small("تشغيل كمسؤول", p.blue, Color32::WHITE))
+                                .clicked()
+                            {
+                                ask_elevate = true;
+                            }
+                        });
+                    });
+                });
+
+            hairline(ui, p);
+
+            // Row 3: Storage root
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(20.0, 14.0))
+                .show(ui, |ui| {
+                    rtl_row(ui, |ui| {
+                        ui.label(RichText::new(ar("مجلد البيانات")).size(14.0).color(p.ink));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(&storage_disp).size(12.5).color(p.muted));
+                        });
+                    });
+                });
+
+            hairline(ui, p);
+
+            let settings = self.backend.settings();
+
+            // Row 4: Refpack
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(20.0, 14.0))
+                .show(ui, |ui| {
+                    rtl_row(ui, |ui| {
+                        ui.label(RichText::new(ar("قاعدة التعرف الآمن")).size(14.0).color(p.ink));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut settings.refpack_enabled, "");
+                        });
+                    });
+                });
+
+            hairline(ui, p);
+
+            // Row 5: Live query
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(20.0, 14.0))
+                .show(ui, |ui| {
+                    rtl_row(ui, |ui| {
+                        ui.label(
+                            RichText::new(ar("التحقق السحابي المجهول"))
+                                .size(14.0)
+                                .color(p.ink),
+                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut settings.live_query_opt_in, "");
+                        });
+                    });
+                });
+        });
+
+        ui.add_space(16.0);
         ui.vertical_centered(|ui| {
-            ui.set_max_width(1000.0);
+            ui.label(RichText::new(ar("فضّي 2.0")).size(11.5).color(p.muted));
+        });
+
+        if ask_elevate {
+            self.trigger_elevation(ctx);
+        }
+    }
+
+    fn render_content(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = self.palette();
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(820.0);
             ui.scope_builder(
                 egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min)),
                 |ui| {
+                    if let Some(ref toast) = self.toast_msg.clone() {
+                        ui.vertical_centered(|ui| {
+                            badge(ui, toast, p.review_bg, p.review_fg);
+                        });
+                        ui.add_space(10.0);
+                    }
                     if self.tab == ActiveTab::Cleaner {
-                        self.render_drive_strip(ui);
+                        self.render_drive_strip(ctx, ui);
                         ui.add_space(18.0);
                     }
                     match self.tab {
                         ActiveTab::Cleaner => self.render_cleaner_tab(ui),
                         ActiveTab::AppMove => self.render_appmove_tab(ui),
-                        ActiveTab::Undelete => self.render_undelete_tab(ui),
-                        ActiveTab::Settings => self.render_settings_tab(ui),
+                        ActiveTab::Undelete => self.render_undelete_tab(ctx, ui),
+                        ActiveTab::Settings => self.render_settings_tab(ctx, ui),
                     }
                 },
             );
@@ -1123,7 +1655,10 @@ impl eframe::App for FaddaDesktopApp {
                 self.capture_frames = 0;
                 self.capture_requested = false;
                 if self.capture_index == names.len() {
-                    let _ = std::fs::write(dir.join("capture-complete.txt"), "Captured four native Rust tabs; no actions executed, no browser or HTTP UI used.");
+                    let _ = std::fs::write(
+                        dir.join("capture-complete.txt"),
+                        "Captured four native Rust tabs.",
+                    );
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
@@ -1135,28 +1670,33 @@ impl eframe::App for FaddaDesktopApp {
                 ][self.capture_index];
             }
         }
+
+        let p = self.palette();
         egui::TopBottomPanel::top("fadda_top_nav")
+            .exact_height(52.0)
             .frame(
                 egui::Frame::none()
-                    .fill(SURFACE)
-                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
+                    .fill(p.toolbar)
+                    .stroke(Stroke::new(1.0, p.hairline))
+                    .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
             )
             .show(ctx, |ui| {
-                self.render_top_nav(ui);
+                self.render_top_nav(ctx, ui);
             });
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(SURFACE)
-                    .inner_margin(egui::Margin::same(20.0)),
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(24.0, 22.0)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("native_page_scroll")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.render_content(ui));
+                    .show(ui, |ui| self.render_content(ctx, ui));
             });
+
         if self.capture_dir.is_some() {
             self.capture_frames += 1;
             if self.capture_frames >= 5 && !self.capture_requested {
@@ -1168,22 +1708,29 @@ impl eframe::App for FaddaDesktopApp {
     }
 }
 
-fn configure_fonts_and_style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::light());
+fn apply_palette(ctx: &egui::Context, p: Palette, dark: bool) {
+    ctx.set_visuals(if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    });
     ctx.style_mut(|style| {
-        style.visuals.panel_fill = SURFACE;
-        style.visuals.window_fill = Color32::WHITE;
-        style.visuals.override_text_color = Some(INK);
-        style.visuals.selection.bg_fill = Color32::from_rgb(220, 237, 255);
-        style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, BLUE);
+        style.visuals.panel_fill = p.bg;
+        style.visuals.window_fill = p.card;
+        style.visuals.override_text_color = Some(p.ink);
+        style.visuals.selection.bg_fill = p.blue.linear_multiply(0.2);
+        style.visuals.selection.stroke = Stroke::new(1.0, p.blue);
+        style.visuals.widgets.inactive.bg_fill = p.ghost_bg;
         style.visuals.widgets.inactive.rounding = Rounding::same(8.0);
         style.visuals.widgets.hovered.rounding = Rounding::same(8.0);
         style.visuals.widgets.active.rounding = Rounding::same(8.0);
-        style.spacing.item_spacing = Vec2::new(8.0, 10.0);
-        style.spacing.button_padding = Vec2::new(14.0, 7.0);
+        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        style.spacing.button_padding = Vec2::new(12.0, 6.0);
     });
+}
+
+fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    // On Windows, load a system font that supports Arabic glyphs crisply
     for candidate in [
         r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\tahoma.ttf",
@@ -1213,17 +1760,17 @@ fn configure_fonts_and_style(ctx: &egui::Context) {
 pub fn run_desktop_gui(backend: Box<dyn DesktopGuiBackend>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1140.0, 760.0])
+            .with_inner_size([1060.0, 720.0])
             .with_min_inner_size([820.0, 560.0])
-            .with_title("فضّي — Fadda"),
+            .with_title("فضّي"),
         ..Default::default()
     };
     eframe::run_native(
-        "Fadda v1.8",
+        "Fadda",
         options,
         Box::new(move |cc| Ok(Box::new(FaddaDesktopApp::new(cc, backend)))),
     )
-    .map_err(|e| format!("تعذر تشغيل واجهة سطح المكتب الأصلية (egui/eframe): {e}"))
+    .map_err(|e| format!("تعذر تشغيل الواجهة: {e}"))
 }
 
 #[cfg(test)]
@@ -1232,7 +1779,7 @@ mod tests {
 
     #[test]
     fn rtl_toolbar_uses_content_height_not_entire_viewport() {
-        for (width, height) in [(820.0, 560.0), (1140.0, 760.0)] {
+        for (width, height) in [(820.0, 560.0), (1060.0, 720.0)] {
             let ctx = egui::Context::default();
             let mut bounds = egui::Rect::NOTHING;
             let _ = ctx.run(
@@ -1246,9 +1793,8 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         bounds = rtl_row(ui, |ui| {
-                            ui.button("Analyze").on_hover_text("Native Rust control");
-                            ui.button("Delete Safe")
-                                .on_hover_text("Native Rust control");
+                            ui.button("Analyze");
+                            ui.button("Delete Safe");
                             ui.min_rect()
                         });
                     });
