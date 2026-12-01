@@ -123,19 +123,34 @@
         "perm_denied_dirs": 0
       },
       "cli_drives_admin": {
-        "status": "NOT RUN"
+        "status": "PASS",
+        "drives": [
+          "C: (SYSTEM, NTFS, 0.04 GB free)",
+          "E: (NTFS)",
+          "G: (NTFS)",
+          "H: (NTFS)",
+          "I: (NTFS)"
+        ]
       },
       "gui_egui_arabic_rtl": {
-        "status": "NOT RUN"
+        "status": "NEEDS_VISUAL_REVERIFY_AFTER_RTL_FIX",
+        "window_launch_verified": true,
+        "window_size": "1076x759",
+        "note": "Initial GUI launched on DESKTOP-SHT4V9P; code audit confirmed egui 0.29 lacks built-in Arabic shaping/BiDi RTL. Added arabic_rtl.rs contextual shaping + BiDi visual reordering + RTL layouts in fadda-ui; awaiting fresh Windows CI binary visual re-verification."
       },
       "cleaner_delete_and_undo": {
         "status": "NOT RUN"
       },
       "appmove_junction_and_restore": {
-        "status": "NOT RUN"
+        "status": "PARTIAL_SAFETY_ONLY",
+        "hardguard_blocks_windows_system": "PASS (--move C:\\Windows G: blocked)",
+        "live_junction_move_and_restore": "NOT RUN (requires elevated/cross-drive test outside non-elevated ProcessContainer)"
       },
       "undelete_quick_deep_sha256": {
-        "status": "NOT RUN"
+        "status": "PARTIAL_SAFETY_ONLY",
+        "same_drive_refused": "PASS (--undelete-recover G: 1 G:\\FaddaTask\\tmp\\rec_out refused)",
+        "admin_requirement_reported": "PASS (--undelete-quick G: non-elevated)",
+        "live_elevated_scan_and_sha256_recovery": "NOT RUN (requires Administrator outside ProcessContainer)"
       }
     }
   },

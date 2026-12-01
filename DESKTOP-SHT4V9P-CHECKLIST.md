@@ -16,25 +16,24 @@
 - `.\fadda.exe --selftest`: **PASS** (`ExitCode=0`, `G5 model verified, G7 refpack verified`, `StorageRoot` خارج `C:`).
 - `.\fadda.exe --dry G:\FaddaTask`: **PASS** (`ExitCode=0`, `dirs=48`, `files=415`, `perm_denied_dirs=0`).
 - `.\fadda.exe --dry C:\` (بصلاحية Administrator): **PASS** — `scan_mode=MFT_DIRECT` على NTFS، قراءة `1,749,760/1,749,760` سجل MFT (`dirs=215409`, `files=805081`, `perm_denied_dirs=0`), مطابقة مساحة القرص عبر `FSCTL_GET_NTFS_VOLUME_DATA`: **`112.80 GB / 113.02 GB (99.80%)`**، `gap=+233.3 MB`، `os_available_free=44.4 MB`، `pagefile.sys=11825.1 MB`.
-- `.\fadda.exe --drives` (بصلاحية Administrator خارج الـ ProcessContainer): **NOT RUN**.
+- `.\fadda.exe --drives` (بصلاحية Administrator): **PASS** — الأقراص المكتشفة: `C:` (SYSTEM, NTFS, `0.04 GB` متاح)، `E:` (NTFS)، `G:` (NTFS)، `H:` (NTFS)، `I:` (NTFS).
 
-## 3. تحقق واجهة Cleaner بأمان — **NOT RUN**
+## 3. تحقق واجهة Cleaner بأمان — **PARTIAL (بانتظار إعادة التحقق البصري بعد إصلاح RTL)**
 
-- افتح `G:\Fadda\fadda.exe` وتأكد من ظهور الواجهة الأصلية. افحص عرض النص العربي وRTL.
-- ابدأ بتحليل فقط (`Analyze`) ولا تضغط `Delete Safe` على ملفات المستخدم. اختبر الحذف/Undo لاحقاً على ملفات تجريبية أنشأها المستخدم بنفسه وبعد موافقته الصريحة.
-- لا تعتبر زيادة المساحة الحرة متحققة إلا بعد قياس فعلي قبل وبعد العملية المصرح بها.
+- تم تشغيل `G:\FaddaTask\fadda.exe` وظهرت النافذة الأصلية (`1076x759`, `HasExited=False`).
+- كشف الفحص البرمجي أن `egui 0.29` لا يدعم تشكيل الحروف العربية المتصلة ولا ترتيب BiDi RTL تلقائياً، لذا تمت إضافة وحدة `arabic_rtl.rs` (تشكيل Unicode Presentation Forms-B + لام-ألف + ترتيب BiDi بصري + محاذاة RTL في `desktop_gui.rs`).
+- بانتظار تنزيل البناء الجديد من CI وإعادة الفحص البصري، ثم اختبار `Analyze` / `Delete Safe` / `Undo` على ملفات تجريبية فقط بعد موافقة المستخدم.
 
-## 4. تحقق AppMove بأمان — **NOT RUN**
+## 4. تحقق AppMove بأمان — **PARTIAL (فحص الحماية فقط)**
 
-- افحص القائمة وDenylist أولاً، وتأكد أن Windows وUWP وبرامج الحماية والتعريفات والخدمات الحرجة والبرامج قيد التشغيل محظورة.
-- اختبر النقل/الاستعادة على مجلد برنامج تجريبي غير مثبت أو نسخة اختبارية فقط، وبعد أخذ نسخة احتياطية وموافقة المستخدم.
-- تحقق من `<JUNCTION>` والملفات التنفيذية والاختصارات `.lnk` وإدخالات Uninstall ثم نفّذ Restore، وسجّل النتيجة. لا تنقل تطبيقاً حقيقياً قبل التحقق من دعم حالته.
+- `--move C:\Windows G:` — **PASS** (محظور عبر HardGuard).
+- النقل الفعلي بـ `<JUNCTION>` والاستعادة (`Restore`) على مجلد برنامج تجريبي عبر قرصين: **NOT RUN** (بيئة ProcessContainer غير مرفوعة الصلاحية ومقيّدة على `G:\FaddaTask`).
 
-## 5. تحقق Undelete على بيانات اختبار — **NOT RUN**
+## 5. تحقق Undelete على بيانات اختبار — **PARTIAL (فحوص الأمان فقط)**
 
-- لا تختبر على ملفات المستخدم الحقيقية. أنشئ ملفاً تجريبياً بمحتوى معلوم على وسيط يمكن الكتابة عليه، احسب SHA-256، ثم احذفه بموافقة المستخدم.
-- تأكد أن البرنامج يرفض مجلد استعادة على القرص المصدر. اختر وسيطاً آخر غير `C:` كمجلد استعادة.
-- نفّذ Quick Scan ثم قارن SHA-256 للملف المستعاد. اختبر Deep Carving فقط على وسيط الاختبار، ولا تدّعِ نجاح استعادة لم تُختبر.
+- `--undelete-recover G: 1 G:\FaddaTask\tmp\rec_out` — **PASS** (رفض الاستعادة على نفس القرص المصدر).
+- `--undelete-quick G:` بدون صلاحية مسؤول — **PASS** (رسالة واضحة تطلب التشغيل كمسؤول).
+- الفحص الفعلي (`Quick Scan` / `Deep Carving`) ومطابقة `SHA-256` على ملف اختبار محذوف: **NOT RUN** (يتطلب PowerShell بصلاحية Administrator).
 
 ## 6. توثيق النتيجة
 

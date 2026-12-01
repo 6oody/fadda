@@ -2,6 +2,7 @@
 //! Primary GUI: pure-Rust `egui/eframe` desktop app (`desktop_gui`) covering Cleaner, AppMove, and Undelete.
 //! Legacy fallback: zero-dependency Win32 RTL window (`run_native_rtl_window`).
 
+pub mod arabic_rtl;
 pub mod desktop_gui;
 pub use desktop_gui::{run_desktop_gui, DesktopGuiBackend};
 
