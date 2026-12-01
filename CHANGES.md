@@ -24,11 +24,12 @@
 ## 4. واجهة سطح المكتب الأصلية (`egui/eframe`) وبناء `fadda.exe`
 - إنشاء `windows-fadda/crates/fadda-ui/src/desktop_gui.rs` بواجهة Rust أصلية خالصة (`eframe 0.29` / `egui 0.29`) تضم 4 شاشات: التنظيف الآمن، نقل البرامج (AppMove)، استعادة الملفات (Undelete)، والإعدادات.
 - إصلاح تحذيرات Windows Clippy التي كشفها سجل التشغيل السابق: `chunks_exact`، المقارنات اليدوية للأحرف، `io::Error::other`، `unnecessary_sort_by`، وأسماء Win32 FFI، مع فصل خطوات التحقق في GitHub Actions كي تظهر نتيجة كل بوابة بشكل مستقل.
-- بناء `fadda.exe` (x86_64 MSVC PE32+) بنجاح عبر GitHub Actions Run `46567671941`:
+- بناء `fadda.exe` (x86_64 MSVC PE32+) بنجاح عبر GitHub Actions Run `46622562187`:
   - الحجم: `4,667,904 bytes`
-  - البصمة `SHA-256`: `EFC3245F26E7732BC136DF2420D950B87B0E3737B300B30582002FB2BAB8CEDB`
+  - البصمة `SHA-256`: `0903EDECD358443F90B73C2F1EC0C7B2DE7308453649248180795AEA0964DECB`
   - التحقق من ترويسة PE32+: `MZ` + `PE\0\0` + `0x8664` (x86_64) + `0x020b` (PE32+) — **PASS**
+- Artifact `fadda-v1.8-windows-x86_64` (ID `15473876360`) يحتوي `fadda.exe` وملف SHA-256 و`fadda-v1.8-src.zip` مع برومت التسليم وخطة الاستكمال.
 
 ## 5. نتائج بوابات الجودة (Windows CI + Linux Sandbox)
-- Windows CI Run `46567671941`: **نجاح**؛ خطوات `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار ورفع الـ Artifact كلها **PASS**، ونتيجة الاختبارات **58/58**.
+- Windows CI Run `46622562187`: **نجاح**؛ خطوات `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع حزمة المصدر ورفع الـ Artifact كلها **PASS**، ونتيجة الاختبارات **58/58**.
 - Linux: `cargo fmt --check` و`cargo clippy --workspace --all-targets -- -D warnings` نجحا محلياً. محاولة `cargo test --workspace` انتهت بمهلة التنفيذ المحلية (300 ثانية) أثناء التجميع؛ لذلك لم تُسجّل كنجاح Linux، واختبارات Windows CI الكاملة هي دليل نجاح الاختبارات.
