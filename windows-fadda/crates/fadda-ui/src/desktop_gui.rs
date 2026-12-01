@@ -458,7 +458,7 @@ fn spawn_worker(
                 WorkerCmd::Analyze(drive) => {
                     let (summary, mut items) = backend.on_analyze(&drive);
                     items.retain(|i| matches!(i.tier, VerdictTier::Safe));
-                    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
                     Some(WorkerEvent::Analyzed { summary, items })
                 }
                 WorkerCmd::DeleteSafe => {
@@ -474,7 +474,7 @@ fn spawn_worker(
                 WorkerCmd::DiscoverApps => {
                     let mut apps = backend.discover_apps(None);
                     apps.retain(|a| a.is_movable || a.is_moved);
-                    apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
                     Some(WorkerEvent::AppsDiscovered(apps))
                 }
                 WorkerCmd::MoveApp {
@@ -485,7 +485,7 @@ fn spawn_worker(
                     let result = backend.move_app(&source_path, &app_name, &target_drive);
                     let mut apps = backend.discover_apps(None);
                     apps.retain(|a| a.is_movable || a.is_moved);
-                    apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
                     let drives = backend.list_drives();
                     Some(WorkerEvent::AppMoved {
                         result,
@@ -497,7 +497,7 @@ fn spawn_worker(
                     let result = backend.restore_app(&id);
                     let mut apps = backend.discover_apps(None);
                     apps.retain(|a| a.is_movable || a.is_moved);
-                    apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
                     let drives = backend.list_drives();
                     Some(WorkerEvent::AppRestored {
                         result,
