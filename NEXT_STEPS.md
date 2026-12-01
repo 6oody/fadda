@@ -2,10 +2,16 @@
 
 آخر تحقق حي: 1 ديسمبر 2026. المستودع https://github.com/6oody/fadda، الفرع `agent-handoff/2026-11-29`. اقرأ Git وActions قبل افتراض أن هذه آخر حالة.
 
-## ما اكتمل فعلاً
+## الحالة الأحدث الملزمة
+
+راجع [VERIFIED-STATE.md](VERIFIED-STATE.md): CI `46692669876` أخضر على `cc781aa`، Artifact `15513860230`، exe المنشور `788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9`. أعيدت صور التبويبات وselftest وCleaner Delete/Undo على هذه النسخة نفسها ونجحت. SHA payload الجديد `74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809`. الأدلة `evidence/native-cc781aa/`.
+
+طلب مشاركة هدف AppMove رُفض لأن `E:\FaddaApps\FaddaFixture-20261201` غير موجود. المستخدم فقط يستطيع إنشاء المجلد ثم مشاركته عبر Desktop؛ لا تحاول إنشاءه خارج مجلد مشترك. Undelete باقٍ BLOCKED. توثيق ما بعد CI يُرفع بـ`[skip ci]`؛ لا تغييرات Rust.
+
+## التحقق الأول المكتمل قبل إعادة البناء (تاريخي)
 
 - كود التطبيق `b7eff42`؛ البناء المختبَر من commit `910540a`، [Run 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، Artifact `15504212868`، 64/64 اختبار CI.
-- نُشر البناء على `G:\FaddaTask\fadda.exe`، الحجم `4709888`، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت بصمة ZIP الرسمية وSHA المرفق وترويسة PE32+ x64، مع backup فريد موثق في التقرير.
+- نُشر البناء الأول ثم استُبدل بالأحدث الموصوف أعلاه؛ حجمه `4709888` وبصمته `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت البصمات والترويسة وحُفظ backup.
 - **PASS**: selftest وStorageRoot على G:، التقاط framebuffer وفحص التبويبات الأربعة والعربية وRTL ورسالة تعذر رؤية الأقراص. زر Analyze معطل بلا أقراص. لا Browser أو WebView.
 - **PASS**: Cleaner Analyze/dry-run → Delete → Quarantine → Undo على fixture منفصل بملف عشوائي `.tmp` واحد 4096 بايت. tier SAFE، rule `user_temp`. البصمة قبل/في الحجر/بعد Undo متطابقة. استخدم Undo API تطويريًا داخل العزل، وليس GUI. أزيلت بيانات fixture بعد التحقق والحجر فارغ.
 - الأدلة `evidence/native-b7eff42/`؛ لا ادعاء بمساحة محررة أو بقياس C:.

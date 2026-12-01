@@ -6,7 +6,13 @@ The required desktop UI is native Rust egui/eframe, not React, a browser, a WebV
 
 The former browser launcher was abandoned after silent browser-discovery/fallback failures. Historical HTTP 200 results did not prove a desktop window. Do not deploy browser runs 46671841830 or 46667304596.
 
-## Exact live-tested build
+## Latest completed verification
+
+The final live-tested deployment is from source `cc781aa`, green [Actions 46692669876](https://github.com/6oody/fadda/actions/runs/46692669876), artifact `15513860230`. Its executable checksum is `788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9` (4,709,888 bytes). It was backed up/deployed and all four native captures, selftest and Cleaner quarantine/Undo were repeated successfully on this exact executable. New payload SHA-256: `74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809`. See `VERIFIED-STATE.md`, `gate_report.json` and `evidence/native-cc781aa/`.
+
+Desktop rejected the specific AppMove folder-share request because the folder does not exist. The user must create/share it; no unshared folder was created. Undelete remains blocked by the stated raw-media/privilege limitations. Final evidence synchronization is documentation-only `[skip ci]`; no Rust changes or untested binary rebuild.
+
+## First live-tested build (historical, superseded above)
 
 - Application code: `b7eff42`; build source `910540a`.
 - Windows Actions [46678897097](https://github.com/6oody/fadda/actions/runs/46678897097): fmt, Clippy, 64 workspace tests, release build and upload passed. Artifact `15504212868`.

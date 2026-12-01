@@ -2,7 +2,13 @@
 
 آخر تحقق 1 ديسمبر 2026، ProcessContainer، غير Administrator. كل ملفات Windows الجديدة تحت `G:\FaddaTask`، لا C:.
 
-## البناء المختبَر والمنشور
+## الحالة الحالية
+
+أحدث بناء منشور ومختبَر: CI `46692669876` على `cc781aa` **PASS**، Artifact `15513860230`، exe بحجم `4709888` وبصمة `788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9`. أُعيد فحص الصور وselftest وCleaner Delete/Undo بنجاح على النسخة نفسها. SHA payload الجديد `74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809`. راجع [الحالة النهائية](VERIFIED-STATE.md) و[الأدلة الأحدث](evidence/native-cc781aa/README.md).
+
+AppMove **BLOCKED**: طلب مشاركة المجلد المحدد رُفض لأنه غير موجود؛ يلزم أن ينشئه المستخدم ويشاركه. Undelete **BLOCKED** بلا Administrator أو test media ووجهة منفصلة. لم تتغير هذه الحدود.
+
+## سجل البناء الأول قبل الاستبدال (تاريخي)
 
 - المصدر `910540a`، كود التطبيق `b7eff42`، [CI 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، Artifact `15504212868`، CI **PASS** (64 اختبارًا).
 - `G:\FaddaTask\fadda.exe`: الحجم `4709888`، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`، **PASS** مع ملف SHA المرفق وترويسة x64.

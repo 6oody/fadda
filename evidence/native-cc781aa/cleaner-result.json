@@ -1,0 +1,21 @@
+{
+    "status":  "PASS",
+    "binary_source_commit":  "cc781aab38f22ec0ed612cb26d1f64be77ef767b",
+    "binary_sha256":  "788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9",
+    "fixture_root":  "G:\\FaddaTask\\fixtures\\native-cc781aa-20261201",
+    "fixture":  "G:\\FaddaTask\\fixtures\\native-cc781aa-20261201\\scan\\AppData\\Local\\Temp\\owned-payload.tmp",
+    "payload_bytes":  4096,
+    "tier":  "SAFE",
+    "rule":  "user_temp",
+    "reason":  "User temporary files, rebuilt as needed",
+    "scan_mode":  "WALK_FALLBACK",
+    "sha256_before":  "74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809",
+    "sha256_quarantine":  "74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809",
+    "sha256_after_undo":  "74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809",
+    "quarantine_origin":  "G:\\FaddaTask\\fixtures\\native-cc781aa-20261201\\scan\\AppData\\Local\\Temp",
+    "restored_count":  1,
+    "quarantine_slots_after_undo":  0,
+    "undo_route":  "POST /api/quarantine/restore-last, developer API only, no browser",
+    "reclaimed_space_claimed":  false,
+    "fixture_cleanup":  true
+}

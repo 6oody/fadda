@@ -1,5 +1,7 @@
 # Live verification of native Fadda, 1 December 2026
 
+Historical first-deployment snapshot. The later build was deployed and independently retested; current evidence is in `../native-cc781aa/` and `../../VERIFIED-STATE.md`. The binary details below are not the current installed binary.
+
 These observations apply to application code `b7eff42` built from source commit `910540a`, Actions run [46678897097](https://github.com/6oody/fadda/actions/runs/46678897097), artifact `15504212868`.
 
 Deployed executable: `G:\FaddaTask\fadda.exe`, 4,709,888 bytes, SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. The official ZIP digest, supplied executable checksum and PE32+ x64 header were checked before deployment. Previous exe backup: `G:\FaddaTask\bin\backups\fadda-before-ci46678897097-20261201-182343.exe`, hash `960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E`.

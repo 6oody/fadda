@@ -2,11 +2,17 @@
 
 آخر تحقق حي 1 ديسمبر 2026؛ الفرع `agent-handoff/2026-11-29`. اقرأ `gate_report.json` و`NEXT_STEPS.md` وأحدث Git/Actions قبل التنفيذ.
 
-## مصدر الأدلة
+## الحالة الأحدث
+
+راجع `VERIFIED-STATE.md` و`evidence/native-cc781aa/`: آخر CI `46692669876` **PASS** على `cc781aa`، Artifact `15513860230`. نُشر exe الجديد، الحجم `4709888`، SHA-256 `788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9`، مع backup جديد؛ أعيدت صور GUI وselftest وCleaner ونجحت على هذا الملف نفسه. SHA payload الجديد `74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809`. نُظف fixture بعد Undo.
+
+طلب Desktop لمجلد AppMove `E:\FaddaApps\FaddaFixture-20261201` فشل لأن المجلد غير موجود. يحتاج إنشاء المستخدم للمجلد ثم مشاركته. Undelete باقٍ BLOCKED للحدود المذكورة. مزامنة النتائج توثيق وأدلة فقط `[skip ci]`، لا تغيير Rust.
+
+## مصدر أدلة التحقق الأول (تاريخي، حلّ محله ما سبق)
 
 كود التطبيق `b7eff42`، binary من commit `910540a` وRun `46678897097`، Artifact `15504212868`. fmt وClippy و64 اختبارًا وrelease build نجحت. التوثيق والأدلة اللاحقة لا تغير كود Rust ولا تثبت تشغيل binary أُعيد بناؤه ببصمة مختلفة.
 
-الملف المنشور `G:\FaddaTask\fadda.exe`: `4709888` بايت، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت بصمة ZIP الرسمية وبصمة exe المرفقة وPE32+ x64. backup فريد:
+الملف المنشور أولًا قبل استبداله بالأحدث: `4709888` بايت، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت بصمة ZIP الرسمية وبصمة exe المرفقة وPE32+ x64. backup الأول:
 `G:\FaddaTask\bin\backups\fadda-before-ci46678897097-20261201-182343.exe`.
 
 ## PASS حي على هذا الملف

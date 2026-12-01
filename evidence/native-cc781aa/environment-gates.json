@@ -1,0 +1,12 @@
+{
+    "administrator":  false,
+    "containment":  "processcontainer",
+    "appmove":  "BLOCKED",
+    "folder_request":  "E:\\FaddaApps\\FaddaFixture-20261201",
+    "folder_request_result":  "Denied: folder could not be found on this computer; no folder created outside shared roots",
+    "undelete":  "BLOCKED: no dedicated raw test media, no Administrator, no distinct permitted recovery drive",
+    "raw_scan_attempted":  false,
+    "recovery_payload_deleted":  false,
+    "drives_stdout_bytes":  0,
+    "fadda_processes_after_test":  0
+}

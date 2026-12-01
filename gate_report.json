@@ -4,15 +4,15 @@
   "branch": "agent-handoff/2026-11-29",
   "generated_at_utc": "2026-12-01",
   "code_commit": "b7eff42f4648f5c2a8cf51d33d39177bd20049a0",
-  "verified_build_source_commit": "910540a4a7e01e29c448c21e0659f736e5249526",
+  "verified_build_source_commit": "cc781aab38f22ec0ed612cb26d1f64be77ef767b",
   "provenance_note": "Live evidence applies to this exact executable. Later documentation/evidence commits and CI rebuilds do not inherit runtime verification if their binary checksum differs.",
   "windows_ci": {
     "status": "PASS",
-    "run_id": 46678897097,
-    "run_url": "https://github.com/6oody/fadda/actions/runs/46678897097",
-    "artifact_id": 15504212868,
+    "run_id": 46692669876,
+    "run_url": "https://github.com/6oody/fadda/actions/runs/46692669876",
+    "artifact_id": 15513860230,
     "artifact_name": "fadda-v1.8-windows-x86_64",
-    "artifact_zip_sha256": "DD1028CEC433BF85E59621B2257F11B261546BD423E4CACF0F90260FAA309AF9",
+    "artifact_zip_sha256": "EC9095BC5A9FF3669EAF9BDAC3C6EBAF194C96821FA34C5BC3C50424A984A6E5",
     "fmt": "PASS",
     "clippy_all_targets_deny_warnings": "PASS",
     "workspace_tests": {
@@ -23,7 +23,7 @@
       "ui_tests": 8
     },
     "release_build": "PASS",
-    "source_archive_commit": "910540a4a7e01e29c448c21e0659f736e5249526"
+    "source_archive_commit": "cc781aab38f22ec0ed612cb26d1f64be77ef767b"
   },
   "live_desktop": {
     "hostname": "DESKTOP-SHT4V9P",
@@ -31,14 +31,14 @@
     "administrator": false,
     "binary_path": "G:\\FaddaTask\\fadda.exe",
     "binary_size_bytes": 4709888,
-    "binary_sha256": "A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02",
-    "binary_build_source_commit": "910540a4a7e01e29c448c21e0659f736e5249526",
+    "binary_sha256": "788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9",
+    "binary_build_source_commit": "cc781aab38f22ec0ed612cb26d1f64be77ef767b",
     "binary_code_commit": "b7eff42f4648f5c2a8cf51d33d39177bd20049a0",
     "deployed_matches_verified_artifact": true,
     "supplied_checksum_verified": true,
     "pe_header": "PASS: MZ, PE signature, machine 0x8664, optional header 0x020B (PE32+)",
-    "backup_path": "G:\\FaddaTask\\bin\\backups\\fadda-before-ci46678897097-20261201-182343.exe",
-    "backup_sha256": "960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E",
+    "backup_path": "G:\\FaddaTask\\bin\\backups\\fadda-before-ci46692669876-20261201-184148.exe",
+    "backup_sha256": "A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02",
     "data_dir": "G:\\FaddaTask\\data",
     "temp_and_tmp": "G:\\FaddaTask\\tmp",
     "writable_user_test_root": "G:\\FaddaTask"
@@ -52,29 +52,29 @@
     },
     "cli_selftest": {
       "status": "PASS",
-      "evidence": "evidence/native-b7eff42/selftest.stdout.log",
+      "evidence": "evidence/native-cc781aa/selftest.stdout.log",
       "observed": "SELFTEST PASS: G5 model verified, G7 refpack verified, StorageRoot = G:\\FaddaTask\\data"
     },
     "native_gui": {
       "status": "PASS",
       "browser_or_webview": false,
       "capture_completed": true,
-      "capture_directory": "G:\\FaddaTask\\tmp\\native-capture-b7eff42-20261201",
+      "capture_directory": "G:\\FaddaTask\\tmp\\native-capture-cc781aa",
       "capture_type": "Application framebuffer, not host desktop screenshots",
       "agent_visually_inspected_all_four_tabs": true,
       "arabic_and_rtl": "PASS: connected Arabic glyphs, RTL navigation",
       "no_drive_state": "PASS: explicit warning and Analyze disabled for empty drive list",
       "capture_executed_actions": false,
       "evidence": [
-        "evidence/native-b7eff42/cleaner.png",
-        "evidence/native-b7eff42/appmove.png",
-        "evidence/native-b7eff42/undelete.png",
-        "evidence/native-b7eff42/settings.png"
+        "evidence/native-cc781aa/cleaner.png",
+        "evidence/native-cc781aa/appmove.png",
+        "evidence/native-cc781aa/undelete.png",
+        "evidence/native-cc781aa/settings.png"
       ]
     },
     "cleaner_delete_and_undo": {
       "status": "PASS",
-      "fixture_root": "G:\\FaddaTask\\fixtures\\native-b7eff42-20261201-1828",
+      "fixture_root": "G:\\FaddaTask\\fixtures\\native-cc781aa-20261201",
       "scan_mode": "WALK_FALLBACK",
       "scope": "One owned random 4096-byte .tmp file; isolated scan and storage, no user data",
       "dry_run_tier": "SAFE",
@@ -84,25 +84,26 @@
       "quarantine_origin_verified": true,
       "undo_via": "POST /api/quarantine/restore-last in opt-in developer API within ProcessContainer; no browser",
       "restored_count": 1,
-      "sha256_before": "0D14D4CDC125E9F4A26E2C28C1E5C15833CE72ADBA732876B741959F7378D200",
-      "sha256_in_quarantine": "0D14D4CDC125E9F4A26E2C28C1E5C15833CE72ADBA732876B741959F7378D200",
-      "sha256_after_undo": "0D14D4CDC125E9F4A26E2C28C1E5C15833CE72ADBA732876B741959F7378D200",
+      "sha256_before": "74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809",
+      "sha256_in_quarantine": "74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809",
+      "sha256_after_undo": "74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809",
       "quarantine_slots_after_undo": 0,
       "fixture_cleanup": "PASS: hash checked, then only agent-owned fixture removed",
       "reclaimed_space_claimed": false,
-      "evidence": "evidence/native-b7eff42/cleaner-result.json"
+      "evidence": "evidence/native-cc781aa/cleaner-result.json"
     },
     "cli_drive_enumeration": {
       "status": "BLOCKED",
       "stdout_bytes": 0,
       "alternate_system_api_letters": ["C", "E", "G", "H", "I", "J"],
       "reason": "API/container visibility discrepancy; exact cause unconfirmed. Empty stdout is not a successful host drive enumeration.",
-      "evidence": "evidence/native-b7eff42/drives.stdout.log"
+      "evidence": "evidence/native-cc781aa/drives.stdout.log"
     },
     "appmove_junction_and_restore": {
       "status": "BLOCKED",
       "reason": "No separately shared test destination on a different non-C drive; no move attempted.",
       "proposed_specific_folder_share": "E:\\FaddaApps\\FaddaFixture-20261201",
+      "desktop_folder_request": "Denied: folder could not be found on this computer; user must create/share it. No folder created outside shared roots.",
       "live_junction_created": false,
       "installed_apps_touched": false
     },

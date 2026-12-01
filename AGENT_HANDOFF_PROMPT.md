@@ -6,7 +6,13 @@
 
 تطبيق Windows بواجهة Rust egui/eframe أصلية، لا React في Browser أو WebView. الويب مرجع بصري فقط. `--serve` API اختياري للمطور وليس واجهة المستخدم.
 
-## ما شوهد بالفعل في 1 ديسمبر 2026
+## الحالة الأحدث أولًا
+
+اقرأ `VERIFIED-STATE.md` و`gate_report.json`. البناء الحالي المنشور من `cc781aa`، CI `46692669876` **PASS**، Artifact `15513860230`. الحجم `4709888`، SHA-256 `788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9`. نُشر مع backup، وأعيدت صور GUI وselftest وCleaner dry-run/Delete/حجر/Undo ونجحت كلها على نفس الملف. SHA payload الجديد `74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809`. fixture أزيل بعد استعادة byte-identical. الأدلة `evidence/native-cc781aa/`.
+
+طلب مشاركة `E:\FaddaApps\FaddaFixture-20261201` رُفض من Desktop لأن المجلد غير موجود. لا تعِد نفس الطلب بلا تغير؛ يحتاج المستخدم إنشاء المجلد ومشاركته قبل AppMove. لا raw test media أو Administrator لـ Undelete؛ يبقى BLOCKED. كل كود Rust لم يتغير؛ آخر مزامنة نتائج توثيقية `[skip ci]`. source ZIP الخاص بـCI يطابق `cc781aa`، وأرشيف HEAD النهائي المستقل يتضمن المزامنة اللاحقة.
+
+## ما شوهد في التحقق الأول (تاريخي، استُبدل البناء بعده)
 
 - كود التطبيق `b7eff42`؛ binary من source `910540a`، [CI 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، Artifact `15504212868`. نجحت fmt وClippy و64 اختبارًا والبناء.
 - نُشر هذا artifact على `G:\FaddaTask\fadda.exe`؛ الحجم `4709888`، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`. تحققت بصمة ZIP الرسمية والملف المرفق وPE x64. backup فريد `G:\FaddaTask\bin\backups\fadda-before-ci46678897097-20261201-182343.exe`.
