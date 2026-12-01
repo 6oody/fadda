@@ -397,10 +397,10 @@ pub fn parse_mft_record_full_with_cluster(
                                 // stack to eliminate ~1.1M Vec<u16> heap allocations per cold scan.
                                 let mut stack_u16 = [0u16; 256];
                                 let count = nlen.min(256);
-                                for (dst, chunk) in stack_u16[..count].iter_mut().zip(
-                                    record[vstart + 66..vstart + 66 + count * 2].chunks_exact(2),
-                                ) {
-                                    *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
+                                let (pairs, _) =
+                                    record[vstart + 66..vstart + 66 + count * 2].as_chunks::<2>();
+                                for (dst, chunk) in stack_u16[..count].iter_mut().zip(pairs) {
+                                    *dst = u16::from_le_bytes(*chunk);
                                 }
                                 best_name = Some(String::from_utf16_lossy(&stack_u16[..count]));
                                 best_ns = ns;
@@ -1451,7 +1451,7 @@ pub fn build_from_mft_with_report(
 
     // Only use raw MFT reader when scanning a volume root (e.g. C:\)
     let raw_str = root.to_string_lossy();
-    let trimmed = raw_str.trim_end_matches(|c| c == '\\' || c == '/');
+    let trimmed = raw_str.trim_end_matches(['\\', '/']);
     if trimmed.len() != 2 || trimmed.as_bytes()[1] != b':' {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -1543,10 +1543,7 @@ pub fn build_from_mft_with_report(
                 unsafe {
                     CloseHandle(h);
                 }
-                return Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    "Failed to read $MFT record #0",
-                ));
+                return Err(io::Error::other("Failed to read $MFT record #0"));
             }
 
             let mut rec0 = rec0_buf[..rec_size].to_vec();

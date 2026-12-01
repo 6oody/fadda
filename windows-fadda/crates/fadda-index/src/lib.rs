@@ -707,7 +707,7 @@ pub fn get_volume_space_stats_detailed(volume: &Path) -> VolumeSpaceStats {
     // 2. Prefer FSCTL_GET_NTFS_VOLUME_DATA whenever a drive letter is present and accessible so
     //    cold MFT and warm USN always reconcile against the exact same $Bitmap baseline.
     let raw = volume.to_string_lossy();
-    let trimmed = raw.trim_end_matches(|c| c == '\\' || c == '/');
+    let trimmed = raw.trim_end_matches(['\\', '/']);
     let drive_opt = if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
         trimmed.chars().next()
     } else {
@@ -874,7 +874,7 @@ pub fn get_volume_filesystem_name(volume: &Path) -> String {
         ) -> i32;
     }
     let s = volume.to_string_lossy();
-    let trimmed = s.trim_end_matches(|c| c == '\\' || c == '/');
+    let trimmed = s.trim_end_matches(['\\', '/']);
     let root_str = if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
         format!("{}\\", &trimmed[..2])
     } else {

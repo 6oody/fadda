@@ -41,8 +41,7 @@ pub fn normalize_folder_basename(raw_folder_name: &str) -> String {
 
     let mut tokens = Vec::new();
     for tok in base.split_whitespace() {
-        let t =
-            tok.trim_matches(|c: char| c == '{' || c == '}' || c == '_' || c == '-' || c == '.');
+        let t = tok.trim_matches(['{', '}', '_', '-', '.']);
         if t.is_empty() {
             continue;
         }

@@ -611,10 +611,9 @@ pub mod win_usn {
                 let name_off =
                     u16::from_le_bytes(buf[pos + 58..pos + 60].try_into().unwrap()) as usize;
                 let name = if pos + name_off + name_len <= pos + rec_len {
-                    let u16s: Vec<u16> = buf[pos + name_off..pos + name_off + name_len]
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                        .collect();
+                    let (pairs, _) =
+                        buf[pos + name_off..pos + name_off + name_len].as_chunks::<2>();
+                    let u16s: Vec<u16> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
                     String::from_utf16_lossy(&u16s)
                 } else {
                     String::new()

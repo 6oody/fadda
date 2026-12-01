@@ -20,11 +20,12 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           components: clippy, rustfmt
-      - name: Verify formatting, clippy, and unit tests
-        run: |
-          cargo fmt --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+      - name: Verify formatting (cargo fmt --check)
+        run: cargo fmt --check
+      - name: Verify clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run unit tests (cargo test --workspace)
+        run: cargo test --workspace
       - name: Build release fadda.exe
         run: cargo build --release --bin fadda
       - name: Compute size & SHA-256
