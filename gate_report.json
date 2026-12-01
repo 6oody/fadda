@@ -2,7 +2,7 @@
   "project": "Fadda",
   "version": "1.8.4",
   "branch": "agent-handoff/2026-11-29",
-  "verified_commit": "c8c6d3b",
+  "verified_commit": "b7eff42",
   "generated_at_utc": "2026-12-01",
   "environments": {
     "linux_sandbox": {
@@ -13,16 +13,20 @@
     "windows_ci": {
       "os": "windows-latest (x86_64-pc-windows-msvc)",
       "workflow": ".github/workflows/build-windows.yml",
-      "run_id": 46624877405,
-      "run_url": "https://github.com/6oody/fadda/actions/runs/46624877405",
-      "artifact_id": 15473958313,
+      "run_id": 46675932878,
+      "run_url": "https://github.com/6oody/fadda/actions/runs/46675932878",
+      "artifact_id": 15502019198,
       "artifact_name": "fadda-v1.8-windows-x86_64"
     },
     "live_desktop_sht4v9p": {
       "hostname": "DESKTOP-SHT4V9P",
       "os": "Windows 10 Home",
       "binary_path": "G:\\FaddaTask\\fadda.exe",
-      "binary_sha256_match": true
+      "deployed_binary_sha256_match": true,
+      "deployed_binary_commit": "bd98ced",
+      "deployed_binary_size_bytes": 4697600,
+      "deployed_binary_sha256": "960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E",
+      "latest_ci_binary_deployed": false
     }
   },
   "gates": {
@@ -43,12 +47,12 @@
     },
     "cargo_test_workspace": {
       "command": "cargo test --workspace",
-      "linux_status": "INCOMPLETE_TIMEOUT_DURING_LOCAL_REBUILD",
+      "linux_status": "INCOMPLETE_LOCAL_TIMEOUT_AND_UI_TEST_SIGKILL",
       "windows_ci_status": "PASS",
       "windows_ci_step": "Run unit tests (cargo test --workspace)",
       "exit_code_windows": 0,
-      "total_tests": 58,
-      "passed": 58,
+      "total_tests": 64,
+      "passed": 64,
       "failed": 0,
       "ignored": 0,
       "by_crate": {
@@ -62,7 +66,7 @@
         "fadda-netref": 2,
         "fadda-proof": 7,
         "fadda-server": 5,
-        "fadda-ui": 2,
+        "fadda-ui": 8,
         "fadda-undelete": 6,
         "fadda-usn": 3
       }
@@ -72,18 +76,20 @@
       "status": "PASS",
       "pe_format_verified": "PE32+ (MZ, PE\\0\\0, machine=0x8664, opt_magic=0x020b)",
       "fadda_exe_built": true,
-      "fadda_exe_size_bytes": 4667904,
-      "fadda_exe_sha256": "6E2456AC33246ABBF52D8E7E50B243F681420D6F0D27F9EBBDB433E1FA6596E7",
-      "github_actions_run_id": 46624877405,
-      "github_actions_artifact_id": 15473958313,
-      "delivered_via_present_asset": true
+      "fadda_exe_size_bytes": 4709888,
+      "fadda_exe_sha256": "AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C",
+      "github_actions_run_id": 46675932878,
+      "github_actions_artifact_id": 15502019198,
+      "delivered_via_present_asset": false,
+      "deployed_to_desktop": false
     },
     "live_desktop_sht4v9p_gates": {
       "binary_hash_verification": {
         "status": "PASS",
         "path": "G:\\FaddaTask\\fadda.exe",
-        "size_bytes": 4667904,
-        "sha256": "6E2456AC33246ABBF52D8E7E50B243F681420D6F0D27F9EBBDB433E1FA6596E7"
+        "commit": "bd98ced",
+        "size_bytes": 4697600,
+        "sha256": "960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E"
       },
       "cli_selftest": {
         "status": "PASS",
@@ -92,6 +98,7 @@
       },
       "cli_dry_run_g_faddatask": {
         "status": "PASS",
+        "observed_binary_commit": "c8c6d3b",
         "exit_code": 0,
         "dirs": 48,
         "files": 415,
@@ -101,6 +108,7 @@
       },
       "cli_dry_run_c_admin_mft_direct": {
         "status": "PASS",
+        "observed_binary_commit": "c8c6d3b",
         "scan_mode": "MFT_DIRECT",
         "filesystem": "NTFS",
         "root": "C:\\",
@@ -123,20 +131,25 @@
         "perm_denied_dirs": 0
       },
       "cli_drives_admin": {
-        "status": "PASS",
-        "drives": [
-          "C: (SYSTEM, NTFS, 0.04 GB free)",
-          "E: (NTFS)",
-          "G: (NTFS)",
-          "H: (NTFS)",
-          "I: (NTFS)"
-        ]
+        "status": "HOST_ADMIN_PASS; CONTAINER_NOT_VISIBLE",
+        "prior_user_run": "PASS, lists C/E/G/H/I",
+        "latest_native_binary_container_run": "No drives printed because ProcessContainer cannot see host drive table; do not count this as a pass"
       },
       "gui_egui_arabic_rtl": {
-        "status": "NATIVE_REDESIGN_IN_PROGRESS",
+        "status": "PASS_ON_BD98CED; B7EFF42_RETEST_REQUIRED",
         "window_launch_verified": true,
-        "window_size": "1076x759",
-        "note": "User clarified that the original web design must be recreated as native desktop controls, with no browser or WebView. Restored native egui default, removed browser launcher, and started recreating the old design with native cards, drive strip, filters and compact RTL rows. Rendering has NOT yet been visually verified."
+        "window_size": "1140x760_requested",
+        "browser_or_webview": false,
+        "captured_native_tabs": ["cleaner", "appmove", "undelete", "settings"],
+        "evidence_files": [
+          "evidence/native-bd98ced/cleaner.png",
+          "evidence/native-bd98ced/appmove.png",
+          "evidence/native-bd98ced/undelete.png",
+          "evidence/native-bd98ced/settings.png"
+        ],
+        "arabic_rendering": "PASS visually; connected Arabic glyphs and RTL labels visible in app-owned egui framebuffer",
+        "layout": "Cleaner toolbar is top-anchored rather than centered in empty viewport",
+        "limitations": "bd98ced capture has no drives visible because ProcessContainer cannot enumerate host drives. b7eff42 adds an explicit access-error card and scroll/empty states but its binary still needs deployment and capture retest."
       },
       "packaged_web_ui_startup": {
         "status": "CANCELLED_WRONG_ARCHITECTURE",
@@ -151,7 +164,7 @@
           "Launcher silently fell back to cmd/start and slept indefinitely.",
           "Browser discovery only covered fixed C: Edge/Chrome paths.",
           "Desktop YouTube Music shortcut referenced Brave on G:.",
-          "Storage resolver could fall back to C:; removed in pending fix."
+          "Storage resolver could fall back to C:; browser architecture was abandoned in favor of native Rust UI."
         ],
         "superseded_run_not_to_deploy": 46671841830,
         "limitations": "Desktop ProcessContainer denies host loopback and restricts unshared application folders; an HTTP pass inside the container does not prove host browser access."
@@ -167,24 +180,25 @@
       "undelete_quick_deep_sha256": {
         "status": "PARTIAL_SAFETY_ONLY",
         "same_drive_refused": "PASS (--undelete-recover G: 1 G:\\FaddaTask\\tmp\\rec_out refused)",
-        "admin_requirement_reported": "PASS (--undelete-quick G: non-elevated)",
+        "admin_requirement_reported": "PASS (clear Run as Administrator requirement)",
         "live_elevated_scan_and_sha256_recovery": "NOT RUN (requires Administrator outside ProcessContainer)"
       }
     }
   },
   "not_verified_on_live_user_machine": [
-    "Live --drives output under Administrator PowerShell outside ProcessContainer sandbox on DESKTOP-SHT4V9P",
+    "Deploy and capture latest b7eff42 binary (CI Run 46675932878); current live-captured native binary is bd98ced",
+    "Host-visible --drives output from latest binary outside ProcessContainer (prior separate elevated --drives test passed)",
     "Live NTFS FSCTL_SET_REPARSE_POINT Directory Junction creation, app launch via shortcut, and Uninstall entry behavior on DESKTOP-SHT4V9P (Windows 10 Home)",
-    "Live egui/eframe OpenGL/WGL window rendering and Arabic font shaping (Segoe UI / Tahoma) on DESKTOP-SHT4V9P",
+    "Latest b7eff42 native card/empty/error state visual capture; bd98ced four-tab capture passed",
     "Live Cleaner Delete Safe / Undo and C: free-space delta on DESKTOP-SHT4V9P",
     "Live Undelete Quick Scan / Deep Carving + SHA-256 recovery verification on a test file on DESKTOP-SHT4V9P"
   ],
   "windows_artifact_contents": [
     "windows-fadda/target/release/fadda.exe",
     "windows-fadda/target/release/fadda.exe.sha256",
-    "fadda-v1.8-src.zip (contains AGENT_HANDOFF_PROMPT.md, NEXT_STEPS.md, DESKTOP-SHT4V9P-CHECKLIST.md and source at verified commit c8c6d3b)"
+    "fadda-v1.8-src.zip (run 46675932878 predates the handoff-document update in this commit; the next green CI run will package the updated documents)"
   ],
-  "local_linux_validation_note": "cargo fmt --check and cargo clippy --workspace --all-targets -- -D warnings completed successfully; cargo test --workspace was attempted but exceeded the 300-second local execution timeout while compiling. Full Windows CI cargo test --workspace passed with 58 tests.",
+  "local_linux_validation_note": "An earlier Linux cargo test attempt timed out during compilation; a later focused UI test build was SIGKILLed under local memory pressure. Latest authoritative Windows CI Run 46675932878 passed all 64 workspace tests.",
   "boundaries_verified": {
     "no_fadda_data_on_c_drive": "Enforced by StorageRootResolver::is_c_drive guard and tested in selftest + default_non_c_drive_never_picks_c_when_another_drive_exists",
     "undelete_refuses_same_drive": "Verified by recovery_refuses_same_drive_destination test and GUI inline validation",

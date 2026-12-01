@@ -1,63 +1,46 @@
-# Desktop startup investigation — 1 December 2026
+# Desktop startup and native UI verification — 1 December 2026
 
-The user reported that the React-UI executable from run 46667304596 did
-not open. Previous successful CI and hash checks did not verify launch.
+## User requirement and architecture decision
 
-## Reproduced on the desktop
+The user rejected the browser-based desktop executable. Fadda must be a real Windows desktop application with Rust egui/eframe controls. The old React web application is only a visual reference. No browser, WebView, embedded web app, or browser automation may be used as the UI.
 
-- The default process remained alive with no visible application window.
-- A separately launched `--serve 17845` process returned HTTP 200 for
-  `/api/healthz` and the embedded `/` document (1,602 bytes).
-- This proves the server and embedded HTML work inside the Desktop
-  container, not that React rendered or that a host browser can connect.
-- The launcher checked only fixed C: Edge/Chrome paths, ignored
-  non-system-drive browser installs, ignored child exit status, and
-  silently slept forever after an unchecked default-browser fallback.
-- A shared desktop shortcut referenced Brave under
-  `G:\Program Files\BraveSoftware\Brave-Browser\Application`.
-- Desktop policy restricts application-folder access and host loopback.
-  Do not bypass that boundary using scheduled tasks, a host terminal,
-  browser automation, or another process.
+## Current source and CI
 
-## Superseded browser approach
+- Current source at handoff: branch agent-handoff/2026-11-29, commit b7eff42.
+- Green Windows CI: run 46675932878. All formatting, clippy, workspace tests (64 total), and release build passed.
+- Artifact ID 15502019198; exe size 4,709,888 bytes; SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- This newest artifact has not yet been copied to the Desktop machine. G:\FaddaTask\fadda.exe is bd98ced (4,697,600 bytes, SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E). Preserve a unique backup before deploying a newer artifact.
 
-The user explicitly clarified that only the old web UI's visual design
-should be recreated, using native desktop controls. A browser, embedded
-WebView, or local website is not acceptable as the application UI.
-Do not deploy run 46671841830.
+## Root cause of the former non-opening build
 
-The browser launcher was removed. Default startup now calls the Rust
-egui desktop directly; the HTTP server is opt-in developer tooling only.
-The Windows workflow no longer builds or packages React to provide the UI.
+The React launcher looked only for browsers at fixed C: paths, did not validate the child process, and could silently enter an indefinite cmd/start fallback. The Desktop ProcessContainer restricts host loopback and unshared application folders. An HTTP 200 from the embedded server did not prove a visible UI. This architecture was abandoned, not repaired. Do not deploy run 46671841830 or the older browser executable.
 
-## Native corrections awaiting verification
+## Native corrections already implemented
 
-- Portable `data` directory next to a non-C: executable before drive-root
-  fallbacks; no automatic C: data-directory fallback.
-- Remove browser discovery, browser profiles and external browser launches.
-- Return a real error rather than an invisible infinite wait.
-- Show default-launch errors in a Windows message box because release
-  executables have no console.
-- Recreate the former design using native cards, a drive strip, large
-  recoverable-space figure, blue actions, segmented filters and RTL layout.
-- Correct the toolbar's accidental full-height allocation and add a
-  headless native layout regression test at two viewport sizes.
-- Retain a packaged engine smoke test; it is not proof of UI rendering.
-- Add opt-in `FADDA_GUI_CAPTURE_DIR` diagnostics to save this app's own
-  framebuffer for each of its four tabs, then exit without invoking any
-  cleanup/move/recovery action. This does not capture the user's desktop.
+- Default startup launches native egui directly. Browser discovery/launch and hidden infinite fallback were removed. --serve remains optional developer API only.
+- Writable application data is placed under non-C: storage; C: fallback is rejected. On the test device FADDA_DATA_DIR is G:\FaddaTask\data.
+- Release startup failures have a visible Windows error dialog.
+- UI approximates the former web design with native Arabic/RTL controls, compact navigation, native cards, cleaner hero actions, filters, drive strip and settings.
+- egui toolbar layout was fixed and has viewport regression coverage. Capture diagnostics render the app's own framebuffer for Cleaner, AppMove, Undelete, Settings, then exit. They do not invoke scan/delete/move/recovery.
+- Commit b7eff42 adds scrollable content, centered rows, no-drive permission messaging, and explicit empty-state cards. CI is green, but the exact b7 binary still needs a live capture.
 
-## Remaining acceptance checks
+## Live evidence and limitations
 
-1. Pass the new CI checks and deploy the exact hashed executable.
-2. Verify actual desktop window creation, rendering, Arabic and navigation.
-3. Exercise Cleaner Analyze and Delete/Undo only on disposable fixtures.
-4. Exercise cross-drive AppMove/Restore only on a disposable program.
-5. Preserve Undelete's existing native controls and engine guards.
-6. Exercise elevated Quick/Deep recovery using disposable test media and
-   compare recovered SHA-256 to the original on a different non-C: volume.
-7. Update the final report and deliverables with observed results.
+- bd98ced launched as a native window. Its four app-owned framebuffer images are committed under evidence/native-bd98ced/. Visual inspection confirmed connected Arabic glyphs, RTL, native top navigation, and Cleaner actions positioned at the top of content rather than vertically centered in the empty viewport.
+- In the Desktop ProcessContainer, drive enumeration returned no rows. This is evidence of container visibility limits, not evidence that the host has no drives. The b7 build should render a clear permission/visibility state instead of treating an empty drive list as normal.
+- bd98ced --selftest passed and resolved StorageRoot to G:\FaddaTask\data.
+- bd98ced HardGuard correctly refused C:\Windows; recovery to the same source drive was refused; Quick Scan clearly required Administrator. These are safety refusals only, not successful AppMove or Undelete operations.
+- A prior separate elevated --drives run found C/E/G/H/I. Historical C: MFT dry-run results came from an older build and are not validation of b7.
+- Cleaner Delete/Undo, real disposable AppMove junction/restore, and elevated Quick/Deep recovery with SHA have not been completed.
 
-None of checks 2–6 is established by CI success or by the API response.
-No real user files, installed applications or system settings may be
-modified for these checks. Record access blockers, not invented passes.
+## Remaining acceptance gates
+
+1. Download artifact 15502019198 to G:\FaddaTask\tmp, verify its supplied SHA-256 and PE x64 header, back up existing exe, deploy exact b7 build.
+2. Launch b7 with TEMP/TMP, FADDA_DATA_DIR and FADDA_GUI_CAPTURE_DIR all under G:. Inspect the four framebuffer captures; confirm no browser, no blank centered toolbar, clear no-drive message, scroll and empty-state cards.
+3. Run --selftest and record actual output. Treat --drives as blocked/not visible if the container returns no rows; do not route around isolation.
+4. Exercise Cleaner Analyze/Delete/Undo using only test files created by the agent in G:\FaddaTask\fixtures, with pre/post SHA and complete restore/cleanup.
+5. Exercise AppMove only on an agent-created dummy folder/program, never an installed app. Confirm junction, target and restore. If a second permitted non-C: drive or rights are unavailable, record BLOCKED.
+6. Exercise Undelete only on an agent-created throwaway payload and separate non-C: source/recovery media. Confirm Quick/Deep and recovered SHA. Raw volume may require Administrator; if Desktop boundary blocks it, record exact error and stop rather than bypassing.
+7. Update gate_report.json, checklist, handoff, NEXT_STEPS, CONTINUATION, CHANGES, push, and verify a green CI run packages the final docs/source.
+
+Never test on C: data, installed applications, user files, or real recovery candidates. Never use scheduled tasks, host terminals, browser automation, or other methods to bypass Desktop isolation. The user asked not to do manual GUI review; carry out all tests available to the agent and report only genuine blockers.

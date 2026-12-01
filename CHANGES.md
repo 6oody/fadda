@@ -33,3 +33,12 @@
 ## 5. نتائج بوابات الجودة (Windows CI + Linux Sandbox)
 - Windows CI Run `46624113388`: **نجاح**؛ خطوات `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع حزمة المصدر ورفع الـ Artifact كلها **PASS**، ونتيجة الاختبارات **58/58**.
 - Linux: `cargo fmt --check` و`cargo clippy --workspace --all-targets -- -D warnings` نجحا محلياً. محاولة `cargo test --workspace` انتهت بمهلة التنفيذ المحلية (300 ثانية) أثناء التجميع؛ لذلك لم تُسجّل كنجاح Linux، واختبارات Windows CI الكاملة هي دليل نجاح الاختبارات.
+
+## 6. إعادة الواجهة إلى تصميم Native وتحديث التسليم — 1 ديسمبر 2026
+
+- استُبعد تشغيل المتصفح/React من التطبيق النهائي بناءً على طلب المستخدم. واجهة Windows هي Rust `egui/eframe` فقط، بلا متصفح أو WebView.
+- استعيد تصميم الواجهة القديمة كمرجع بصري، وأضيف compact RTL toolbar، البطاقات، الحالات الفارغة، شريط الأقراص ورسالة صريحة عند تعذّر اكتشاف الأقراص ضمن صلاحيات التشغيل. أضيف تمرير للصفحات.
+- أضيف وضع FADDA_GUI_CAPTURE_DIR لالتقاط framebuffer التطبيق للتبويبات الأربعة، واختبارات layout/BMP. صور bd98ced محفوظة في evidence/native-bd98ced؛ وهي دليل للنسخة bd98ced تحديداً وليست لآخر نسخة.
+- CI الأحدث: Run `46675932878` على `b7eff42`، Artifact ID `15502019198`، **PASS**؛ `cargo test --workspace` نجح بـ64 اختباراً، منها 8 لـfadda-ui. حجم exe `4,709,888` وSHA-256 `AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C`.
+- نُشرت واختُبرت على الجهاز نسخة أقدم `bd98ced` (حجم `4,697,600`، SHA-256 `960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E`). آخر Artifact `b7eff42` لم يُنشر بعد؛ يجب نسخه مع backup وإعادة التقاط الصور.
+- لا تزال اختبارات Cleaner Delete/Undo، AppMove junction/restore، وUndelete Quick/Deep مع SHA **غير منفذة حياً**. اختبارات الحماية ورسائل الرفض لا تعادل نجاح العمليات.

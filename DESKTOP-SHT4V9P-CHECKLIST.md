@@ -1,40 +1,41 @@
-# قائمة التحقق الحية — DESKTOP-SHT4V9P (Fadda v1.8.4)
+# قائمة التحقق — DESKTOP-SHT4V9P / Fadda Native
 
-الجهاز: **DESKTOP-SHT4V9P** | النظام: **Windows 10 Home** | `C:` 128 GB SSD (~9 MB متاح) | `G:` 1 TB HDD
+الجهاز Windows 10 Home. كل ملفات Fadda والاختبار على G:\FaddaTask، لا C:.
 
-> **قاعدة إلزامية**: لا تضع `fadda.exe` أو مجلد المشروع أو أي ملفات مستعادة على قرص `C:` أبداً. استخدم `G:\Fadda\` دائماً. لا تحذف ملفات المستخدم أو تنقل برنامجاً مثبتاً قبل أخذ موافقة صريحة وفحص نسخة احتياطية.
+## الحالة الحالية
 
-## 1. تنزيل والتحقق من `fadda.exe` — **PASS**
+- source HEAD: b7eff42 على agent-handoff/2026-11-29.
+- CI أخضر: [Run 46675932878](https://github.com/6oody/fadda/actions/runs/46675932878)، Artifact 15502019198.
+- artifact: 4,709,888 bytes، SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- هذا artifact لم ينشر بعد على الجهاز. الموجود حالياً build bd98ced، 4,697,600 bytes، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E.
+- آخر نسخة قبل استبدال binary محفوظة تحت G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe.
 
-- أحدث بناء مؤكد: [GitHub Actions Run 46624877405](https://github.com/6oody/fadda/actions/runs/46624877405)، Artifact `fadda-v1.8-windows-x86_64` (ID `15473958313`)، ويضم أيضاً `fadda-v1.8-src.zip`.
-- تم الحفظ والتحقق داخل `G:\FaddaTask\fadda.exe`:
-  - الحجم: **`4,667,904 bytes`** — **PASS**
-  - `SHA-256`: **`6E2456AC33246ABBF52D8E7E50B243F681420D6F0D27F9EBBDB433E1FA6596E7`** — **PASS**
+## تشغيل وتصميم الواجهة
 
-## 2. فحوص غير هدامة (PowerShell بصلاحية Administrator)
+- bd98ced: **PASS** — شُغّل exe كنافذة Rust أصلية، بدون browser/WebView، والتقط framebuffer لأربع تبويبات. العربية المتصلة وRTL ظاهران، والـ toolbar أعلى الصفحة وليس منتصفها.
+- آخر صور الالتقاط توضح أنه لا تظهر أقراص داخل ProcessContainer. b7eff42 أضاف رسالة تحذير/بطاقة غياب الأقراص وصفحات فارغة أوضح وتمركزاً؛ **أعد نشر b7eff42 والتقط وراجع الصور قبل PASS نهائي**.
+- وضع الالتقاط: TEMP وTMP وFADDA_DATA_DIR وFADDA_GUI_CAPTURE_DIR تحت G:؛ يكتب native-cleaner.bmp وnative-appmove.bmp وnative-undelete.bmp وnative-settings.bmp ثم capture-complete.txt. لا ينفذ إجراءات تنظيف أو نقل أو استعادة.
 
-- `.\fadda.exe --selftest`: **PASS** (`ExitCode=0`, `G5 model verified, G7 refpack verified`, `StorageRoot` خارج `C:`).
-- `.\fadda.exe --dry G:\FaddaTask`: **PASS** (`ExitCode=0`, `dirs=48`, `files=415`, `perm_denied_dirs=0`).
-- `.\fadda.exe --dry C:\` (بصلاحية Administrator): **PASS** — `scan_mode=MFT_DIRECT` على NTFS، قراءة `1,749,760/1,749,760` سجل MFT (`dirs=215409`, `files=805081`, `perm_denied_dirs=0`), مطابقة مساحة القرص عبر `FSCTL_GET_NTFS_VOLUME_DATA`: **`112.80 GB / 113.02 GB (99.80%)`**، `gap=+233.3 MB`، `os_available_free=44.4 MB`، `pagefile.sys=11825.1 MB`.
-- `.\fadda.exe --drives` (بصلاحية Administrator): **PASS** — الأقراص المكتشفة: `C:` (SYSTEM, NTFS, `0.04 GB` متاح)، `E:` (NTFS)، `G:` (NTFS)، `H:` (NTFS)، `I:` (NTFS).
+## بوابات CLI المرصودة على bd98ced
 
-## 3. تحقق واجهة Cleaner بأمان — **PARTIAL (بانتظار إعادة التحقق البصري بعد إصلاح RTL)**
+- --selftest: **PASS**، G5/G7 verified، StorageRoot = G:\FaddaTask\data.
+- --drives داخل ProcessContainer: **BLOCKED/NOT VISIBLE**، خرج بلا أقراص. اختبار منفصل سابق بصلاحية Administrator سجّل C: SYSTEM NTFS وE/G/H/I NTFS. لا تخلط الاختبارين.
+- --move C:\Windows G:: **PASS للحماية فقط**؛ HardGuard رفض نقل مسار نظام Windows.
+- --undelete-recover G: إلى مجلد على G:: **PASS للحماية فقط**؛ الاستعادة على نفس قرص المصدر رُفضت.
+- --undelete-quick G:: **PASS للحماية فقط**؛ أظهر الحاجة إلى Run as Administrator، لا يوجد Quick Scan فعلي.
 
-- تم تشغيل `G:\FaddaTask\fadda.exe` وظهرت النافذة الأصلية (`1076x759`, `HasExited=False`).
-- كشف الفحص البرمجي أن `egui 0.29` لا يدعم تشكيل الحروف العربية المتصلة ولا ترتيب BiDi RTL تلقائياً، لذا تمت إضافة وحدة `arabic_rtl.rs` (تشكيل Unicode Presentation Forms-B + لام-ألف + ترتيب BiDi بصري + محاذاة RTL في `desktop_gui.rs`).
-- بانتظار تنزيل البناء الجديد من CI وإعادة الفحص البصري، ثم اختبار `Analyze` / `Delete Safe` / `Undo` على ملفات تجريبية فقط بعد موافقة المستخدم.
+## غير منفذ — لا تسجله PASS
 
-## 4. تحقق AppMove بأمان — **PARTIAL (فحص الحماية فقط)**
+- ب7: نشر على الجهاز، selftest وصور framebuffer والتحقق من رسالة غياب الأقراص.
+- Cleaner Analyze/Delete/Undo على fixture أنشأه الاختبار بنفسه ومقارنة SHA قبل وبعد Undo.
+- AppMove/Restore على مجلد dummy أنشأه الاختبار، إثبات junction، عدم نقل برنامج مثبت قط. يتطلب target non-C: مرئياً.
+- Undelete Quick/Deep على ملف اختبار بعد حذفه من test media، واستعادة إلى volume مختلف غير C: ومقارنة SHA. Raw NTFS يتطلب Admin.
 
-- `--move C:\Windows G:` — **PASS** (محظور عبر HardGuard).
-- النقل الفعلي بـ `<JUNCTION>` والاستعادة (`Restore`) على مجلد برنامج تجريبي عبر قرصين: **NOT RUN** (بيئة ProcessContainer غير مرفوعة الصلاحية ومقيّدة على `G:\FaddaTask`).
+## قواعد الاختبار
 
-## 5. تحقق Undelete على بيانات اختبار — **PARTIAL (فحوص الأمان فقط)**
-
-- `--undelete-recover G: 1 G:\FaddaTask\tmp\rec_out` — **PASS** (رفض الاستعادة على نفس القرص المصدر).
-- `--undelete-quick G:` بدون صلاحية مسؤول — **PASS** (رسالة واضحة تطلب التشغيل كمسؤول).
-- الفحص الفعلي (`Quick Scan` / `Deep Carving`) ومطابقة `SHA-256` على ملف اختبار محذوف: **NOT RUN** (يتطلب PowerShell بصلاحية Administrator).
-
-## 6. توثيق النتيجة
-
-سجّل لكل خطوة `PASS` أو `FAIL` أو `NOT RUN` مع وصف مختصر في `gate_report.json` و`windows-fadda/CONTINUATION.md`. لا تغيّر ملفات النظام أو إعداداته ولا تحذف بيانات عمل على `C:`. إذا احتاج التحقق عملاً مؤثراً، توقف واطلب إذناً واضحاً أولاً.
+1. لا تختبر على user data أو البرامج المثبتة أو Windows. ضع fixtures فقط تحت G:\FaddaTask\fixtures مع أسماء فريدة.
+2. احسب SHA للملفات التي أنشأها الاختبار قبل وبعد العمليات. أعدها/احذفها فقط بعد إثبات أنها fixtures من إنشائه.
+3. لا تبنِ أو تفك zip أو تخزن recovered output على C:.
+4. لا تتجاوز ProcessContainer باستخدام scheduled tasks أو host terminals أو browser. إذا تعذرت مشاركة test drive أو الصلاحيات، دوّن BLOCKED بدليل.
+5. تحقق من latest CI وArtifact وhash قبل النشر. خذ backup فريداً من fadda.exe الموجود.
+6. سجّل كل خطوة PASS أو FAIL أو NOT RUN أو BLOCKED في gate_report.json وNEXT_STEPS.md وCONTINUATION.md.

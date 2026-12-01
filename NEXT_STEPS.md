@@ -1,47 +1,44 @@
-# خطة استكمال Fadda — حالة 1 ديسمبر 2026
+# خطة الاستكمال — Fadda Desktop الأصلي
 
-## الحالة المؤكدة
+آخر تحديث: 1 ديسمبر 2026. الفرع agent-handoff/2026-11-29. راجع HEAD الحالي دائماً.
 
-- المستودع: `https://github.com/6oody/fadda`
-- الفرع: `agent-handoff/2026-11-29`
-- آخر التزام كود مؤكد: `5493794` (ثم يُضاف التزام توثيق التسليم على هذا الفرع).
-- Windows CI Run [`46624113388`](https://github.com/6oody/fadda/actions/runs/46624113388) نجح على `db31b47`:
-  - `cargo fmt --check` — PASS.
-  - `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
-  - `cargo test --workspace` — PASS، 58/58.
-  - `cargo build --release --bin fadda` — PASS.
-  - تجميع `fadda-v1.8-src.zip` ورفع Artifact `fadda-v1.8-windows-x86_64` — PASS، ID `15473723044`.
-- الملف الناتج: `fadda.exe`، حجم `4,667,904` بايت، SHA-256:
-  `4E5524F2F0F4D4E90AEA6A00A7A7A3796A80C5620070D425FE5F2C0CC58E7809`.
-- جرى التحقق من ترويسة الملف كـ PE32+ لـ x86_64 (`MZ`, `PE\0\0`, machine `0x8664`, optional-header magic `0x020b`).
-- Linux: `cargo fmt --check` و`cargo clippy` اجتازا. إعادة تشغيل `cargo test --workspace` تجاوزت مهلة التنفيذ المحلية البالغة 300 ثانية أثناء التجميع؛ لا تُسجّل كنجاح Linux. اختبار Windows CI الكامل هو دليل اجتياز workspace.
-- كانت نتيجة CI السابقة مضللة لأن PowerShell جمع الأوامر في خطوة واحدة ولم يُظهر فشل Clippy بوضوح. أُصلح ذلك بفصل خطوات التحقق؛ الفشل الذي كشفته المراجعة عولج ثم نجح التشغيل أعلاه.
-- جرى تأكيد وجود `fadda-v1.8-src.zip` في Artifact Windows مع الملف التنفيذي وملف SHA-256؛ الحزمة تضم ملفات `AGENT_HANDOFF_PROMPT.md` و`NEXT_STEPS.md` وقائمة تحقق الجهاز.
+## الحالة المؤكدة الآن
 
-## ما أُنجز في الكود
+- HEAD b7eff42؛ GitHub Actions Run 46675932878 أخضر: https://github.com/6oody/fadda/actions/runs/46675932878. Artifact ID 15502019198.
+- fmt وClippy وcargo test workspace وبناء release نجحت. مجموع الاختبارات 64، منها 8 لاختبارات fadda-ui تشمل منع toolbar من استهلاك طول الشاشة والتحقق من BMP framebuffer.
+- Artifact b7eff42: 4,709,888 بايت، SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- الملف على الجهاز G:\FaddaTask\fadda.exe ليس أحدث artifact؛ هو نسخة bd98ced بحجم 4,697,600 وبصمة 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E. نسخة ما قبل النشر محفوظة في G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe. يجب تنزيل b7eff42 والتحقق ثم نشره مع backup جديد.
+- النسخة bd98ced فتحت كتطبيق Rust أصلي بلا browser أو WebView والتقطت التبويبات الأربعة من framebuffer الخاص بالتطبيق. فحص الصور أكد العربية المتصلة وRTL واختفاء تمركز toolbar. النسخة الأحدث b7eff42 لم تلتقط بعد.
+- --selftest من bd98ced: PASS مع StorageRoot = G:\FaddaTask\data. --drives أعاد مخرجات فارغة داخل ProcessContainer، لذلك نتيجته داخل العزل NOT VERIFIED؛ اختبار Administrator سابق منفصل كان PASS على C/E/G/H/I.
+- حواجز CLI على bd98ced: HardGuard رفض C:\Windows، undelete رفض وجهة على نفس قرص المصدر، وQuick Scan أوضح حاجته لمسؤول. هذه لا تثبت نقل junction أو recovery فعلياً.
 
-- إصلاح أخطاء البناء السابقة في `fadda-server` وإضافة اختبارات انحدار.
-- إكمال AppMove: منع مسارات ومكونات Windows الحساسة، برامج الحماية وUWP والتعريفات والخدمات الحرجة والبرامج قيد التشغيل؛ تحقق من الملفات التنفيذية والاختصارات `.lnk` وإدخالات Uninstall بعد النقل؛ Rollback تلقائي عند فشل التحقق.
-- بناء Undelete: Quick Scan لـ NTFS `$MFT`، Deep Carving للكلاسترات غير المخصصة، قراءة فقط للمصدر، رفض الاستعادة على نفس القرص، وتصنيف fail-closed عند تعذر `$Bitmap`.
-- إضافة واجهة سطح مكتب أصلية Rust `egui/eframe` وربطها بتطبيق `fadda.exe`.
-- إصلاح تحذيرات Clippy التي ظهر بعضها فقط على Windows Rust stable/Clippy: `chunks_exact`، مقارنات الأحرف، `io::Error::other`، `unnecessary_sort_by`، وأسماء Win32 FFI. تُراجع تفاصيل التعديلات في Git history و`CHANGES.md`.
-- الحفاظ على الحاجز الممنوع: لا تُخزن بيانات عمل Fadda على `C:`؛ لا تضع ملفات مؤقتة أو ملفات استعادة أو build artifacts هناك على الجهاز المستهدف.
+## التغييرات المنجزة
 
-## الخطوات التالية بالترتيب
+- أعيد default desktop إلى egui/eframe؛ الويب مجرد مرجع تصميم وليس التطبيق. لا browser ولا WebView. --serve developer API اختياري فقط.
+- نُفذ شكل أقرب لتصميم الويب: شريط علوي RTL، خلفية رمادي فاتح، بطاقات بيضاء، رقم المساحة، أزرار زرقاء، drive strip وفلاتر وحالات فارغة. b7eff42 يضيف توسيط الصفوف ورسائل واضحة عند حجب الأقراص وحالة فارغة للتبويبات، مع scroll.
+- Startup/storage guard يمنع إنشاء بيانات على C: تلقائياً ويعطي خطأ مرئياً في build بدون console.
+- التقاط التشخيص FADDA_GUI_CAPTURE_DIR يحفظ أربع صور BMP من framebuffer التطبيق نفسه ويغلقه تلقائياً؛ لا ينفذ Analyze أو Delete أو Move أو Recover.
+- قرأ المستخدم صورة واجهة المتصفح الخاطئة وأكد أن المطلوب Native UI. مسار المتصفح أُلغي ولا يستخدم artifact 46671841830 أو 46667304596.
 
-1. اسحب آخر تحديث للفرع وتحقق من `git status` وHEAD. لا تُعد إنشاء إصلاحات سبق دمجها؛ راجع `git log` و`CHANGES.md`.
-2. افتح Windows CI Run الأحدث بعد التزام تحديث الوثائق، وتأكد من نجاح كل خطوة منفصلة. عند ظهور فشل جديد، اقرأ سجل الخطوة كاملة، أصلح السبب، شغّل الاختبارات المتاحة، ثم ادفع إصلاحاً جديداً وانتظر CI.
-3. نفّذ التحقق الحي على `DESKTOP-SHT4V9P` باتباع `DESKTOP-SHT4V9P-CHECKLIST.md` فقط بعد موافقة المستخدم على أي عملية تؤثر في الملفات أو إعدادات النظام. ابدأ بالتحقق غير الهدام (`--selftest`, `--drives`, `--dry`) وتأكد أن التطبيق وكل بياناته تحت `G:\Fadda\` وليس `C:`.
-4. اختبر GUI على Windows 10 Home فعلياً: فتح النافذة، عرض العربية واتجاه RTL، Analyze/Delete Safe/Undo، وAppMove/Restore، وUndelete على وسيط تجريبي ومجلد استعادة على قرص مختلف. لا تختبر الاستعادة على بيانات المستخدم الحقيقية.
-5. سجّل النتائج الفعلية (نجاح/فشل/غير مختبر) في `gate_report.json` و`CONTINUATION.md` و`DESKTOP-SHT4V9P-CHECKLIST.md`. لا تحول اختباراً غير منفذ إلى PASS، ولا تدّعِ قياس مساحة مستعادة من دون قياس حي.
-6. حدّث حزمة المصدر من الفرع النهائي، وقدم `fadda.exe` وحزمة المصدر والتقرير وسجل التغييرات وقائمة الفحص. استخدم SHA-256 المحسوب من الملف النهائي نفسه، لا تنسخ بصمة بناء قديم.
+## الترتيب التنفيذي التالي
 
-## ملفات التسليم
+1. اقرأ AGENT_HANDOFF_PROMPT.md كاملاً، ثم راجع git وActions وgate_report. لا تعتمد snapshot قديم.
+2. نزّل artifact 15502019198 من run 46675932878 إلى G:\FaddaTask\tmp، تحقق من ملف SHA والـ PE، احفظ backup فريد، ثم استبدل G:\FaddaTask\fadda.exe.
+3. شغّل النسخة مع TEMP وTMP وFADDA_DATA_DIR على G:. استخدم FADDA_GUI_CAPTURE_DIR منفصل. تحقق من capture-complete.txt والصور الأربعة، وتأكد بصرياً أن ب7 رسالة غياب الأقراص ظاهرة وأن layout لا يترك مساحة بيضاء كاذبة.
+4. شغّل --selftest. سجّل --drives كغير متاح في ProcessContainer ما لم يظهر فعلًا؛ لا تحول الخرج الفارغ إلى نجاح. اختبر رسالة خطأ التشغيل العادي واستقرار نافذة التطبيق.
+5. راجع كود CLI وAPI لحماية الاستخدام واختبر Cleaner Delete/Undo على fixture مملوك للاختبار فقط مع SHA. تحقق من تخزين بياناته خارج C: وإزالته بعد الاختبار.
+6. اختبر AppMove على dummy app-folder أنشأه الاختبار فقط. لا تمس أي برنامج مثبت. أثبت junction ووجود target ثم Restore وhash. إذا لم يتوفر target drive غير C: ضمن الحدود، سجل BLOCKED.
+7. Undelete يتطلب صلاحية Administrator وsource/target drives مختلفين غير C:. اصنع ملفاً تجريبياً فقط على test media، احسب SHA قبل الحذف وبعد الاستعادة. لا تمس بيانات واقعية. إن منع ProcessContainer الوصول، سجل BLOCKED وأكمل المستقل.
+8. حدّث التقرير وقائمة التحقق وCONTINUATION وCHANGES والخطة والبرومت؛ ارفع التغييرات كلها للفرع. تحقق من CI أخضر ونظافة git وsource archive من آخر commit.
 
-- `AGENT_HANDOFF_PROMPT.md` — نص جاهز لإرساله للوكيل التالي.
-- `gate_report.json` — نتائج بوابات CI والتحقق المحلي مع حدود واضحة لما لم يُختبر.
-- `CHANGES.md` — سجل التغييرات.
-- `windows-fadda/CONTINUATION.md` — ملخص الاستكمال التقني.
-- `DESKTOP-SHT4V9P-CHECKLIST.md` — خطوات الاختبار على الجهاز الفعلي.
-- `fadda-v1.8-src.zip` — أنشئه مجدداً عند تعديل الشيفرة أو الوثائق.
-- `fadda.exe` — أحدث نسخة من Artifact في GitHub Actions.
+## حدود ثابتة
+
+- ممنوع C: لكل بيانات/بناء/cache/test/recovery الخاصة بـ Fadda.
+- لا حذف/نقل/تعديل user data أو system settings. اختبارات فقط على data يولدها الاختبار بنفسه داخل G:\FaddaTask\fixtures.
+- لا تستخدم scheduled task أو host terminal أو browser لتجاوز ProcessContainer. عند الحجب سجّل الدليل BLOCKED.
+- لا تطلب من المستخدم فحص GUI أو تشغيل الاختبارات يدوياً؛ المستخدم يريد أن ينفذ الوكيل كل ما يستطيع بنفسه.
+- لا تدّعِ أن CI يثبت التشغيل البصري أو أن رسالة HardGuard تثبت عملية move ناجحة.
+
+## التسليم النهائي
+
+ارفع آخر source zip وfadda.exe (إن تم نشره) وسجّل hash، CI run/artifact، نتائج كل gate وحواجز البيئة في gate_report.json. سلّم الملفات والروابط، ولا تترك خطة قديمة تشير إلى commits أو أرقام CI سابقة كأنها الأحدث.
