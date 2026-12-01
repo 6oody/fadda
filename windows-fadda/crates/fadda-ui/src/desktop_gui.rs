@@ -43,6 +43,35 @@ fn rtl_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R 
     .inner
 }
 
+fn centered_rtl_row<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.horizontal(|ui| {
+        let width = width.min(ui.available_width());
+        ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+        ui.allocate_ui(Vec2::new(width, ui.spacing().interact_size.y), |ui| {
+            rtl_row(ui, content)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn content_card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    card()
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.scope_builder(
+                egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Max)),
+                content,
+            )
+            .inner
+        })
+        .inner
+}
+
 // Diagnostic captures come from this application's own rendered framebuffer,
 // never the user's screen. BMP avoids adding any image encoder/runtime.
 fn save_framebuffer(path: &Path, image: &egui::ColorImage) -> std::io::Result<()> {
@@ -254,7 +283,24 @@ impl FaddaDesktopApp {
     }
 
     fn render_drive_strip(&mut self, ui: &mut egui::Ui) {
-        rtl_row(ui, |ui| {
+        if self.drives.is_empty() {
+            content_card(ui, |ui| {
+                ui.colored_label(
+                    Color32::from_rgb(170, 98, 0),
+                    ar("تعذر قراءة الأقراص ضمن صلاحيات التشغيل الحالية."),
+                );
+                ui.label(
+                    RichText::new(ar("لا توجد إحصاءات متاحة؛ لم يُنفّذ أي فحص أو تغيير للملفات."))
+                        .size(12.0)
+                        .weak(),
+                );
+                if ui.button(ar("إعادة قراءة الأقراص")).clicked() {
+                    self.drives = self.backend.list_drives();
+                }
+            });
+            return;
+        }
+        centered_rtl_row(ui, self.drives.len() as f32 * 122.0, |ui| {
             for drive in &self.drives {
                 let active = self.cleaner_drive == drive.letter;
                 let response = egui::Frame::none()
@@ -315,12 +361,15 @@ impl FaddaDesktopApp {
                 );
                 ui.add_space(12.0);
             });
-            rtl_row(ui, |ui| {
+            centered_rtl_row(ui, 350.0, |ui| {
                 let analyze_btn = egui::Button::new(RichText::new(ar("حلّل")).size(14.0).color(INK))
                     .fill(SURFACE)
                     .rounding(Rounding::same(8.0))
                     .min_size(Vec2::new(100.0, 34.0));
-                if ui.add(analyze_btn).clicked() {
+                if ui
+                    .add_enabled(!self.drives.is_empty(), analyze_btn)
+                    .clicked()
+                {
                     let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
                     self.cleaner_status = sum.headline_ar();
                     self.summary = Some(sum);
@@ -358,7 +407,7 @@ impl FaddaDesktopApp {
         });
 
         ui.add_space(8.0);
-        ui.group(|ui| {
+        content_card(ui, |ui| {
             ui.label(RichText::new(ar(&self.cleaner_status)).size(15.0).strong());
             if let Some(ref s) = self.summary {
                 ui.horizontal_wrapped(|ui| {
@@ -437,7 +486,7 @@ impl FaddaDesktopApp {
         }
 
         ui.add_space(8.0);
-        rtl_row(ui, |ui| {
+        centered_rtl_row(ui, 300.0, |ui| {
             for (filter, label) in [(0, "الكل"), (1, "آمن"), (2, "مراجعة"), (3, "محمي")]
             {
                 ui.selectable_value(&mut self.cleaner_filter, filter, ar(label));
@@ -548,7 +597,7 @@ impl FaddaDesktopApp {
         });
 
         ui.add_space(6.0);
-        ui.group(|ui| {
+        content_card(ui, |ui| {
             ui.label(RichText::new(ar(&self.appmove_status)).strong());
             if let Some(ref out) = self.appmove_last_outcome {
                 ui.label(ar(&format!(
@@ -564,6 +613,30 @@ impl FaddaDesktopApp {
                 }
             }
         });
+        if self.apps.is_empty() {
+            ui.add_space(12.0);
+            content_card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(
+                        RichText::new(ar(if self.apps_loaded {
+                            "لا توجد برامج متاحة ضمن صلاحيات التشغيل الحالية"
+                        } else {
+                            "لم تُحمّل قائمة البرامج بعد"
+                        }))
+                        .size(18.0)
+                        .strong(),
+                    );
+                    ui.label(
+                        RichText::new(ar(
+                            "تحديث القائمة للقراءة فقط؛ النقل لا يبدأ دون تأكيد صريح.",
+                        ))
+                        .weak(),
+                    );
+                    ui.add_space(28.0);
+                });
+            });
+        }
 
         // Pre-move confirmation panel with honest size & source -> destination preview
         if let Some(idx) = self.pending_move_idx {
@@ -862,7 +935,7 @@ impl FaddaDesktopApp {
         });
 
         ui.add_space(6.0);
-        ui.group(|ui| {
+        content_card(ui, |ui| {
             ui.label(RichText::new(ar(&self.undelete_status)).strong());
             if let Some(ref rep) = self.undelete_report {
                 ui.label(
@@ -882,6 +955,26 @@ impl FaddaDesktopApp {
                 );
             }
         });
+        if self.undelete_report.is_none() {
+            ui.add_space(12.0);
+            content_card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(
+                        RichText::new(ar("لم يبدأ فحص الملفات المحذوفة"))
+                            .size(18.0)
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new(ar(
+                            "اختر قرص المصدر ونوع الفحص. قراءة NTFS الخام تحتاج صلاحية المسؤول.",
+                        ))
+                        .weak(),
+                    );
+                    ui.add_space(28.0);
+                });
+            });
+        }
 
         if let Some(ref rep) = self.undelete_report {
             rtl_row(ui, |ui| {
@@ -954,7 +1047,7 @@ impl FaddaDesktopApp {
     fn render_settings_tab(&mut self, ui: &mut egui::Ui) {
         let storage_disp = self.backend.storage_root_display();
         let settings = self.backend.settings();
-        ui.group(|ui| {
+        content_card(ui, |ui| {
             ui.label(
                 RichText::new(ar("إعدادات Fadda v1.8 والحماية"))
                     .size(16.0)
@@ -1059,7 +1152,10 @@ impl eframe::App for FaddaDesktopApp {
                     .inner_margin(egui::Margin::same(20.0)),
             )
             .show(ctx, |ui| {
-                self.render_content(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt("native_page_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.render_content(ui));
             });
         if self.capture_dir.is_some() {
             self.capture_frames += 1;
