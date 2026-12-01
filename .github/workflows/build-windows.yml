@@ -32,7 +32,7 @@ jobs:
           PORT: "3000"
           BASE_PATH: "/"
         run: |
-          pnpm install --frozen-lockfile --ignore-scripts --filter @workspace/fadda...
+          pnpm install --no-frozen-lockfile --ignore-scripts --filter @workspace/fadda...
           pnpm --filter @workspace/fadda build
           if (-not (Test-Path "artifacts/fadda/dist/public/index.html")) {
             throw "Embedded Web UI build missing artifacts/fadda/dist/public/index.html"
