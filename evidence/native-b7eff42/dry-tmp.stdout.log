@@ -1,0 +1,8 @@
+DRY-RUN: تقدر ترجّع 0.0 ميجا بأمان (في 0.10 ثانية)
+[Completeness] scan_mode=WALK_FALLBACK (base_index=WALK_FALLBACK) fs=Unknown root=G:\FaddaTask\fixtures\native-b7eff42-20261201-1828\scan
+[Completeness] mft_fallback_reason=Raw MFT scan applies to volume roots only; using directory walk for subdirectory
+[Completeness] indexed: dirs=4 files=1 logical=0.00 GB allocated=0.00 GB (index.db=426 B, schema=v6)
+[Completeness] Volume reconciliation (GetDiskFreeSpaceExW): used=193.70 GB accounted=0.00 GB (0.00%) gap=+198344.6 MB
+[Completeness] Volume free breakdown: bitmap_unallocated=1.57 GB | ntfs_reserved=0.00 GB (0.0 MB) | os_available_free=1.57 GB (1605.4 MB)
+[Completeness] Exclusions/special: ntfs_meta=0.0 MB ($MFT=0.0 MB, $LogFile=0.0 MB, $Bitmap=0.0 MB, $Secure=0.0 MB, $Extend/$UsnJrnl=0.0 MB, $BadClus=0.0 MB, other=0.00 MB) | dir_index_alloc=0.0 MB | ADS=0 (0.0 MB) | junctions_skipped=0 | cloud_placeholders=0 (0.0 MB logical) | hardlinks_deduped=0 | orphans=0 (0.0 MB) | perm_denied_dirs=0
+تجربة آمنة (لم يُمسح شيء): 1 عنصر آمن — سيوفّر 0.0 ميجا (تم تخطي 0 عنصر)
