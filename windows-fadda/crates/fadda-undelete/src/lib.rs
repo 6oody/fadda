@@ -506,7 +506,7 @@ pub fn quick_scan_mft(
         .trim_end_matches(&[':', '\\', '/'][..])
         .to_ascii_uppercase();
 
-    let bitmap = read_volume_bitmap(reader).unwrap_or_default();
+    let bitmap = read_volume_bitmap(reader).ok().filter(|b| !b.is_empty());
 
     let mut dirs: HashMap<u64, (u64, String)> = HashMap::new();
     let mut deleted_raw: Vec<ParsedMftRecord> = Vec::new();
@@ -567,19 +567,29 @@ pub fn quick_scan_mft(
                 "الملف محفوظ بالكامل داخل سجل MFT ويمكن استعادته بدقة 100%".to_string(),
             ),
             PayloadLocation::DataRuns(runs) => {
-                let (verdict, total, ov) = evaluate_runs_recoverability(runs, &bitmap);
-                let note = match verdict {
-                    Recoverability::Recoverable => {
-                        "جميع الكلاسترات فارغة ولم يُكتب فوقها — قابل للاستعادة بالكامل".into()
-                    }
-                    Recoverability::PartiallyOverwritten => format!(
-                        "تم الكتابة فوق {ov} من أصل {total} كلاستر — الاستعادة ستكون جزئية وقد يكون الملف تالفاً"
-                    ),
-                    Recoverability::Unrecoverable => format!(
-                        "تم الكتابة فوق جميع الكلاسترات ({ov}/{total}) بواسطة ملفات أحدث — لا يمكن استعادة البيانات الأصلية"
-                    ),
-                };
-                (verdict, total, ov, note)
+                if let Some(ref bm) = bitmap {
+                    let (verdict, total, ov) = evaluate_runs_recoverability(runs, bm);
+                    let note = match verdict {
+                        Recoverability::Recoverable => {
+                            "جميع الكلاسترات فارغة ولم يُكتب فوقها — قابل للاستعادة بالكامل".into()
+                        }
+                        Recoverability::PartiallyOverwritten => format!(
+                            "تم الكتابة فوق {ov} من أصل {total} كلاستر — الاستعادة ستكون جزئية وقد يكون الملف تالفاً"
+                        ),
+                        Recoverability::Unrecoverable => format!(
+                            "تم الكتابة فوق جميع الكلاسترات ({ov}/{total}) بواسطة ملفات أحدث — لا يمكن استعادة البيانات الأصلية"
+                        ),
+                    };
+                    (verdict, total, ov, note)
+                } else {
+                    let total: u64 = runs.iter().map(|(_, c)| *c).sum();
+                    (
+                        Recoverability::PartiallyOverwritten,
+                        total,
+                        0,
+                        "تعذر قراءة $Bitmap — لا يمكن تأكيد سلامة الكلاسترات؛ تُصنّف الاستعادة كجزئية غير مؤكدة".into(),
+                    )
+                }
             }
             _ => (
                 Recoverability::Unrecoverable,
@@ -828,7 +838,13 @@ pub fn deep_scan_carve(
         .trim_end_matches(&[':', '\\', '/'][..])
         .to_ascii_uppercase();
 
-    let bitmap = read_volume_bitmap(reader).unwrap_or_default();
+    let bitmap = read_volume_bitmap(reader)?;
+    if bitmap.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "تعذر قراءة $Bitmap للقرص — يتوقف المسح العميق لمنع فحص الكلاسترات المستخدمة",
+        ));
+    }
     let limit = if max_clusters_to_scan == 0 {
         geom.total_clusters
     } else {
@@ -1473,7 +1489,7 @@ mod tests {
         let (vol, geom, resident_payload, nonres_payload) = build_synthetic_ntfs_volume();
         let reader = SliceVolumeReader { data: &vol, geom };
 
-        let report = quick_scan_mft(&reader, "C", 100).expect("quick scan should succeed");
+        let report = quick_scan_mft(&reader, "X", 100).expect("quick scan should succeed");
         assert_eq!(report.recoverable_count, 2);
         assert_eq!(report.partial_count, 1);
         assert_eq!(report.unrecoverable_count, 1);
@@ -1486,7 +1502,7 @@ mod tests {
         assert_eq!(notes.recoverability, Recoverability::Recoverable);
         assert_eq!(
             notes.original_path.as_deref(),
-            Some(r"C:\Documents\notes.txt")
+            Some(r"X:\Documents\notes.txt")
         );
 
         let pdf = report
@@ -1497,7 +1513,7 @@ mod tests {
         assert_eq!(pdf.recoverability, Recoverability::Recoverable);
         assert_eq!(
             pdf.original_path.as_deref(),
-            Some(r"C:\Documents\report.pdf")
+            Some(r"X:\Documents\report.pdf")
         );
 
         let out_dir = std::env::temp_dir().join(format!(
@@ -1524,7 +1540,7 @@ mod tests {
         let (vol, geom, _, _) = build_synthetic_ntfs_volume();
         let reader = SliceVolumeReader { data: &vol, geom };
 
-        let report = quick_scan_mft(&reader, "C", 100).unwrap();
+        let report = quick_scan_mft(&reader, "X", 100).unwrap();
         let ov = report
             .files
             .iter()
@@ -1538,6 +1554,34 @@ mod tests {
         let err = recover_entry_to_dir(&reader, ov, &out_dir)
             .expect_err("must refuse recovering completely overwritten file");
         assert!(err.contains("غير قابل للاستعادة"));
+    }
+
+    #[test]
+    fn unreadable_bitmap_never_labels_nonresident_files_recoverable() {
+        let (mut vol, geom, _, _) = build_synthetic_ntfs_volume();
+        // Corrupt MFT record #6 ($Bitmap) so read_volume_bitmap fails
+        let bitmap_rec_off = (geom.mft_start_lcn * geom.bytes_per_cluster as u64) as usize
+            + (MFT_BITMAP_RECORD_INDEX as usize) * (geom.bytes_per_mft_record as usize);
+        vol[bitmap_rec_off..bitmap_rec_off + 4].copy_from_slice(b"BAAD");
+
+        let reader = SliceVolumeReader { data: &vol, geom };
+        let report = quick_scan_mft(&reader, "X", 100).expect("quick scan still completes");
+        let pdf = report
+            .files
+            .iter()
+            .find(|f| f.name == "report.pdf")
+            .expect("report.pdf found");
+        assert_ne!(
+            pdf.recoverability,
+            Recoverability::Recoverable,
+            "non-resident file MUST NOT be labeled Recoverable when $Bitmap is unreadable"
+        );
+        assert!(pdf.note_ar.contains("$Bitmap"));
+
+        assert!(
+            deep_scan_carve(&reader, "X", 64, 100).is_err(),
+            "deep scan must fail-closed when $Bitmap is unreadable"
+        );
     }
 
     #[test]

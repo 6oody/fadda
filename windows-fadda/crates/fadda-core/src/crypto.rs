@@ -38,8 +38,8 @@ static CRC32C_TABLES: [[u32; 256]; 8] = make_crc32c_tables();
 /// Pure-Rust slicing-by-8 CRC32C (Castagnoli polynomial 0x82F63B78).
 pub fn crc32c_sw(data: &[u8]) -> u32 {
     let mut crc = !0u32;
-    let mut chunks = data.chunks_exact(8);
-    for chunk in &mut chunks {
+    let (chunks, remainder) = data.as_chunks::<8>();
+    for chunk in chunks {
         let lo = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
         let hi = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
         crc = CRC32C_TABLES[7][(lo & 0xFF) as usize]
@@ -51,7 +51,7 @@ pub fn crc32c_sw(data: &[u8]) -> u32 {
             ^ CRC32C_TABLES[1][((hi >> 16) & 0xFF) as usize]
             ^ CRC32C_TABLES[0][((hi >> 24) & 0xFF) as usize];
     }
-    for &b in chunks.remainder() {
+    for &b in remainder {
         crc = (crc >> 8) ^ CRC32C_TABLES[0][((crc ^ (b as u32)) & 0xFF) as usize];
     }
     !crc
@@ -62,15 +62,13 @@ pub fn crc32c_sw(data: &[u8]) -> u32 {
 unsafe fn crc32c_sse42(data: &[u8]) -> u32 {
     use core::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
     let mut crc = !0u32 as u64;
-    let mut chunks = data.chunks_exact(8);
-    for chunk in &mut chunks {
-        let v = u64::from_le_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
+    let (chunks, remainder) = data.as_chunks::<8>();
+    for &chunk in chunks {
+        let v = u64::from_le_bytes(chunk);
         crc = _mm_crc32_u64(crc, v);
     }
     let mut crc32 = crc as u32;
-    for &b in chunks.remainder() {
+    for &b in remainder {
         crc32 = _mm_crc32_u8(crc32, b);
     }
     !crc32
@@ -114,7 +112,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -279,7 +277,7 @@ fn sha512(data: &[u8]) -> [u8; 64] {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(128) {
+    for chunk in msg.as_chunks::<128>().0 {
         let mut w = [0u64; 80];
         for i in 0..16 {
             w[i] = u64::from_be_bytes(chunk[8 * i..8 * i + 8].try_into().unwrap());

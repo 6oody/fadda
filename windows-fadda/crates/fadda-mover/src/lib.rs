@@ -144,6 +144,30 @@ const MOVE_BLOCKED_DRIVER_SUBSTRINGS: &[&str] = &[
     "\\hyper-v",
 ];
 
+/// Critical Windows system & infrastructure services that MUST NEVER be moved.
+const MOVE_BLOCKED_CRITICAL_SERVICES: &[&str] = &[
+    "trustedinstaller",
+    "wuauserv",
+    "windows update",
+    "usosvc",
+    "waasmedicsvc",
+    "windefend",
+    "securityhealthservice",
+    "mpssvc",
+    "cryptsvc",
+    "eventlog",
+    "diagtrack",
+    "bits",
+    "wsearch",
+    "rpcss",
+    "samss",
+    "lsaiso",
+    "winmgmt",
+    "spooler",
+    "windows defender advanced threat protection",
+    "microsoft monitoring agent",
+];
+
 pub fn check_move_allowed(path: &Path) -> Result<(), String> {
     let norm = path
         .to_string_lossy()
@@ -203,10 +227,19 @@ pub fn check_move_allowed(path: &Path) -> Result<(), String> {
         }
     }
 
+    for svc in MOVE_BLOCKED_CRITICAL_SERVICES {
+        if norm.contains(svc) {
+            return Err(format!(
+                "خدمة نظام حرجة ({svc}) — ممنوع نقلها لضمان استقرار وإقلاع ويندوز"
+            ));
+        }
+    }
+
     Ok(())
 }
 
-/// Checks on-disk indicators that make a folder unsafe to move (UWP AppxManifest.xml or .sys kernel drivers).
+/// Checks on-disk indicators that make a folder unsafe to move (UWP AppxManifest.xml,
+/// `.sys` kernel drivers, or registered Windows services whose ImagePath lives in this folder).
 pub fn check_move_allowed_on_disk(path: &Path) -> Result<(), String> {
     if path.join("AppxManifest.xml").is_file() {
         return Err("تطبيق Microsoft Store (UWP) — ممنوع نقله عبر Junctions".into());
@@ -216,7 +249,59 @@ pub fn check_move_allowed_on_disk(path: &Path) -> Result<(), String> {
             "يحتوي البرنامج على تعريف نواة ({sys_file}) — ممنوع نقله لتفادي تعطل الإقلاع أو الخدمات"
         ));
     }
+    if let Some(svc_name) = find_registered_windows_service_in_dir(path) {
+        return Err(format!(
+            "المجلد يستضيف خدمة ويندوز مسجّلة ({svc_name}) — ممنوع نقله لتفادي تعطل خدمات النظام"
+        ));
+    }
     Ok(())
+}
+
+#[cfg(windows)]
+fn find_registered_windows_service_in_dir(dir: &Path) -> Option<String> {
+    use std::process::Command;
+    let needle = dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if needle.len() < 4 {
+        return None;
+    }
+    let out = Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SYSTEM\CurrentControlSet\Services",
+            "/v",
+            "ImagePath",
+            "/s",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut current_svc = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) =
+            trimmed.strip_prefix(r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\")
+        {
+            current_svc = rest.split('\\').next().unwrap_or("").to_string();
+        } else if trimmed.to_ascii_lowercase().contains("imagepath") {
+            let line_l = trimmed.replace('/', "\\").to_ascii_lowercase();
+            if line_l.contains(&needle) && !current_svc.is_empty() {
+                return Some(current_svc);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn find_registered_windows_service_in_dir(_dir: &Path) -> Option<String> {
+    None
 }
 
 fn find_kernel_driver_sys(dir: &Path, max_depth: usize) -> Option<String> {
@@ -468,7 +553,231 @@ pub fn verify_junction_post_move(
             "عدم تطابق إجمالي الملفات عبر الـ Junction (متوقع {expected_files} ملف/{expected_bytes} بايت، فعلي {resolved_files} ملف/{resolved_bytes} بايت)"
         ));
     }
+    // Verify desktop/Start Menu shortcuts (.lnk) and Windows Uninstall entries still resolve through the Junction
+    let shortcut_dirs = default_shortcut_dirs();
+    verify_shortcuts_for_junction(junction_path, &shortcut_dirs)?;
+    let uninstall_refs = discover_uninstall_refs_for_path(junction_path);
+    verify_uninstall_entries_for_junction(junction_path, &uninstall_refs)?;
     Ok(())
+}
+
+fn default_shortcut_dirs() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            dirs.push(PathBuf::from(&profile).join("Desktop"));
+        }
+        if let Ok(public) = std::env::var("PUBLIC") {
+            dirs.push(PathBuf::from(&public).join("Desktop"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            dirs.push(PathBuf::from(&appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+        if let Ok(progdata) = std::env::var("PROGRAMDATA") {
+            dirs.push(PathBuf::from(&progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+    }
+    dirs
+}
+
+/// Extracts relative sub-paths inside `junction_path` referenced by a `.lnk` shortcut file
+/// (supports both ASCII and UTF-16LE target strings inside Windows Shell Link binaries).
+fn extract_lnk_references_for_root(lnk_bytes: &[u8], root_str: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let root_norm = root_str
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if root_norm.len() < 3 {
+        return found;
+    }
+
+    // 1. ASCII / UTF-8 scan inside `.lnk`
+    let ascii = String::from_utf8_lossy(lnk_bytes);
+    let ascii_norm = ascii.replace('/', "\\");
+    let ascii_l = ascii_norm.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(pos) = ascii_l[start..].find(&root_norm) {
+        let abs = start + pos;
+        let tail = &ascii_norm[abs + root_norm.len()..];
+        let rel: String = tail
+            .chars()
+            .take_while(|c| !c.is_control() && *c != '"' && *c != '\'' && *c != '\0')
+            .collect();
+        let rel_trimmed = rel.trim_start_matches('\\').trim();
+        if !rel_trimmed.is_empty() && !found.contains(&rel_trimmed.to_string()) {
+            found.push(rel_trimmed.to_string());
+        }
+        start = abs + root_norm.len();
+    }
+
+    // 2. UTF-16LE scan inside `.lnk`
+    if lnk_bytes.len() >= 4 {
+        let u16s: Vec<u16> = lnk_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let wide_str = String::from_utf16_lossy(&u16s);
+        let wide_norm = wide_str.replace('/', "\\");
+        let wide_l = wide_norm.to_ascii_lowercase();
+        let mut wstart = 0;
+        while let Some(pos) = wide_l[wstart..].find(&root_norm) {
+            let abs = wstart + pos;
+            let tail = &wide_norm[abs + root_norm.len()..];
+            let rel: String = tail
+                .chars()
+                .take_while(|c| !c.is_control() && *c != '"' && *c != '\'' && *c != '\0')
+                .collect();
+            let rel_trimmed = rel.trim_start_matches('\\').trim();
+            if !rel_trimmed.is_empty() && !found.contains(&rel_trimmed.to_string()) {
+                found.push(rel_trimmed.to_string());
+            }
+            wstart = abs + root_norm.len();
+        }
+    }
+
+    found
+}
+
+/// Verifies that every `.lnk` shortcut in `shortcut_dirs` referencing `junction_path`
+/// still resolves to an existing file/directory through the Junction.
+pub fn verify_shortcuts_for_junction(
+    junction_path: &Path,
+    shortcut_dirs: &[PathBuf],
+) -> Result<usize, String> {
+    let root_str = junction_path.to_string_lossy();
+    let mut verified = 0usize;
+    let mut stack: Vec<PathBuf> = shortcut_dirs
+        .iter()
+        .filter(|d| d.is_dir())
+        .cloned()
+        .collect();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && !is_reparse_point_path(&p) {
+                stack.push(p);
+                continue;
+            }
+            let is_lnk = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("lnk"))
+                .unwrap_or(false);
+            if !is_lnk {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&p) else { continue };
+            for rel in extract_lnk_references_for_root(&bytes, &root_str) {
+                let rel_os = rel.replace('\\', std::path::MAIN_SEPARATOR_STR);
+                let target = junction_path.join(&rel_os);
+                if !target.exists() {
+                    return Err(format!(
+                        "اختصار سطح المكتب/قائمة ابدأ ({}) يشير إلى مسار غير موجود عبر الـ Junction: {}",
+                        p.display(),
+                        target.display()
+                    ));
+                }
+                verified += 1;
+            }
+        }
+    }
+    Ok(verified)
+}
+
+#[cfg(windows)]
+fn discover_uninstall_refs_for_path(junction_path: &Path) -> Vec<String> {
+    use std::process::Command;
+    let needle = junction_path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let mut refs = Vec::new();
+    for key in [
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+    ] {
+        for val_name in ["InstallLocation", "UninstallString"] {
+            let Ok(out) = Command::new("reg")
+                .args(["query", key, "/v", val_name, "/s"])
+                .output()
+            else {
+                continue;
+            };
+            if !out.status.success() {
+                continue;
+            }
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                let norm = line.replace('/', "\\");
+                if norm.to_ascii_lowercase().contains(&needle) {
+                    if let Some(idx) = norm.to_ascii_lowercase().find(&needle) {
+                        let candidate = norm[idx..].trim().trim_matches('"');
+                        // Strip command-line arguments after `.exe` if present
+                        let clean = if let Some(exe_i) = candidate.to_ascii_lowercase().find(".exe")
+                        {
+                            &candidate[..exe_i + 4]
+                        } else {
+                            candidate
+                        };
+                        if !clean.is_empty() {
+                            refs.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    refs
+}
+
+#[cfg(not(windows))]
+fn discover_uninstall_refs_for_path(_junction_path: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+/// Verifies that Uninstall registry references (`InstallLocation` / `UninstallString`)
+/// pointing into `junction_path` still resolve cleanly through the Junction.
+pub fn verify_uninstall_entries_for_junction(
+    junction_path: &Path,
+    uninstall_refs: &[String],
+) -> Result<usize, String> {
+    let root_norm = junction_path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let mut verified = 0usize;
+    for raw in uninstall_refs {
+        let norm = raw.replace('/', "\\").trim().trim_matches('"').to_string();
+        let norm_l = norm.to_ascii_lowercase();
+        if !norm_l.starts_with(&root_norm) {
+            continue;
+        }
+        let suffix = norm[root_norm.len()..].trim_start_matches('\\');
+        let resolved = if suffix.is_empty() {
+            junction_path.to_path_buf()
+        } else {
+            junction_path.join(suffix.replace('\\', std::path::MAIN_SEPARATOR_STR))
+        };
+        if !resolved.exists() {
+            return Err(format!(
+                "إدخال إلغاء التثبيت (Uninstall) يشير إلى مسار غير موجود عبر الـ Junction: {}",
+                resolved.display()
+            ));
+        }
+        verified += 1;
+    }
+    Ok(verified)
 }
 
 pub fn extract_drive_letter(path: &Path) -> String {
@@ -1413,6 +1722,75 @@ mod tests {
             b"ORIGINAL-EXE-BYTES"
         );
         assert!(mover.load_moved_records().is_empty());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn critical_services_denylist_blocks_service_paths() {
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\TrustedInstaller")).is_err());
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\Windows Update")).is_err());
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\SecurityHealthService")).is_err());
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\DiagTrack")).is_err());
+        assert!(
+            check_move_allowed(Path::new(r"C:\Program Files\Microsoft Monitoring Agent")).is_err()
+        );
+    }
+
+    #[test]
+    fn post_move_verification_validates_shortcuts_and_uninstall_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "fadda_mover_lnk_uninst_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app_dir = base.join("MyApp");
+        let desktop_dir = base.join("Desktop");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&desktop_dir).unwrap();
+        fs::write(app_dir.join("myapp.exe"), b"MZ-APP").unwrap();
+        fs::write(app_dir.join("uninstall.exe"), b"MZ-UNINST").unwrap();
+
+        // Create a .lnk file containing an ASCII reference to app_dir\myapp.exe
+        let lnk_path = desktop_dir.join("MyApp.lnk");
+        let lnk_payload = format!(
+            "\x4C\x00\x00\x00LNKHEADER{}\\{}\x00",
+            app_dir.to_string_lossy().replace('/', "\\"),
+            "myapp.exe"
+        );
+        fs::write(&lnk_path, lnk_payload.as_bytes()).unwrap();
+
+        // Valid shortcut + valid Uninstall refs must pass
+        assert_eq!(
+            verify_shortcuts_for_junction(&app_dir, std::slice::from_ref(&desktop_dir)).unwrap(),
+            1
+        );
+        let good_uninstall = vec![
+            app_dir.to_string_lossy().replace('/', "\\"),
+            format!(
+                "{}\\uninstall.exe",
+                app_dir.to_string_lossy().replace('/', "\\")
+            ),
+        ];
+        assert_eq!(
+            verify_uninstall_entries_for_junction(&app_dir, &good_uninstall).unwrap(),
+            2
+        );
+
+        // Broken Uninstall ref must fail
+        let bad_uninstall = vec![format!(
+            "{}\\missing_uninst.exe",
+            app_dir.to_string_lossy().replace('/', "\\")
+        )];
+        assert!(verify_uninstall_entries_for_junction(&app_dir, &bad_uninstall).is_err());
+
+        // Broken shortcut target must fail
+        fs::remove_file(app_dir.join("myapp.exe")).unwrap();
+        assert!(
+            verify_shortcuts_for_junction(&app_dir, std::slice::from_ref(&desktop_dir)).is_err()
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
