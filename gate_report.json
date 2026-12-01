@@ -133,10 +133,28 @@
         ]
       },
       "gui_egui_arabic_rtl": {
-        "status": "NEEDS_VISUAL_REVERIFY_AFTER_RTL_FIX",
+        "status": "NATIVE_REDESIGN_IN_PROGRESS",
         "window_launch_verified": true,
         "window_size": "1076x759",
-        "note": "Initial GUI launched on DESKTOP-SHT4V9P; code audit confirmed egui 0.29 lacks built-in Arabic shaping/BiDi RTL. Added arabic_rtl.rs contextual shaping + BiDi visual reordering + RTL layouts in fadda-ui; awaiting fresh Windows CI binary visual re-verification."
+        "note": "User clarified that the original web design must be recreated as native desktop controls, with no browser or WebView. Restored native egui default, removed browser launcher, and started recreating the old design with native cards, drive strip, filters and compact RTL rows. Rendering has NOT yet been visually verified."
+      },
+      "packaged_web_ui_startup": {
+        "status": "CANCELLED_WRONG_ARCHITECTURE",
+        "tested_binary_run": 46667304596,
+        "user_report": "Application did not open",
+        "live_api_health_http_status": 200,
+        "live_embedded_index_http_status": 200,
+        "live_embedded_index_bytes": 1602,
+        "window_rendering": "NOT VERIFIED",
+        "findings": [
+          "Non-elevated contained process remained alive without a browser window.",
+          "Launcher silently fell back to cmd/start and slept indefinitely.",
+          "Browser discovery only covered fixed C: Edge/Chrome paths.",
+          "Desktop YouTube Music shortcut referenced Brave on G:.",
+          "Storage resolver could fall back to C:; removed in pending fix."
+        ],
+        "superseded_run_not_to_deploy": 46671841830,
+        "limitations": "Desktop ProcessContainer denies host loopback and restricts unshared application folders; an HTTP pass inside the container does not prove host browser access."
       },
       "cleaner_delete_and_undo": {
         "status": "NOT RUN"

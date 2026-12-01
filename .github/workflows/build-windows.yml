@@ -8,57 +8,13 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-web-ui:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install and build Web UI (artifacts/fadda)
-        env:
-          NODE_ENV: production
-          PORT: "3000"
-          BASE_PATH: "/"
-        run: |
-          pnpm install --frozen-lockfile --filter @workspace/fadda...
-          pnpm --filter @workspace/fadda build
-          test -f artifacts/fadda/dist/public/index.html
-          ls -lh artifacts/fadda/dist/public
-      - name: Upload Web UI dist
-        uses: actions/upload-artifact@v4
-        with:
-          name: fadda-web-ui-dist
-          path: artifacts/fadda/dist/public
-          if-no-files-found: error
-
   build-windows:
-    needs: build-web-ui
     runs-on: windows-latest
     defaults:
       run:
         working-directory: windows-fadda
     steps:
       - uses: actions/checkout@v4
-      - name: Download built Web UI dist
-        uses: actions/download-artifact@v4
-        with:
-          name: fadda-web-ui-dist
-          path: artifacts/fadda/dist/public
-      - name: Verify embedded Web UI files present
-        shell: pwsh
-        working-directory: .
-        run: |
-          if (-not (Test-Path "artifacts/fadda/dist/public/index.html")) {
-            throw "Missing artifacts/fadda/dist/public/index.html"
-          }
-          Get-ChildItem "artifacts/fadda/dist/public" -Recurse | Select-Object FullName, Length
       - name: Install Rust stable (MSVC x86_64)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -72,7 +28,7 @@ jobs:
         run: cargo test --workspace
       - name: Build release fadda.exe
         run: cargo build --release --bin fadda
-      - name: Smoke test packaged UI and API
+      - name: Smoke test packaged native engine
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -87,17 +43,7 @@ jobs:
               } catch { Start-Sleep -Milliseconds 300 }
             }
             if (-not $ready) { throw "Packaged API did not start" }
-            $page = Invoke-WebRequest "http://127.0.0.1:17845/" -UseBasicParsing
-            if ($page.Content -notmatch 'dir="rtl"') { throw "Missing RTL HTML" }
-            $assets = [regex]::Matches($page.Content, '(?:src|href)="([^"]+\.(?:js|css))"')
-            if ($assets.Count -lt 2) { throw "Compiled JS/CSS missing from packaged HTML" }
-            foreach ($asset in $assets) {
-              $response = Invoke-WebRequest ("http://127.0.0.1:17845" + $asset.Groups[1].Value) -UseBasicParsing
-              if ($response.StatusCode -ne 200 -or $response.RawContentLength -lt 100) {
-                throw "Embedded asset missing: $($asset.Groups[1].Value)"
-              }
-            }
-            Write-Output "Packaged API, RTL HTML, JS and CSS smoke tests passed"
+            Write-Output "Packaged native engine smoke test passed (opt-in developer API only)"
           } finally {
             Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
           }

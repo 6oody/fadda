@@ -1022,11 +1022,17 @@ fn main() {
 
     match args.get(1).map(|s| s.as_str()) {
         None => {
-            match StorageRootResolver::resolve()
-                .and_then(|storage| fadda_server::run_desktop_app(storage, None))
-            {
-                Ok(()) => {}
-                Err(e) => report_startup_error(&format!("Fadda desktop app launch error: {e}")),
+            match Engine::new(if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from(".")
+            }) {
+                Ok(engine) => {
+                    if let Err(e) = run_desktop_gui(Box::new(engine)) {
+                        report_startup_error(&format!("Fadda native desktop launch error: {e}"));
+                    }
+                }
+                Err(e) => report_startup_error(&format!("Fadda engine initialization error: {e}")),
             }
             return;
         }
@@ -1226,10 +1232,9 @@ fn main() {
             }
         }
         _ => {
-            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
-            if let Err(e) = fadda_server::run_desktop_app(storage, None) {
-                eprintln!("Fadda desktop launch error: {e}");
-            }
+            report_startup_error(
+                "Unknown option. Start fadda.exe without arguments for the native desktop UI.",
+            );
         }
     }
 }
