@@ -1,0 +1,68 @@
+{
+  "project": "Fadda",
+  "version": "1.8.0",
+  "branch": "agent-handoff/2026-11-29",
+  "generated_at_utc": "2026-12-01T01:40:00Z",
+  "environment": {
+    "os": "linux-x86_64",
+    "rustc": "1.88.0 (Nix rust-mixed)",
+    "workspace_crates": 13
+  },
+  "gates": {
+    "cargo_fmt_check": {
+      "command": "cargo fmt --check",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    "cargo_clippy_all_targets": {
+      "command": "cargo clippy --workspace --all-targets -- -D warnings",
+      "status": "PASS",
+      "exit_code": 0,
+      "warnings": 0
+    },
+    "cargo_test_workspace": {
+      "command": "cargo test --workspace",
+      "status": "PASS",
+      "exit_code": 0,
+      "total_tests": 55,
+      "passed": 55,
+      "failed": 0,
+      "ignored": 0,
+      "by_crate": {
+        "fadda": 4,
+        "fadda-ai": 1,
+        "fadda-core": 4,
+        "fadda-exec": 2,
+        "fadda-guard": 3,
+        "fadda-index": 13,
+        "fadda-mover": 4,
+        "fadda-netref": 2,
+        "fadda-proof": 7,
+        "fadda-server": 5,
+        "fadda-ui": 2,
+        "fadda-undelete": 5,
+        "fadda-usn": 3
+      }
+    },
+    "windows_x86_64_cross_compile": {
+      "target": "x86_64-pc-windows-gnu",
+      "status": "BLOCKED_IN_LINUX_SANDBOX",
+      "reason": "Nix rippkgs index in this sandbox does not include pkgsCross.mingwW64.stdenv.cc and Nix rust-mixed ships only x86_64-unknown-linux-gnu stdlib; rustup toolchain unpacking hits container memory limits. Added .github/workflows/build-windows.yml to build x86_64-pc-windows-msvc release fadda.exe + SHA-256 on windows-latest.",
+      "fadda_exe_built_in_sandbox": false,
+      "fadda_exe_size_bytes": null,
+      "fadda_exe_sha256": null
+    }
+  },
+  "not_verified_on_linux": [
+    "Live Win32 raw volume read (\\\\.\\C: / \\\\.\\G:) under Administrator privileges",
+    "Live NTFS FSCTL_SET_REPARSE_POINT Directory Junction creation, app launch via shortcut, and Uninstall entry behavior on Windows 10 Home",
+    "Live egui/eframe OpenGL/WGL window rendering and Arabic font shaping (Segoe UI / Tahoma) on DESKTOP-SHT4V9P",
+    "Live C: free-space delta on DESKTOP-SHT4V9P (128 GB SSD, ~9 MB free)"
+  ],
+  "boundaries_verified": {
+    "no_fadda_data_on_c_drive": "Enforced by StorageRootResolver::is_c_drive guard and tested in selftest + default_non_c_drive_never_picks_c_when_another_drive_exists",
+    "undelete_refuses_same_drive": "Verified by recovery_refuses_same_drive_destination test and GUI inline validation",
+    "undelete_never_fakes_overwritten": "Verified by overwritten_file_is_reported_unrecoverable_and_never_falsely_recovered test",
+    "appmove_denylist_and_rollback": "Verified by hardguard_blocks_windows_system_moves, on_disk_denylist_blocks_uwp_and_kernel_drivers, and failed_post_move_verification_rolls_back_cleanly"
+  }
+}

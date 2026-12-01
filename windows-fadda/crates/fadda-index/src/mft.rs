@@ -2194,8 +2194,7 @@ mod tests {
         let cov = rep.coverage_pct();
         assert!(
             (99.45..=99.47).contains(&cov),
-            "Expected ~99.46% coverage, got {:.2}%",
-            cov
+            "Expected ~99.46% coverage, got {cov:.2}%"
         );
     }
 

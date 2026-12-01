@@ -411,8 +411,7 @@ mod tests {
         for p in must_block {
             assert!(
                 !HardGuard::check(&PathBuf::from(p)).is_allowed(),
-                "Must block {}",
-                p
+                "Must block {p}"
             );
         }
     }
@@ -434,8 +433,7 @@ mod tests {
         for p in must_block {
             assert!(
                 !HardGuard::check(&PathBuf::from(p)).is_allowed(),
-                "v1.3 Guard MUST block dangerous path: {}",
-                p
+                "v1.3 Guard MUST block dangerous path: {p}"
             );
         }
     }
@@ -451,8 +449,7 @@ mod tests {
         for p in ok_paths {
             assert!(
                 HardGuard::check(&PathBuf::from(p)).is_allowed(),
-                "Must allow documented cache path: {}",
-                p
+                "Must allow documented cache path: {p}"
             );
         }
     }

@@ -1271,8 +1271,8 @@ mod tests {
         ];
         for p in safe_cases {
             let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
-            assert_eq!(tier, VerdictTier::Safe, "Expected SAFE for {}", p);
-            assert!(tok.is_some(), "Expected ProvenSafeToken for {}", p);
+            assert_eq!(tier, VerdictTier::Safe, "Expected SAFE for {p}");
+            assert!(tok.is_some(), "Expected ProvenSafeToken for {p}");
         }
 
         // Unknown app CacheStorage must NOT match cloud_app_cachestorage -> never SAFE
@@ -1299,8 +1299,7 @@ mod tests {
             assert_eq!(
                 tier,
                 VerdictTier::ProtectedOrUnknown,
-                "Dangerous path MUST be blocked: {}",
-                p
+                "Dangerous path MUST be blocked: {p}"
             );
             assert!(tok.is_none());
         }

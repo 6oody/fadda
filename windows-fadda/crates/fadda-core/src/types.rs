@@ -428,7 +428,7 @@ fn json_escape_str(s: &str) -> String {
 
 /// Find the raw value slice immediately following `"key":` in a JSON object string.
 fn json_find_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!("\"{}\"", key);
+    let needle = format!("\"{key}\"");
     let mut search = json;
     while let Some(idx) = search.find(&needle) {
         let after_key = &search[idx + needle.len()..];
@@ -641,7 +641,7 @@ impl ScanCompletenessReport {
             self.target_root
         ));
         if let Some(ref reason) = self.mft_fallback_reason {
-            s.push_str(&format!("[Completeness] mft_fallback_reason={}\n", reason));
+            s.push_str(&format!("[Completeness] mft_fallback_reason={reason}\n"));
         }
         s.push_str(&format!(
             "[Completeness] indexed: dirs={} files={} logical={:.2} GB allocated={:.2} GB (index.db={} B, schema=v{})\n",

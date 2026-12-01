@@ -59,20 +59,26 @@ fn main() {
     }
 
     let mut code = String::new();
-    code.push_str("pub fn get_embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {\n");
-    code.push_str("    match path {\n");
-    for (web_path, abs_path) in &files {
-        let canon = fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.clone());
-        let canon_str = canon.to_string_lossy().replace('\\', "/");
-        let mime = mime_for(web_path);
-        println!("cargo:rerun-if-changed={}", canon.display());
-        code.push_str(&format!(
-            "        {:?} => Some(({:?}, include_bytes!({:?}))),\n",
-            web_path, mime, canon_str
-        ));
+    code.push_str(
+        "pub fn get_embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {\n",
+    );
+    if files.is_empty() {
+        code.push_str("    let _ = path;\n");
+        code.push_str("    None\n");
+    } else {
+        code.push_str("    match path {\n");
+        for (web_path, abs_path) in &files {
+            let canon = fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.clone());
+            let canon_str = canon.to_string_lossy().replace('\\', "/");
+            let mime = mime_for(web_path);
+            println!("cargo:rerun-if-changed={}", canon.display());
+            code.push_str(&format!(
+                "        {web_path:?} => Some(({mime:?}, include_bytes!({canon_str:?}))),\n"
+            ));
+        }
+        code.push_str("        _ => None,\n");
+        code.push_str("    }\n");
     }
-    code.push_str("        _ => None,\n");
-    code.push_str("    }\n");
     code.push_str("}\n");
 
     fs::write(&dest, code).expect("failed to write embedded_assets.rs");

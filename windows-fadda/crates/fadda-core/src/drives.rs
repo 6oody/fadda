@@ -51,12 +51,17 @@ pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
     }
 
     fn wide(s: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
     }
 
     fn from_wide_buf(buf: &[u16]) -> String {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        OsString::from_wide(&buf[..len]).to_string_lossy().into_owned()
+        OsString::from_wide(&buf[..len])
+            .to_string_lossy()
+            .into_owned()
     }
 
     let sys = system_drive_letter();
@@ -171,11 +176,17 @@ pub fn get_free_bytes_for_path(path: &Path) -> u64 {
         }
         let s = path.to_string_lossy();
         let root = if s.len() >= 2 && s.as_bytes()[1] == b':' {
-            format!("{}:\\", s.chars().next().unwrap_or('C').to_ascii_uppercase())
+            format!(
+                "{}:\\",
+                s.chars().next().unwrap_or('C').to_ascii_uppercase()
+            )
         } else {
             "C:\\".to_string()
         };
-        let w: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().chain(Some(0)).collect();
+        let w: Vec<u16> = std::ffi::OsStr::new(&root)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
         let mut avail = 0u64;
         let mut total = 0u64;
         let mut free = 0u64;

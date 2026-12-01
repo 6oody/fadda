@@ -163,7 +163,7 @@ impl SafeExecutor {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let slot = qroot.join(format!("q_{}", ts));
+        let slot = qroot.join(format!("q_{ts}"));
         fs::create_dir_all(&slot)?;
         let fname = src
             .file_name()

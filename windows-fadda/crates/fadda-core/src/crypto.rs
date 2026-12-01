@@ -173,7 +173,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     let d = sha256(data);
     let mut s = String::with_capacity(64);
     for b in d {
-        s.push_str(&format!("{:02x}", b));
+        s.push_str(&format!("{b:02x}"));
     }
     s
 }

@@ -1,24 +1,28 @@
-# فضّي — Fadda
+# فضّي — Fadda v1.8
 
-فضّي مشروع عربي أولًا لتحليل مساحة الأقراص في Windows وتنظيف الملفات الآمنة ونقل البرامج بين الأقراص. يحتوي المستودع على واجهة الويب/API للتطوير، ومصدر تطبيق Windows المكتوب بـRust.
+تطبيق سطح مكتب أصلي لنظام Windows مكتوب بـ **Rust** بواجهة رسومية أصلية (`egui/eframe`) — بدون متصفح، بدون موقع ويب، وبدون الحاجة لسطر الأوامر للمستخدم العادي — يجمع ثلاث وظائف رئيسية بأمان صارم:
 
-## أجزاء المشروع
+1. **التنظيف الآمن (Cleaner)**: تحليل سريع عبر NTFS `$MFT` / USN Journal، وحماية `HardGuard` + `RebuildProof` مزدوج (عند التحليل وعند الحذف)، وحجر 30 يوم (`Undo`)، مع قاعدة صارمة تمنع تخزين أي بيانات لـ Fadda على قرص `C:`.
+2. **نقل البرامج الآمن (AppMove — بديل EaseUS)**: نقل البرامج من `C:` إلى قرص آخر (مثل `G:`) عبر `NTFS Directory Junctions` مع قائمة حماية شاملة (`Denylist`: Windows، برامج الحماية، التعريفات `.sys`، تطبيقات UWP، أنظمة Anti-Cheat، وكشف البرامج قيد التشغيل)، وتحقق بعد النقل وتراجع تلقائي (`Rollback`) عند أي فشل.
+3. **استعادة الملفات المحذوفة (Undelete — بديل Disk Drill)**: محرك `fadda-undelete` يعمل للقراءة فقط على القرص المصدر لجميع أنواع الملفات حتى بعد إفراغ سلة المحذوفات:
+   - مسح سريع لـ NTFS `$MFT` مع إعادة بناء المسار وفحص `$Bitmap` لتصنيف صادق (`Recoverable` / `PartiallyOverwritten` / `Unrecoverable`).
+   - مسح عميق (`Deep Carving`) للكلاسترات غير المخصصة فقط (الصور، المستندات، الفيديو، الصوت، الأرشيف، البرامج، SQLite).
+   - رفض تلقائي للاستعادة على نفس القرص المصدر، ورفض استعادة الملفات المكتوب فوقها بالكامل.
 
-- `artifacts/fadda/` — واجهة React/Vite: التنظيف، استكشاف المساحة، نقل البرامج، والحجر والاستعادة.
-- `artifacts/api-server/` — API التطوير والتكامل مع الواجهة.
-- `windows-fadda/` — مساحة عمل Rust لتطبيق Windows، بما فيها المحرك، الحماية، الفهرسة، الخادم المضمّن، ونقل البرامج عبر NTFS junctions.
-- `lib/` — تعريفات API ومكتبات مشتركة.
+## أجزاء المستودع
 
-## تشغيل نسخة الويب محليًا
+- `windows-fadda/` — مساحة عمل Rust (13 crate): المحرك، `HardGuard`، `RebuildProof`، `fadda-index`، `fadda-usn`، `fadda-mover`، `fadda-undelete`، واجهة سطح المكتب الأصلية `fadda-ui` (`egui/eframe`)، وملف التطبيق `fadda-cli` (`fadda.exe`).
+- `.github/workflows/build-windows.yml` — بناء تلقائي لملف `fadda.exe` (Windows x86_64) مع `SHA-256` على GitHub Actions.
+- `artifacts/fadda/` و`artifacts/api-server/` — الواجهة التطويرية والـ API المرفقة بالمستودع.
 
-```bash
-pnpm install --frozen-lockfile
-pnpm --filter @workspace/api-server run dev
-pnpm --filter @workspace/fadda run dev
+## البناء والتشغيل على Windows
+
+```powershell
+cd windows-fadda
+cargo test --workspace
+cargo build --release --bin fadda
 ```
 
-## حالة تسليم Windows
+الناتج: `windows-fadda\target\release\fadda.exe` (نقرة مزدوجة تفتح واجهة سطح المكتب الأصلية مباشرة).
 
-هذا الرفع يحفظ الحالة الحالية للمصدر، وليس إصدارًا جاهزًا للاستخدام. **لم ينجح `cargo test --workspace` بعد، ولا يوجد `fadda.exe` مبني ضمن هذا الرفع.** توجد أخطاء توافق في `fadda-server` تمنع التحقق من مساحة العمل والبناء التنفيذي.
-
-ابدأ من [`windows-fadda/CONTINUATION.md`](windows-fadda/CONTINUATION.md)؛ يحتوي على نتيجة آخر اختبار، الأخطاء المعروفة، وخطوات الاستكمال والتحقق على Windows.
+راجع [`windows-fadda/CONTINUATION.md`](windows-fadda/CONTINUATION.md) و[`CHANGES.md`](CHANGES.md) لتفاصيل نتائج الاختبارات وقائمة التحقق الحية على Windows.

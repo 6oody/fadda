@@ -274,7 +274,7 @@ impl PersistentIndex {
                 return Self::parse_verified_slice(mapped.as_slice());
             }
         }
-        let data = fs::read(path).map_err(|e| format!("Index missing/unreadable: {}", e))?;
+        let data = fs::read(path).map_err(|e| format!("Index missing/unreadable: {e}"))?;
         Self::parse_verified_slice(&data)
     }
 
@@ -293,8 +293,7 @@ impl PersistentIndex {
         let schema_version = u32::from_le_bytes(body[8..12].try_into().unwrap());
         if schema_version != INDEX_SCHEMA_VERSION {
             return Err(format!(
-                "Index version mismatch: found {}, expected {}",
-                schema_version, INDEX_SCHEMA_VERSION
+                "Index version mismatch: found {schema_version}, expected {INDEX_SCHEMA_VERSION}"
             ));
         }
         let volume_serial = u64::from_le_bytes(body[12..20].try_into().unwrap());

@@ -1,0 +1,1588 @@
+//! Read-Only NTFS Deleted-File Recovery Engine (Disk Drill replacement) for Fadda v1.8.
+//!
+//! Capabilities:
+//! 1. **Quick Scan (MFT)**: Parses NTFS `$MFT` records whose in-use flag (`0x0001`) is cleared
+//!    (including Shift+Delete and emptied Recycle Bin files). Recovers original filename,
+//!    reconstructed folder path, size, timestamps, resident bytes or non-resident data runs,
+//!    and checks `$Bitmap` (MFT record #6) to produce an honest recoverability verdict.
+//! 2. **Deep Scan (Carving)**: Scans unallocated clusters (where `$Bitmap` bit == 0) for known
+//!    file signatures (JPEG, PNG, GIF, BMP, WebP, PDF, ZIP/DOCX/XLSX/PPTX, 7z, RAR, GZIP,
+//!    MP4/MOV, MP3, WAV, AVI, MKV/WebM, FLAC, OGG, EXE/DLL, SQLite). Carved files have no
+//!    original name or folder and are named honestly by type + cluster offset.
+//! 3. **Safety Guarantees**:
+//!    - Scanning is strictly READ-ONLY (`GENERIC_READ` on `\\.\<Drive>:`; requires Administrator
+//!      privileges on Windows and reports that clearly without silent failure).
+//!    - Recovery NEVER writes to the same drive being scanned (refused with a plain Arabic reason).
+//!    - Files whose clusters were overwritten (`Unrecoverable`) are NEVER falsely "recovered".
+//!    - Scope: NTFS volumes (Shift+Delete & emptied Recycle Bin). Formatted-drive recovery is
+//!      explicitly out of scope for v1.8.
+
+use fadda_core::crypto::sha256_hex;
+use fadda_index::mft::{
+    apply_usa_fixup, filetime_to_unix_secs, parse_data_runs, MFT_RECORD_INDEX_MASK,
+    NTFS_ROOT_RECORD_INDEX,
+};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const ATTR_STANDARD_INFORMATION: u32 = 0x10;
+const ATTR_FILE_NAME: u32 = 0x30;
+const ATTR_DATA: u32 = 0x80;
+const ATTR_END: u32 = 0xFFFF_FFFF;
+
+const MFT_BITMAP_RECORD_INDEX: u64 = 6;
+const FIRST_USER_MFT_RECORD: u64 = 16;
+
+/// Honest recoverability classification based on `$Bitmap` cluster allocation status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recoverability {
+    /// All data clusters are unallocated in `$Bitmap` (or payload is resident in MFT).
+    Recoverable,
+    /// Some clusters have been reallocated by newer files; partial recovery only.
+    PartiallyOverwritten,
+    /// All data clusters have been overwritten, or no data runs/payload remain.
+    Unrecoverable,
+}
+
+impl Recoverability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recoverable => "recoverable",
+            Self::PartiallyOverwritten => "partially_overwritten",
+            Self::Unrecoverable => "unrecoverable",
+        }
+    }
+
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::Recoverable => "قابل للاستعادة بالكامل",
+            Self::PartiallyOverwritten => "مكتوب فوق جزء منه (استعادة جزئية)",
+            Self::Unrecoverable => "مكتوب فوقه بالكامل (غير قابل للاستعادة)",
+        }
+    }
+}
+
+/// Whether the candidate was discovered via MFT Quick Scan or unallocated Deep Carving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanSource {
+    QuickMft,
+    DeepCarve,
+}
+
+impl ScanSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::QuickMft => "quick_mft",
+            Self::DeepCarve => "deep_carve",
+        }
+    }
+}
+
+/// How the file's payload can be read back from the source volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadLocation {
+    /// Small file stored directly inside the MFT `$DATA` attribute.
+    Resident(Vec<u8>),
+    /// Non-resident NTFS data runs: list of `(lcn_start, cluster_count)`.
+    DataRuns(Vec<(u64, u64)>),
+    /// Contiguous carved byte span starting at `cluster_offset` in unallocated space.
+    CarvedSpan {
+        cluster_offset: u64,
+        byte_length: u64,
+    },
+    /// No readable payload or runs found.
+    Missing,
+}
+
+/// A deleted file candidate discovered by Quick Scan or Deep Scan.
+#[derive(Debug, Clone)]
+pub struct DeletedFileEntry {
+    pub id: String,
+    pub source_drive: String,
+    pub mft_record: Option<u64>,
+    pub name: String,
+    /// Reconstructed original path for Quick MFT scan; `None` for Deep Carved files.
+    pub original_path: Option<String>,
+    pub extension: String,
+    pub category: String,
+    pub size_bytes: u64,
+    pub modified_unix_secs: u64,
+    pub scan_source: ScanSource,
+    pub recoverability: Recoverability,
+    pub total_clusters: u64,
+    pub overwritten_clusters: u64,
+    pub note_ar: String,
+    pub payload: PayloadLocation,
+}
+
+/// Summary of an Undelete scan (Quick or Deep).
+#[derive(Debug, Clone)]
+pub struct UndeleteScanReport {
+    pub drive_letter: String,
+    pub scan_source: ScanSource,
+    pub elapsed_ms: u64,
+    pub records_or_clusters_scanned: u64,
+    pub recoverable_count: usize,
+    pub partial_count: usize,
+    pub unrecoverable_count: usize,
+    pub files: Vec<DeletedFileEntry>,
+    pub scope_note_ar: String,
+}
+
+/// Result of recovering a single deleted file to a different drive.
+#[derive(Debug, Clone)]
+pub struct RecoveryOutcome {
+    pub entry_id: String,
+    pub output_path: PathBuf,
+    pub bytes_written: u64,
+    pub sha256: String,
+    pub recoverability: Recoverability,
+    pub message_ar: String,
+}
+
+/// NTFS volume geometry required for MFT parsing and cluster reads.
+#[derive(Debug, Clone, Copy)]
+pub struct NtfsGeometry {
+    pub bytes_per_sector: u32,
+    pub bytes_per_cluster: u32,
+    pub bytes_per_mft_record: u32,
+    pub total_clusters: u64,
+    pub mft_start_lcn: u64,
+    pub mft_valid_bytes: u64,
+}
+
+/// Read-only raw volume abstraction (backed by `\\.\<Drive>:` on Windows, or in-memory slice in tests).
+pub trait RawVolumeReader {
+    fn geometry(&self) -> NtfsGeometry;
+    fn read_exact_at(&self, byte_offset: u64, buf: &mut [u8]) -> io::Result<()>;
+}
+
+/// In-memory read-only volume image for deterministic unit & regression testing.
+pub struct SliceVolumeReader<'a> {
+    pub data: &'a [u8],
+    pub geom: NtfsGeometry,
+}
+
+impl<'a> RawVolumeReader for SliceVolumeReader<'a> {
+    fn geometry(&self) -> NtfsGeometry {
+        self.geom
+    }
+
+    fn read_exact_at(&self, byte_offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let start = byte_offset as usize;
+        let end = start
+            .checked_add(buf.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "offset overflow"))?;
+        if end > self.data.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "read beyond volume image bounds",
+            ));
+        }
+        buf.copy_from_slice(&self.data[start..end]);
+        Ok(())
+    }
+}
+
+/// Checks whether cluster `lcn` is marked allocated (bit = 1) in `$Bitmap`.
+#[inline]
+pub fn is_cluster_allocated(bitmap: &[u8], lcn: u64) -> bool {
+    let byte_idx = (lcn / 8) as usize;
+    let bit_idx = (lcn % 8) as u8;
+    match bitmap.get(byte_idx) {
+        Some(&b) => (b & (1u8 << bit_idx)) != 0,
+        None => false,
+    }
+}
+
+/// Evaluates honest recoverability for non-resident data runs against `$Bitmap`.
+pub fn evaluate_runs_recoverability(
+    runs: &[(u64, u64)],
+    bitmap: &[u8],
+) -> (Recoverability, u64, u64) {
+    if runs.is_empty() {
+        return (Recoverability::Unrecoverable, 0, 0);
+    }
+    let mut total: u64 = 0;
+    let mut overwritten: u64 = 0;
+    for &(lcn, count) in runs {
+        // Sparse run (lcn == 0) has no allocated on-disk clusters to check
+        if lcn == 0 {
+            continue;
+        }
+        for offset in 0..count {
+            total += 1;
+            if is_cluster_allocated(bitmap, lcn + offset) {
+                overwritten += 1;
+            }
+        }
+    }
+    if total == 0 {
+        return (Recoverability::Unrecoverable, 0, 0);
+    }
+    let verdict = if overwritten == 0 {
+        Recoverability::Recoverable
+    } else if overwritten < total {
+        Recoverability::PartiallyOverwritten
+    } else {
+        Recoverability::Unrecoverable
+    };
+    (verdict, total, overwritten)
+}
+
+/// Extract uppercase drive letter (`"C"`, `"G"`, etc.) from a Windows path, if present.
+pub fn extract_drive_letter_opt(path: &Path) -> Option<String> {
+    let s = path.to_string_lossy();
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && (b[0] as char).is_ascii_alphabetic() {
+        Some((b[0] as char).to_ascii_uppercase().to_string())
+    } else {
+        None
+    }
+}
+
+/// Enforces the mandatory Undelete safety rule: recovered files MUST be written to a
+/// DIFFERENT drive than the source volume (and never to `C:` if `C:` is the source).
+pub fn validate_recovery_destination(source_drive: &str, dest_dir: &Path) -> Result<(), String> {
+    let src = source_drive
+        .trim()
+        .trim_end_matches(&[':', '\\', '/'][..])
+        .to_ascii_uppercase();
+    if src.is_empty() {
+        return Err("حرف القرص المصدر غير صالح".into());
+    }
+    if let Some(dst_drive) = extract_drive_letter_opt(dest_dir) {
+        if dst_drive == src {
+            return Err(format!(
+                "ممنوع استعادة الملفات على نفس القرص ({src}:) لأن الكتابة عليه ستدمر البيانات المحذوفة — اختر قرصاً آخر مثل G:"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn classify_extension(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "tif" | "tiff" | "psd" => "image",
+        "mp4" | "mov" | "avi" | "mkv" | "webm" | "wmv" | "flv" => "video",
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => "audio",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "rtf" | "txt" | "csv" | "md" => {
+            "document"
+        }
+        "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => "archive",
+        "exe" | "dll" | "msi" | "bat" | "ps1" => "program",
+        "db" | "sqlite" | "sqlite3" | "json" | "xml" => "data",
+        _ => "other",
+    }
+}
+
+struct ParsedMftRecord {
+    record_idx: u64,
+    in_use: bool,
+    is_dir: bool,
+    parent_frn: u64,
+    name: Option<String>,
+    modified_secs: u64,
+    size_bytes: u64,
+    payload: PayloadLocation,
+}
+
+fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<ParsedMftRecord> {
+    if raw.len() < 48 || &raw[0..4] != b"FILE" {
+        return None;
+    }
+    let mut rec = raw.to_vec();
+    if !apply_usa_fixup(&mut rec, sector_size) {
+        return None;
+    }
+    let flags = u16::from_le_bytes([rec[22], rec[23]]);
+    let in_use = (flags & 0x0001) != 0;
+    let is_dir = (flags & 0x0002) != 0;
+
+    let mut attr_off = u16::from_le_bytes([rec[20], rec[21]]) as usize;
+    let mut best_name: Option<(u8, String)> = None;
+    let mut parent_frn: u64 = NTFS_ROOT_RECORD_INDEX;
+    let mut modified_secs: u64 = 0;
+    let mut size_bytes: u64 = 0;
+    let mut payload = PayloadLocation::Missing;
+
+    while attr_off + 16 <= rec.len() {
+        let attr_type = u32::from_le_bytes([
+            rec[attr_off],
+            rec[attr_off + 1],
+            rec[attr_off + 2],
+            rec[attr_off + 3],
+        ]);
+        if attr_type == ATTR_END || attr_type == 0 {
+            break;
+        }
+        let attr_len = u32::from_le_bytes([
+            rec[attr_off + 4],
+            rec[attr_off + 5],
+            rec[attr_off + 6],
+            rec[attr_off + 7],
+        ]) as usize;
+        if attr_len < 16 || attr_off + attr_len > rec.len() {
+            break;
+        }
+        let non_resident = rec[attr_off + 8];
+        let name_len = rec[attr_off + 9];
+
+        if attr_type == ATTR_STANDARD_INFORMATION && non_resident == 0 && attr_off + 24 <= rec.len()
+        {
+            let val_off = u16::from_le_bytes([rec[attr_off + 20], rec[attr_off + 21]]) as usize;
+            let abs = attr_off + val_off;
+            if abs + 16 <= attr_off + attr_len {
+                let ft = u64::from_le_bytes(rec[abs + 8..abs + 16].try_into().ok()?);
+                modified_secs = filetime_to_unix_secs(ft);
+            }
+        } else if attr_type == ATTR_FILE_NAME && non_resident == 0 && attr_off + 24 <= rec.len() {
+            let val_off = u16::from_le_bytes([rec[attr_off + 20], rec[attr_off + 21]]) as usize;
+            let abs = attr_off + val_off;
+            if abs + 66 <= attr_off + attr_len {
+                let p_ref =
+                    u64::from_le_bytes(rec[abs..abs + 8].try_into().ok()?) & MFT_RECORD_INDEX_MASK;
+                let fn_len = rec[abs + 64] as usize;
+                let ns = rec[abs + 65];
+                let name_bytes_end = abs + 66 + fn_len * 2;
+                if name_bytes_end <= attr_off + attr_len {
+                    let mut utf16 = Vec::with_capacity(fn_len);
+                    for i in 0..fn_len {
+                        let o = abs + 66 + i * 2;
+                        utf16.push(u16::from_le_bytes([rec[o], rec[o + 1]]));
+                    }
+                    let decoded = String::from_utf16_lossy(&utf16);
+                    // Prefer Win32 (1) or Win32+DOS (3) over POSIX (0) or DOS 8.3 (2)
+                    let rank = match ns {
+                        1 | 3 => 3u8,
+                        0 => 2u8,
+                        _ => 1u8,
+                    };
+                    if best_name.as_ref().map(|(r, _)| rank > *r).unwrap_or(true) {
+                        best_name = Some((rank, decoded));
+                        parent_frn = p_ref;
+                    }
+                    if modified_secs == 0 {
+                        let ft = u64::from_le_bytes(rec[abs + 16..abs + 24].try_into().ok()?);
+                        modified_secs = filetime_to_unix_secs(ft);
+                    }
+                }
+            }
+        } else if attr_type == ATTR_DATA && name_len == 0 {
+            if non_resident == 0 && attr_off + 24 <= rec.len() {
+                let val_len = u32::from_le_bytes([
+                    rec[attr_off + 16],
+                    rec[attr_off + 17],
+                    rec[attr_off + 18],
+                    rec[attr_off + 19],
+                ]) as usize;
+                let val_off = u16::from_le_bytes([rec[attr_off + 20], rec[attr_off + 21]]) as usize;
+                let abs = attr_off + val_off;
+                if abs + val_len <= attr_off + attr_len {
+                    size_bytes = val_len as u64;
+                    payload = PayloadLocation::Resident(rec[abs..abs + val_len].to_vec());
+                }
+            } else if non_resident != 0 && attr_off + 64 <= rec.len() {
+                let runs_off =
+                    u16::from_le_bytes([rec[attr_off + 32], rec[attr_off + 33]]) as usize;
+                let real_size =
+                    u64::from_le_bytes(rec[attr_off + 48..attr_off + 56].try_into().ok()?);
+                if attr_off + runs_off < attr_off + attr_len {
+                    let runs = parse_data_runs(&rec[attr_off + runs_off..attr_off + attr_len]);
+                    size_bytes = real_size;
+                    payload = PayloadLocation::DataRuns(runs);
+                }
+            }
+        }
+
+        attr_off += attr_len;
+    }
+
+    Some(ParsedMftRecord {
+        record_idx,
+        in_use,
+        is_dir,
+        parent_frn,
+        name: best_name.map(|(_, s)| s),
+        modified_secs,
+        size_bytes,
+        payload,
+    })
+}
+
+/// Reads `$Bitmap` (MFT record #6) from the volume so Quick Scan and Deep Scan know
+/// which clusters are currently allocated vs unallocated.
+pub fn read_volume_bitmap(reader: &dyn RawVolumeReader) -> io::Result<Vec<u8>> {
+    let geom = reader.geometry();
+    let rec_size = geom.bytes_per_mft_record as usize;
+    let mft_base = geom.mft_start_lcn * geom.bytes_per_cluster as u64;
+    let bitmap_rec_off = mft_base + MFT_BITMAP_RECORD_INDEX * rec_size as u64;
+    let mut rec_buf = vec![0u8; rec_size];
+    reader.read_exact_at(bitmap_rec_off, &mut rec_buf)?;
+    let Some(parsed) = parse_mft_record(
+        MFT_BITMAP_RECORD_INDEX,
+        &rec_buf,
+        geom.bytes_per_sector as usize,
+    ) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid $Bitmap MFT record",
+        ));
+    };
+
+    match parsed.payload {
+        PayloadLocation::Resident(bytes) => Ok(bytes),
+        PayloadLocation::DataRuns(runs) => {
+            let expected_bytes = parsed
+                .size_bytes
+                .min(geom.total_clusters.div_ceil(8).max(1))
+                as usize;
+            let mut out = Vec::with_capacity(expected_bytes);
+            let csize = geom.bytes_per_cluster as usize;
+            for (lcn, count) in runs {
+                let run_bytes = (count as usize).saturating_mul(csize);
+                let mut buf = vec![0u8; run_bytes];
+                if lcn > 0 {
+                    reader.read_exact_at(lcn * csize as u64, &mut buf)?;
+                }
+                let remaining = expected_bytes.saturating_sub(out.len());
+                if remaining == 0 {
+                    break;
+                }
+                out.extend_from_slice(&buf[..remaining.min(buf.len())]);
+            }
+            Ok(out)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "$Bitmap has no $DATA stream",
+        )),
+    }
+}
+
+fn reconstruct_path(
+    drive_letter: &str,
+    parent_frn: u64,
+    file_name: &str,
+    dirs: &HashMap<u64, (u64, String)>,
+) -> String {
+    let mut parts = vec![file_name.to_string()];
+    let mut cur = parent_frn;
+    let mut depth = 0;
+    while cur != NTFS_ROOT_RECORD_INDEX && depth < 64 {
+        if let Some((next_parent, dir_name)) = dirs.get(&cur) {
+            parts.push(dir_name.clone());
+            if *next_parent == cur {
+                break;
+            }
+            cur = *next_parent;
+        } else {
+            parts.push(format!("<DeletedDir_{cur}>"));
+            break;
+        }
+        depth += 1;
+    }
+    parts.reverse();
+    format!("{}:\\{}", drive_letter, parts.join("\\"))
+}
+
+/// Quick Scan (MFT): scans NTFS MFT records for deleted files (`in_use == false`),
+/// reconstructs original paths, and checks `$Bitmap` for honest recoverability.
+pub fn quick_scan_mft(
+    reader: &dyn RawVolumeReader,
+    drive_letter: &str,
+    max_results: usize,
+) -> io::Result<UndeleteScanReport> {
+    let t0 = Instant::now();
+    let geom = reader.geometry();
+    let rec_size = geom.bytes_per_mft_record as usize;
+    let mft_base = geom.mft_start_lcn * geom.bytes_per_cluster as u64;
+    let total_records = geom.mft_valid_bytes / rec_size as u64;
+    let drive_up = drive_letter
+        .trim()
+        .trim_end_matches(&[':', '\\', '/'][..])
+        .to_ascii_uppercase();
+
+    let bitmap = read_volume_bitmap(reader).unwrap_or_default();
+
+    let mut dirs: HashMap<u64, (u64, String)> = HashMap::new();
+    let mut deleted_raw: Vec<ParsedMftRecord> = Vec::new();
+
+    // Stream MFT in 4 MB chunks (or exact valid size if smaller)
+    let chunk_records = ((4 * 1024 * 1024) / rec_size).max(1) as u64;
+    let mut idx: u64 = 0;
+    while idx < total_records {
+        let batch = (total_records - idx).min(chunk_records);
+        let mut buf = vec![0u8; (batch as usize) * rec_size];
+        if reader
+            .read_exact_at(mft_base + idx * rec_size as u64, &mut buf)
+            .is_err()
+        {
+            break;
+        }
+        for b in 0..batch {
+            let rec_idx = idx + b;
+            let off = (b as usize) * rec_size;
+            let Some(parsed) = parse_mft_record(
+                rec_idx,
+                &buf[off..off + rec_size],
+                geom.bytes_per_sector as usize,
+            ) else {
+                continue;
+            };
+            if parsed.is_dir {
+                if let Some(ref name) = parsed.name {
+                    dirs.insert(rec_idx, (parsed.parent_frn, name.clone()));
+                }
+            } else if !parsed.in_use && rec_idx >= FIRST_USER_MFT_RECORD && parsed.name.is_some() {
+                deleted_raw.push(parsed);
+            }
+        }
+        idx += batch;
+    }
+
+    let mut files = Vec::new();
+    let mut recoverable_count = 0usize;
+    let mut partial_count = 0usize;
+    let mut unrecoverable_count = 0usize;
+
+    for rec in deleted_raw {
+        let Some(name) = rec.name else { continue };
+        let full_path = reconstruct_path(&drive_up, rec.parent_frn, &name, &dirs);
+        let ext = Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let category = classify_extension(&ext).to_string();
+
+        let (recoverability, total_clusters, overwritten_clusters, note_ar) = match &rec.payload {
+            PayloadLocation::Resident(_) => (
+                Recoverability::Recoverable,
+                1,
+                0,
+                "الملف محفوظ بالكامل داخل سجل MFT ويمكن استعادته بدقة 100%".to_string(),
+            ),
+            PayloadLocation::DataRuns(runs) => {
+                let (verdict, total, ov) = evaluate_runs_recoverability(runs, &bitmap);
+                let note = match verdict {
+                    Recoverability::Recoverable => {
+                        "جميع الكلاسترات فارغة ولم يُكتب فوقها — قابل للاستعادة بالكامل".into()
+                    }
+                    Recoverability::PartiallyOverwritten => format!(
+                        "تم الكتابة فوق {ov} من أصل {total} كلاستر — الاستعادة ستكون جزئية وقد يكون الملف تالفاً"
+                    ),
+                    Recoverability::Unrecoverable => format!(
+                        "تم الكتابة فوق جميع الكلاسترات ({ov}/{total}) بواسطة ملفات أحدث — لا يمكن استعادة البيانات الأصلية"
+                    ),
+                };
+                (verdict, total, ov, note)
+            }
+            _ => (
+                Recoverability::Unrecoverable,
+                0,
+                0,
+                "سجل MFT لا يحتوي على بيانات أو خريطة كلاسترات صالحة — غير قابل للاستعادة".into(),
+            ),
+        };
+
+        match recoverability {
+            Recoverability::Recoverable => recoverable_count += 1,
+            Recoverability::PartiallyOverwritten => partial_count += 1,
+            Recoverability::Unrecoverable => unrecoverable_count += 1,
+        }
+
+        files.push(DeletedFileEntry {
+            id: format!("mft-{}-{}", drive_up, rec.record_idx),
+            source_drive: drive_up.clone(),
+            mft_record: Some(rec.record_idx),
+            name,
+            original_path: Some(full_path),
+            extension: ext,
+            category,
+            size_bytes: rec.size_bytes,
+            modified_unix_secs: rec.modified_secs,
+            scan_source: ScanSource::QuickMft,
+            recoverability,
+            total_clusters,
+            overwritten_clusters,
+            note_ar,
+            payload: rec.payload,
+        });
+    }
+
+    // Sort: Recoverable first, then Partial, then Unrecoverable; largest first inside each tier
+    files.sort_by(|a, b| {
+        let rank = |r: Recoverability| match r {
+            Recoverability::Recoverable => 0u8,
+            Recoverability::PartiallyOverwritten => 1u8,
+            Recoverability::Unrecoverable => 2u8,
+        };
+        rank(a.recoverability)
+            .cmp(&rank(b.recoverability))
+            .then_with(|| b.size_bytes.cmp(&a.size_bytes))
+    });
+    if max_results > 0 && files.len() > max_results {
+        files.truncate(max_results);
+    }
+
+    Ok(UndeleteScanReport {
+        drive_letter: drive_up,
+        scan_source: ScanSource::QuickMft,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+        records_or_clusters_scanned: total_records,
+        recoverable_count,
+        partial_count,
+        unrecoverable_count,
+        files,
+        scope_note_ar: "فحص NTFS سريع (Shift+Delete وإفراغ سلة المحذوفات) — استعادة الأقراص المُهيأة (Formatted) خارج نطاق v1.8.".into(),
+    })
+}
+
+/// Signature match found at the start of an unallocated cluster during Deep Scan.
+struct SignatureMatch {
+    ext: &'static str,
+    estimated_size: u64,
+}
+
+fn detect_cluster_signature(cluster: &[u8], max_cap: u64) -> Option<SignatureMatch> {
+    if cluster.len() < 16 {
+        return None;
+    }
+    // JPEG: FF D8 FF ... FF D9
+    if cluster.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        let end = find_subslice(cluster, &[0xFF, 0xD9])
+            .map(|i| (i + 2) as u64)
+            .unwrap_or(cluster.len() as u64);
+        return Some(SignatureMatch {
+            ext: "jpg",
+            estimated_size: end.min(max_cap),
+        });
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A ... IEND + 4-byte CRC
+    if cluster.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let end = find_subslice(cluster, b"IEND")
+            .map(|i| (i + 8) as u64)
+            .unwrap_or(cluster.len() as u64);
+        return Some(SignatureMatch {
+            ext: "png",
+            estimated_size: end.min(max_cap),
+        });
+    }
+    // PDF: %PDF- ... %%EOF
+    if cluster.starts_with(b"%PDF-") {
+        let end = find_subslice(cluster, b"%%EOF")
+            .map(|i| (i + 5) as u64)
+            .unwrap_or(cluster.len() as u64);
+        return Some(SignatureMatch {
+            ext: "pdf",
+            estimated_size: end.min(max_cap),
+        });
+    }
+    // ZIP / Office Open XML (DOCX / XLSX / PPTX)
+    if cluster.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        let ext = if find_subslice(cluster, b"word/").is_some() {
+            "docx"
+        } else if find_subslice(cluster, b"xl/").is_some() {
+            "xlsx"
+        } else if find_subslice(cluster, b"ppt/").is_some() {
+            "pptx"
+        } else {
+            "zip"
+        };
+        let end = find_subslice(cluster, &[0x50, 0x4B, 0x05, 0x06])
+            .map(|i| (i + 22) as u64)
+            .unwrap_or(cluster.len() as u64);
+        return Some(SignatureMatch {
+            ext,
+            estimated_size: end.min(max_cap),
+        });
+    }
+    // GIF
+    if cluster.starts_with(b"GIF87a") || cluster.starts_with(b"GIF89a") {
+        return Some(SignatureMatch {
+            ext: "gif",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // 7-Zip
+    if cluster.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        return Some(SignatureMatch {
+            ext: "7z",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // RAR
+    if cluster.starts_with(&[0x52, 0x61, 0x72, 0x21, 0x1A, 0x07]) {
+        return Some(SignatureMatch {
+            ext: "rar",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // GZIP
+    if cluster.starts_with(&[0x1F, 0x8B, 0x08]) {
+        return Some(SignatureMatch {
+            ext: "gz",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // MP4 / MOV (ftyp box at offset 4)
+    if &cluster[4..8] == b"ftyp" {
+        return Some(SignatureMatch {
+            ext: "mp4",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // RIFF: WebP / WAV / AVI
+    if cluster.starts_with(b"RIFF") && cluster.len() >= 12 {
+        let riff_len =
+            u32::from_le_bytes([cluster[4], cluster[5], cluster[6], cluster[7]]) as u64 + 8;
+        let ext = match &cluster[8..12] {
+            b"WEBP" => Some("webp"),
+            b"WAVE" => Some("wav"),
+            b"AVI " => Some("avi"),
+            _ => None,
+        };
+        if let Some(e) = ext {
+            return Some(SignatureMatch {
+                ext: e,
+                estimated_size: riff_len.min(cluster.len() as u64).min(max_cap),
+            });
+        }
+    }
+    // MP3 (ID3)
+    if cluster.starts_with(b"ID3") {
+        return Some(SignatureMatch {
+            ext: "mp3",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // FLAC / OGG / MKV / SQLite / RTF
+    if cluster.starts_with(b"fLaC") {
+        return Some(SignatureMatch {
+            ext: "flac",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    if cluster.starts_with(b"OggS") {
+        return Some(SignatureMatch {
+            ext: "ogg",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    if cluster.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some(SignatureMatch {
+            ext: "mkv",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    if cluster.starts_with(b"SQLite format 3\0") {
+        return Some(SignatureMatch {
+            ext: "sqlite",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    if cluster.starts_with(b"{\\rtf") {
+        return Some(SignatureMatch {
+            ext: "rtf",
+            estimated_size: (cluster.len() as u64).min(max_cap),
+        });
+    }
+    // Windows PE executable (MZ + valid PE\0\0 header inside first cluster)
+    if cluster.starts_with(b"MZ") && cluster.len() >= 64 {
+        let pe_off =
+            u32::from_le_bytes([cluster[60], cluster[61], cluster[62], cluster[63]]) as usize;
+        if pe_off + 4 <= cluster.len() && &cluster[pe_off..pe_off + 4] == b"PE\0\0" {
+            return Some(SignatureMatch {
+                ext: "exe",
+                estimated_size: (cluster.len() as u64).min(max_cap),
+            });
+        }
+    }
+    None
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Deep Scan (Carving): scans unallocated clusters (per `$Bitmap`) for known file signatures.
+/// Carved files have no original filename or directory — named honestly by type + cluster offset.
+pub fn deep_scan_carve(
+    reader: &dyn RawVolumeReader,
+    drive_letter: &str,
+    max_clusters_to_scan: u64,
+    max_results: usize,
+) -> io::Result<UndeleteScanReport> {
+    let t0 = Instant::now();
+    let geom = reader.geometry();
+    let csize = geom.bytes_per_cluster as usize;
+    let drive_up = drive_letter
+        .trim()
+        .trim_end_matches(&[':', '\\', '/'][..])
+        .to_ascii_uppercase();
+
+    let bitmap = read_volume_bitmap(reader).unwrap_or_default();
+    let limit = if max_clusters_to_scan == 0 {
+        geom.total_clusters
+    } else {
+        geom.total_clusters.min(max_clusters_to_scan)
+    };
+
+    let mut files = Vec::new();
+    let mut buf = vec![0u8; csize];
+    let mut scanned = 0u64;
+
+    for lcn in 0..limit {
+        scanned += 1;
+        // Skip allocated clusters — only carve unallocated space
+        if is_cluster_allocated(&bitmap, lcn) {
+            continue;
+        }
+        if reader.read_exact_at(lcn * csize as u64, &mut buf).is_err() {
+            break;
+        }
+        if let Some(sig) = detect_cluster_signature(&buf, csize as u64) {
+            let name = format!("carved_cluster_{:08}.{}", lcn, sig.ext);
+            files.push(DeletedFileEntry {
+                id: format!("carve-{drive_up}-{lcn}"),
+                source_drive: drive_up.clone(),
+                mft_record: None,
+                name,
+                original_path: None,
+                extension: sig.ext.to_string(),
+                category: classify_extension(sig.ext).to_string(),
+                size_bytes: sig.estimated_size,
+                modified_unix_secs: 0,
+                scan_source: ScanSource::DeepCarve,
+                recoverability: Recoverability::Recoverable,
+                total_clusters: 1,
+                overwritten_clusters: 0,
+                note_ar: "ملف مستخرج بالمسح العميق (Carving) — بدون اسم أو مجلد أصلي، مُسمّى حسب النوع وموقع الكلاستر.".into(),
+                payload: PayloadLocation::CarvedSpan {
+                    cluster_offset: lcn,
+                    byte_length: sig.estimated_size,
+                },
+            });
+            if max_results > 0 && files.len() >= max_results {
+                break;
+            }
+        }
+    }
+
+    let recoverable_count = files.len();
+    Ok(UndeleteScanReport {
+        drive_letter: drive_up,
+        scan_source: ScanSource::DeepCarve,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+        records_or_clusters_scanned: scanned,
+        recoverable_count,
+        partial_count: 0,
+        unrecoverable_count: 0,
+        files,
+        scope_note_ar: "مسح عميق للكلاسترات غير المخصصة فقط (بدون أسماء أصلية) — استعادة الأقراص المُهيأة خارج نطاق v1.8.".into(),
+    })
+}
+
+/// Recovers a single `DeletedFileEntry` to `dest_dir` on a DIFFERENT drive.
+/// Refuses same-drive destinations and refuses `Unrecoverable` entries.
+pub fn recover_entry_to_dir(
+    reader: &dyn RawVolumeReader,
+    entry: &DeletedFileEntry,
+    dest_dir: &Path,
+) -> Result<RecoveryOutcome, String> {
+    validate_recovery_destination(&entry.source_drive, dest_dir)?;
+
+    if entry.recoverability == Recoverability::Unrecoverable {
+        return Err(format!(
+            "الملف «{}» مكتوب فوقه بالكامل وغير قابل للاستعادة — لن نكتب ملفاً تالفاً",
+            entry.name
+        ));
+    }
+
+    let geom = reader.geometry();
+    let csize = geom.bytes_per_cluster as u64;
+    let raw_bytes: Vec<u8> = match &entry.payload {
+        PayloadLocation::Resident(data) => data.clone(),
+        PayloadLocation::DataRuns(runs) => {
+            let mut out = Vec::with_capacity(entry.size_bytes as usize);
+            let mut remaining = entry.size_bytes;
+            for &(lcn, count) in runs {
+                if remaining == 0 {
+                    break;
+                }
+                let run_bytes = count.saturating_mul(csize).min(remaining);
+                let mut buf = vec![0u8; run_bytes as usize];
+                if lcn > 0 {
+                    reader
+                        .read_exact_at(lcn * csize, &mut buf)
+                        .map_err(|e| format!("فشل قراءة الكلاسترات من القرص المصدر: {e}"))?;
+                }
+                out.extend_from_slice(&buf);
+                remaining = remaining.saturating_sub(run_bytes);
+            }
+            out
+        }
+        PayloadLocation::CarvedSpan {
+            cluster_offset,
+            byte_length,
+        } => {
+            let mut buf = vec![0u8; *byte_length as usize];
+            reader
+                .read_exact_at(cluster_offset * csize, &mut buf)
+                .map_err(|e| format!("فشل قراءة الكلاستر المستخرج: {e}"))?;
+            buf
+        }
+        PayloadLocation::Missing => {
+            return Err("لا توجد بيانات قابلة للقراءة لهذا الملف".into());
+        }
+    };
+
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("تعذر إنشاء مجلد الاستعادة {}: {}", dest_dir.display(), e))?;
+
+    let safe_name: String = entry
+        .name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let safe_name = if safe_name.trim().is_empty() {
+        format!("{}.bin", entry.id)
+    } else {
+        safe_name
+    };
+
+    let mut out_path = dest_dir.join(&safe_name);
+    if out_path.exists() {
+        let stem = Path::new(&safe_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("recovered");
+        let ext = Path::new(&safe_name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        for n in 1..1000 {
+            let candidate = if ext.is_empty() {
+                format!("{stem}_{n}")
+            } else {
+                format!("{stem}_{n}.{ext}")
+            };
+            let p = dest_dir.join(candidate);
+            if !p.exists() {
+                out_path = p;
+                break;
+            }
+        }
+    }
+
+    let mut f = File::create(&out_path)
+        .map_err(|e| format!("تعذر إنشاء ملف الاستعادة {}: {}", out_path.display(), e))?;
+    f.write_all(&raw_bytes)
+        .map_err(|e| format!("فشل كتابة الملف المستعاد: {e}"))?;
+    f.flush()
+        .map_err(|e| format!("فشل حفظ الملف المستعاد: {e}"))?;
+
+    let hash = sha256_hex(&raw_bytes);
+    Ok(RecoveryOutcome {
+        entry_id: entry.id.clone(),
+        output_path: out_path.clone(),
+        bytes_written: raw_bytes.len() as u64,
+        sha256: hash,
+        recoverability: entry.recoverability,
+        message_ar: format!(
+            "تم استعادة «{}» ({} بايت) إلى {}",
+            entry.name,
+            raw_bytes.len(),
+            out_path.display()
+        ),
+    })
+}
+
+/// Native Windows read-only raw NTFS volume reader (`\\.\<Drive>:`).
+#[cfg(windows)]
+pub struct WindowsRawVolumeReader {
+    handle: isize,
+    geom: NtfsGeometry,
+}
+
+#[cfg(windows)]
+impl WindowsRawVolumeReader {
+    pub fn open_readonly(drive_letter: &str) -> Result<Self, String> {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        const OPEN_EXISTING: u32 = 3;
+        const FSCTL_GET_NTFS_VOLUME_DATA: u32 = 0x0009_0064;
+        const INVALID_HANDLE_VALUE: isize = -1;
+
+        #[repr(C)]
+        struct NtfsVolumeDataBuffer {
+            volume_serial_number: i64,
+            number_sectors: i64,
+            total_clusters: i64,
+            free_clusters: i64,
+            total_reserved: i64,
+            bytes_per_sector: u32,
+            bytes_per_cluster: u32,
+            bytes_per_file_record_segment: u32,
+            clusters_per_file_record_segment: u32,
+            mft_valid_data_length: i64,
+            mft_start_lcn: i64,
+            mft2_start_lcn: i64,
+            mft_zone_start: i64,
+            mft_zone_end: i64,
+        }
+
+        extern "system" {
+            fn CreateFileW(
+                lpFileName: *const u16,
+                dwDesiredAccess: u32,
+                dwShareMode: u32,
+                lpSecurityAttributes: *mut c_void,
+                dwCreationDisposition: u32,
+                dwFlagsAndAttributes: u32,
+                hTemplateFile: isize,
+            ) -> isize;
+            fn DeviceIoControl(
+                hDevice: isize,
+                dwIoControlCode: u32,
+                lpInBuffer: *const c_void,
+                nInBufferSize: u32,
+                lpOutBuffer: *mut c_void,
+                nOutBufferSize: u32,
+                lpBytesReturned: *mut u32,
+                lpOverlapped: *mut c_void,
+            ) -> i32;
+            fn CloseHandle(hObject: isize) -> i32;
+        }
+
+        let drv = drive_letter
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        if drv.len() != 1 {
+            return Err("حرف القرص غير صالح".into());
+        }
+        let dev = format!("\\\\.\\{}:", drv);
+        let dev_w: Vec<u16> = std::ffi::OsStr::new(&dev)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+
+        let handle = unsafe {
+            CreateFileW(
+                dev_w.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                core::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                0,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(5) {
+                return Err(
+                    "قراءة القرص الخام (Raw NTFS) تتطلب تشغيل Fadda كمسؤول (Run as Administrator). شغّل البرنامج كمسؤول ثم أعد المحاولة.".into(),
+                );
+            }
+            return Err(format!("تعذر فتح القرص {}: للقراءة الخام: {}", drv, err));
+        }
+
+        let mut vd: NtfsVolumeDataBuffer = unsafe { core::mem::zeroed() };
+        let mut returned = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_GET_NTFS_VOLUME_DATA,
+                core::ptr::null(),
+                0,
+                &mut vd as *mut _ as *mut c_void,
+                core::mem::size_of::<NtfsVolumeDataBuffer>() as u32,
+                &mut returned,
+                core::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            unsafe { CloseHandle(handle) };
+            return Err(format!(
+                "القرص {}: ليس NTFS أو تعذر قراءة بيانات NTFS: {}",
+                drv, err
+            ));
+        }
+
+        let geom = NtfsGeometry {
+            bytes_per_sector: vd.bytes_per_sector.max(512),
+            bytes_per_cluster: vd.bytes_per_cluster.max(512),
+            bytes_per_mft_record: vd.bytes_per_file_record_segment.max(1024),
+            total_clusters: vd.total_clusters.max(0) as u64,
+            mft_start_lcn: vd.mft_start_lcn.max(0) as u64,
+            mft_valid_bytes: vd.mft_valid_data_length.max(0) as u64,
+        };
+        Ok(Self { handle, geom })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsRawVolumeReader {
+    fn drop(&mut self) {
+        extern "system" {
+            fn CloseHandle(hObject: isize) -> i32;
+        }
+        if self.handle != 0 && self.handle != -1 {
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
+}
+
+#[cfg(windows)]
+impl RawVolumeReader for WindowsRawVolumeReader {
+    fn geometry(&self) -> NtfsGeometry {
+        self.geom
+    }
+
+    fn read_exact_at(&self, byte_offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        use std::ffi::c_void;
+        const FILE_BEGIN: u32 = 0;
+
+        extern "system" {
+            fn SetFilePointerEx(
+                hFile: isize,
+                liDistanceToMove: i64,
+                lpNewFilePointer: *mut i64,
+                dwMoveMethod: u32,
+            ) -> i32;
+            fn ReadFile(
+                hFile: isize,
+                lpBuffer: *mut c_void,
+                nNumberOfBytesToRead: u32,
+                lpNumberOfBytesRead: *mut u32,
+                lpOverlapped: *mut c_void,
+            ) -> i32;
+        }
+
+        let sec = self.geom.bytes_per_sector as u64;
+        let aligned_off = (byte_offset / sec) * sec;
+        let lead = (byte_offset - aligned_off) as usize;
+        let aligned_len = ((lead + buf.len()).div_ceil(sec as usize)) * (sec as usize);
+        let mut tmp = vec![0u8; aligned_len];
+
+        let mut new_pos = 0i64;
+        if unsafe { SetFilePointerEx(self.handle, aligned_off as i64, &mut new_pos, FILE_BEGIN) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut read_bytes = 0u32;
+        if unsafe {
+            ReadFile(
+                self.handle,
+                tmp.as_mut_ptr() as *mut c_void,
+                aligned_len as u32,
+                &mut read_bytes,
+                core::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if (read_bytes as usize) < lead + buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "short raw volume read",
+            ));
+        }
+        buf.copy_from_slice(&tmp[lead..lead + buf.len()]);
+        Ok(())
+    }
+}
+
+/// High-level helper: run Quick Scan on a live drive (Windows NTFS raw read; returns clear error on non-Windows).
+pub fn scan_drive_quick(
+    drive_letter: &str,
+    max_results: usize,
+) -> Result<UndeleteScanReport, String> {
+    #[cfg(windows)]
+    {
+        let reader = WindowsRawVolumeReader::open_readonly(drive_letter)?;
+        quick_scan_mft(&reader, drive_letter, max_results)
+            .map_err(|e| format!("فشل المسح السريع لـ MFT: {}", e))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (drive_letter, max_results);
+        Err("المسح الخام لـ NTFS يعمل على نظام Windows (مع صلاحيات المسؤول).".into())
+    }
+}
+
+/// High-level helper: run Deep Carving Scan on a live drive.
+pub fn scan_drive_deep(
+    drive_letter: &str,
+    max_clusters: u64,
+    max_results: usize,
+) -> Result<UndeleteScanReport, String> {
+    #[cfg(windows)]
+    {
+        let reader = WindowsRawVolumeReader::open_readonly(drive_letter)?;
+        deep_scan_carve(&reader, drive_letter, max_clusters, max_results)
+            .map_err(|e| format!("فشل المسح العميق: {}", e))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (drive_letter, max_clusters, max_results);
+        Err("المسح العميق لـ NTFS يعمل على نظام Windows (مع صلاحيات المسؤول).".into())
+    }
+}
+
+/// High-level helper: recover an entry from a live drive to a different destination drive.
+pub fn recover_entry_from_drive(
+    entry: &DeletedFileEntry,
+    dest_dir: &Path,
+) -> Result<RecoveryOutcome, String> {
+    validate_recovery_destination(&entry.source_drive, dest_dir)?;
+    #[cfg(windows)]
+    {
+        let reader = WindowsRawVolumeReader::open_readonly(&entry.source_drive)?;
+        recover_entry_to_dir(&reader, entry, dest_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (entry, dest_dir);
+        Err("استعادة الملفات الخام من NTFS تعمل على نظام Windows (مع صلاحيات المسؤول).".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const TEST_SECTOR: usize = 512;
+    const TEST_CLUSTER: usize = 4096;
+    const TEST_MFT_REC: usize = 1024;
+
+    /// Build a valid synthetic NTFS MFT record with USA fixup, `$FILE_NAME`, and `$DATA`.
+    fn make_mft_record(
+        flags: u16,
+        parent_frn: u64,
+        name: &str,
+        resident_data: Option<&[u8]>,
+        nonresident: Option<(u64, &[(u64, u64)])>,
+    ) -> Vec<u8> {
+        let mut rec = vec![0u8; TEST_MFT_REC];
+        rec[0..4].copy_from_slice(b"FILE");
+        // USA offset = 48, USA count = 3 (1 USN + 2 sector fixups for 1024-byte record)
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes());
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes());
+        // First attribute offset = 56
+        rec[20..22].copy_from_slice(&56u16.to_le_bytes());
+        rec[22..24].copy_from_slice(&flags.to_le_bytes());
+
+        let mut pos = 56usize;
+
+        // $FILE_NAME attribute (0x30)
+        let utf16: Vec<u16> = name.encode_utf16().collect();
+        let val_len = 66 + utf16.len() * 2;
+        let attr_len = (24 + val_len + 7) & !7;
+        rec[pos..pos + 4].copy_from_slice(&ATTR_FILE_NAME.to_le_bytes());
+        rec[pos + 4..pos + 8].copy_from_slice(&(attr_len as u32).to_le_bytes());
+        rec[pos + 8] = 0; // resident
+        rec[pos + 16..pos + 20].copy_from_slice(&(val_len as u32).to_le_bytes());
+        rec[pos + 20..pos + 22].copy_from_slice(&24u16.to_le_bytes());
+        let v = pos + 24;
+        rec[v..v + 8].copy_from_slice(&parent_frn.to_le_bytes());
+        rec[v + 64] = utf16.len() as u8;
+        rec[v + 65] = 1; // Win32 namespace
+        for (i, ch) in utf16.iter().enumerate() {
+            rec[v + 66 + i * 2..v + 68 + i * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        pos += attr_len;
+
+        // $DATA attribute (0x80)
+        if let Some(data) = resident_data {
+            let d_attr_len = (24 + data.len() + 7) & !7;
+            rec[pos..pos + 4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+            rec[pos + 4..pos + 8].copy_from_slice(&(d_attr_len as u32).to_le_bytes());
+            rec[pos + 8] = 0; // resident
+            rec[pos + 16..pos + 20].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            rec[pos + 20..pos + 22].copy_from_slice(&24u16.to_le_bytes());
+            rec[pos + 24..pos + 24 + data.len()].copy_from_slice(data);
+            pos += d_attr_len;
+        } else if let Some((real_size, runs)) = nonresident {
+            let mut run_bytes = Vec::new();
+            let mut prev_lcn: i64 = 0;
+            for &(lcn, count) in runs {
+                let delta = lcn as i64 - prev_lcn;
+                prev_lcn = lcn as i64;
+                // Encode 2-byte length + 2-byte signed delta
+                run_bytes.push(0x22);
+                run_bytes.extend_from_slice(&(count as u16).to_le_bytes());
+                run_bytes.extend_from_slice(&(delta as i16).to_le_bytes());
+            }
+            run_bytes.push(0x00);
+            let d_attr_len = (64 + run_bytes.len() + 7) & !7;
+            rec[pos..pos + 4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+            rec[pos + 4..pos + 8].copy_from_slice(&(d_attr_len as u32).to_le_bytes());
+            rec[pos + 8] = 1; // non-resident
+            rec[pos + 32..pos + 34].copy_from_slice(&64u16.to_le_bytes());
+            rec[pos + 48..pos + 56].copy_from_slice(&real_size.to_le_bytes());
+            rec[pos + 64..pos + 64 + run_bytes.len()].copy_from_slice(&run_bytes);
+            pos += d_attr_len;
+        }
+
+        rec[pos..pos + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+        rec
+    }
+
+    /// Creates a synthetic 64-cluster NTFS volume image with MFT starting at cluster 2.
+    fn build_synthetic_ntfs_volume() -> (Vec<u8>, NtfsGeometry, Vec<u8>, Vec<u8>) {
+        let total_clusters = 64u64;
+        let mut vol = vec![0u8; (total_clusters as usize) * TEST_CLUSTER];
+        let mft_start_lcn = 2u64;
+        let mft_records = 24u64;
+
+        // Bitmap: mark clusters 0..=15 as allocated, cluster 20..21 free (recoverable file),
+        // cluster 25 allocated (overwritten file), cluster 30 free + 31 allocated (partial),
+        // clusters 40..44 free (carved signatures).
+        let mut bitmap = vec![0u8; 8];
+        for c in 0..16u64 {
+            bitmap[(c / 8) as usize] |= 1u8 << (c % 8);
+        }
+        // Mark cluster 25 allocated (overwritten!)
+        bitmap[(25 / 8) as usize] |= 1u8 << (25 % 8);
+        // Mark cluster 31 allocated (second half of partial file overwritten!)
+        bitmap[(31 / 8) as usize] |= 1u8 << (31 % 8);
+
+        let write_mft = |vol: &mut [u8], idx: u64, rec: &[u8]| {
+            let off = (mft_start_lcn as usize) * TEST_CLUSTER + (idx as usize) * TEST_MFT_REC;
+            vol[off..off + TEST_MFT_REC].copy_from_slice(rec);
+        };
+
+        // Record #5: Root dir
+        write_mft(&mut vol, 5, &make_mft_record(0x0003, 5, ".", None, None));
+        // Record #6: $Bitmap (resident)
+        write_mft(
+            &mut vol,
+            6,
+            &make_mft_record(0x0001, 5, "$Bitmap", Some(&bitmap), None),
+        );
+        // Record #16: Active directory "Documents"
+        write_mft(
+            &mut vol,
+            16,
+            &make_mft_record(0x0003, 5, "Documents", None, None),
+        );
+
+        // Record #17: Deleted RESIDENT file (in_use = 0)
+        let resident_payload =
+            b"Fadda v1.8 secret resident notes after Recycle Bin empty!".to_vec();
+        write_mft(
+            &mut vol,
+            17,
+            &make_mft_record(0x0000, 16, "notes.txt", Some(&resident_payload), None),
+        );
+
+        // Record #18: Deleted NON-RESIDENT file at clusters 20..22 (both FREE -> Recoverable)
+        let mut nonres_payload = vec![0xABu8; 5000];
+        nonres_payload[0..12].copy_from_slice(b"FADDA_REPORT");
+        let c20 = 20 * TEST_CLUSTER;
+        vol[c20..c20 + nonres_payload.len()].copy_from_slice(&nonres_payload);
+        write_mft(
+            &mut vol,
+            18,
+            &make_mft_record(
+                0x0000,
+                16,
+                "report.pdf",
+                None,
+                Some((nonres_payload.len() as u64, &[(20, 2)])),
+            ),
+        );
+
+        // Record #19: Deleted file whose cluster 25 was OVERWRITTEN (allocated -> Unrecoverable)
+        write_mft(
+            &mut vol,
+            19,
+            &make_mft_record(
+                0x0000,
+                16,
+                "overwritten.docx",
+                None,
+                Some((3000, &[(25, 1)])),
+            ),
+        );
+
+        // Record #20: Deleted file spanning clusters 30 (free) and 31 (allocated) -> PartiallyOverwritten
+        write_mft(
+            &mut vol,
+            20,
+            &make_mft_record(
+                0x0000,
+                16,
+                "partial_video.mp4",
+                None,
+                Some((6000, &[(30, 2)])),
+            ),
+        );
+
+        // Unallocated cluster 40: Carved JPEG
+        let mut jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00,
+        ];
+        jpeg.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0xFF, 0xD9]);
+        vol[40 * TEST_CLUSTER..40 * TEST_CLUSTER + jpeg.len()].copy_from_slice(&jpeg);
+
+        // Unallocated cluster 41: Carved PDF
+        let pdf = b"%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF";
+        vol[41 * TEST_CLUSTER..41 * TEST_CLUSTER + pdf.len()].copy_from_slice(pdf);
+
+        // Unallocated cluster 42: Carved PNG
+        let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        png.extend_from_slice(b"IEND\xAE\x42\x60\x82");
+        vol[42 * TEST_CLUSTER..42 * TEST_CLUSTER + png.len()].copy_from_slice(&png);
+
+        let geom = NtfsGeometry {
+            bytes_per_sector: TEST_SECTOR as u32,
+            bytes_per_cluster: TEST_CLUSTER as u32,
+            bytes_per_mft_record: TEST_MFT_REC as u32,
+            total_clusters,
+            mft_start_lcn,
+            mft_valid_bytes: mft_records * TEST_MFT_REC as u64,
+        };
+        (vol, geom, resident_payload, nonres_payload)
+    }
+
+    #[test]
+    fn quick_scan_recovers_resident_and_nonresident_files_byte_identical() {
+        let (vol, geom, resident_payload, nonres_payload) = build_synthetic_ntfs_volume();
+        let reader = SliceVolumeReader { data: &vol, geom };
+
+        let report = quick_scan_mft(&reader, "C", 100).expect("quick scan should succeed");
+        assert_eq!(report.recoverable_count, 2);
+        assert_eq!(report.partial_count, 1);
+        assert_eq!(report.unrecoverable_count, 1);
+
+        let notes = report
+            .files
+            .iter()
+            .find(|f| f.name == "notes.txt")
+            .expect("notes.txt found");
+        assert_eq!(notes.recoverability, Recoverability::Recoverable);
+        assert_eq!(
+            notes.original_path.as_deref(),
+            Some(r"C:\Documents\notes.txt")
+        );
+
+        let pdf = report
+            .files
+            .iter()
+            .find(|f| f.name == "report.pdf")
+            .expect("report.pdf found");
+        assert_eq!(pdf.recoverability, Recoverability::Recoverable);
+        assert_eq!(
+            pdf.original_path.as_deref(),
+            Some(r"C:\Documents\report.pdf")
+        );
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "fadda_undelete_out_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let r1 = recover_entry_to_dir(&reader, notes, &out_dir).expect("recover resident");
+        assert_eq!(fs::read(&r1.output_path).unwrap(), resident_payload);
+        assert_eq!(r1.sha256, sha256_hex(&resident_payload));
+
+        let r2 = recover_entry_to_dir(&reader, pdf, &out_dir).expect("recover non-resident");
+        assert_eq!(fs::read(&r2.output_path).unwrap(), nonres_payload);
+        assert_eq!(r2.sha256, sha256_hex(&nonres_payload));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn overwritten_file_is_reported_unrecoverable_and_never_falsely_recovered() {
+        let (vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let reader = SliceVolumeReader { data: &vol, geom };
+
+        let report = quick_scan_mft(&reader, "C", 100).unwrap();
+        let ov = report
+            .files
+            .iter()
+            .find(|f| f.name == "overwritten.docx")
+            .expect("overwritten.docx must appear with honest verdict");
+        assert_eq!(ov.recoverability, Recoverability::Unrecoverable);
+        assert_eq!(ov.overwritten_clusters, 1);
+        assert_eq!(ov.total_clusters, 1);
+
+        let out_dir = std::env::temp_dir().join("fadda_undelete_refuse_ov");
+        let err = recover_entry_to_dir(&reader, ov, &out_dir)
+            .expect_err("must refuse recovering completely overwritten file");
+        assert!(err.contains("غير قابل للاستعادة"));
+    }
+
+    #[test]
+    fn partially_overwritten_file_is_reported_honestly() {
+        let (vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let reader = SliceVolumeReader { data: &vol, geom };
+
+        let report = quick_scan_mft(&reader, "C", 100).unwrap();
+        let partial = report
+            .files
+            .iter()
+            .find(|f| f.name == "partial_video.mp4")
+            .expect("partial_video.mp4 found");
+        assert_eq!(partial.recoverability, Recoverability::PartiallyOverwritten);
+        assert_eq!(partial.total_clusters, 2);
+        assert_eq!(partial.overwritten_clusters, 1);
+    }
+
+    #[test]
+    fn deep_scan_carves_signatures_from_unallocated_clusters_only() {
+        let (vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let reader = SliceVolumeReader { data: &vol, geom };
+
+        let report = deep_scan_carve(&reader, "C", 64, 100).expect("deep scan should succeed");
+        let exts: Vec<&str> = report.files.iter().map(|f| f.extension.as_str()).collect();
+        assert!(exts.contains(&"jpg"), "must carve JPEG");
+        assert!(exts.contains(&"pdf"), "must carve PDF");
+        assert!(exts.contains(&"png"), "must carve PNG");
+        for f in &report.files {
+            assert_eq!(f.scan_source, ScanSource::DeepCarve);
+            assert!(
+                f.original_path.is_none(),
+                "carved files must honestly report no original path"
+            );
+            assert!(f.name.starts_with("carved_cluster_"));
+        }
+    }
+
+    #[test]
+    fn recovery_refuses_same_drive_destination() {
+        let err = validate_recovery_destination("C", Path::new(r"C:\Recovered"))
+            .expect_err("same-drive destination must be refused");
+        assert!(err.contains("ممنوع"));
+
+        assert!(validate_recovery_destination("C", Path::new(r"G:\Recovered")).is_ok());
+        assert!(validate_recovery_destination("G", Path::new(r"D:\Recovered")).is_ok());
+    }
+}

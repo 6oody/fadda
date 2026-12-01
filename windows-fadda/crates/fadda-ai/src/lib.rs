@@ -50,7 +50,7 @@ impl AiJudge {
         if enforce_embedded_sha {
             let actual_sha = sha256_hex(bytes);
             if actual_sha != EMBEDDED_MODEL_SHA256 {
-                return Err(format!("Model SHA-256 mismatch (G5): {}", actual_sha));
+                return Err(format!("Model SHA-256 mismatch (G5): {actual_sha}"));
             }
         }
         let payload = &bytes[..bytes.len() - 64];
@@ -419,7 +419,7 @@ pub fn extract_features_no_peek(
     };
 
     // 1. [0..64) FNV-1a char 3-grams of folder + parent name
-    let s = format!("^{}$|^{}$", name_lower, parent_lower);
+    let s = format!("^{name_lower}$|^{parent_lower}$");
     let sb = s.as_bytes();
     if sb.len() >= 3 {
         for i in 0..=(sb.len() - 3) {

@@ -17,5 +17,6 @@ fadda-ai = { path = "../fadda-ai" }
 fadda-netref = { path = "../fadda-netref" }
 fadda-exec = { path = "../fadda-exec" }
 fadda-mover = { path = "../fadda-mover" }
+fadda-undelete = { path = "../fadda-undelete" }
 fadda-server = { path = "../fadda-server" }
 fadda-ui = { path = "../fadda-ui" }

@@ -1,7 +1,9 @@
-//! Native Win32 Arabic-first RTL UI for Fadda (فضّي — نضّف جهازك بأمان).
-//! Zero external GUI dependencies; crisp Segoe UI / Tahoma RTL layout (WS_EX_LAYOUTRTL).
-//! Two primary buttons only: «حلّل» (Analyze) and «امسح» (Delete), plus a compact Undo & gear button
-//! for Settings (internet reference toggle, live query opt-in, language, Undo quarantine).
+//! Native Windows Desktop UI for Fadda (فضّي — نضّف جهازك بأمان).
+//! Primary GUI: pure-Rust `egui/eframe` desktop app (`desktop_gui`) covering Cleaner, AppMove, and Undelete.
+//! Legacy fallback: zero-dependency Win32 RTL window (`run_native_rtl_window`).
+
+pub mod desktop_gui;
+pub use desktop_gui::{run_desktop_gui, DesktopGuiBackend};
 
 use fadda_core::{AnalyzedItem, FaddaSettings, VerdictTier};
 
@@ -66,10 +68,10 @@ impl UiSummary {
         let gb = (self.safe_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
         let secs = (self.elapsed_ms as f64) / 1000.0;
         if gb >= 0.1 {
-            format!("تقدر ترجّع {:.2} جيجا بأمان (في {:.2} ثانية)", gb, secs)
+            format!("تقدر ترجّع {gb:.2} جيجا بأمان (في {secs:.2} ثانية)")
         } else {
             let mb = (self.safe_bytes as f64) / (1024.0 * 1024.0);
-            format!("تقدر ترجّع {:.1} ميجا بأمان (في {:.2} ثانية)", mb, secs)
+            format!("تقدر ترجّع {mb:.1} ميجا بأمان (في {secs:.2} ثانية)")
         }
     }
 }

@@ -72,7 +72,7 @@ pub fn hash_folder_basename(folder_basename: &str) -> [u8; 32] {
 pub fn hash_hex(h: &[u8; 32]) -> String {
     let mut s = String::with_capacity(64);
     for b in h {
-        s.push_str(&format!("{:02x}", b));
+        s.push_str(&format!("{b:02x}"));
     }
     s
 }

@@ -698,7 +698,7 @@ mod tests {
 
             match op {
                 0 => {
-                    let p = a_dir.join(format!("add_{}.dat", trial));
+                    let p = a_dir.join(format!("add_{trial}.dat"));
                     let sz = ((next_rand() % 4096) + 1) as usize;
                     fs::write(&p, vec![7u8; sz]).unwrap();
                     recs.push(UsnRecord {
@@ -707,7 +707,7 @@ mod tests {
                         usn: 101 + trial as i64,
                         reason: USN_REASON_FILE_CREATE | USN_REASON_CLOSE,
                         is_dir: false,
-                        file_name: format!("add_{}.dat", trial),
+                        file_name: format!("add_{trial}.dat"),
                     });
                 }
                 1 => {
@@ -728,7 +728,7 @@ mod tests {
                     }
                 }
                 2 => {
-                    let sub = b_dir.join(format!("d_{}", trial));
+                    let sub = b_dir.join(format!("d_{trial}"));
                     fs::create_dir_all(&sub).unwrap();
                     let sub_frn = path_to_frn(&sub);
                     let fp = sub.join("x.log");
@@ -739,7 +739,7 @@ mod tests {
                         usn: 101 + trial as i64,
                         reason: USN_REASON_FILE_CREATE,
                         is_dir: true,
-                        file_name: format!("d_{}", trial),
+                        file_name: format!("d_{trial}"),
                     });
                     recs.push(UsnRecord {
                         frn: path_to_frn(&fp),
@@ -754,7 +754,7 @@ mod tests {
                     if let Ok(rd) = fs::read_dir(&a_dir) {
                         if let Some(ent) = rd.flatten().find(|e| e.path().is_file()) {
                             let frn = path_to_frn(&ent.path());
-                            let new_name = format!("mv_{}.tmp", trial);
+                            let new_name = format!("mv_{trial}.tmp");
                             let dst = b_dir.join(&new_name);
                             fs::rename(ent.path(), &dst).unwrap();
                             recs.push(UsnRecord {
@@ -784,19 +784,16 @@ mod tests {
             let root_frn = path_to_frn(&base);
             assert_eq!(
                 inc.nodes[&root_frn].subtree_bytes, fresh.nodes[&root_frn].subtree_bytes,
-                "Trial {} subtree_bytes mismatch",
-                trial
+                "Trial {trial} subtree_bytes mismatch"
             );
             assert_eq!(
                 inc.nodes[&root_frn].subtree_files, fresh.nodes[&root_frn].subtree_files,
-                "Trial {} subtree_files mismatch",
-                trial
+                "Trial {trial} subtree_files mismatch"
             );
             assert_eq!(
                 inc.nodes.len(),
                 fresh.nodes.len(),
-                "Trial {} dir count mismatch",
-                trial
+                "Trial {trial} dir count mismatch"
             );
         }
         let _ = fs::remove_dir_all(&base);

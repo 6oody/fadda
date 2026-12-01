@@ -7,7 +7,7 @@
 
 use fadda_core::{
     drives::{enumerate_drives, NativeDriveInfo},
-    AuditLog, DirAggregate, StorageRoot, VerdictTier,
+    DirAggregate, StorageRoot, VerdictTier,
 };
 use fadda_exec::SafeExecutor;
 use fadda_guard::{normalize_path_lower, HardGuard};
@@ -27,6 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
 #[derive(Clone)]
 struct CachedScan {
+    #[allow(dead_code)]
     drive_letter: String,
     scan_mode: String,
     elapsed_ms: u64,
@@ -120,27 +121,25 @@ impl AppState {
 
 pub fn run_desktop_app(storage: StorageRoot, headless_port: Option<u16>) -> std::io::Result<()> {
     let bind_addr = match headless_port {
-        Some(p) => format!("127.0.0.1:{}", p),
+        Some(p) => format!("127.0.0.1:{p}"),
         None => "127.0.0.1:0".to_string(),
     };
     let listener = TcpListener::bind(&bind_addr)?;
     let port = listener.local_addr()?.port();
-    let url = format!("http://127.0.0.1:{}", port);
+    let url = format!("http://127.0.0.1:{port}");
 
     let state = Arc::new(Mutex::new(AppState::new(storage)));
     let server_state = Arc::clone(&state);
 
     let accept_thread = thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(stream) = stream {
-                let st = Arc::clone(&server_state);
-                thread::spawn(move || handle_connection(stream, st));
-            }
+        for stream in listener.incoming().flatten() {
+            let st = Arc::clone(&server_state);
+            thread::spawn(move || handle_connection(stream, st));
         }
     });
 
     if headless_port.is_some() {
-        println!("Fadda Native Engine listening on {}", url);
+        println!("Fadda Native Engine listening on {url}");
         let _ = accept_thread.join();
         return Ok(());
     }
@@ -192,7 +191,7 @@ fn launch_native_app_window(url: &str) {
 
 #[cfg(not(windows))]
 fn launch_native_app_window(url: &str) {
-    println!("Fadda Native Desktop Server running at {}", url);
+    println!("Fadda Native Desktop Server running at {url}");
     thread::sleep(std::time::Duration::from_secs(1));
 }
 
@@ -248,7 +247,12 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
 
     if path.starts_with("/api/") {
         let (status, json) = route_api(method, path, query, &body_str, &state);
-        write_http(&mut stream, status, "application/json; charset=utf-8", json.as_bytes());
+        write_http(
+            &mut stream,
+            status,
+            "application/json; charset=utf-8",
+            json.as_bytes(),
+        );
         return;
     }
 
@@ -407,7 +411,7 @@ fn handle_get_drives(state: &Arc<Mutex<AppState>>) -> String {
 
 fn scan_single_drive_now(letter: &str) -> CachedScan {
     let up = normalize_letter(letter);
-    let root = PathBuf::from(format!("{}:\\", up));
+    let root = PathBuf::from(format!("{up}:\\"));
     let t0 = Instant::now();
 
     let (idx, scan_mode) = match PersistentIndex::build_from_mft_with_report(&root, 0, 0) {
@@ -471,8 +475,8 @@ fn handle_scan_drive(letter: &str, state: &Arc<Mutex<AppState>>) -> (u16, String
         let mut st = state.lock().unwrap();
         st.push_activity(
             "scan",
-            format!("فحص فوري لـ {}:", norm),
-            format!("{} ملف في {} ms", total_files, total_elapsed),
+            format!("فحص فوري لـ {norm}:"),
+            format!("{total_files} ملف في {total_elapsed} ms"),
             &norm,
             total_used,
             "success",
@@ -489,14 +493,16 @@ fn handle_scan_drive(letter: &str, state: &Arc<Mutex<AppState>>) -> (u16, String
             total_files,
             total_folders,
             total_used,
-            jstr(&format!("تم فحص {}: في {} ms", norm, total_elapsed))
+            jstr(&format!("تم فحص {norm}: في {total_elapsed} ms"))
         ),
     )
 }
 
 fn handle_get_drive_tree(query: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) {
     let raw_letter = query_param(query, "letter").unwrap_or_else(|| "C".into());
-    let search = query_param(query, "search").unwrap_or_default().to_ascii_lowercase();
+    let search = query_param(query, "search")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let norm = normalize_letter(&raw_letter);
 
     let drives = enumerate_drives();
@@ -515,7 +521,11 @@ fn handle_get_drive_tree(query: &str, state: &Arc<Mutex<AppState>>) -> (u16, Str
         Some(s) => s,
         None => {
             let s = scan_single_drive_now(&drv.letter);
-            state.lock().unwrap().scans.insert(drv.letter.clone(), s.clone());
+            state
+                .lock()
+                .unwrap()
+                .scans
+                .insert(drv.letter.clone(), s.clone());
             s
         }
     };
@@ -567,7 +577,10 @@ fn build_tree_json(idx: &PersistentIndex, drv: &NativeDriveInfo, search: &str) -
     if !search.is_empty() {
         top_nodes.retain(|n| {
             n.name.to_ascii_lowercase().contains(search)
-                || n.full_path.to_string_lossy().to_ascii_lowercase().contains(search)
+                || n.full_path
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains(search)
         });
     }
     top_nodes.truncate(25);
@@ -579,7 +592,11 @@ fn build_tree_json(idx: &PersistentIndex, drv: &NativeDriveInfo, search: &str) -
     }
 
     // Also pick top largest individual directories as largest entries summary
-    let mut flat: Vec<&DirAggregate> = idx.nodes.values().filter(|n| n.own_bytes > 50 * 1024 * 1024).collect();
+    let mut flat: Vec<&DirAggregate> = idx
+        .nodes
+        .values()
+        .filter(|n| n.own_bytes > 50 * 1024 * 1024)
+        .collect();
     flat.sort_by(|a, b| b.own_bytes.cmp(&a.own_bytes));
     flat.truncate(20);
     let largest_entries: Vec<String> = flat
@@ -678,7 +695,11 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                 Some(s) => s,
                 None => {
                     let s = scan_single_drive_now(&drv.letter);
-                    state.lock().unwrap().scans.insert(drv.letter.clone(), s.clone());
+                    state
+                        .lock()
+                        .unwrap()
+                        .scans
+                        .insert(drv.letter.clone(), s.clone());
                     s
                 }
             }
@@ -699,31 +720,17 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
             if let Some(rule) = RebuildProof::match_rule_norm(&norm_p) {
                 seen_paths.insert(norm_p.clone());
                 let id = format!("cln-{:x}", fnv1a_64(norm_p.as_bytes()));
-                let ai = fadda_core::AiSuggestion {
-                    label: "TEMP_CACHE".into(),
-                    confidence: 0.99,
-                    veto: false,
-                };
-                let net = fadda_core::NetRefVerdict {
-                    label: fadda_core::NetRefLabel::SafeRebuild,
-                    confidence: 0.99,
-                    source: "local_rule".into(),
-                    is_veto: false,
-                };
-                let (item, tok_opt) = RebuildProof::evaluate_and_mint(
-                    &agg.full_path,
-                    agg.subtree_bytes,
-                    agg.subtree_files,
-                    &ai,
-                    &net,
-                    false,
-                    &mut fadda_core::AuditLog::new(
-                        state.lock().unwrap().storage.audit_log_path(),
-                    ),
-                );
-                let tier_str = match (&item.tier, &tok_opt) {
+                let ai = agg
+                    .cached_ai
+                    .filter(|c| c.is_valid_for(agg))
+                    .map(|c| c.to_suggestion(agg))
+                    .unwrap_or_else(|| build_rule_ai_suggestion(rule));
+                let net = build_local_rule_netref();
+                let (tier, tok_opt, _matched_rule) =
+                    RebuildProof::evaluate_and_mint(&agg.full_path, Some(&ai), &net);
+                let tier_str = match (tier, &tok_opt) {
                     (VerdictTier::Safe, Some(_)) => "SAFE",
-                    (VerdictTier::Review, _) => "REVIEW",
+                    (VerdictTier::Review | VerdictTier::FoundByAi, _) => "REVIEW",
                     _ => "PROTECTED",
                 };
                 if let Some(tok) = tok_opt {
@@ -744,7 +751,7 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                     reason_ar: rule.reason_ar.into(),
                     rebuilds_auto: true,
                     rule_id: rule.id.into(),
-                    confidence: 0.99,
+                    confidence: ai.junk_confidence as f64,
                     is_deleted: false,
                 });
             }
@@ -765,20 +772,22 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                 }
                 seen_paths.insert(np.clone());
                 let id = format!("rev-{:x}", fnv1a_64(np.as_bytes()));
+                let (name, owner_app, rule_id) =
+                    bridge_system_review_fields(&sr.path, sr.owner_app, sr.rule_id);
                 analyzed.push(AnalyzedItemDto {
                     id,
                     drive_letter: drv.letter.clone(),
                     path: sr.path.to_string_lossy().into_owned(),
-                    name: sr.owner_app.clone(),
+                    name,
                     category: "review_large".into(),
                     category_ar: "للمراجعة".into(),
-                    owner_app: sr.owner_app,
+                    owner_app,
                     tier: "REVIEW".into(),
                     size_bytes: sr.size_bytes,
                     file_count: sr.file_count as u64,
                     reason_ar: sr.reason_ar,
                     rebuilds_auto: false,
-                    rule_id: sr.rule_id,
+                    rule_id,
                     confidence: 0.85,
                     is_deleted: false,
                 });
@@ -796,12 +805,19 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
         st.tokens = minted_tokens;
         st.last_analyze_drive = norm.clone();
         st.last_analyze_ms = elapsed_ms;
+        let item_count = st.items.len();
+        let safe_bytes: u64 = st
+            .items
+            .iter()
+            .filter(|i| i.tier == "SAFE")
+            .map(|i| i.size_bytes)
+            .sum();
         st.push_activity(
             "analyze",
-            format!("تحليل ذكي ({})", norm),
-            format!("{} عنصر في {} ms", st.items.len(), elapsed_ms),
+            format!("تحليل ذكي ({norm})"),
+            format!("{item_count} عنصر في {elapsed_ms} ms"),
             &norm,
-            st.items.iter().filter(|i| i.tier == "SAFE").map(|i| i.size_bytes).sum(),
+            safe_bytes,
             "success",
         );
     }
@@ -918,7 +934,11 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
 
     let (storage, item_opt, tok_opt) = {
         let st = state.lock().unwrap();
-        let it = st.items.iter().find(|i| i.id == item_id && !i.is_deleted).cloned();
+        let it = st
+            .items
+            .iter()
+            .find(|i| i.id == item_id && !i.is_deleted)
+            .cloned();
         let tok = st.tokens.get(&item_id).cloned();
         (st.storage.clone(), it, tok)
     };
@@ -928,7 +948,10 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
     };
 
     if item.tier == "PROTECTED" {
-        return (409, r#"{"error":"HardGuard يمنع حذف هذا العنصر المحمي"}"#.into());
+        return (
+            409,
+            r#"{"error":"HardGuard يمنع حذف هذا العنصر المحمي"}"#.into(),
+        );
     }
 
     let exec = SafeExecutor::new(storage, 512);
@@ -940,11 +963,9 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
         let rep = exec.execute_safe(&[tok], &vol, false);
         deleted = rep.deleted_items;
         freed = rep.display_freed_bytes().max(item.size_bytes);
-    } else if use_quarantine {
-        if exec.quarantine_move(Path::new(&item.path)).is_ok() {
-            deleted = 1;
-            freed = item.size_bytes;
-        }
+    } else if use_quarantine && exec.quarantine_move(Path::new(&item.path)).is_ok() {
+        deleted = 1;
+        freed = item.size_bytes;
     }
 
     if deleted > 0 {
@@ -955,7 +976,7 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
         st.push_activity(
             "delete",
             format!("حذف: {}", item.name),
-            format!("تحرير {} بايت", freed),
+            format!("تحرير {freed} بايت"),
             &item.drive_letter,
             freed,
             "success",
@@ -1008,7 +1029,11 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
     let exec = SafeExecutor::new(storage, 512);
     let vol = PathBuf::from(format!(
         "{}:\\",
-        if drive_filter == "ALL" { "C" } else { &drive_filter }
+        if drive_filter == "ALL" {
+            "C"
+        } else {
+            &drive_filter
+        }
     ));
     let rep = exec.execute_safe(&batch_tokens, &vol, false);
     let freed = rep.display_freed_bytes();
@@ -1023,7 +1048,7 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
         st.push_activity(
             "delete",
             format!("تنظيف شامل ({} عنصر)", rep.deleted_items),
-            format!("تم نقل العناصر للحجر الآمن ({})", drive_filter),
+            format!("تم نقل العناصر للحجر الآمن ({drive_filter})"),
             &drive_filter,
             freed,
             "success",
@@ -1099,8 +1124,7 @@ fn handle_restore_quarantine_id(id: &str, state: &Arc<Mutex<AppState>>) -> (u16,
         Ok(cnt) => (
             200,
             format!(
-                "{{\"restoredCount\":{},\"restoredBytes\":0,\"messageAr\":\"تم الاسترجاع بنجاح\"}}",
-                cnt
+                "{{\"restoredCount\":{cnt},\"restoredBytes\":0,\"messageAr\":\"تم الاسترجاع بنجاح\"}}"
             ),
         ),
         Err(e) => (409, format!("{{\"error\":{}}}", jstr(&e.to_string()))),
@@ -1115,7 +1139,7 @@ fn handle_restore_last(state: &Arc<Mutex<AppState>>) -> (u16, String) {
             format!(
                 "{{\"restoredCount\":{},\"restoredBytes\":0,\"messageAr\":{}}}",
                 cnt,
-                jstr(&format!("تم استرجاع {} عنصر من الحجر الآمن", cnt))
+                jstr(&format!("تم استرجاع {cnt} عنصر من الحجر الآمن"))
             ),
         ),
         Err(e) => (409, format!("{{\"error\":{}}}", jstr(&e.to_string()))),
@@ -1195,12 +1219,19 @@ fn handle_move_app(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) {
             (p, nm, st.storage.clone())
         } else if let Some(aid) = app_id {
             if let Some(app) = st.apps_cache.iter().find(|a| a.id == aid) {
-                (app.install_path.clone(), app.name.clone(), st.storage.clone())
+                (
+                    app.install_path.clone(),
+                    app.name.clone(),
+                    st.storage.clone(),
+                )
             } else {
                 return (404, r#"{"error":"البرنامج غير موجود"}"#.into());
             }
         } else {
-            return (400, r#"{"error":"حدد البرنامج أو المسار المطلوب نقله"}"#.into());
+            return (
+                400,
+                r#"{"error":"حدد البرنامج أو المسار المطلوب نقله"}"#.into(),
+            );
         }
     };
 
@@ -1296,13 +1327,27 @@ fn handle_windows_build_info() -> String {
 }
 
 fn categorize_rule(rule_id: &str) -> (&'static str, &'static str) {
-    if rule_id.contains("temp") || rule_id.contains("wer") || rule_id.contains("crash") || rule_id.contains("thumb") {
+    if rule_id.contains("temp")
+        || rule_id.contains("wer")
+        || rule_id.contains("crash")
+        || rule_id.contains("thumb")
+    {
         ("temp_files", "ملفات مؤقتة")
     } else if rule_id.contains("wu_") || rule_id.contains("delivery") {
         ("windows_update", "تحديثات ويندوز")
-    } else if rule_id.contains("nvidia") || rule_id.contains("amd") || rule_id.contains("d3d") || rule_id.contains("shader") || rule_id.contains("gpu") {
+    } else if rule_id.contains("nvidia")
+        || rule_id.contains("amd")
+        || rule_id.contains("d3d")
+        || rule_id.contains("shader")
+        || rule_id.contains("gpu")
+    {
         ("gpu_shader", "كاش الشاشة")
-    } else if rule_id.contains("pip") || rule_id.contains("npm") || rule_id.contains("yarn") || rule_id.contains("cargo") || rule_id.contains("nuget") {
+    } else if rule_id.contains("pip")
+        || rule_id.contains("npm")
+        || rule_id.contains("yarn")
+        || rule_id.contains("cargo")
+        || rule_id.contains("nuget")
+    {
         ("dev_cache", "أدوات التطوير")
     } else {
         ("app_cache", "كاش البرامج")
@@ -1357,7 +1402,7 @@ fn url_decode(s: &str) -> String {
 }
 
 fn json_str_field(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\"", key);
+    let needle = format!("\"{key}\"");
     let idx = json.find(&needle)?;
     let rest = &json[idx + needle.len()..];
     let colon = rest.find(':')?;
@@ -1434,5 +1479,111 @@ fn unix_now_iso() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format!("2026-11-29T00:00:00Z#{}", secs)
+    format!("2026-11-29T00:00:00Z#{secs}")
+}
+
+fn build_rule_ai_suggestion(rule: &fadda_proof::RebuildRule) -> fadda_core::AiSuggestion {
+    let mut probs = [0.0f32; 10];
+    probs[fadda_core::FolderClass::Cache as usize] = 0.99;
+    fadda_core::AiSuggestion {
+        probs,
+        top_class: fadda_core::FolderClass::Cache,
+        top_confidence: 0.99,
+        junk_confidence: 0.99,
+        veto_confidence: 0.0,
+        abstained: false,
+        explanation_ar: rule.reason_ar.into(),
+        explanation_en: rule.id.into(),
+    }
+}
+
+fn build_local_rule_netref() -> fadda_core::NetRefVerdict {
+    fadda_core::NetRefVerdict {
+        label: fadda_core::NetRefLabel::KnownCache,
+        source: "local_rule".into(),
+        from_live_query: false,
+    }
+}
+
+fn bridge_system_review_fields(
+    path: &Path,
+    owner_app: Option<String>,
+    rule_id: Option<String>,
+) -> (String, String, String) {
+    let owner = owner_app.unwrap_or_default();
+    let rule = rule_id.unwrap_or_default();
+    let name = if owner.is_empty() {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned())
+    } else {
+        owner.clone()
+    };
+    (name, owner, rule)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase0_ai_suggestion_uses_current_schema_fields() {
+        let rule = RebuildProof::match_rule_norm(r"c:\users\alice\appdata\local\temp")
+            .expect("temp rule must match");
+        let ai = build_rule_ai_suggestion(rule);
+        assert_eq!(ai.top_class, fadda_core::FolderClass::Cache);
+        assert!((ai.junk_confidence - 0.99).abs() < 1e-5);
+        assert!((ai.veto_confidence - 0.0).abs() < 1e-5);
+        assert!(!ai.abstained);
+        assert_eq!(ai.probs[fadda_core::FolderClass::Cache as usize], 0.99);
+    }
+
+    #[test]
+    fn phase0_netref_verdict_uses_known_cache_and_current_fields() {
+        let net = build_local_rule_netref();
+        assert_eq!(net.label, fadda_core::NetRefLabel::KnownCache);
+        assert!(!net.label.is_veto());
+        assert_eq!(net.source, "local_rule");
+        assert!(!net.from_live_query);
+    }
+
+    #[test]
+    fn phase0_evaluate_and_mint_three_arg_three_tuple_compat() {
+        let path = Path::new(r"C:\Users\Alice\AppData\Local\Temp");
+        let rule = RebuildProof::match_rule(path).expect("temp rule");
+        let ai = build_rule_ai_suggestion(rule);
+        let net = build_local_rule_netref();
+        let (tier, tok_opt, matched) = RebuildProof::evaluate_and_mint(path, Some(&ai), &net);
+        assert_eq!(tier, VerdictTier::Safe);
+        assert!(tok_opt.is_some());
+        assert!(matched.is_some());
+    }
+
+    #[test]
+    fn phase0_system_review_optional_fields_bridge_honestly() {
+        let (name_some, owner_some, rule_some) = bridge_system_review_fields(
+            Path::new(r"C:\Windows.old"),
+            Some("Windows.old".into()),
+            Some("sys_windows_old".into()),
+        );
+        assert_eq!(name_some, "Windows.old");
+        assert_eq!(owner_some, "Windows.old");
+        assert_eq!(rule_some, "sys_windows_old");
+
+        let (name_none, owner_none, rule_none) =
+            bridge_system_review_fields(Path::new(r"C:\hiberfil.sys"), None, None);
+        assert_eq!(owner_none, "");
+        assert_eq!(rule_none, "");
+        assert!(!name_none.is_empty());
+    }
+
+    #[test]
+    fn phase0_evaluate_and_mint_vetoes_protected_path() {
+        let path = Path::new(r"C:\Windows\System32");
+        let net = build_local_rule_netref();
+        let (tier, tok_opt, matched) = RebuildProof::evaluate_and_mint(path, None, &net);
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_opt.is_none());
+        assert!(matched.is_none());
+    }
 }

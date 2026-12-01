@@ -10,6 +10,7 @@ members = [
     "crates/fadda-netref",
     "crates/fadda-exec",
     "crates/fadda-mover",
+    "crates/fadda-undelete",
     "crates/fadda-server",
     "crates/fadda-ui",
     "crates/fadda-cli",

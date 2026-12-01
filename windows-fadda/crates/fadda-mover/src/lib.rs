@@ -84,6 +84,8 @@ const MOVE_BLOCKED_EXACT: &[&str] = &[
     "windows defender",
     "windows security",
     "windowsapps",
+    "modifiablewindowsapps",
+    "wpsystem",
     "windows nt",
     "windows mail",
     "windows multimedia platform",
@@ -95,10 +97,51 @@ const MOVE_BLOCKED_EXACT: &[&str] = &[
     "msbuild",
     "system32",
     "syswow64",
-    "winsxs",
     "drivers",
+    "winsxs",
     "boot",
     "recovery",
+];
+
+const MOVE_BLOCKED_SECURITY_SUBSTRINGS: &[&str] = &[
+    "windows defender",
+    "windows security",
+    "kaspersky",
+    "avast",
+    "\\avg\\",
+    "bitdefender",
+    "norton",
+    "mcafee",
+    "eset",
+    "malwarebytes",
+    "crowdstrike",
+    "sentinelone",
+    "sophos",
+    "trend micro",
+    "avira",
+    "webroot",
+    "comodo",
+    "f-secure",
+    "easyanticheat",
+    "battleye",
+    "riot vanguard",
+    "\\vanguard",
+    "faceit",
+];
+
+const MOVE_BLOCKED_DRIVER_SUBSTRINGS: &[&str] = &[
+    "\\drivers\\",
+    "\\driverstore\\",
+    "\\windowsapps\\",
+    "\\modifiablewindowsapps\\",
+    "\\wpsystem\\",
+    "nvidia corporation\\display",
+    "amd\\chipset",
+    "realtek\\audio",
+    "displaylink",
+    "\\virtualbox",
+    "\\vmware",
+    "\\hyper-v",
 ];
 
 pub fn check_move_allowed(path: &Path) -> Result<(), String> {
@@ -129,16 +172,301 @@ pub fn check_move_allowed(path: &Path) -> Result<(), String> {
         return Err("HardGuard يمنع نقل مجلدات نظام ويندوز الأساسية للحفاظ على إقلاع الجهاز".into());
     }
 
-    if let Some(leaf) = path.file_name().and_then(|n| n.to_str()) {
-        let leaf_l = leaf.to_ascii_lowercase();
+    if let Some(leaf) = norm.rsplit('\\').next().filter(|s| !s.is_empty()) {
         for blocked in MOVE_BLOCKED_EXACT {
-            if leaf_l == *blocked {
+            if leaf == *blocked {
                 return Err(format!(
-                    "مكون نظام محمي ({}) — ممنوع نقله لضمان استقرار الويندوز",
-                    leaf
+                    "مكون نظام محمي ({leaf}) — ممنوع نقله لضمان استقرار الويندوز"
                 ));
             }
         }
+        if leaf == "avg" {
+            return Err("برنامج حماية/مضاد فيروسات (AVG) — ممنوع نقله لضمان أمان النظام".into());
+        }
+    }
+
+    for sec in MOVE_BLOCKED_SECURITY_SUBSTRINGS {
+        if norm.contains(sec) {
+            return Err(format!(
+                "برنامج حماية أو مكافحة غش ({}) — ممنوع نقله لضمان أمان واستقرار النظام",
+                sec.trim_matches('\\')
+            ));
+        }
+    }
+
+    for drv in MOVE_BLOCKED_DRIVER_SUBSTRINGS {
+        if norm.contains(drv) {
+            return Err(format!(
+                "تعريفات نظام أو تطبيق Microsoft Store ({}) — ممنوع نقله",
+                drv.trim_matches('\\')
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks on-disk indicators that make a folder unsafe to move (UWP AppxManifest.xml or .sys kernel drivers).
+pub fn check_move_allowed_on_disk(path: &Path) -> Result<(), String> {
+    if path.join("AppxManifest.xml").is_file() {
+        return Err("تطبيق Microsoft Store (UWP) — ممنوع نقله عبر Junctions".into());
+    }
+    if let Some(sys_file) = find_kernel_driver_sys(path, 3) {
+        return Err(format!(
+            "يحتوي البرنامج على تعريف نواة ({sys_file}) — ممنوع نقله لتفادي تعطل الإقلاع أو الخدمات"
+        ));
+    }
+    Ok(())
+}
+
+fn find_kernel_driver_sys(dir: &Path, max_depth: usize) -> Option<String> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.is_file() {
+            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                if ext.eq_ignore_ascii_case("sys") {
+                    return Some(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        } else if meta.is_dir() && max_depth > 0 && !is_reparse_point_path(&p) {
+            if let Some(found) = find_kernel_driver_sys(&p, max_depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Checks whether the volume containing `path` is NTFS (required for NTFS Directory Junctions).
+#[cfg(windows)]
+pub fn is_ntfs_volume(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetVolumeInformationW(
+            lpRootPathName: *const u16,
+            lpVolumeNameBuffer: *mut u16,
+            nVolumeNameSize: u32,
+            lpVolumeSerialNumber: *mut u32,
+            lpMaximumComponentLength: *mut u32,
+            lpFileSystemFlags: *mut u32,
+            lpFileSystemNameBuffer: *mut u16,
+            nFileSystemNameSize: u32,
+        ) -> i32;
+    }
+    let drive = extract_drive_letter(path);
+    let root = format!("{}:\\", drive);
+    let root_w: Vec<u16> = std::ffi::OsStr::new(&root)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut fs_buf = [0u16; 64];
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root_w.as_ptr(),
+            core::ptr::null_mut(),
+            0,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            fs_buf.as_mut_ptr(),
+            fs_buf.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let end = fs_buf.iter().position(|&c| c == 0).unwrap_or(fs_buf.len());
+    let fs_name = String::from_utf16_lossy(&fs_buf[..end]);
+    fs_name.eq_ignore_ascii_case("NTFS")
+}
+
+#[cfg(not(windows))]
+pub fn is_ntfs_volume(_path: &Path) -> bool {
+    true
+}
+
+/// Returns `Some(process_name)` if any currently running Windows process executable resides inside `folder`.
+#[cfg(windows)]
+pub fn find_running_process_in_dir(folder: &Path) -> Option<String> {
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> isize;
+        fn Process32FirstW(hSnapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(hSnapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            hProcess: isize,
+            dwFlags: u32,
+            lpExeName: *mut u16,
+            lpdwSize: *mut u32,
+        ) -> i32;
+        fn CloseHandle(hObject: isize) -> i32;
+    }
+
+    let folder_norm = format!(
+        "{}\\",
+        folder
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    );
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap == 0 {
+        return None;
+    }
+
+    let mut pe: ProcessEntry32W = unsafe { core::mem::zeroed() };
+    pe.dw_size = core::mem::size_of::<ProcessEntry32W>() as u32;
+    let mut found: Option<String> = None;
+
+    if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+        loop {
+            let pid = pe.th32_process_id;
+            if pid > 4 {
+                let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                if h != 0 && h != INVALID_HANDLE_VALUE {
+                    let mut buf = [0u16; 1024];
+                    let mut len = buf.len() as u32;
+                    let ok =
+                        unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) };
+                    unsafe { CloseHandle(h) };
+                    if ok != 0 && len > 0 {
+                        let exe_path = String::from_utf16_lossy(&buf[..len as usize])
+                            .replace('/', "\\")
+                            .to_ascii_lowercase();
+                        if exe_path.starts_with(&folder_norm) {
+                            let end = pe
+                                .sz_exe_file
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(pe.sz_exe_file.len());
+                            let _ = core::ptr::null::<c_void>();
+                            found = Some(String::from_utf16_lossy(&pe.sz_exe_file[..end]));
+                            break;
+                        }
+                    }
+                }
+            }
+            if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snap) };
+    found
+}
+
+#[cfg(not(windows))]
+pub fn find_running_process_in_dir(_folder: &Path) -> Option<String> {
+    None
+}
+
+/// Collects relative paths + byte sizes of `.exe` files (and up to 16 key files) for post-move verification.
+fn collect_key_files(root: &Path) -> Vec<(PathBuf, u64)> {
+    let mut exes = Vec::new();
+    let mut others = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.is_file() {
+                if let Ok(rel) = p.strip_prefix(root) {
+                    let is_exe = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("exe"))
+                        .unwrap_or(false);
+                    if is_exe {
+                        exes.push((rel.to_path_buf(), meta.len()));
+                    } else if others.len() < 16 {
+                        others.push((rel.to_path_buf(), meta.len()));
+                    }
+                }
+            } else if meta.is_dir() && depth < 2 && !is_reparse_point_path(&p) {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
+    if exes.is_empty() {
+        others
+    } else {
+        exes.extend(others.into_iter().take(4));
+        exes
+    }
+}
+
+/// Verifies after creating the junction that the junction is active, resolves to a readable directory,
+/// and all key files (.exe and sampled assets) resolve through the junction with exact sizes.
+pub fn verify_junction_post_move(
+    junction_path: &Path,
+    dest_path: &Path,
+    key_files: &[(PathBuf, u64)],
+    expected_bytes: u64,
+    expected_files: u64,
+) -> Result<(), String> {
+    if !is_reparse_point_path(junction_path) {
+        return Err("الرابط ليس NTFS Junction صالحاً".into());
+    }
+    if !junction_path.is_dir() {
+        return Err("مسار الـ Junction لا يفتح كمجلد صالح".into());
+    }
+    if !dest_path.is_dir() {
+        return Err("المجلد الهدف غير موجود بعد النقل".into());
+    }
+    for (rel, expected_len) in key_files {
+        let via_junction = junction_path.join(rel);
+        let meta = fs::metadata(&via_junction).map_err(|e| {
+            format!(
+                "تعذر الوصول إلى الملف {} عبر الـ Junction: {}",
+                rel.display(),
+                e
+            )
+        })?;
+        if !meta.is_file() || meta.len() != *expected_len {
+            return Err(format!(
+                "عدم تطابق حجم الملف {} عبر الـ Junction (متوقع {}، فعلي {})",
+                rel.display(),
+                expected_len,
+                meta.len()
+            ));
+        }
+    }
+    let (resolved_bytes, resolved_files) = measure_dir(junction_path);
+    if resolved_bytes != expected_bytes || resolved_files != expected_files {
+        return Err(format!(
+            "عدم تطابق إجمالي الملفات عبر الـ Junction (متوقع {expected_files} ملف/{expected_bytes} بايت، فعلي {resolved_files} ملف/{resolved_bytes} بايت)"
+        ));
     }
     Ok(())
 }
@@ -305,7 +633,11 @@ pub fn create_ntfs_junction(junction_path: &Path, target_dir: &Path) -> io::Resu
     }
     buf.extend_from_slice(&0u16.to_le_bytes());
 
-    let jw: Vec<u16> = junction_path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let jw: Vec<u16> = junction_path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
     let handle = unsafe {
         CreateFileW(
             jw.as_ptr(),
@@ -507,10 +839,24 @@ impl AppMover {
                 }
                 seen_paths.insert(key.clone());
                 let drive_letter = extract_drive_letter(&p);
-                let (is_movable, block_reason_ar) = match check_move_allowed(&p) {
-                    Ok(()) => (true, None),
-                    Err(msg) => (false, Some(msg)),
-                };
+                let running_proc = find_running_process_in_dir(&p);
+                let is_running = running_proc.is_some();
+                let (is_movable, block_reason_ar) =
+                    match check_move_allowed(&p).and_then(|()| check_move_allowed_on_disk(&p)) {
+                        Ok(()) => {
+                            if let Some(proc_name) = running_proc {
+                                (
+                                    false,
+                                    Some(format!(
+                                        "البرنامج قيد التشغيل ({proc_name}) — أغلقه أولاً قبل النقل"
+                                    )),
+                                )
+                            } else {
+                                (true, None)
+                            }
+                        }
+                        Err(msg) => (false, Some(msg)),
+                    };
                 let name_l = name.to_ascii_lowercase();
                 let category = if default_cat == "game"
                     || name_l.contains("steam")
@@ -557,7 +903,7 @@ impl AppMover {
                     moved_to_path: None,
                     moved_at: None,
                     junction_active: false,
-                    is_running: false,
+                    is_running,
                 });
             }
         }
@@ -583,19 +929,12 @@ impl AppMover {
         target_drive_letter: &str,
         subfolder: &str,
     ) -> Result<MoveOutcome, String> {
-        let t0 = Instant::now();
-        let mut steps = Vec::new();
-
-        // Step 1: Pre-flight validation
-        let t_pre = Instant::now();
         check_move_allowed(source_path)?;
-        if !source_path.is_dir() {
-            return Err(format!("المجلد غير موجود: {}", source_path.display()));
+        if !is_ntfs_volume(source_path) {
+            return Err(
+                "القرص المصدر ليس NTFS — نقل البرامج بـ Directory Junction يتطلب NTFS".into(),
+            );
         }
-        if is_reparse_point_path(source_path) {
-            return Err("هذا المجلد منقول بالفعل عبر NTFS Junction".into());
-        }
-
         let src_drive = extract_drive_letter(source_path);
         let dst_drive = target_drive_letter
             .trim()
@@ -608,8 +947,8 @@ impl AppMover {
             return Err("اختر درايف هدف مختلف عن الدرايف الحالي".into());
         }
 
-        let (src_bytes, src_files) = measure_dir(source_path);
-        let dst_root = PathBuf::from(format!("{}:\\", dst_drive));
+        let (src_bytes, _src_files) = measure_dir(source_path);
+        let dst_root = PathBuf::from(format!("{dst_drive}:\\"));
         let free_bytes = get_free_bytes_for_path(&dst_root);
         let required = src_bytes.saturating_add(512 * 1024 * 1024);
         if free_bytes > 0 && free_bytes < required {
@@ -634,25 +973,70 @@ impl AppMover {
             subfolder.trim()
         };
         let dest_path = dst_root.join(sub).join(&folder_leaf);
+
+        self.move_dir_to_dest_with_verifier(
+            source_path,
+            &dest_path,
+            &folder_leaf,
+            &src_drive,
+            &dst_drive,
+            verify_junction_post_move,
+        )
+    }
+
+    /// Core verified move + junction swap + post-move verification + automatic rollback.
+    /// Exposed with a verifier hook so tests can prove rollback deterministically.
+    pub fn move_dir_to_dest_with_verifier<F>(
+        &self,
+        source_path: &Path,
+        dest_path: &Path,
+        folder_leaf: &str,
+        src_drive: &str,
+        dst_drive: &str,
+        post_verify: F,
+    ) -> Result<MoveOutcome, String>
+    where
+        F: Fn(&Path, &Path, &[(PathBuf, u64)], u64, u64) -> Result<(), String>,
+    {
+        let t0 = Instant::now();
+        let mut steps = Vec::new();
+
+        // Step 1: Pre-flight validation
+        let t_pre = Instant::now();
+        if !source_path.is_dir() {
+            return Err(format!("المجلد غير موجود: {}", source_path.display()));
+        }
+        if is_reparse_point_path(source_path) {
+            return Err("هذا المجلد منقول بالفعل عبر NTFS Junction".into());
+        }
+        check_move_allowed_on_disk(source_path)?;
+        if let Some(proc_name) = find_running_process_in_dir(source_path) {
+            return Err(format!(
+                "البرنامج قيد التشغيل حالياً ({proc_name}) — أغلقه بالكامل ثم أعد المحاولة"
+            ));
+        }
         if dest_path.exists() {
             return Err(format!(
                 "المجلد الهدف موجود بالفعل: {}",
                 dest_path.display()
             ));
         }
+        let (src_bytes, src_files) = measure_dir(source_path);
+        let key_files = collect_key_files(source_path);
         steps.push(MoveStep {
             step: "preflight".into(),
-            label_ar: "فحص الحماية والمساحة الفارغة (HardGuard)".into(),
+            label_ar: "فحص الحماية (HardGuard + Denylist + إغلاق البرنامج + المساحة)".into(),
             status: "verified".into(),
             duration_ms: t_pre.elapsed().as_millis() as u64,
         });
 
         // Step 2: Verified Recursive Copy
         let t_copy = Instant::now();
-        let (copied_bytes, copied_files) = copy_dir_recursive(source_path, &dest_path).map_err(|e| {
-            let _ = fs::remove_dir_all(&dest_path);
-            format!("فشل النسخ (تم التراجع تلقائياً بدون أي ضرر): {}", e)
-        })?;
+        let (copied_bytes, copied_files) =
+            copy_dir_recursive(source_path, dest_path).map_err(|e| {
+                let _ = fs::remove_dir_all(dest_path);
+                format!("فشل النسخ (تم التراجع تلقائياً بدون أي ضرر): {e}")
+            })?;
         steps.push(MoveStep {
             step: "copy".into(),
             label_ar: format!("نسخ {} ملف إلى {}", copied_files, dest_path.display()),
@@ -663,8 +1047,10 @@ impl AppMover {
         // Step 3: Integrity verification
         let t_ver = Instant::now();
         if copied_bytes != src_bytes || copied_files != src_files {
-            let _ = fs::remove_dir_all(&dest_path);
-            return Err("فشل التحقق من تطابق الملفات (قد يكون البرنامج مفتوحاً) — تم الإلغاء بأمان".into());
+            let _ = fs::remove_dir_all(dest_path);
+            return Err(
+                "فشل التحقق من تطابق الملفات (قد يكون البرنامج مفتوحاً) — تم الإلغاء بأمان".into(),
+            );
         }
         steps.push(MoveStep {
             step: "verify".into(),
@@ -677,20 +1063,17 @@ impl AppMover {
         let t_junc = Instant::now();
         let backup_path = PathBuf::from(format!("{}.fadda_moving_bak", source_path.display()));
         if let Err(e) = fs::rename(source_path, &backup_path) {
-            let _ = fs::remove_dir_all(&dest_path);
+            let _ = fs::remove_dir_all(dest_path);
             return Err(format!(
-                "تعذر قفل المجلد الأصلي (أغلق البرنامج أولاً وجرّب تاني): {}",
-                e
+                "تعذر قفل المجلد الأصلي (أغلق البرنامج أولاً وجرّب تاني): {e}"
             ));
         }
 
-        if let Err(e) = create_ntfs_junction(source_path, &dest_path) {
-            // Immediate rollback!
+        if let Err(e) = create_ntfs_junction(source_path, dest_path) {
             let _ = fs::rename(&backup_path, source_path);
-            let _ = fs::remove_dir_all(&dest_path);
+            let _ = fs::remove_dir_all(dest_path);
             return Err(format!(
-                "فشل إنشاء NTFS Junction (تم استرجاع الأصل فوراً): {}",
-                e
+                "فشل إنشاء NTFS Junction (تم استرجاع الأصل فوراً): {e}"
             ));
         }
         steps.push(MoveStep {
@@ -700,12 +1083,35 @@ impl AppMover {
             duration_ms: t_junc.elapsed().as_millis() as u64,
         });
 
-        // Step 5: Remove backup to reclaim space immediately
+        // Step 5: Post-move verification BEFORE deleting backup; automatic rollback on ANY failure
+        let t_post = Instant::now();
+        if let Err(reason) = post_verify(source_path, dest_path, &key_files, src_bytes, src_files) {
+            let _ = remove_ntfs_junction(source_path);
+            let _ = fs::rename(&backup_path, source_path);
+            let _ = fs::remove_dir_all(dest_path);
+            let _ = self.audit.record(
+                "move_app_rollback",
+                &source_path.to_string_lossy(),
+                "ROLLED_BACK",
+                &reason,
+            );
+            return Err(format!(
+                "فشل التحقق بعد النقل ({reason}) — تم التراجع التلقائي واسترجاع البرنامج كما كان"
+            ));
+        }
+        steps.push(MoveStep {
+            step: "post_verify".into(),
+            label_ar: "التحقق من عمل الـ Junction والملفات التنفيذية بنجاح".into(),
+            status: "verified".into(),
+            duration_ms: t_post.elapsed().as_millis() as u64,
+        });
+
+        // Step 6: Remove backup to reclaim space immediately
         let t_clean = Instant::now();
         let _ = fs::remove_dir_all(&backup_path);
         steps.push(MoveStep {
             step: "cleanup".into(),
-            label_ar: format!("تحرير المساحة على {}:", src_drive),
+            label_ar: format!("تحرير المساحة على {src_drive}:"),
             status: "done".into(),
             duration_ms: t_clean.elapsed().as_millis() as u64,
         });
@@ -716,23 +1122,28 @@ impl AppMover {
             .unwrap_or(0);
         let id = format!(
             "app-{:x}",
-            fnv1a_64(source_path.to_string_lossy().to_ascii_lowercase().as_bytes())
+            fnv1a_64(
+                source_path
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .as_bytes()
+            )
         );
 
         let mut records = self.load_moved_records();
         records.retain(|r| r.id != id);
         records.push(MovedAppRecord {
             id: id.clone(),
-            name: folder_leaf.clone(),
+            name: folder_leaf.to_string(),
             publisher: "Windows".into(),
             category: "utility".into(),
             original_path: source_path.to_string_lossy().into_owned(),
-            original_drive: src_drive.clone(),
+            original_drive: src_drive.to_string(),
             moved_to_path: dest_path.to_string_lossy().into_owned(),
-            current_drive: dst_drive.clone(),
+            current_drive: dst_drive.to_string(),
             size_bytes: copied_bytes,
             file_count: copied_files,
-            moved_at: format!("{}", now_secs),
+            moved_at: format!("{now_secs}"),
         });
         let _ = self.save_moved_records(&records);
         let _ = self.audit.record(
@@ -744,7 +1155,7 @@ impl AppMover {
 
         Ok(MoveOutcome {
             app_id: id,
-            app_name: folder_leaf.clone(),
+            app_name: folder_leaf.to_string(),
             source_path: source_path.to_string_lossy().into_owned(),
             destination_path: dest_path.to_string_lossy().into_owned(),
             junction_path: source_path.to_string_lossy().into_owned(),
@@ -753,8 +1164,7 @@ impl AppMover {
             junction_created: true,
             steps,
             message_ar: format!(
-                "تم نقل «{}» إلى {}: بنجاح مع NTFS Junction نشط!",
-                folder_leaf, dst_drive
+                "تم نقل «{folder_leaf}» إلى {dst_drive}: بنجاح مع NTFS Junction نشط!"
             ),
         })
     }
@@ -776,7 +1186,7 @@ impl AppMover {
         let mut steps = Vec::new();
         let t1 = Instant::now();
         remove_ntfs_junction(&orig_path)
-            .map_err(|e| format!("فشل إزالة NTFS Junction (أغلق البرنامج أولاً): {}", e))?;
+            .map_err(|e| format!("فشل إزالة NTFS Junction (أغلق البرنامج أولاً): {e}"))?;
         steps.push(MoveStep {
             step: "remove_junction".into(),
             label_ar: "إزالة رابط NTFS Junction".into(),
@@ -785,11 +1195,12 @@ impl AppMover {
         });
 
         let t2 = Instant::now();
-        let (copied_bytes, copied_files) = copy_dir_recursive(&moved_path, &orig_path).map_err(|e| {
-            let _ = fs::remove_dir_all(&orig_path);
-            let _ = create_ntfs_junction(&orig_path, &moved_path);
-            format!("فشل إرجاع الملفات (تم استعادة الرابط): {}", e)
-        })?;
+        let (copied_bytes, copied_files) =
+            copy_dir_recursive(&moved_path, &orig_path).map_err(|e| {
+                let _ = fs::remove_dir_all(&orig_path);
+                let _ = create_ntfs_junction(&orig_path, &moved_path);
+                format!("فشل إرجاع الملفات (تم استعادة الرابط): {e}")
+            })?;
         steps.push(MoveStep {
             step: "copy_back".into(),
             label_ar: format!("إرجاع {} ملف إلى {}", copied_files, orig_path.display()),
@@ -801,9 +1212,12 @@ impl AppMover {
         let _ = fs::remove_dir_all(&moved_path);
         records.remove(pos);
         let _ = self.save_moved_records(&records);
-        let _ = self
-            .audit
-            .record("restore_app", &rec.original_path, "RESTORED", &rec.moved_to_path);
+        let _ = self.audit.record(
+            "restore_app",
+            &rec.original_path,
+            "RESTORED",
+            &rec.moved_to_path,
+        );
         steps.push(MoveStep {
             step: "cleanup".into(),
             label_ar: "تنظيف النسخة المؤقتة".into(),
@@ -852,7 +1266,154 @@ mod tests {
         assert!(check_move_allowed(Path::new(r"C:\Windows")).is_err());
         assert!(check_move_allowed(Path::new(r"C:\Windows\System32")).is_err());
         assert!(check_move_allowed(Path::new(r"C:\Program Files\Windows Defender")).is_err());
+        assert!(
+            check_move_allowed(Path::new(r"C:\Program Files\Kaspersky Lab\Kaspersky")).is_err()
+        );
+        assert!(
+            check_move_allowed(Path::new(r"C:\Program Files\Malwarebytes\Anti-Malware")).is_err()
+        );
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\WindowsApps\SomeUwpApp")).is_err());
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\Riot Vanguard")).is_err());
+        assert!(check_move_allowed(Path::new(r"C:\Program Files\EasyAntiCheat")).is_err());
         assert!(check_move_allowed(Path::new(r"C:\Program Files\Adobe")).is_ok());
         assert!(check_move_allowed(Path::new(r"D:\SteamLibrary\steamapps\common\Game")).is_ok());
+    }
+
+    #[test]
+    fn on_disk_denylist_blocks_uwp_and_kernel_drivers() {
+        let base = std::env::temp_dir().join(format!(
+            "fadda_mover_denylist_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let uwp_dir = base.join("UwpApp");
+        let drv_dir = base.join("DriverApp");
+        let clean_dir = base.join("CleanApp");
+        fs::create_dir_all(&uwp_dir).unwrap();
+        fs::create_dir_all(drv_dir.join("bin")).unwrap();
+        fs::create_dir_all(&clean_dir).unwrap();
+
+        fs::write(uwp_dir.join("AppxManifest.xml"), b"<Package/>").unwrap();
+        fs::write(drv_dir.join("bin").join("filter.sys"), b"MZ-driver").unwrap();
+        fs::write(clean_dir.join("app.exe"), b"MZ-app").unwrap();
+
+        assert!(check_move_allowed_on_disk(&uwp_dir).is_err());
+        assert!(check_move_allowed_on_disk(&drv_dir).is_err());
+        assert!(check_move_allowed_on_disk(&clean_dir).is_ok());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn move_creates_working_junction_and_restore_brings_files_back() {
+        let base = std::env::temp_dir().join(format!(
+            "fadda_mover_ok_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage_dir = base.join("storage");
+        let src_dir = base.join("drive_c").join("SampleApp");
+        let dst_dir = base.join("drive_g").join("FaddaApps").join("SampleApp");
+        fs::create_dir_all(src_dir.join("data")).unwrap();
+        fs::create_dir_all(&storage_dir).unwrap();
+        fs::write(src_dir.join("sample.exe"), b"MZ-SAMPLE-EXECUTABLE").unwrap();
+        fs::write(src_dir.join("data").join("cfg.bin"), b"0123456789ABCDEF").unwrap();
+        let expected_bytes = 20u64 + 16u64;
+
+        let mover = AppMover::new(StorageRoot {
+            root: storage_dir.clone(),
+        });
+
+        let out = mover
+            .move_dir_to_dest_with_verifier(
+                &src_dir,
+                &dst_dir,
+                "SampleApp",
+                "C",
+                "G",
+                verify_junction_post_move,
+            )
+            .expect("move should succeed");
+
+        assert!(out.junction_created);
+        assert_eq!(out.moved_bytes, expected_bytes);
+        assert!(is_reparse_point_path(&src_dir));
+        assert_eq!(
+            fs::read(src_dir.join("sample.exe")).unwrap(),
+            b"MZ-SAMPLE-EXECUTABLE"
+        );
+        assert_eq!(
+            fs::read(src_dir.join("data").join("cfg.bin")).unwrap(),
+            b"0123456789ABCDEF"
+        );
+
+        // Restore must remove junction and move real files back to src_dir
+        let restored = mover
+            .restore_moved_app(&out.app_id)
+            .expect("restore should succeed");
+        assert!(!restored.junction_created);
+        assert_eq!(restored.moved_bytes, expected_bytes);
+        assert!(!is_reparse_point_path(&src_dir));
+        assert!(!dst_dir.exists());
+        assert_eq!(
+            fs::read(src_dir.join("sample.exe")).unwrap(),
+            b"MZ-SAMPLE-EXECUTABLE"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failed_post_move_verification_rolls_back_cleanly() {
+        let base = std::env::temp_dir().join(format!(
+            "fadda_mover_rollback_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage_dir = base.join("storage");
+        let src_dir = base.join("drive_c").join("RollbackApp");
+        let dst_dir = base.join("drive_g").join("FaddaApps").join("RollbackApp");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&storage_dir).unwrap();
+        fs::write(src_dir.join("app.exe"), b"ORIGINAL-EXE-BYTES").unwrap();
+
+        let mover = AppMover::new(StorageRoot {
+            root: storage_dir.clone(),
+        });
+
+        let err = mover
+            .move_dir_to_dest_with_verifier(
+                &src_dir,
+                &dst_dir,
+                "RollbackApp",
+                "C",
+                "G",
+                |_junc, _dst, _keys, _b, _f| Err("injected verification failure".into()),
+            )
+            .expect_err("move must fail and roll back when post-verification fails");
+
+        assert!(err.contains("injected verification failure"));
+        assert!(
+            !is_reparse_point_path(&src_dir),
+            "junction must be removed on rollback"
+        );
+        assert!(src_dir.is_dir(), "original directory must be restored");
+        assert!(
+            !dst_dir.exists(),
+            "destination copy must be cleaned up on rollback"
+        );
+        assert_eq!(
+            fs::read(src_dir.join("app.exe")).unwrap(),
+            b"ORIGINAL-EXE-BYTES"
+        );
+        assert!(mover.load_moved_records().is_empty());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

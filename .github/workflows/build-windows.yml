@@ -1,0 +1,46 @@
+name: Build Windows fadda.exe (x86_64)
+
+on:
+  push:
+    branches:
+      - "agent-handoff/**"
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable (MSVC x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy, rustfmt
+      - name: Verify formatting, clippy, and unit tests
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Build release fadda.exe
+        run: cargo build --release --bin fadda
+      - name: Compute size & SHA-256
+        shell: pwsh
+        run: |
+          $exe = "target\release\fadda.exe"
+          $info = Get-Item $exe
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          Write-Output "File: $($info.FullName)"
+          Write-Output "Size: $($info.Length) bytes"
+          Write-Output "SHA256: $hash"
+          "$hash  fadda.exe" | Out-File -Encoding ascii "target\release\fadda.exe.sha256"
+      - name: Upload fadda.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fadda-v1.8-windows-x86_64
+          path: |
+            windows-fadda/target/release/fadda.exe
+            windows-fadda/target/release/fadda.exe.sha256

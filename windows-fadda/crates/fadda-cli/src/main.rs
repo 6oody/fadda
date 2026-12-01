@@ -1,11 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Fadda (فضّي) v2.0 — Native Windows Smart Disk Cleaner, Multi-Drive $MFT Explorer & NTFS Junction Program Mover.
 //! Modes:
-//!   (no args on Windows)        : Launches sleek native desktop window with embedded macOS-style Arabic RTL UI
-//!   --serve [PORT]              : Runs embedded local native API + UI server on 127.0.0.1:PORT
-//!   --drives                    : Lists all connected drives (C:, D:, E:, G:, ...) with free/used stats
-//!   --move <SRC> <TARGET_DRIVE> : Moves a program or folder to another drive via NTFS Directory Junction
-//!   --restore-app <APP_ID>      : Restores a moved program back to its original drive
+//!   (no args)                                : Launches native Rust desktop GUI (egui/eframe: Cleaner, AppMove, Undelete)
+//!   --serve [PORT]                           : Runs embedded local native API + UI server on 127.0.0.1:PORT
+//!   --drives                                 : Lists all connected drives (C:, D:, E:, G:, ...) with free/used stats
+//!   --move <SRC> <TARGET_DRIVE>              : Moves a program or folder to another drive via NTFS Directory Junction
+//!   --restore-app <APP_ID>                   : Restores a moved program back to its original drive
+//!   --undelete-quick <DRIVE>                 : Read-only NTFS MFT Quick Scan for deleted files (even after emptied Recycle Bin)
+//!   --undelete-deep <DRIVE> [MAX_CLUSTERS]   : Read-only unallocated cluster Deep Carving Scan
+//!   --undelete-recover <DRIVE> <ID> <DEST>   : Recovers a deleted file by ID to a DIFFERENT drive (refuses same drive)
 //!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
 //!   --delete [ROOT]             : Runs Analyze + Safe Delete (with Guard & Proof x2)
 //!   --dry [ROOT]                : Full dry-run (deletes nothing, logs audit + shadow + completeness report)
@@ -26,7 +29,7 @@ use fadda_index::{
 };
 use fadda_netref::ReferenceStore;
 use fadda_proof::{ProvenSafeToken, RebuildProof, RebuildRule, SystemDirSizes};
-use fadda_ui::{run_native_rtl_window, UiCallbacks, UiSummary};
+use fadda_ui::{run_desktop_gui, run_native_rtl_window, DesktopGuiBackend, UiCallbacks, UiSummary};
 use fadda_usn::{apply_usn_delta, validate_journal_cursor, FallbackReason};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -82,7 +85,7 @@ fn write_shadow_report_atomic(path: &Path, lines: &[String]) {
     if let Ok(f) = File::create(&tmp) {
         let mut w = BufWriter::new(f);
         for line in lines {
-            let _ = writeln!(w, "{}", line);
+            let _ = writeln!(w, "{line}");
         }
         if w.flush().is_ok() {
             let _ = fs::rename(&tmp, path);
@@ -275,7 +278,7 @@ impl Engine {
         let ai = match AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true) {
             Ok(j) => Some(j),
             Err(e) => {
-                eprintln!("[Fadda G5] AI disabled (running rules-only): {}", e);
+                eprintln!("[Fadda G5] AI disabled (running rules-only): {e}");
                 None
             }
         };
@@ -750,7 +753,7 @@ impl Engine {
                             scan_mode: ScanMode::WalkFallback,
                             base_index_mode: ScanMode::WalkFallback,
                             target_root: self.target_root.to_string_lossy().into_owned(),
-                            mft_fallback_reason: Some(format!("MFT: {}; Walk: {}", reason_str, we)),
+                            mft_fallback_reason: Some(format!("MFT: {reason_str}; Walk: {we}")),
                             ..Default::default()
                         };
                         (idx, rep, notice)
@@ -792,8 +795,8 @@ impl UiCallbacks for Engine {
     fn on_undo(&mut self) -> String {
         let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
         match exec.restore_latest_quarantine() {
-            Ok(n) => format!("تم استرجاع {} عنصر من الحجر بأمان", n),
-            Err(e) => format!("تعذر الاسترجاع: {}", e),
+            Ok(n) => format!("تم استرجاع {n} عنصر من الحجر بأمان"),
+            Err(e) => format!("تعذر الاسترجاع: {e}"),
         }
     }
     fn settings(&mut self) -> &mut FaddaSettings {
@@ -847,7 +850,7 @@ fn run_completeness_inspect() {
         if let Some(rep) = ScanCompletenessReport::from_json(txt) {
             print!("{}", rep.format_cli_report());
         }
-        println!("{}", txt);
+        println!("{txt}");
     } else {
         println!(
             "=== LAST COLD PROOF: none at {} (run a cold --analyze to generate) ===",
@@ -860,7 +863,7 @@ fn run_completeness_inspect() {
         if let Some(rep) = ScanCompletenessReport::from_json(txt) {
             print!("{}", rep.format_cli_report());
         }
-        println!("{}", txt);
+        println!("{txt}");
     }
 }
 
@@ -900,6 +903,85 @@ fn attach_parent_console_if_cli() {
     }
 }
 
+impl DesktopGuiBackend for Engine {
+    fn list_drives(&mut self) -> Vec<fadda_core::drives::NativeDriveInfo> {
+        fadda_core::drives::enumerate_drives()
+    }
+
+    fn storage_root_display(&self) -> String {
+        self.storage.root.to_string_lossy().into_owned()
+    }
+
+    fn on_analyze(&mut self, drive_letter: &str) -> (UiSummary, Vec<AnalyzedItem>) {
+        let drv = drive_letter
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        if cfg!(windows) && drv.len() == 1 {
+            let new_root = PathBuf::from(format!("{drv}:\\"));
+            if self.target_root != new_root {
+                self.target_root = new_root;
+                self.cached_index = None;
+            }
+        }
+        self.analyze()
+    }
+
+    fn on_delete_safe(&mut self) -> String {
+        self.delete_safe(false)
+    }
+
+    fn on_undo(&mut self) -> String {
+        UiCallbacks::on_undo(self)
+    }
+
+    fn settings(&mut self) -> &mut FaddaSettings {
+        &mut self.settings
+    }
+
+    fn discover_apps(&mut self, drive_filter: Option<&str>) -> Vec<fadda_mover::DetectedApp> {
+        let mover = fadda_mover::AppMover::new(self.storage.clone());
+        mover.discover_apps(drive_filter)
+    }
+
+    fn move_app(
+        &mut self,
+        source_path: &Path,
+        app_name: &str,
+        target_drive: &str,
+    ) -> Result<fadda_mover::MoveOutcome, String> {
+        let mover = fadda_mover::AppMover::new(self.storage.clone());
+        mover.move_path_to_drive(source_path, app_name, target_drive, "FaddaApps")
+    }
+
+    fn restore_app(&mut self, app_id: &str) -> Result<fadda_mover::MoveOutcome, String> {
+        let mover = fadda_mover::AppMover::new(self.storage.clone());
+        mover.restore_moved_app(app_id)
+    }
+
+    fn undelete_quick_scan(
+        &mut self,
+        drive_letter: &str,
+    ) -> Result<fadda_undelete::UndeleteScanReport, String> {
+        fadda_undelete::scan_drive_quick(drive_letter, 500)
+    }
+
+    fn undelete_deep_scan(
+        &mut self,
+        drive_letter: &str,
+    ) -> Result<fadda_undelete::UndeleteScanReport, String> {
+        fadda_undelete::scan_drive_deep(drive_letter, 250_000, 300)
+    }
+
+    fn undelete_recover(
+        &mut self,
+        entry: &fadda_undelete::DeletedFileEntry,
+        dest_dir: &Path,
+    ) -> Result<fadda_undelete::RecoveryOutcome, String> {
+        fadda_undelete::recover_entry_from_drive(entry, dest_dir)
+    }
+}
+
 #[cfg(not(windows))]
 fn attach_parent_console_if_cli() {}
 
@@ -920,9 +1002,14 @@ fn main() {
 
     match args.get(1).map(|s| s.as_str()) {
         None => {
-            let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
-            if let Err(e) = fadda_server::run_desktop_app(storage, None) {
-                eprintln!("Fadda desktop launch error: {}", e);
+            let default_root = if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from(".")
+            };
+            let engine = Engine::new(default_root).expect("Failed to initialize Fadda engine");
+            if let Err(e) = run_desktop_gui(Box::new(engine)) {
+                eprintln!("Fadda native GUI launch error: {e}");
             }
             return;
         }
@@ -930,7 +1017,7 @@ fn main() {
             let port: u16 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(17845);
             let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
             if let Err(e) = fadda_server::run_desktop_app(storage, Some(port)) {
-                eprintln!("Fadda server error: {}", e);
+                eprintln!("Fadda server error: {e}");
             }
             return;
         }
@@ -960,8 +1047,11 @@ fn main() {
             let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
             let mover = fadda_mover::AppMover::new(storage);
             match mover.move_path_to_drive(Path::new(src), "", dst, "FaddaApps") {
-                Ok(out) => println!("OK: {} -> {} ({})", out.source_path, out.destination_path, out.message_ar),
-                Err(err) => eprintln!("ERR: {}", err),
+                Ok(out) => println!(
+                    "OK: {} -> {} ({})",
+                    out.source_path, out.destination_path, out.message_ar
+                ),
+                Err(err) => eprintln!("ERR: {err}"),
             }
             return;
         }
@@ -974,7 +1064,92 @@ fn main() {
             let mover = fadda_mover::AppMover::new(storage);
             match mover.restore_moved_app(id) {
                 Ok(out) => println!("OK: {}", out.message_ar),
-                Err(err) => eprintln!("ERR: {}", err),
+                Err(err) => eprintln!("ERR: {err}"),
+            }
+            return;
+        }
+        Some("--undelete-quick") => {
+            let drv = args.get(2).map(|s| s.as_str()).unwrap_or("C");
+            match fadda_undelete::scan_drive_quick(drv, 200) {
+                Ok(rep) => {
+                    println!(
+                        "UNDELETE QUICK ({}:): recoverable={} partial={} unrecoverable={} ({} ms)",
+                        rep.drive_letter,
+                        rep.recoverable_count,
+                        rep.partial_count,
+                        rep.unrecoverable_count,
+                        rep.elapsed_ms
+                    );
+                    for f in &rep.files {
+                        println!(
+                            "  {} | {} | {} bytes | {} | {}",
+                            f.id,
+                            f.recoverability.as_str(),
+                            f.size_bytes,
+                            f.name,
+                            f.original_path.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+                Err(err) => eprintln!("ERR: {err}"),
+            }
+            return;
+        }
+        Some("--undelete-deep") => {
+            let drv = args.get(2).map(|s| s.as_str()).unwrap_or("C");
+            let max_clusters: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(250_000);
+            match fadda_undelete::scan_drive_deep(drv, max_clusters, 200) {
+                Ok(rep) => {
+                    println!(
+                        "UNDELETE DEEP ({}:): carved={} clusters_scanned={} ({} ms)",
+                        rep.drive_letter,
+                        rep.recoverable_count,
+                        rep.records_or_clusters_scanned,
+                        rep.elapsed_ms
+                    );
+                    for f in &rep.files {
+                        println!(
+                            "  {} | {} | {} bytes | {}",
+                            f.id, f.extension, f.size_bytes, f.name
+                        );
+                    }
+                }
+                Err(err) => eprintln!("ERR: {err}"),
+            }
+            return;
+        }
+        Some("--undelete-recover") => {
+            let (Some(drv), Some(entry_id), Some(dest)) = (args.get(2), args.get(3), args.get(4))
+            else {
+                eprintln!("Usage: fadda --undelete-recover <DRIVE> <ENTRY_ID> <DEST_DIR>");
+                return;
+            };
+            if let Err(err) = fadda_undelete::validate_recovery_destination(drv, Path::new(dest)) {
+                eprintln!("ERR: {err}");
+                return;
+            }
+            let scan = if entry_id.starts_with("carve-") {
+                fadda_undelete::scan_drive_deep(drv, 250_000, 500)
+            } else {
+                fadda_undelete::scan_drive_quick(drv, 500)
+            };
+            match scan {
+                Ok(rep) => {
+                    if let Some(entry) = rep.files.iter().find(|f| f.id == *entry_id) {
+                        match fadda_undelete::recover_entry_from_drive(entry, Path::new(dest)) {
+                            Ok(out) => println!(
+                                "OK: {} | {} bytes | sha256={}",
+                                out.output_path.display(),
+                                out.bytes_written,
+                                out.sha256
+                            ),
+                            Err(err) => eprintln!("ERR: {err}"),
+                        }
+                    } else {
+                        eprintln!("ERR: Entry {entry_id} not found on drive {drv}:");
+                    }
+                }
+                Err(err) => eprintln!("ERR: {err}"),
             }
             return;
         }
@@ -1018,13 +1193,13 @@ fn main() {
         }
         Some("--legacy-win32") => {
             if let Err(e) = run_native_rtl_window(Box::new(engine)) {
-                eprintln!("{}", e);
+                eprintln!("{e}");
             }
         }
         _ => {
             let storage = StorageRootResolver::resolve().expect("Failed to resolve Fadda storage");
             if let Err(e) = fadda_server::run_desktop_app(storage, None) {
-                eprintln!("Fadda desktop launch error: {}", e);
+                eprintln!("Fadda desktop launch error: {e}");
             }
         }
     }
