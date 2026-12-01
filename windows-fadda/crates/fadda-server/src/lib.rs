@@ -573,7 +573,7 @@ fn build_tree_json(idx: &PersistentIndex, drv: &NativeDriveInfo, search: &str) -
         top_nodes = root_candidates;
     }
 
-    top_nodes.sort_by(|a, b| b.subtree_bytes.cmp(&a.subtree_bytes));
+    top_nodes.sort_by_key(|a| std::cmp::Reverse(a.subtree_bytes));
     if !search.is_empty() {
         top_nodes.retain(|n| {
             n.name.to_ascii_lowercase().contains(search)
@@ -597,7 +597,7 @@ fn build_tree_json(idx: &PersistentIndex, drv: &NativeDriveInfo, search: &str) -
         .values()
         .filter(|n| n.own_bytes > 50 * 1024 * 1024)
         .collect();
-    flat.sort_by(|a, b| b.own_bytes.cmp(&a.own_bytes));
+    flat.sort_by_key(|a| std::cmp::Reverse(a.own_bytes));
     flat.truncate(20);
     let largest_entries: Vec<String> = flat
         .into_iter()
@@ -632,7 +632,7 @@ fn serialize_tree_node(
     if depth < 2 {
         if let Some(ch) = children_map.get(&node.frn) {
             let mut sorted = ch.clone();
-            sorted.sort_by(|a, b| b.subtree_bytes.cmp(&a.subtree_bytes));
+            sorted.sort_by_key(|a| std::cmp::Reverse(a.subtree_bytes));
             sorted.truncate(15);
             let sub_denom = node.subtree_bytes.max(1) as f64;
             for c in sorted {
@@ -795,7 +795,7 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
         }
     }
 
-    analyzed.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    analyzed.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     analyzed.truncate(120);
 
     let elapsed_ms = t0.elapsed().as_millis().max(1) as u64;

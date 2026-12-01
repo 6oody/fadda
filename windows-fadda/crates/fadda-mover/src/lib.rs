@@ -1224,7 +1224,7 @@ impl AppMover {
             }
         }
 
-        apps.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
         apps.truncate(80);
         apps
     }
