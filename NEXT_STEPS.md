@@ -4,9 +4,9 @@
 
 ## الحالة المؤكدة الآن
 
-- HEAD b7eff42؛ GitHub Actions Run 46675932878 أخضر: https://github.com/6oody/fadda/actions/runs/46675932878. Artifact ID 15502019198.
+- الكود عند b7eff42، ووثائق التسليم في commit 910540a؛ GitHub Actions Run 46678897097 أخضر: https://github.com/6oody/fadda/actions/runs/46678897097. Artifact ID 15504212868.
 - fmt وClippy وcargo test workspace وبناء release نجحت. مجموع الاختبارات 64، منها 8 لاختبارات fadda-ui تشمل منع toolbar من استهلاك طول الشاشة والتحقق من BMP framebuffer.
-- Artifact b7eff42: 4,709,888 بايت، SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- Artifact b7eff42: 4,709,888 بايت، SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
 - الملف على الجهاز G:\FaddaTask\fadda.exe ليس أحدث artifact؛ هو نسخة bd98ced بحجم 4,697,600 وبصمة 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E. نسخة ما قبل النشر محفوظة في G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe. يجب تنزيل b7eff42 والتحقق ثم نشره مع backup جديد.
 - النسخة bd98ced فتحت كتطبيق Rust أصلي بلا browser أو WebView والتقطت التبويبات الأربعة من framebuffer الخاص بالتطبيق. فحص الصور أكد العربية المتصلة وRTL واختفاء تمركز toolbar. النسخة الأحدث b7eff42 لم تلتقط بعد.
 - --selftest من bd98ced: PASS مع StorageRoot = G:\FaddaTask\data. --drives أعاد مخرجات فارغة داخل ProcessContainer، لذلك نتيجته داخل العزل NOT VERIFIED؛ اختبار Administrator سابق منفصل كان PASS على C/E/G/H/I.
@@ -23,7 +23,7 @@
 ## الترتيب التنفيذي التالي
 
 1. اقرأ AGENT_HANDOFF_PROMPT.md كاملاً، ثم راجع git وActions وgate_report. لا تعتمد snapshot قديم.
-2. نزّل artifact 15502019198 من run 46675932878 إلى G:\FaddaTask\tmp، تحقق من ملف SHA والـ PE، احفظ backup فريد، ثم استبدل G:\FaddaTask\fadda.exe.
+2. نزّل artifact 15504212868 من run 46678897097 إلى G:\FaddaTask\tmp، تحقق من ملف SHA والـ PE، احفظ backup فريد، ثم استبدل G:\FaddaTask\fadda.exe.
 3. شغّل النسخة مع TEMP وTMP وFADDA_DATA_DIR على G:. استخدم FADDA_GUI_CAPTURE_DIR منفصل. تحقق من capture-complete.txt والصور الأربعة، وتأكد بصرياً أن ب7 رسالة غياب الأقراص ظاهرة وأن layout لا يترك مساحة بيضاء كاذبة.
 4. شغّل --selftest. سجّل --drives كغير متاح في ProcessContainer ما لم يظهر فعلًا؛ لا تحول الخرج الفارغ إلى نجاح. اختبر رسالة خطأ التشغيل العادي واستقرار نافذة التطبيق.
 5. راجع كود CLI وAPI لحماية الاستخدام واختبر Cleaner Delete/Undo على fixture مملوك للاختبار فقط مع SHA. تحقق من تخزين بياناته خارج C: وإزالته بعد الاختبار.

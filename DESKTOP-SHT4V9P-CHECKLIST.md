@@ -4,9 +4,9 @@
 
 ## الحالة الحالية
 
-- source HEAD: b7eff42 على agent-handoff/2026-11-29.
-- CI أخضر: [Run 46675932878](https://github.com/6oody/fadda/actions/runs/46675932878)، Artifact 15502019198.
-- artifact: 4,709,888 bytes، SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- الكود المرجعي b7eff42؛ commit التوثيق 910540a على الفرع نفسه. تحقق من HEAD الحالي.
+- CI أخضر: [Run 46678897097](https://github.com/6oody/fadda/actions/runs/46678897097)، Artifact 15504212868.
+- artifact: 4,709,888 bytes، SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
 - هذا artifact لم ينشر بعد على الجهاز. الموجود حالياً build bd98ced، 4,697,600 bytes، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E.
 - آخر نسخة قبل استبدال binary محفوظة تحت G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe.
 

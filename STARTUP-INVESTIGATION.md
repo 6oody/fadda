@@ -6,9 +6,9 @@ The user rejected the browser-based desktop executable. Fadda must be a real Win
 
 ## Current source and CI
 
-- Current source at handoff: branch agent-handoff/2026-11-29, commit b7eff42.
-- Green Windows CI: run 46675932878. All formatting, clippy, workspace tests (64 total), and release build passed.
-- Artifact ID 15502019198; exe size 4,709,888 bytes; SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- Code commit b7eff42; handoff/documentation commit 910540a passed Windows CI. Verify current branch HEAD before edits.
+- Green Windows CI: run 46678897097. All formatting, clippy, workspace tests (64 total), and release build passed.
+- Artifact ID 15504212868; exe size 4,709,888 bytes; SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
 - This newest artifact has not yet been copied to the Desktop machine. G:\FaddaTask\fadda.exe is bd98ced (4,697,600 bytes, SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E). Preserve a unique backup before deploying a newer artifact.
 
 ## Root cause of the former non-opening build
@@ -35,7 +35,7 @@ The React launcher looked only for browsers at fixed C: paths, did not validate 
 
 ## Remaining acceptance gates
 
-1. Download artifact 15502019198 to G:\FaddaTask\tmp, verify its supplied SHA-256 and PE x64 header, back up existing exe, deploy exact b7 build.
+1. Download artifact 15504212868 to G:\FaddaTask\tmp, verify its supplied SHA-256 and PE x64 header, back up existing exe, deploy exact b7 build.
 2. Launch b7 with TEMP/TMP, FADDA_DATA_DIR and FADDA_GUI_CAPTURE_DIR all under G:. Inspect the four framebuffer captures; confirm no browser, no blank centered toolbar, clear no-drive message, scroll and empty-state cards.
 3. Run --selftest and record actual output. Treat --drives as blocked/not visible if the container returns no rows; do not route around isolation.
 4. Exercise Cleaner Analyze/Delete/Undo using only test files created by the agent in G:\FaddaTask\fixtures, with pre/post SHA and complete restore/cleanup.

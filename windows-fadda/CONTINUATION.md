@@ -4,9 +4,9 @@
 
 ## أحدث source وCI
 
-- HEAD المرجعي: b7eff42. GitHub Actions Run 46675932878 SUCCESS: https://github.com/6oody/fadda/actions/runs/46675932878، Artifact 15502019198.
+- الكود المرجعي b7eff42، وcommit التوثيق 910540a. GitHub Actions Run 46678897097 SUCCESS: https://github.com/6oody/fadda/actions/runs/46678897097، Artifact 15504212868.
 - fmt، Clippy، workspace tests، release build كلها PASS؛ عدد الاختبارات 64. واجهة fadda-ui فيها 8 اختبارات.
-- artifact b7eff42: 4,709,888 bytes، SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
+- artifact b7eff42: 4,709,888 bytes، SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
 - لم يُنزّل Artifact b7eff42 إلى جهاز المستخدم بعد. G:\FaddaTask\fadda.exe هو build bd98ced: 4,697,600 bytes، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E. نسخة ما قبل الاستبدال محفوظة في bin\backups.
 
 ## قرار واجهة المستخدم
@@ -27,4 +27,4 @@
 
 ## الخطوة التالية
 
-اقرأ AGENT_HANDOFF_PROMPT.md. باختصار: نزّل artifact الأخضر 15502019198، تحقق من SHA ثم انشره مع backup إلى G:\FaddaTask؛ أعد التقاط التبويبات الأربع وراجعها بنفسك؛ ثم نفّذ الاختبارات فقط على fixtures يولدها الوكيل خارج C:، وسجل BLOCKED عند صلاحيات/درايف غير متاحة. لا تطلب من المستخدم معاينة يدوية ولا تتجاوز عزل Desktop.
+اقرأ AGENT_HANDOFF_PROMPT.md. باختصار: نزّل artifact الأخضر 15504212868، تحقق من SHA ثم انشره مع backup إلى G:\FaddaTask؛ أعد التقاط التبويبات الأربع وراجعها بنفسك؛ ثم نفّذ الاختبارات فقط على fixtures يولدها الوكيل خارج C:، وسجل BLOCKED عند صلاحيات/درايف غير متاحة. لا تطلب من المستخدم معاينة يدوية ولا تتجاوز عزل Desktop.
