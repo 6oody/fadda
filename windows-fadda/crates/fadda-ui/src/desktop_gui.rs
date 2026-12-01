@@ -203,7 +203,8 @@ fn card_frame(p: Palette) -> egui::Frame {
 }
 
 fn hairline(ui: &mut egui::Ui, p: Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, p.hairline);
 }
 
@@ -467,12 +468,17 @@ impl FaddaDesktopApp {
                         Color32::from_rgb(254, 188, 46),
                         Color32::from_rgb(40, 200, 64),
                     ] {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
                         ui.painter().circle_filled(r.center(), 5.5, c);
                         ui.add_space(2.0);
                     }
                     ui.add_space(10.0);
-                    let theme_lbl = if self.dark_mode { "فاتح" } else { "داكن" };
+                    let theme_lbl = if self.dark_mode {
+                        "فاتح"
+                    } else {
+                        "داكن"
+                    };
                     if ui.add(pill_small(theme_lbl, p.ghost_bg, p.ink)).clicked() {
                         self.dark_mode = !self.dark_mode;
                         apply_palette(ctx, self.palette(), self.dark_mode);
@@ -507,9 +513,11 @@ impl FaddaDesktopApp {
                         for (t, label) in tabs {
                             let selected = self.tab == t;
                             let btn = egui::Button::new(
-                                RichText::new(ar(label))
-                                    .size(13.0)
-                                    .color(if selected { p.ink } else { p.muted }),
+                                RichText::new(ar(label)).size(13.0).color(if selected {
+                                    p.ink
+                                } else {
+                                    p.muted
+                                }),
                             )
                             .fill(if selected {
                                 p.pill_active
@@ -543,11 +551,7 @@ impl FaddaDesktopApp {
                     ui.add_space(6.0);
                     ui.label(RichText::new(ar("فضّي")).size(15.5).strong().color(p.ink));
                     ui.add_space(4.0);
-                    let dot_color = if self.elevated {
-                        p.safe_fg
-                    } else {
-                        p.blue
-                    };
+                    let dot_color = if self.elevated { p.safe_fg } else { p.blue };
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
                     ui.painter().circle_filled(r.center(), 3.5, dot_color);
                 },
@@ -653,11 +657,8 @@ impl FaddaDesktopApp {
                                         bar_rect.min,
                                         Vec2::new(bar_rect.width() * fraction, 3.0),
                                     );
-                                    let bar_color = if fraction > 0.88 {
-                                        p.danger_fg
-                                    } else {
-                                        p.blue
-                                    };
+                                    let bar_color =
+                                        if fraction > 0.88 { p.danger_fg } else { p.blue };
                                     ui.painter().rect_filled(
                                         fill_rect,
                                         Rounding::same(1.5),
@@ -717,10 +718,7 @@ impl FaddaDesktopApp {
                     }
                     ui.add_space(6.0);
                     let can_analyze = !self.drives.is_empty();
-                    if ui
-                        .add_enabled(can_analyze, pill_ghost("حلّل", p))
-                        .clicked()
-                    {
+                    if ui.add_enabled(can_analyze, pill_ghost("حلّل", p)).clicked() {
                         let (sum, items) = self.backend.on_analyze(&self.cleaner_drive);
                         self.cleaner_status = Some(sum.headline_ar());
                         self.summary = Some(sum);
@@ -762,20 +760,23 @@ impl FaddaDesktopApp {
                                 .strong()
                                 .color(p.danger_fg),
                             );
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                if ui.add(pill_small("إلغاء", p.card, p.ink)).clicked() {
-                                    self.confirm_delete_open = false;
-                                }
-                                ui.add_space(6.0);
-                                if ui
-                                    .add(pill_small("تأكيد", p.danger_fg, Color32::WHITE))
-                                    .clicked()
-                                {
-                                    self.cleaner_status = Some(self.backend.on_delete_safe());
-                                    self.confirm_delete_open = false;
-                                    self.drives = self.backend.list_drives();
-                                }
-                            });
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if ui.add(pill_small("إلغاء", p.card, p.ink)).clicked() {
+                                        self.confirm_delete_open = false;
+                                    }
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add(pill_small("تأكيد", p.danger_fg, Color32::WHITE))
+                                        .clicked()
+                                    {
+                                        self.cleaner_status = Some(self.backend.on_delete_safe());
+                                        self.confirm_delete_open = false;
+                                        self.drives = self.backend.list_drives();
+                                    }
+                                },
+                            );
                         });
                     });
             }
@@ -800,9 +801,11 @@ impl FaddaDesktopApp {
                             {
                                 let active = self.cleaner_filter == val;
                                 let b = egui::Button::new(
-                                    RichText::new(ar(lbl))
-                                        .size(12.0)
-                                        .color(if active { p.ink } else { p.muted }),
+                                    RichText::new(ar(lbl)).size(12.0).color(if active {
+                                        p.ink
+                                    } else {
+                                        p.muted
+                                    }),
                                 )
                                 .fill(if active {
                                     p.pill_active
@@ -909,21 +912,18 @@ impl FaddaDesktopApp {
                             });
                             if expanded {
                                 ui.add_space(6.0);
-                                ui.with_layout(
-                                    egui::Layout::top_down(egui::Align::Max),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(ar(&item.reason_ar))
-                                                .size(12.0)
-                                                .color(p.muted),
-                                        );
-                                        ui.label(
-                                            RichText::new(item.path.to_string_lossy().as_ref())
-                                                .size(11.0)
-                                                .color(p.muted),
-                                        );
-                                    },
-                                );
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                                    ui.label(
+                                        RichText::new(ar(&item.reason_ar))
+                                            .size(12.0)
+                                            .color(p.muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(item.path.to_string_lossy().as_ref())
+                                            .size(11.0)
+                                            .color(p.muted),
+                                    );
+                                });
                             }
                         });
                 }
@@ -1025,32 +1025,35 @@ impl FaddaDesktopApp {
                                 .strong()
                                 .color(p.ink),
                             );
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                if ui.add(pill_small("إلغاء", p.track, p.ink)).clicked() {
-                                    self.pending_move_idx = None;
-                                }
-                                ui.add_space(6.0);
-                                if ui
-                                    .add(pill_small("تأكيد", p.blue, Color32::WHITE))
-                                    .clicked()
-                                {
-                                    match self.backend.move_app(
-                                        &app.install_path,
-                                        &app.name,
-                                        &self.appmove_target_drive,
-                                    ) {
-                                        Ok(out) => {
-                                            self.appmove_status = Some(out.message_ar);
-                                            self.apps = self.backend.discover_apps(None);
-                                            self.drives = self.backend.list_drives();
-                                        }
-                                        Err(e) => {
-                                            self.appmove_status = Some(e);
-                                        }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if ui.add(pill_small("إلغاء", p.track, p.ink)).clicked() {
+                                        self.pending_move_idx = None;
                                     }
-                                    self.pending_move_idx = None;
-                                }
-                            });
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add(pill_small("تأكيد", p.blue, Color32::WHITE))
+                                        .clicked()
+                                    {
+                                        match self.backend.move_app(
+                                            &app.install_path,
+                                            &app.name,
+                                            &self.appmove_target_drive,
+                                        ) {
+                                            Ok(out) => {
+                                                self.appmove_status = Some(out.message_ar);
+                                                self.apps = self.backend.discover_apps(None);
+                                                self.drives = self.backend.list_drives();
+                                            }
+                                            Err(e) => {
+                                                self.appmove_status = Some(e);
+                                            }
+                                        }
+                                        self.pending_move_idx = None;
+                                    }
+                                },
+                            );
                         });
                     });
             }
@@ -1314,10 +1317,8 @@ impl FaddaDesktopApp {
                             .undelete_quick_scan(&self.undelete_source_drive)
                         {
                             Ok(rep) => {
-                                self.undelete_status = Some(format!(
-                                    "{} قابل للاستعادة",
-                                    rep.recoverable_count
-                                ));
+                                self.undelete_status =
+                                    Some(format!("{} قابل للاستعادة", rep.recoverable_count));
                                 self.selected_undelete_ids.clear();
                                 self.undelete_report = Some(rep);
                             }
@@ -1370,9 +1371,11 @@ impl FaddaDesktopApp {
                                 ] {
                                     let active = self.undelete_category_filter == val;
                                     let b = egui::Button::new(
-                                        RichText::new(ar(lbl))
-                                            .size(12.0)
-                                            .color(if active { p.ink } else { p.muted }),
+                                        RichText::new(ar(lbl)).size(12.0).color(if active {
+                                            p.ink
+                                        } else {
+                                            p.muted
+                                        }),
                                     )
                                     .fill(if active {
                                         p.pill_active
@@ -1419,7 +1422,10 @@ impl FaddaDesktopApp {
                             .show(ui, |ui| {
                                 rtl_row(ui, |ui| {
                                     if ui
-                                        .add_enabled(selectable, egui::Checkbox::new(&mut checked, ""))
+                                        .add_enabled(
+                                            selectable,
+                                            egui::Checkbox::new(&mut checked, ""),
+                                        )
                                         .changed()
                                     {
                                         if checked {
@@ -1491,7 +1497,8 @@ impl FaddaDesktopApp {
                                 .inner_margin(egui::Margin::same(2.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")] {
+                                        for (dark, lbl) in [(true, "داكن"), (false, "فاتح")]
+                                        {
                                             let active = self.dark_mode == dark;
                                             let b = egui::Button::new(
                                                 RichText::new(ar(lbl))
@@ -1561,7 +1568,11 @@ impl FaddaDesktopApp {
                 .inner_margin(egui::Margin::symmetric(20.0, 14.0))
                 .show(ui, |ui| {
                     rtl_row(ui, |ui| {
-                        ui.label(RichText::new(ar("قاعدة التعرف الآمن")).size(14.0).color(p.ink));
+                        ui.label(
+                            RichText::new(ar("قاعدة التعرف الآمن"))
+                                .size(14.0)
+                                .color(p.ink),
+                        );
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.checkbox(&mut settings.refpack_enabled, "");
                         });
