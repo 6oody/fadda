@@ -39,6 +39,6 @@
 - استُبعد تشغيل المتصفح/React من التطبيق النهائي بناءً على طلب المستخدم. واجهة Windows هي Rust `egui/eframe` فقط، بلا متصفح أو WebView.
 - استعيد تصميم الواجهة القديمة كمرجع بصري، وأضيف compact RTL toolbar، البطاقات، الحالات الفارغة، شريط الأقراص ورسالة صريحة عند تعذّر اكتشاف الأقراص ضمن صلاحيات التشغيل. أضيف تمرير للصفحات.
 - أضيف وضع FADDA_GUI_CAPTURE_DIR لالتقاط framebuffer التطبيق للتبويبات الأربعة، واختبارات layout/BMP. صور bd98ced محفوظة في evidence/native-bd98ced؛ وهي دليل للنسخة bd98ced تحديداً وليست لآخر نسخة.
-- CI الأحدث: Run `46675932878` على `b7eff42`، Artifact ID `15502019198`، **PASS**؛ `cargo test --workspace` نجح بـ64 اختباراً، منها 8 لـfadda-ui. حجم exe `4,709,888` وSHA-256 `AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C`.
+- CI الأحدث: Run `46678897097` على commit التوثيق `910540a` (كود التطبيق من `b7eff42`)، Artifact ID `15504212868`، **PASS**؛ `cargo test --workspace` نجح بـ64 اختباراً، منها 8 لـfadda-ui. حجم exe `4,709,888` وSHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`.
 - نُشرت واختُبرت على الجهاز نسخة أقدم `bd98ced` (حجم `4,697,600`، SHA-256 `960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E`). آخر Artifact `b7eff42` لم يُنشر بعد؛ يجب نسخه مع backup وإعادة التقاط الصور.
 - لا تزال اختبارات Cleaner Delete/Undo، AppMove junction/restore، وUndelete Quick/Deep مع SHA **غير منفذة حياً**. اختبارات الحماية ورسائل الرفض لا تعادل نجاح العمليات.

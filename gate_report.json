@@ -2,7 +2,7 @@
   "project": "Fadda",
   "version": "1.8.4",
   "branch": "agent-handoff/2026-11-29",
-  "verified_commit": "b7eff42",
+  "verified_commit": "910540a",
   "generated_at_utc": "2026-12-01",
   "environments": {
     "linux_sandbox": {
@@ -13,9 +13,9 @@
     "windows_ci": {
       "os": "windows-latest (x86_64-pc-windows-msvc)",
       "workflow": ".github/workflows/build-windows.yml",
-      "run_id": 46675932878,
-      "run_url": "https://github.com/6oody/fadda/actions/runs/46675932878",
-      "artifact_id": 15502019198,
+      "run_id": 46678897097,
+      "run_url": "https://github.com/6oody/fadda/actions/runs/46678897097",
+      "artifact_id": 15504212868,
       "artifact_name": "fadda-v1.8-windows-x86_64"
     },
     "live_desktop_sht4v9p": {
@@ -77,9 +77,9 @@
       "pe_format_verified": "PE32+ (MZ, PE\\0\\0, machine=0x8664, opt_magic=0x020b)",
       "fadda_exe_built": true,
       "fadda_exe_size_bytes": 4709888,
-      "fadda_exe_sha256": "AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C",
-      "github_actions_run_id": 46675932878,
-      "github_actions_artifact_id": 15502019198,
+      "fadda_exe_sha256": "A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02",
+      "github_actions_run_id": 46678897097,
+      "github_actions_artifact_id": 15504212868,
       "delivered_via_present_asset": false,
       "deployed_to_desktop": false
     },
@@ -102,7 +102,7 @@
         "exit_code": 0,
         "dirs": 48,
         "files": 415,
-        "logical_gb": 0.20,
+        "logical_gb": 0.2,
         "perm_denied_dirs": 0,
         "volume_free_gb": 1.64
       },
@@ -122,8 +122,8 @@
         "mft_in_use": 1056924,
         "mft_unused": 690706,
         "volume_used_gb": 113.02,
-        "volume_accounted_gb": 112.80,
-        "reconciliation_pct": 99.80,
+        "volume_accounted_gb": 112.8,
+        "reconciliation_pct": 99.8,
         "gap_mb": 233.3,
         "os_available_free_mb": 44.4,
         "ntfs_reserved_mb": 5657.4,
@@ -140,7 +140,12 @@
         "window_launch_verified": true,
         "window_size": "1140x760_requested",
         "browser_or_webview": false,
-        "captured_native_tabs": ["cleaner", "appmove", "undelete", "settings"],
+        "captured_native_tabs": [
+          "cleaner",
+          "appmove",
+          "undelete",
+          "settings"
+        ],
         "evidence_files": [
           "evidence/native-bd98ced/cleaner.png",
           "evidence/native-bd98ced/appmove.png",
@@ -196,7 +201,7 @@
   "windows_artifact_contents": [
     "windows-fadda/target/release/fadda.exe",
     "windows-fadda/target/release/fadda.exe.sha256",
-    "fadda-v1.8-src.zip (run 46675932878 predates the handoff-document update in this commit; the next green CI run will package the updated documents)"
+    "fadda-v1.8-src.zip (Artifact from Run 46678897097 packages commit 910540a, including the handoff docs and evidence)."
   ],
   "local_linux_validation_note": "An earlier Linux cargo test attempt timed out during compilation; a later focused UI test build was SIGKILLed under local memory pressure. Latest authoritative Windows CI Run 46675932878 passed all 64 workspace tests.",
   "boundaries_verified": {
@@ -204,5 +209,6 @@
     "undelete_refuses_same_drive": "Verified by recovery_refuses_same_drive_destination test and GUI inline validation",
     "undelete_never_fakes_overwritten_or_missing_bitmap": "Verified by overwritten_file_is_reported_unrecoverable_and_never_falsely_recovered and unreadable_bitmap_never_labels_nonresident_files_recoverable",
     "appmove_denylist_services_shortcuts_uninstall_and_rollback": "Verified by hardguard_blocks_windows_system_moves, on_disk_denylist_blocks_uwp_and_kernel_drivers, critical_services_denylist_blocks_service_paths, post_move_verification_validates_shortcuts_and_uninstall_entries, and failed_post_move_verification_rolls_back_cleanly"
-  }
+  },
+  "code_commit": "b7eff42"
 }

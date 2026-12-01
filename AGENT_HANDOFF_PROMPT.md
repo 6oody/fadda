@@ -8,10 +8,10 @@
 
 ## الحالة الحالية — اقرأ Git قبل افتراض أي شيء
 
-- HEAD المرجعي عند إعداد هذا التسليم: b7eff42. تحقق من origin وgit status وgit log أولاً، فقد توجد التزامات أحدث.
-- CI أخضر: Run 46675932878 على b7eff42، رابط https://github.com/6oody/fadda/actions/runs/46675932878، Artifact ID 15502019198 باسم fadda-v1.8-windows-x86_64.
-- تحقق Windows CI: fmt وClippy وcargo test workspace وبناء release كلها PASS. الاختبارات 64، ومنها 8 في fadda-ui. Artifact build size 4,709,888 bytes، SHA-256 AB3F63E75E729547C466C65407F4B59C8FABBB950FB271717BCF7D66E945426C.
-- انتبه: هذا Artifact الأحدث لم يُنزّل بعد على الجهاز عند إعداد التسليم. الملف G:\FaddaTask\fadda.exe الحالي مبني من bd98ced، حجمه 4,697,600، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E، وموجود نسخه السابقة في G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe. نزّل Artifact b7eff42 وتحقق منه قبل استبداله مع إبقاء النسخة الاحتياطية.
+- التغييرات البرمجية في b7eff42، ثم رُفعت وثائق التسليم في 910540a. تحقق من origin وgit status وgit log أولاً، فقد توجد التزامات أحدث.
+- CI أخضر: Run 46678897097 على 910540a، رابط https://github.com/6oody/fadda/actions/runs/46678897097، Artifact ID 15504212868 باسم fadda-v1.8-windows-x86_64.
+- تحقق Windows CI: fmt وClippy وcargo test workspace وبناء release كلها PASS. الاختبارات 64، ومنها 8 في fadda-ui. Artifact build size 4,709,888 bytes، SHA-256 A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02.
+- انتبه: Artifact من Run 46678897097 لم يُنزّل بعد على الجهاز عند إعداد التسليم. الملف G:\FaddaTask\fadda.exe الحالي مبني من bd98ced، حجمه 4,697,600، SHA-256 960F7711AC8DC4C217CBEDBEE23A021DEF2127DA5FAC3DDCB27E8AE2C084809E، وموجود نسخه السابقة في G:\FaddaTask\bin\backups\fadda-before-native-bd98ced.exe. نزّل Artifact 15504212868 وتحقق منه قبل استبداله مع إبقاء النسخة الاحتياطية.
 - commit 636a905 كان مسار متصفح خاطئاً، وCI لذلك المسار ليس نسخة للإصدار. عُكس المسار لاحقاً. لا تنشر artifact 46671841830 أو 46667304596.
 - Default startup عاد إلى egui/eframe الأصلي؛ لا يوجد browser/WebView في واجهة المستخدم. --serve مسار API اختياري للمطور فقط وليس واجهة التطبيق.
 - تطبيق bd98ced اشتغل فعلياً على DESKTOP-SHT4V9P، ووضع FADDA_GUI_CAPTURE_DIR التقط صور الإطار الداخلي للتطبيق للتبويبات الأربعة. الصور راجعها الوكيل: العربية متصلة وواضحة، RTL صحيح، شريط الأزرار أعلى المحتوى لا يتوسط صفحة فارغة. هذه صور framebuffer للتطبيق فقط وليست screenshots لسطح المكتب. نسخة b7eff42 تضيف بطاقات فارغة/أخطاء أوضح وشريط أقراص متمركزاً؛ يجب تنزيلها وإعادة التقاط صورها للتحقق من هذه التغييرات.
@@ -23,7 +23,7 @@
 ## أول أعمال الوكيل التالي
 
 1. اقرأ README.md وCHANGES.md وNEXT_STEPS.md وwindows-fadda/CONTINUATION.md وDESKTOP-SHT4V9P-CHECKLIST.md وSTARTUP-INVESTIGATION.md وgate_report.json. راجع git status وgit log والـ workflow وآخر Actions قبل الكتابة.
-2. نزّل Artifact من Run 46675932878 إلى مجلد مؤقت تحت G:\FaddaTask\tmp فقط. فك الضغط، استخرج SHA من الملف المرفق، تحقق من SHA256 والـ PE x64 header، ثم انسخ النسخة الحالية إلى backup باسم فريد قبل تثبيت الإصدار الأخضر. لا تضع unpack/build/temp على C:.
+2. نزّل Artifact 15504212868 من Run 46678897097 إلى مجلد مؤقت تحت G:\FaddaTask\tmp فقط. فك الضغط، استخرج SHA من الملف المرفق، تحقق من SHA256 والـ PE x64 header، ثم انسخ النسخة الحالية إلى backup باسم فريد قبل تثبيت الإصدار الأخضر. لا تضع unpack/build/temp على C:.
 3. اجعل متغيرات TEMP وTMP وFADDA_DATA_DIR تشير إلى مسارات G: قبل تشغيل البرنامج. شغّل FADDA_GUI_CAPTURE_DIR=G:\FaddaTask\tmp\native-capture-b7eff42. انتظر capture-complete.txt وافحص أربع الصور بنفسك. لا تستخدم browser automation، ولا تفتح browser أو WebView. لا تشغّل Analyze/Delete/Move/Recover في وضع الالتقاط.
 4. تحقق من الحالة الحقيقية لتبويبات GUI عند عدم توفر الأقراص بسبب ProcessContainer. ينبغي ظهور رسالة واضحة أن الأقراص غير مرئية، وألا يبدأ تحليل على قائمة أقراص فارغة. إذا ظهرت مشكلة بصرية أصلحها في Rust الأصلي واختبر وادفع وانتظر CI الأخضر وأعد نشر/التقاط النسخة ذاتها.
 5. أكمل البوابات على بيانات اختبار أنشأها الوكيل بنفسه داخل G:\FaddaTask\fixtures فقط؛ افحص كل أمر وخيارات CLI والدفاعات في المصدر قبل التنفيذ. لا تستخدم أي مجلد مستخدم أو تطبيق مثبت فعلي، ولا تحذف أو تنقل شيئاً خارج fixtures. احسب hashes للملفات قبل/بعد كل خطوة. بعد كل تجربة أعد الملفات/المجلدات التجريبية لحالتها واحذف فقط بيانات الاختبار التي أنشأها الوكيل.
