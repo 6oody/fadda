@@ -1,7 +1,7 @@
-//! Embedded Zero-Dependency Local HTTP API Server + Native Desktop App Window Launcher.
+//! Opt-in local HTTP API for developer tooling (`--serve`).
 //!
-//! Embeds the compiled macOS-style Fadda UI directly inside `fadda.exe` (zero external files,
-//! zero Electron bloat) and serves the exact `/api/*` contract backed by the real native Windows
+//! The desktop UI is rendered by `fadda-ui` using native Rust controls, not this server.
+//! If separately built, web assets may be served for development. The `/api/*` contract uses the real native Windows
 //! NTFS `$MFT` scanner, `HardGuard`, 46-rule `RebuildProof`, `SafeExecutor` (30-day quarantine
 //! & Undo), and `AppMover` (real `FSCTL_SET_REPARSE_POINT` NTFS Directory Junctions).
 

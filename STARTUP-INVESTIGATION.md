@@ -43,6 +43,9 @@ The Windows workflow no longer builds or packages React to provide the UI.
 - Correct the toolbar's accidental full-height allocation and add a
   headless native layout regression test at two viewport sizes.
 - Retain a packaged engine smoke test; it is not proof of UI rendering.
+- Add opt-in `FADDA_GUI_CAPTURE_DIR` diagnostics to save this app's own
+  framebuffer for each of its four tabs, then exit without invoking any
+  cleanup/move/recovery action. This does not capture the user's desktop.
 
 ## Remaining acceptance checks
 

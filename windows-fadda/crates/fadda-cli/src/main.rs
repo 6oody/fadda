@@ -2,7 +2,7 @@
 //! Fadda (فضّي) v2.0 — Native Windows Smart Disk Cleaner, Multi-Drive $MFT Explorer & NTFS Junction Program Mover.
 //! Modes:
 //!   (no args)                                : Launches native Rust desktop GUI (egui/eframe: Cleaner, AppMove, Undelete)
-//!   --serve [PORT]                           : Runs embedded local native API + UI server on 127.0.0.1:PORT
+//!   --serve [PORT]                           : Opt-in developer API on 127.0.0.1:PORT (not the desktop UI)
 //!   --drives                                 : Lists all connected drives (C:, D:, E:, G:, ...) with free/used stats
 //!   --move <SRC> <TARGET_DRIVE>              : Moves a program or folder to another drive via NTFS Directory Junction
 //!   --restore-app <APP_ID>                   : Restores a moved program back to its original drive

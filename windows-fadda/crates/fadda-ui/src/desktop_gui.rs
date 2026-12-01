@@ -27,7 +27,7 @@ const BLUE: Color32 = Color32::from_rgb(0, 122, 255);
 fn card() -> egui::Frame {
     egui::Frame::none()
         .fill(Color32::WHITE)
-        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(225, 225, 230)))
+        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(225, 225, 230)))
         .rounding(Rounding::same(12.0))
         .inner_margin(egui::Margin::same(18.0))
 }
@@ -35,10 +35,11 @@ fn card() -> egui::Frame {
 /// A horizontal row must allocate its content height, not the whole remaining
 /// viewport. The latter put the old toolbar in the middle of an empty window.
 fn rtl_row<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal_wrapped(|ui| {
-        ui.set_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true));
-        content(ui)
-    })
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), ui.spacing().interact_size.y),
+        egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+        content,
+    )
     .inner
 }
 
@@ -981,19 +982,21 @@ impl FaddaDesktopApp {
     fn render_content(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.set_max_width(1000.0);
-            ui.scope(|ui| {
-                ui.set_layout(egui::Layout::top_down(egui::Align::Min));
-                if self.tab == ActiveTab::Cleaner {
-                    self.render_drive_strip(ui);
-                    ui.add_space(18.0);
-                }
-                match self.tab {
-                    ActiveTab::Cleaner => self.render_cleaner_tab(ui),
-                    ActiveTab::AppMove => self.render_appmove_tab(ui),
-                    ActiveTab::Undelete => self.render_undelete_tab(ui),
-                    ActiveTab::Settings => self.render_settings_tab(ui),
-                }
-            });
+            ui.scope_builder(
+                egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    if self.tab == ActiveTab::Cleaner {
+                        self.render_drive_strip(ui);
+                        ui.add_space(18.0);
+                    }
+                    match self.tab {
+                        ActiveTab::Cleaner => self.render_cleaner_tab(ui),
+                        ActiveTab::AppMove => self.render_appmove_tab(ui),
+                        ActiveTab::Undelete => self.render_undelete_tab(ui),
+                        ActiveTab::Settings => self.render_settings_tab(ui),
+                    }
+                },
+            );
         });
     }
 }
@@ -1076,7 +1079,7 @@ fn configure_fonts_and_style(ctx: &egui::Context) {
         style.visuals.window_fill = Color32::WHITE;
         style.visuals.override_text_color = Some(INK);
         style.visuals.selection.bg_fill = Color32::from_rgb(220, 237, 255);
-        style.visuals.selection.stroke = egui::Stroke::new(1.0, BLUE);
+        style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, BLUE);
         style.visuals.widgets.inactive.rounding = Rounding::same(8.0);
         style.visuals.widgets.hovered.rounding = Rounding::same(8.0);
         style.visuals.widgets.active.rounding = Rounding::same(8.0);
