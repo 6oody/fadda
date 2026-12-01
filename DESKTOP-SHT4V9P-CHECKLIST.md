@@ -6,10 +6,10 @@
 
 ## 1. تنزيل والتحقق من `fadda.exe`
 
-- أحدث بناء مؤكد: [GitHub Actions Run 46622562187](https://github.com/6oody/fadda/actions/runs/46622562187)، Artifact `fadda-v1.8-windows-x86_64` (ID `15473876360`)، ويضم أيضاً `fadda-v1.8-src.zip`.
+- أحدث بناء مؤكد: [GitHub Actions Run 46623187150](https://github.com/6oody/fadda/actions/runs/46623187150)، Artifact `fadda-v1.8-windows-x86_64` (ID `15473138158`)، ويضم أيضاً `fadda-v1.8-src.zip`.
 - احفظ `fadda.exe` داخل `G:\Fadda\fadda.exe` وتأكد من البصمة:
   - الحجم: **`4,667,904 bytes`**
-  - `SHA-256`: **`0903EDECD358443F90B73C2F1EC0C7B2DE7308453649248180795AEA0964DECB`**
+  - `SHA-256`: **`F079BB798B863DE4C297E9E0AB8E9E379D8CCCF6720AB3B17804F02F8851B675`**
   ```powershell
   (Get-FileHash G:\Fadda\fadda.exe -Algorithm SHA256).Hash
   ```

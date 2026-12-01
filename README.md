@@ -29,7 +29,7 @@ cargo build --release --bin fadda
 
 ## آخر تحقق وتسليم
 
-- Windows CI Run [`46622562187`](https://github.com/6oody/fadda/actions/runs/46622562187) على الالتزام `7503a1b`: `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع المصدر ورفع Artifact كلها **PASS**؛ 58/58 اختبار ناجح.
-- حجم `fadda.exe`: `4,667,904` بايت؛ SHA-256: `0903EDECD358443F90B73C2F1EC0C7B2DE7308453649248180795AEA0964DECB`.
+- Windows CI Run [`46623187150`](https://github.com/6oody/fadda/actions/runs/46623187150) على الالتزام `e27304a`: `fmt` و`clippy -D warnings` و`cargo test --workspace` وبناء الإصدار وتجميع المصدر ورفع Artifact كلها **PASS**؛ 58/58 اختبار ناجح.
+- حجم `fadda.exe`: `4,667,904` بايت؛ SHA-256: `F079BB798B863DE4C297E9E0AB8E9E379D8CCCF6720AB3B17804F02F8851B675`.
 - راجع [`NEXT_STEPS.md`](NEXT_STEPS.md) لخطة التحقق الحي، و[`AGENT_HANDOFF_PROMPT.md`](AGENT_HANDOFF_PROMPT.md) لبرومت الوكيل الذي سيكمل العمل.
-- Artifact `15473876360` يضم `fadda.exe` وملف SHA-256 و`fadda-v1.8-src.zip` الذي يتضمن خطة الاستكمال وبرومت التسليم.
+- Artifact `15473138158` يضم `fadda.exe` وملف SHA-256 و`fadda-v1.8-src.zip` الذي يتضمن خطة الاستكمال وبرومت التسليم.

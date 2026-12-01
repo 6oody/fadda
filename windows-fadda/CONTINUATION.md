@@ -11,7 +11,7 @@
 
 ## الحالة المُقاسة والمُتحقق منها (Windows CI `x86_64-pc-windows-msvc` + Linux Sandbox)
 
-- **GitHub Actions Run**: `46622562187` (`https://github.com/6oody/fadda/actions/runs/46622562187`) — **SUCCESS** على الالتزام `7503a1b`
+- **GitHub Actions Run**: `46623187150` (`https://github.com/6oody/fadda/actions/runs/46623187150`) — **SUCCESS** على الالتزام `e27304a`
 - **`cargo fmt --check`**: **PASS** (Windows + Linux)
 - **`cargo clippy --workspace --all-targets -- -D warnings`**: **PASS** — 0 تحذيرات (Windows + Linux)
 - **`cargo test --workspace`**: **Windows CI PASS — 58/58** (Windows: `fadda` 4، `fadda-ai` 1، `fadda-core` 4، `fadda-exec` 2، `fadda-guard` 3، `fadda-index` 13، `fadda-mover` 6، `fadda-netref` 2، `fadda-proof` 7، `fadda-server` 5، `fadda-ui` 2، `fadda-undelete` 6، `fadda-usn` 3). محاولة Linux انتهت بمهلة محلية أثناء التجميع ولم تُسجّل كنجاح.
@@ -19,8 +19,8 @@
 - **ملف `fadda.exe` (x86_64 Windows PE32+)**:
   - تم بناؤه والتحقق منه: `MZ` + `PE\0\0` + `machine=0x8664` + `opt_magic=0x020b` (PE32+)
   - الحجم: **`4,667,904 bytes`** (~4.45 MB)
-  - `SHA-256`: **`0903EDECD358443F90B73C2F1EC0C7B2DE7308453649248180795AEA0964DECB`**
-  - GitHub Actions Artifact: `fadda-v1.8-windows-x86_64` (ID `15473876360`)، ويشمل `fadda-v1.8-src.zip` وملفات التحقق.
+  - `SHA-256`: **`F079BB798B863DE4C297E9E0AB8E9E379D8CCCF6720AB3B17804F02F8851B675`**
+  - GitHub Actions Artifact: `fadda-v1.8-windows-x86_64` (ID `15473138158`)، ويشمل `fadda-v1.8-src.zip` وملفات التحقق.
 
 ## حالة التحقق المحلي والخطوات المتبقية
 

@@ -11,8 +11,8 @@
 1. افتح المستودع والفرع نفسيهما، ثم افحص `git status` و`git log`. آخر التزام كود مؤكد عند إعداد هذا التسليم هو `5493794`؛ قد يكون هناك التزام أحدث لتحديث وثائق التسليم. اعتمد HEAD الموجود في GitHub، لا هذا الرقم وحده.
 2. اقرأ `README.md` و`CHANGES.md` و`windows-fadda/CONTINUATION.md` و`NEXT_STEPS.md` و`DESKTOP-SHT4V9P-CHECKLIST.md` و`gate_report.json` قبل التعديل.
 3. لا تكرر الإصلاحات المنفذة. فشل CI السابق كان بسبب Clippy على Windows، وأُصلح: `chunks_exact`، مقارنات نهاية المسار، `io::Error::other`، `sort_by`، وأسماء Win32 FFI. كما فُصلت خطوات CI حتى تُظهر الفشل بدقة.
-4. أحدث تشغيل Windows مؤكد: [`46622562187`](https://github.com/6oody/fadda/actions/runs/46622562187) على الالتزام `7503a1b`. جميع الخطوات نجحت: `cargo fmt --check`، `cargo clippy --workspace --all-targets -- -D warnings`، `cargo test --workspace` (58/58)، بناء الإصدار، تجميع المصدر ورفع Artifact.
-5. أحدث Artifact معروف: `fadda-v1.8-windows-x86_64`، ID `15473876360`. يحتوي `fadda.exe` وملف SHA-256 و`fadda-v1.8-src.zip`. الملف التنفيذي حجمه `4,667,904` بايت وSHA-256 هو `0903EDECD358443F90B73C2F1EC0C7B2DE7308453649248180795AEA0964DECB`، وترويسة PE32+ لـ x86_64 تم التحقق منها. أعد تنزيله من تشغيل CI الأخير وأعد التحقق قبل إعادة استخدام هذه البيانات.
+4. أحدث تشغيل Windows مؤكد: [`46623187150`](https://github.com/6oody/fadda/actions/runs/46623187150) على الالتزام `e27304a`. جميع الخطوات نجحت: `cargo fmt --check`، `cargo clippy --workspace --all-targets -- -D warnings`، `cargo test --workspace` (58/58)، بناء الإصدار، تجميع المصدر ورفع Artifact.
+5. أحدث Artifact معروف: `fadda-v1.8-windows-x86_64`، ID `15473138158`. يحتوي `fadda.exe` وملف SHA-256 و`fadda-v1.8-src.zip`. الملف التنفيذي حجمه `4,667,904` بايت وSHA-256 هو `F079BB798B863DE4C297E9E0AB8E9E379D8CCCF6720AB3B17804F02F8851B675`، وترويسة PE32+ لـ x86_64 تم التحقق منها. أعد تنزيله من تشغيل CI الأخير وأعد التحقق قبل إعادة استخدام هذه البيانات.
 
 ## الهدف والوظائف المطلوبة
 

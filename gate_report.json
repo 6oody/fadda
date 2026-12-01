@@ -2,7 +2,7 @@
   "project": "Fadda",
   "version": "1.8.4",
   "branch": "agent-handoff/2026-11-29",
-  "verified_commit": "7503a1b",
+  "verified_commit": "e27304a",
   "generated_at_utc": "2026-12-01",
   "environments": {
     "linux_sandbox": {
@@ -13,9 +13,9 @@
     "windows_ci": {
       "os": "windows-latest (x86_64-pc-windows-msvc)",
       "workflow": ".github/workflows/build-windows.yml",
-      "run_id": 46622562187,
-      "run_url": "https://github.com/6oody/fadda/actions/runs/46622562187",
-      "artifact_id": 15473876360,
+      "run_id": 46623187150,
+      "run_url": "https://github.com/6oody/fadda/actions/runs/46623187150",
+      "artifact_id": 15473138158,
       "artifact_name": "fadda-v1.8-windows-x86_64"
     }
   },
@@ -67,9 +67,9 @@
       "pe_format_verified": "PE32+ (MZ, PE\\0\\0, machine=0x8664, opt_magic=0x020b)",
       "fadda_exe_built": true,
       "fadda_exe_size_bytes": 4667904,
-      "fadda_exe_sha256": "0903EDECD358443F90B73C2F1EC0C7B2DE7308453649248180795AEA0964DECB",
-      "github_actions_run_id": 46622562187,
-      "github_actions_artifact_id": 15473876360,
+      "fadda_exe_sha256": "F079BB798B863DE4C297E9E0AB8E9E379D8CCCF6720AB3B17804F02F8851B675",
+      "github_actions_run_id": 46623187150,
+      "github_actions_artifact_id": 15473138158,
       "delivered_via_present_asset": true
     }
   },
@@ -82,7 +82,7 @@
   "windows_artifact_contents": [
     "windows-fadda/target/release/fadda.exe",
     "windows-fadda/target/release/fadda.exe.sha256",
-    "fadda-v1.8-src.zip (contains AGENT_HANDOFF_PROMPT.md, NEXT_STEPS.md, DESKTOP-SHT4V9P-CHECKLIST.md and source at verified commit 7503a1b)"
+    "fadda-v1.8-src.zip (contains AGENT_HANDOFF_PROMPT.md, NEXT_STEPS.md, DESKTOP-SHT4V9P-CHECKLIST.md and source at verified commit e27304a)"
   ],
   "local_linux_validation_note": "cargo fmt --check and cargo clippy --workspace --all-targets -- -D warnings completed successfully; cargo test --workspace was attempted but exceeded the 300-second local execution timeout while compiling. Full Windows CI cargo test --workspace passed with 58 tests.",
   "boundaries_verified": {
