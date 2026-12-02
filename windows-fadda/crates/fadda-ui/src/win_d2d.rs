@@ -1623,14 +1623,16 @@ unsafe extern "system" fn wnd_proc(
                 match vk {
                     0x31 => host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner)),
                     0x32 => host.handle_action(UiAction::SwitchTab(ActiveTab::AppMove)),
-                    0x33 => host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete)),
-                    0x34 => host.handle_action(UiAction::SwitchTab(ActiveTab::Settings)),
+                    0x33 => host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer)),
+                    0x34 => host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete)),
+                    0x35 => host.handle_action(UiAction::SwitchTab(ActiveTab::Settings)),
                     _ => {}
                 }
             } else if vk == VK_F5.0 {
                 match host.state.tab {
                     ActiveTab::Cleaner => host.handle_action(UiAction::RunAnalyze),
                     ActiveTab::AppMove => host.handle_action(UiAction::RefreshApps),
+                    ActiveTab::Transfer => host.handle_action(UiAction::RefreshTransferHub),
                     ActiveTab::Undelete => host.handle_action(UiAction::RunUndeleteQuick),
                     ActiveTab::Settings => {}
                 }
