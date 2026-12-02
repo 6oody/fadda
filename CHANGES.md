@@ -16,7 +16,7 @@
   - حجم `fadda.exe`: **1,209,856 بايت (1.15 MB)** بدلاً من `4,770,816` بايت (4.55 MB) — **انخفاض 74.6%**.
   - `SHA-256`: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`، Artifact `15570337540`.
   - المراجعة البصرية لجميع لقطات Direct2D + DirectWrite: **PASS**.
-  - النشر المحلي على `G:\FaddaTask\fadda.exe`: **BLOCKED (`ENOSPC`)** بسبب امتلاء القرص `G:` بالكامل دون حذف أي ملفات قبل موافقة المستخدم.
+  - النشر على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`): **PASS** (بعد حفظ النسخة الاحتياطية `G:\FaddaTask\backups\fadda-pre-d32d560-20261202.exe` ومطابقة `SHA-256` و`PE x64`؛ رُصد Working Set = 6.45 MB للعملية). انقطع اتصال Desktop (`offline`) قبل إتمام `--selftest` و`--render-preview` المحليين.
 
 ## 0. إصلاحات الأداء ثم قرار إعادة تصميم الواجهة — `bdd9faa` (2 ديسمبر 2026)
 - أصلح commit `e534520` نوافذ CMD الظاهرة من استدعاءات `reg` عبر `CREATE_NO_WINDOW`، وخفّض استعلامات Windows services المتكررة، واستبعد المجلدات المحظورة قبل قياسها.

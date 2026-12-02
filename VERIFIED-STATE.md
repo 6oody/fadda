@@ -36,8 +36,11 @@
 
 - **المراجعة البصرية لصور `d32d560`**: **PASS** — تم تنزيل الـ Artifact `15570337540` وفحص جميع لقطات Direct2D + DirectWrite الفعلية (`native-{cleaner,appmove,undelete,settings}.png`, `demo-{cleaner,appmove,undelete,settings}-light.png`, `demo-cleaner-dark.png`): العربية المتصلة وRTL والتباين في الوضعين الفاتح والداكن كلها واضحة وبلا تداخل أو قصّ.
 - **اختبارات وحدة Workspace (64/64)**: **PASS** على Linux وعلى Windows CI (`run 46808955340`).
-- **النشر والتشغيل الحي على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`)**: **BLOCKED (`ENOSPC`)** — الجهاز `DESKTOP-SHT4V9P` متصل، لكن القرص `G:` ممتلئ بالكامل (فشلت محاولة النسخ الاحتياطي والكتابة بـ `There is not enough space on the disk` / `ENOSPC`). لم تُحذف أي ملفات من `G:` دون إذن المستخدم، وظلّ `G:\FaddaTask\fadda.exe` القديم (`bdd9faa`، `4,770,816` بايت) كما هو دون مساس.
-- **الاختبارات الحية للعمليات على `DESKTOP-SHT4V9P` للنسخة `d32d560`**: **NOT RUN** حتى تتوفر مساحة (~5 MB على الأقل) على `G:` لنشر `fadda.exe` الجديد وتجربته محلياً.
+- **النشر والتحقق من سلامة الملف على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`)**: **PASS**:
+  - حُفظت النسخة السابقة احتياطياً في `G:\FaddaTask\backups\fadda-pre-d32d560-20261202.exe` (`SHA-256`: `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`).
+  - نُشر `fadda.exe` الجديد على `G:\FaddaTask\fadda.exe` وتُحقّق منه بعد الكتابة: الحجم `1,209,856` بايت (1.15 MB)، ترويسة `PE` / `0x8664` (x86_64)، و`SHA-256` مطابق تماماً للـ Artifact: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`.
+  - عند تشغيل عملية الخلفية لحظة الفحص سُجّل استهلاك ذاكرة Working Set قدره **6.45 MB** (`PID 16096`).
+- **الاختبارات الحية المتبقية على `DESKTOP-SHT4V9P` للنسخة `d32d560` (`--selftest` + `--render-preview` المحلي + Cleaner المعزول)**: **BLOCKED (انقطاع اتصال Desktop)** — انقطع اتصال `DESKTOP-SHT4V9P` (`offline`) فور بدء أمر الفحص الحي بعد اكتمال النشر والتحقق من SHA-256. لم تُسجَّل هذه الاختبارات الحية كـ PASS بعد.
 
 ## القيود الدائمة
 
