@@ -23,9 +23,11 @@
 //!   crc32c: u32 (hardware SSE4.2 / slicing-by-8 over entire payload before crc32c)
 
 pub mod mft;
+pub mod smart;
 
 use fadda_core::{
-    crc32c, CachedAiVerdict, DirAggregate, FxHashMap, FxHashSet, ScanCompletenessReport, ScanMode,
+    crc32c, CachedAiVerdict, DirAggregate, FxHashMap, FxHashSet, IndexedFileEntry,
+    ScanCompletenessReport, ScanMode,
 };
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -49,6 +51,8 @@ pub struct PersistentIndex {
     pub base_scan_mode: ScanMode,
     pub mft_total_records: u64,
     pub nodes: FxHashMap<u64, DirAggregate>,
+    /// Bounded in-memory list of significant / smart-candidate files captured during MFT or walk scan.
+    pub indexed_files: Vec<IndexedFileEntry>,
 }
 
 /// Convert the first 16 hex chars of a SHA-256 string into an 8-byte prefix.
@@ -78,6 +82,7 @@ impl PersistentIndex {
             base_scan_mode: ScanMode::WalkFallback,
             mft_total_records: 0,
             nodes: FxHashMap::default(),
+            indexed_files: Vec::new(),
         }
     }
 
@@ -465,6 +470,7 @@ impl PersistentIndex {
             base_scan_mode,
             mft_total_records,
             nodes,
+            indexed_files: Vec::new(),
         })
     }
 
@@ -513,6 +519,8 @@ impl PersistentIndex {
             &mut seen_hardlinks,
             &mut stats,
         )?;
+        smart::compact_tracked_files(&mut stats.tracked_files);
+        idx.indexed_files = stats.tracked_files;
         idx.recompute_subtrees();
 
         let rec_vol = get_volume_space_stats_detailed(root);
@@ -1140,6 +1148,7 @@ struct WalkStats {
     pagefile_bytes: u64,
     hiberfil_bytes: u64,
     swapfile_bytes: u64,
+    tracked_files: Vec<IndexedFileEntry>,
 }
 
 #[inline]
@@ -1284,9 +1293,11 @@ fn stat_single_dir_tracked(
                     }
                 }
             }
+            let mut file_mtime_secs = 0u64;
             if let Ok(mt) = meta.modified() {
                 if let Ok(dur) = mt.duration_since(UNIX_EPOCH) {
                     let s = dur.as_secs();
+                    file_mtime_secs = s;
                     if s > agg.newest_mtime_secs {
                         agg.newest_mtime_secs = s;
                     }
@@ -1296,6 +1307,23 @@ fn stat_single_dir_tracked(
                 }
             }
             let fstr = fname.to_string_lossy();
+            if let Some(st) = stats.as_deref_mut() {
+                if smart::should_track_mft_file(&fstr, sz) {
+                    if let Some(cat) = smart::classify_file_candidate(&fstr, &canonical_child, sz) {
+                        st.tracked_files.push(IndexedFileEntry {
+                            path: canonical_child.clone(),
+                            name: fstr.to_string(),
+                            size_bytes: sz,
+                            mtime_secs: file_mtime_secs,
+                            parent_frn: frn,
+                            category: cat,
+                        });
+                        if st.tracked_files.len() >= smart::MAX_TRACKED_FILES * 2 {
+                            smart::compact_tracked_files(&mut st.tracked_files);
+                        }
+                    }
+                }
+            }
             if fstr == "CACHEDIR.TAG" {
                 agg.has_cache_tag = true;
             }

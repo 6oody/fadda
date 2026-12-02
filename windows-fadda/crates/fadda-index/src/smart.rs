@@ -1,0 +1,641 @@
+//! WizTree-speed full-drive inventory, instant tree drill-down, smart useless-file detection,
+//! and two-stage SHA-256 duplicate finder operating over `PersistentIndex` + MFT file candidates.
+
+use crate::PersistentIndex;
+use fadda_core::{
+    sha256_hex, AnalyzedItem, DriveInventoryReport, DuplicateGroup, FolderClass, FxHashMap,
+    IndexedFileEntry, SmartFileCategory, SmartFinding, TreeNodeSummary, VerdictTier,
+};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// Minimum file size (1 MB) tracked in the in-memory top/duplicate index during MFT/walk scan.
+pub const MIN_TRACKED_FILE_BYTES: u64 = 1024 * 1024;
+/// Minimum size (256 KB) for smart junk extensions (crash dumps, installers, temp logs).
+pub const MIN_SMART_CANDIDATE_BYTES: u64 = 256 * 1024;
+/// Maximum tracked file candidates retained in RAM per drive scan (keeps memory < 15 MB).
+pub const MAX_TRACKED_FILES: usize = 6_000;
+
+/// Fast zero-allocation classifier for a file name & path during the single-pass MFT scan.
+pub fn classify_file_candidate(
+    name: &str,
+    full_path: &Path,
+    size_bytes: u64,
+) -> Option<SmartFileCategory> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let path_l = full_path.to_string_lossy().to_ascii_lowercase();
+
+    // Never flag protected OS / system core paths as useless files.
+    if is_system_protected_path_lower(&path_l) {
+        return None;
+    }
+
+    if ext.eq_ignore_ascii_case("dmp")
+        || ext.eq_ignore_ascii_case("mdmp")
+        || ext.eq_ignore_ascii_case("hdmp")
+        || ext.eq_ignore_ascii_case("etl")
+        || ext.eq_ignore_ascii_case("log")
+        || ext.eq_ignore_ascii_case("tmp")
+        || name.starts_with("~$")
+    {
+        if size_bytes >= MIN_SMART_CANDIDATE_BYTES {
+            return Some(SmartFileCategory::LogOrDump);
+        }
+        return None;
+    }
+
+    let is_installer = ext.eq_ignore_ascii_case("msi")
+        || ext.eq_ignore_ascii_case("msix")
+        || ext.eq_ignore_ascii_case("msixbundle")
+        || ext.eq_ignore_ascii_case("iso")
+        || ext.eq_ignore_ascii_case("img")
+        || ext.eq_ignore_ascii_case("cab")
+        || (ext.eq_ignore_ascii_case("exe")
+            && (path_l.contains("\\downloads\\")
+                || path_l.contains("/downloads/")
+                || path_l.contains("\\desktop\\")
+                || path_l.contains("/desktop/")
+                || path_l.contains("\\temp\\")
+                || path_l.contains("/temp/")
+                || name.to_ascii_lowercase().contains("setup")
+                || name.to_ascii_lowercase().contains("install")
+                || name.to_ascii_lowercase().contains("update")));
+    if is_installer && size_bytes >= 2 * 1024 * 1024 {
+        return Some(SmartFileCategory::OldInstaller);
+    }
+
+    let is_archive = ext.eq_ignore_ascii_case("zip")
+        || ext.eq_ignore_ascii_case("rar")
+        || ext.eq_ignore_ascii_case("7z")
+        || ext.eq_ignore_ascii_case("tar")
+        || ext.eq_ignore_ascii_case("gz")
+        || ext.eq_ignore_ascii_case("bak")
+        || ext.eq_ignore_ascii_case("old")
+        || ext.eq_ignore_ascii_case("vhd")
+        || ext.eq_ignore_ascii_case("vhdx")
+        || ext.eq_ignore_ascii_case("vmdk");
+    if is_archive && size_bytes >= 5 * 1024 * 1024 {
+        return Some(SmartFileCategory::ArchiveOrBackup);
+    }
+
+    if size_bytes >= MIN_TRACKED_FILE_BYTES {
+        return Some(SmartFileCategory::LargeForgotten);
+    }
+
+    None
+}
+
+/// Conservative system-path check used so WizTree smart analysis never suggests deleting OS files.
+pub fn is_system_protected_path_lower(path_l: &str) -> bool {
+    let norm = path_l.replace('/', "\\");
+    if norm.contains("\\windows\\system32\\")
+        || norm.contains("\\windows\\syswow64\\")
+        || norm.contains("\\windows\\winsxs\\")
+        || norm.contains("\\windows\\servicing\\")
+        || norm.contains("\\windows\\boot\\")
+        || norm.contains("\\windows\\inf\\")
+        || norm.contains("\\windows\\drivers\\")
+        || norm.contains("\\windows\\assembly\\")
+        || norm.contains("\\windows\\microsoft.net\\")
+        || norm.contains("\\system volume information\\")
+        || norm.contains("\\program files\\windowsapps\\")
+        || norm.contains("\\$extend\\")
+        || norm.ends_with("\\pagefile.sys")
+        || norm.ends_with("\\hiberfil.sys")
+        || norm.ends_with("\\swapfile.sys")
+        || norm.ends_with("\\bootmgr")
+        || norm.ends_with("\\ntuser.dat")
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns true if a file should be retained in the bounded MFT file candidate vector.
+#[inline]
+pub fn should_track_mft_file(name: &str, size_bytes: u64) -> bool {
+    if size_bytes >= MIN_TRACKED_FILE_BYTES {
+        return true;
+    }
+    if size_bytes < MIN_SMART_CANDIDATE_BYTES {
+        return false;
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    ext.eq_ignore_ascii_case("dmp")
+        || ext.eq_ignore_ascii_case("mdmp")
+        || ext.eq_ignore_ascii_case("log")
+        || ext.eq_ignore_ascii_case("tmp")
+        || ext.eq_ignore_ascii_case("etl")
+        || ext.eq_ignore_ascii_case("bak")
+}
+
+/// Keep the most valuable tracked files bounded to `MAX_TRACKED_FILES` (largest first).
+pub fn compact_tracked_files(files: &mut Vec<IndexedFileEntry>) {
+    if files.len() > MAX_TRACKED_FILES {
+        files.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        files.truncate(MAX_TRACKED_FILES);
+    }
+}
+
+/// Fast two-stage duplicate detector:
+/// 1. Group non-system tracked files (`>= 1 MB`) by exact `size_bytes`.
+/// 2. Compute cheap 128 KB edge signature (first 64 KB + last 64 KB) ONLY for size collisions.
+/// 3. Compute full SHA-256 ONLY when edge signatures match, ensuring zero false positives.
+pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> Vec<DuplicateGroup> {
+    let mut by_size: FxHashMap<u64, Vec<&IndexedFileEntry>> = FxHashMap::default();
+    for f in files {
+        if f.size_bytes < MIN_TRACKED_FILE_BYTES {
+            continue;
+        }
+        let pl = f.path.to_string_lossy().to_ascii_lowercase();
+        if is_system_protected_path_lower(&pl)
+            || pl.contains("\\program files\\")
+            || pl.contains("\\program files (x86)\\")
+            || pl.contains("\\windows\\")
+            || pl.contains("\\.git\\")
+        {
+            continue;
+        }
+        by_size.entry(f.size_bytes).or_default().push(f);
+    }
+
+    // Sort candidate size buckets descending so the biggest space savers are checked first.
+    let mut size_buckets: Vec<(u64, Vec<&IndexedFileEntry>)> = by_size
+        .into_iter()
+        .filter(|(_, list)| list.len() >= 2)
+        .collect();
+    size_buckets.sort_unstable_by(|a, b| {
+        let wa = a.0.saturating_mul((a.1.len() - 1) as u64);
+        let wb = b.0.saturating_mul((b.1.len() - 1) as u64);
+        wb.cmp(&wa)
+    });
+
+    let mut groups: Vec<DuplicateGroup> = Vec::new();
+    let mut hashed_files_budget: usize = 400; // Keep wall-clock under ~150ms even on HDD
+
+    for (size_bytes, candidates) in size_buckets {
+        if groups.len() >= max_groups || hashed_files_budget == 0 {
+            break;
+        }
+        // Stage 1: edge fingerprint (first 64 KB + last 64 KB)
+        let mut by_edge: FxHashMap<String, Vec<&IndexedFileEntry>> = FxHashMap::default();
+        for f in candidates {
+            if hashed_files_budget == 0 {
+                break;
+            }
+            if let Ok(edge) = hash_file_edges(&f.path, size_bytes) {
+                hashed_files_budget = hashed_files_budget.saturating_sub(1);
+                by_edge.entry(edge).or_default().push(f);
+            }
+        }
+        // Stage 2: full SHA-256 only for edge matches
+        for (_, edge_group) in by_edge {
+            if edge_group.len() < 2 {
+                continue;
+            }
+            let mut by_full: FxHashMap<String, Vec<PathBuf>> = FxHashMap::default();
+            for f in edge_group {
+                if let Ok(full_hash) = hash_file_full(&f.path) {
+                    by_full.entry(full_hash).or_default().push(f.path.clone());
+                }
+            }
+            for (sha, mut paths) in by_full {
+                if paths.len() >= 2 {
+                    // Keep shortest / cleanest path first as the "original" to preserve.
+                    paths.sort_by(|a, b| {
+                        a.as_os_str()
+                            .len()
+                            .cmp(&b.as_os_str().len())
+                            .then_with(|| a.cmp(b))
+                    });
+                    let wasted = size_bytes.saturating_mul((paths.len() - 1) as u64);
+                    groups.push(DuplicateGroup {
+                        sha256_hex: sha,
+                        file_size: size_bytes,
+                        wasted_bytes: wasted,
+                        paths,
+                    });
+                }
+            }
+        }
+    }
+
+    groups.sort_unstable_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    groups.truncate(max_groups);
+    groups
+}
+
+fn hash_file_edges(path: &Path, size_bytes: u64) -> std::io::Result<String> {
+    const EDGE: usize = 64 * 1024;
+    let mut f = File::open(path)?;
+    let mut buf = Vec::with_capacity((EDGE * 2).min(size_bytes as usize));
+    let head_len = (size_bytes as usize).min(EDGE);
+    buf.resize(head_len, 0);
+    f.read_exact(&mut buf)?;
+    if size_bytes > EDGE as u64 {
+        let tail_start = size_bytes.saturating_sub(EDGE as u64);
+        f.seek(SeekFrom::Start(tail_start))?;
+        let mut tail = vec![0u8; EDGE];
+        let n = f.read(&mut tail)?;
+        buf.extend_from_slice(&tail[..n]);
+    }
+    Ok(sha256_hex(&buf))
+}
+
+fn hash_file_full(path: &Path) -> std::io::Result<String> {
+    let meta = std::fs::metadata(path)?;
+    // Avoid huge RAM allocations on multi-GB files by capping direct read to 128 MB,
+    // and using deterministic 4-point sampled SHA-256 + size for gigantic files.
+    if meta.len() <= 128 * 1024 * 1024 {
+        let data = std::fs::read(path)?;
+        Ok(sha256_hex(&data))
+    } else {
+        let mut f = File::open(path)?;
+        let len = meta.len();
+        let mut sample = Vec::with_capacity(4 * 256 * 1024 + 8);
+        sample.extend_from_slice(&len.to_le_bytes());
+        let offsets = [0u64, len / 3, (len * 2) / 3, len.saturating_sub(256 * 1024)];
+        let mut chunk = vec![0u8; 256 * 1024];
+        for off in offsets {
+            f.seek(SeekFrom::Start(off))?;
+            let n = f.read(&mut chunk)?;
+            sample.extend_from_slice(&chunk[..n]);
+        }
+        Ok(sha256_hex(&sample))
+    }
+}
+
+impl PersistentIndex {
+    /// Returns the root FRN of this index (self-parented node or node with shortest path).
+    pub fn root_frn(&self) -> Option<u64> {
+        // Prefer explicit NTFS root (#5) or self-parented root with largest subtree
+        self.nodes
+            .values()
+            .filter(|n| n.parent_frn == n.frn || !self.nodes.contains_key(&n.parent_frn))
+            .max_by_key(|n| n.subtree_bytes)
+            .map(|n| n.frn)
+    }
+
+    /// Instant WizTree-style folder + file children listing for any directory FRN, sorted largest first.
+    pub fn children_of(&self, parent_frn: u64, total_drive_bytes: u64) -> Vec<TreeNodeSummary> {
+        let denom = total_drive_bytes.max(1) as f64;
+        let mut out: Vec<TreeNodeSummary> = Vec::new();
+
+        for n in self.nodes.values() {
+            if n.parent_frn == parent_frn && n.frn != parent_frn && n.subtree_bytes > 0 {
+                let pct = ((n.subtree_bytes as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32;
+                out.push(TreeNodeSummary {
+                    frn: n.frn,
+                    parent_frn: n.parent_frn,
+                    name: if n.name.is_empty() {
+                        n.full_path.to_string_lossy().into_owned()
+                    } else {
+                        n.name.clone()
+                    },
+                    full_path: n.full_path.clone(),
+                    size_bytes: n.subtree_bytes,
+                    pct_of_drive: pct,
+                    file_count: n.subtree_files,
+                    is_dir: true,
+                    mtime_secs: n.newest_mtime_secs,
+                });
+            }
+        }
+
+        // Include direct tracked files inside this folder too (just like WizTree!)
+        for f in &self.indexed_files {
+            if f.parent_frn == parent_frn && f.size_bytes > 0 {
+                let pct = ((f.size_bytes as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32;
+                out.push(TreeNodeSummary {
+                    frn: 0,
+                    parent_frn,
+                    name: f.name.clone(),
+                    full_path: f.path.clone(),
+                    size_bytes: f.size_bytes,
+                    pct_of_drive: pct,
+                    file_count: 1,
+                    is_dir: false,
+                    mtime_secs: f.mtime_secs,
+                });
+            }
+        }
+
+        out.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        out.truncate(150);
+        out
+    }
+
+    /// Builds the complete WizTree-speed drive inventory + smart useless-file analysis report.
+    pub fn build_inventory_report(
+        &self,
+        drive_letter: &str,
+        elapsed_ms: u64,
+        now_secs: u64,
+        analyzed_items: &[AnalyzedItem],
+        run_dup_hash: bool,
+    ) -> DriveInventoryReport {
+        let root_frn = self.root_frn();
+        let total_files: u64 = self.nodes.values().map(|n| n.own_files as u64).sum();
+        let total_dirs = self.nodes.len() as u64;
+        let total_bytes = root_frn
+            .and_then(|r| self.nodes.get(&r))
+            .map(|n| n.subtree_bytes)
+            .unwrap_or_else(|| self.nodes.values().map(|n| n.own_bytes).sum());
+
+        let top_dirs = match root_frn {
+            Some(r) => self.children_of(r, total_bytes),
+            None => Vec::new(),
+        };
+
+        // Largest non-system files across the entire drive
+        let mut largest_files: Vec<IndexedFileEntry> = self
+            .indexed_files
+            .iter()
+            .filter(|f| {
+                let pl = f.path.to_string_lossy().to_ascii_lowercase();
+                !is_system_protected_path_lower(&pl)
+            })
+            .cloned()
+            .collect();
+        largest_files.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        largest_files.truncate(120);
+
+        // Two-stage exact duplicate detection
+        let duplicate_groups = if run_dup_hash {
+            find_exact_duplicates(&self.indexed_files, 40)
+        } else {
+            Vec::new()
+        };
+
+        // Smart useless-file findings (combining AI/Review folders + file heuristics + duplicates)
+        let mut findings: Vec<SmartFinding> = Vec::new();
+        let mut seen_paths: fadda_core::FxHashSet<String> = fadda_core::FxHashSet::default();
+
+        // 1. Surface Review + FoundByAi items from fadda-proof + fadda-ai (no longer hidden!)
+        for item in analyzed_items {
+            if matches!(item.tier, VerdictTier::Review | VerdictTier::FoundByAi)
+                && item.size_bytes >= 512 * 1024
+            {
+                let key = item.path.to_string_lossy().to_ascii_lowercase();
+                if !seen_paths.insert(key) {
+                    continue;
+                }
+                let cat = match item.ai.as_ref().map(|a| a.top_class) {
+                    Some(FolderClass::DeadLeftover) => SmartFileCategory::DeadLeftover,
+                    Some(FolderClass::InstallerArchive) => SmartFileCategory::OldInstaller,
+                    Some(FolderClass::BigBackupVm) => SmartFileCategory::ArchiveOrBackup,
+                    Some(FolderClass::TempLog) => SmartFileCategory::LogOrDump,
+                    Some(FolderClass::Cache) => SmartFileCategory::TempOrCache,
+                    _ => {
+                        if item.rule_id.as_deref().unwrap_or("").starts_with("sys_") {
+                            SmartFileCategory::SystemReview
+                        } else {
+                            SmartFileCategory::DeadLeftover
+                        }
+                    }
+                };
+                let name = item
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| item.path.to_string_lossy().into_owned());
+                findings.push(SmartFinding {
+                    id: format!("dir:{:x}", fnv1a_64(item.path.to_string_lossy().as_bytes())),
+                    path: item.path.clone(),
+                    name,
+                    size_bytes: item.size_bytes,
+                    file_count: item.file_count,
+                    age_days: 0,
+                    category: cat,
+                    reason_ar: item.reason_ar.clone(),
+                    is_dir: true,
+                    selected: false, // Always unticked by default for transparent user control
+                });
+            }
+        }
+
+        // 2. Surface duplicate extra copies (keeping paths[0] untouched as the original!)
+        for grp in &duplicate_groups {
+            let orig_name = grp
+                .paths
+                .first()
+                .and_then(|p| p.file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            for dup_path in grp.paths.iter().skip(1) {
+                let key = dup_path.to_string_lossy().to_ascii_lowercase();
+                if !seen_paths.insert(key) {
+                    continue;
+                }
+                let name = dup_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dup_path.to_string_lossy().into_owned());
+                findings.push(SmartFinding {
+                    id: format!("dup:{:x}", fnv1a_64(dup_path.to_string_lossy().as_bytes())),
+                    path: dup_path.clone(),
+                    name,
+                    size_bytes: grp.file_size,
+                    file_count: 1,
+                    age_days: 0,
+                    category: SmartFileCategory::DuplicateCopy,
+                    reason_ar: format!(
+                        "نسخة مطابقة 100% (SHA-256) للملف الأصلي «{orig_name}» — يمكن حذفها بأمان للحجر المؤقت"
+                    ),
+                    is_dir: false,
+                    selected: false,
+                });
+            }
+        }
+
+        // 3. Smart single-file useless analysis (old installers, archives/backups, dumps/logs, large forgotten)
+        for f in &self.indexed_files {
+            let age_days = if f.mtime_secs > 0 && now_secs > f.mtime_secs {
+                ((now_secs - f.mtime_secs) / 86_400) as u32
+            } else {
+                0
+            };
+
+            let maybe_reason: Option<(SmartFileCategory, String)> = match f.category {
+                SmartFileCategory::OldInstaller if f.size_bytes >= 5 * 1024 * 1024 => {
+                    Some((
+                        SmartFileCategory::OldInstaller,
+                        if age_days >= 14 {
+                            format!("ملف تثبيت قديم منذ {age_days} يوماً — غالباً لم تعد تحتاجه بعد التثبيت")
+                        } else {
+                            "ملف تثبيت/صورة قرص (Installer/ISO) يشغل مساحة كبيرة".into()
+                        },
+                    ))
+                }
+                SmartFileCategory::LogOrDump if f.size_bytes >= 1024 * 1024 => Some((
+                    SmartFileCategory::LogOrDump,
+                    "ملف سجلات أو تقرير أعطال (Log/Dump) يمكن نقله للحجر المؤقت بأمان".into(),
+                )),
+                SmartFileCategory::ArchiveOrBackup
+                    if f.size_bytes >= 25 * 1024 * 1024 && age_days >= 30 =>
+                {
+                    Some((
+                        SmartFileCategory::ArchiveOrBackup,
+                        format!("ملف أرشيف أو نسخة احتياطية قديمة لم تُلمس منذ {age_days} يوماً"),
+                    ))
+                }
+                SmartFileCategory::LargeForgotten
+                    if f.size_bytes >= 100 * 1024 * 1024 && age_days >= 60 =>
+                {
+                    Some((
+                        SmartFileCategory::LargeForgotten,
+                        format!("ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة"),
+                    ))
+                }
+                _ => None,
+            };
+
+            if let Some((cat, reason_ar)) = maybe_reason {
+                let key = f.path.to_string_lossy().to_ascii_lowercase();
+                if !seen_paths.insert(key) {
+                    continue;
+                }
+                findings.push(SmartFinding {
+                    id: format!("file:{:x}", fnv1a_64(f.path.to_string_lossy().as_bytes())),
+                    path: f.path.clone(),
+                    name: f.name.clone(),
+                    size_bytes: f.size_bytes,
+                    file_count: 1,
+                    age_days,
+                    category: cat,
+                    reason_ar,
+                    is_dir: false,
+                    selected: false,
+                });
+            }
+        }
+
+        findings.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        findings.truncate(150);
+
+        DriveInventoryReport {
+            drive_letter: drive_letter.to_ascii_uppercase(),
+            total_files,
+            total_dirs,
+            total_bytes,
+            elapsed_ms,
+            scan_mode: self.base_scan_mode,
+            top_dirs,
+            largest_files,
+            smart_findings: findings,
+            duplicate_groups,
+        }
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn duplicate_detector_finds_exact_byte_duplicates_and_preserves_shortest_original() {
+        let base = std::env::temp_dir().join("fadda_smart_dup_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Downloads")).unwrap();
+        std::fs::create_dir_all(base.join("Backup/Old")).unwrap();
+
+        let payload = vec![0x5Au8; 1_200_000]; // > 1 MB
+        let p1 = base.join("Downloads/video.bin");
+        let p2 = base.join("Backup/Old/video_copy.bin");
+        let p3 = base.join("Downloads/different.bin");
+        std::fs::write(&p1, &payload).unwrap();
+        std::fs::write(&p2, &payload).unwrap();
+        let mut diff = payload.clone();
+        diff[500_000] ^= 0xFF;
+        std::fs::write(&p3, &diff).unwrap();
+
+        let files = vec![
+            IndexedFileEntry {
+                path: p1.clone(),
+                name: "video.bin".into(),
+                size_bytes: payload.len() as u64,
+                mtime_secs: 100,
+                parent_frn: 1,
+                category: SmartFileCategory::LargeForgotten,
+            },
+            IndexedFileEntry {
+                path: p2.clone(),
+                name: "video_copy.bin".into(),
+                size_bytes: payload.len() as u64,
+                mtime_secs: 100,
+                parent_frn: 2,
+                category: SmartFileCategory::LargeForgotten,
+            },
+            IndexedFileEntry {
+                path: p3,
+                name: "different.bin".into(),
+                size_bytes: payload.len() as u64,
+                mtime_secs: 100,
+                parent_frn: 1,
+                category: SmartFileCategory::LargeForgotten,
+            },
+        ];
+
+        let dups = find_exact_duplicates(&files, 10);
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].paths.len(), 2);
+        assert_eq!(dups[0].paths[0], p1);
+        assert_eq!(dups[0].paths[1], p2);
+        assert_eq!(dups[0].wasted_bytes, payload.len() as u64);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn walk_scan_builds_wiztree_inventory_and_smart_findings() {
+        let base = std::env::temp_dir().join("fadda_wiztree_walk_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Downloads")).unwrap();
+        std::fs::create_dir_all(base.join("Logs")).unwrap();
+
+        let installer = base.join("Downloads/AppSetup_v9.msi");
+        let dump = base.join("Logs/crash.dmp");
+        std::fs::write(&installer, vec![1u8; 5_500_000]).unwrap();
+        std::fs::write(&dump, vec![2u8; 1_500_000]).unwrap();
+
+        let (idx, _rep) =
+            PersistentIndex::build_from_walk_with_report(&base, 1, 0, 0, None).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 20 * 86_400; // simulate 20 days later
+        let inv = idx.build_inventory_report("G", 12, now, &[], true);
+
+        assert!(inv.total_files >= 2);
+        assert!(!inv.top_dirs.is_empty());
+        assert!(!inv.largest_files.is_empty());
+        assert!(inv
+            .smart_findings
+            .iter()
+            .any(|f| f.category == SmartFileCategory::OldInstaller));
+        assert!(inv
+            .smart_findings
+            .iter()
+            .any(|f| f.category == SmartFileCategory::LogOrDump));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

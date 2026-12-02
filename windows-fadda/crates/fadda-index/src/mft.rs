@@ -901,6 +901,8 @@ impl MftIndexBuilder {
         let mut pagefile_bytes: u64 = 0;
         let mut hiberfil_bytes: u64 = 0;
         let mut swapfile_bytes: u64 = 0;
+        let mut tracked_files: Vec<fadda_core::IndexedFileEntry> =
+            Vec::with_capacity(crate::smart::MAX_TRACKED_FILES.min(1024));
 
         for mut f in self.files {
             if let Some(ext) = self.extensions.remove(&f.record_index) {
@@ -990,7 +992,39 @@ impl MftIndexBuilder {
             if b == 3 {
                 acc.has_executables = true;
             }
+
+            // Capture bounded WizTree-style smart file candidates in the exact same MFT pass!
+            if crate::smart::should_track_mft_file(&f.name, f.size_bytes) {
+                if let Some(Some(parent_path)) = resolved.get(&f.parent_idx) {
+                    let full_file_path = parent_path.join(&f.name);
+                    if let Some(cat) = crate::smart::classify_file_candidate(
+                        &f.name,
+                        &full_file_path,
+                        f.size_bytes,
+                    ) {
+                        let parent_frn = self
+                            .dirs
+                            .get(&f.parent_idx)
+                            .map(|d| d.frn)
+                            .unwrap_or(f.parent_idx);
+                        tracked_files.push(fadda_core::IndexedFileEntry {
+                            path: full_file_path,
+                            name: f.name,
+                            size_bytes: f.size_bytes,
+                            mtime_secs: f.mtime_secs,
+                            parent_frn,
+                            category: cat,
+                        });
+                        if tracked_files.len() >= crate::smart::MAX_TRACKED_FILES * 2 {
+                            crate::smart::compact_tracked_files(&mut tracked_files);
+                        }
+                    }
+                }
+            }
         }
+
+        crate::smart::compact_tracked_files(&mut tracked_files);
+        idx.indexed_files = tracked_files;
 
         // 4. Emit DirAggregate for every reachable directory and sum non-resident $INDEX_ALLOCATION
         //    Pre-size idx.nodes and move owned PathBuf/String out of `resolved` and `self.dirs`

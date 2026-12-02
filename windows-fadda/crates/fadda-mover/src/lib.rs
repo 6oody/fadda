@@ -16,6 +16,12 @@
 //!    - Records every moved app in `<StorageRoot>/moved_apps.json`.
 //!    - `restore_moved_app()` deletes the reparse point, copies files back, verifies, and cleans up.
 
+pub mod folders;
+pub mod usage;
+
+pub use folders::{discover_personal_folders, move_personal_folder, PersonalFolderInfo};
+pub use usage::{launch_app_command, AppUsageStatus};
+
 use fadda_core::{drives::get_free_bytes_for_path, AuditLog, StorageRoot};
 use std::fs;
 use std::io;
@@ -27,6 +33,7 @@ pub struct DetectedApp {
     pub id: String,
     pub name: String,
     pub publisher: String,
+    pub version: String,
     pub category: String,
     pub drive_letter: String,
     pub original_drive_letter: String,
@@ -40,6 +47,11 @@ pub struct DetectedApp {
     pub moved_at: Option<String>,
     pub junction_active: bool,
     pub is_running: bool,
+    pub last_used_days: Option<u32>,
+    pub usage_status: AppUsageStatus,
+    pub usage_source: String,
+    pub uninstall_cmd: Option<String>,
+    pub repair_cmd: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1237,22 +1249,60 @@ impl AppMover {
         fs::write(self.manifest_path(), buf)
     }
 
-    /// Scans Windows Program Files, Steam/Epic/Riot libraries, and moved manifest across all drives.
+    /// Scans Windows Uninstall Registry hives, Program Files, `%LocalAppData%\Programs`,
+    /// Steam/Epic/Riot libraries, and moved manifest across all drives, enriched with
+    /// Windows Prefetch + BAM/DAM + UserAssist usage tracking for the Unused Programs Advisor.
     pub fn discover_apps(&self, drive_filter: Option<&str>) -> Vec<DetectedApp> {
         let moved = self.load_moved_records();
         let mut apps: Vec<DetectedApp> = Vec::new();
         let mut seen_paths = std::collections::HashSet::<String>::new();
+        let mut seen_names = std::collections::HashSet::<String>::new();
+        let usage_snap = usage::collect_windows_usage_snapshot();
+        let reg_apps = usage::discover_registry_apps();
+        let now_secs = usage::now_unix_secs();
+
+        // Index registry entries by normalized install path AND by normalized display name
+        let mut reg_by_path: std::collections::HashMap<String, &usage::RegistryAppEntry> =
+            std::collections::HashMap::new();
+        let mut reg_by_name: std::collections::HashMap<String, &usage::RegistryAppEntry> =
+            std::collections::HashMap::new();
+        for ra in &reg_apps {
+            reg_by_name.insert(ra.display_name.to_ascii_lowercase(), ra);
+            if let Some(loc) = &ra.install_location {
+                reg_by_path.insert(
+                    loc.to_string_lossy()
+                        .trim_end_matches(&['\\', '/'][..])
+                        .to_ascii_lowercase(),
+                    ra,
+                );
+            }
+        }
 
         // 1. Add all previously moved apps first so user always sees active junctions & can Restore
         for r in &moved {
             let key = r.original_path.to_ascii_lowercase();
-            seen_paths.insert(key);
+            seen_paths.insert(key.clone());
+            seen_names.insert(r.name.to_ascii_lowercase());
             let orig = PathBuf::from(&r.original_path);
             let active = is_reparse_point_path(&orig);
+            let reg = reg_by_path
+                .get(key.trim_end_matches(&['\\', '/'][..]))
+                .or_else(|| reg_by_name.get(&r.name.to_ascii_lowercase()))
+                .copied();
+            let lookup_dir = PathBuf::from(&r.moved_to_path);
+            let used = usage_snap
+                .lookup_app(&lookup_dir, &r.name)
+                .or_else(|| usage_snap.lookup_app(&orig, &r.name));
+            let (usage_status, last_used_days) = usage::classify_usage(
+                used.as_ref().map(|u| u.0),
+                reg.and_then(|x| x.install_date_unix),
+                now_secs,
+            );
             apps.push(DetectedApp {
                 id: r.id.clone(),
                 name: r.name.clone(),
                 publisher: r.publisher.clone(),
+                version: reg.map(|x| x.version.clone()).unwrap_or_default(),
                 category: r.category.clone(),
                 drive_letter: r.current_drive.clone(),
                 original_drive_letter: r.original_drive.clone(),
@@ -1262,14 +1312,19 @@ impl AppMover {
                 is_movable: true,
                 block_reason_ar: None,
                 is_moved: true,
-                moved_to_path: Some(PathBuf::from(&r.moved_to_path)),
+                moved_to_path: Some(lookup_dir),
                 moved_at: Some(r.moved_at.clone()),
                 junction_active: active,
                 is_running: false,
+                last_used_days,
+                usage_status,
+                usage_source: used.map(|u| u.1).unwrap_or_default(),
+                uninstall_cmd: reg.and_then(|x| x.uninstall_cmd.clone()),
+                repair_cmd: reg.and_then(|x| x.repair_cmd.clone()),
             });
         }
 
-        // 2. Discover heavy installed program folders across all drives
+        // 2. Discover installed program folders across all drives (+ %LocalAppData%\Programs)
         let drives = fadda_core::drives::enumerate_drives();
         let mut candidate_roots: Vec<(PathBuf, &str)> = Vec::new();
         for d in &drives {
@@ -1288,6 +1343,12 @@ impl AppMover {
                 }
             }
         }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let p = PathBuf::from(local_app).join("Programs");
+            if p.is_dir() {
+                candidate_roots.push((p, "utility"));
+            }
+        }
 
         // Query Windows services once (hidden, no CMD window) instead of once per folder.
         let services = snapshot_windows_services();
@@ -1301,7 +1362,10 @@ impl AppMover {
                 if !p.is_dir() || is_reparse_point_path(&p) {
                     continue;
                 }
-                let key = p.to_string_lossy().to_ascii_lowercase();
+                let key = p
+                    .to_string_lossy()
+                    .trim_end_matches(&['\\', '/'][..])
+                    .to_ascii_lowercase();
                 if seen_paths.contains(&key) {
                     continue;
                 }
@@ -1311,11 +1375,25 @@ impl AppMover {
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let (size_bytes, file_count) = measure_dir(&p);
-                // Only show substantial folders >= 150 MB to keep the list clean and fast
-                if size_bytes < 150 * 1024 * 1024 {
+                // Show programs >= 20 MB (previously 150 MB) so Unused Programs Advisor sees mid-sized apps too
+                if size_bytes < 20 * 1024 * 1024 {
                     continue;
                 }
                 seen_paths.insert(key.clone());
+                let name_l = name.to_ascii_lowercase();
+                seen_names.insert(name_l.clone());
+
+                let reg = reg_by_path
+                    .get(&key)
+                    .or_else(|| reg_by_name.get(&name_l))
+                    .copied();
+                let used = usage_snap.lookup_app(&p, &name);
+                let (usage_status, last_used_days) = usage::classify_usage(
+                    used.as_ref().map(|u| u.0),
+                    reg.and_then(|x| x.install_date_unix),
+                    now_secs,
+                );
+
                 let drive_letter = extract_drive_letter(&p);
                 let running_proc = find_running_process_in_dir(&p);
                 let is_running = running_proc.is_some();
@@ -1335,7 +1413,6 @@ impl AppMover {
                         }
                         Err(msg) => (false, Some(msg)),
                     };
-                let name_l = name.to_ascii_lowercase();
                 let category = if default_cat == "game"
                     || name_l.contains("steam")
                     || name_l.contains("epic")
@@ -1363,12 +1440,14 @@ impl AppMover {
                 let id = format!("app-{:x}", fnv1a_64(key.as_bytes()));
                 apps.push(DetectedApp {
                     id,
-                    name,
-                    publisher: root
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Windows")
-                        .to_string(),
+                    name: reg.map(|x| x.display_name.clone()).unwrap_or(name),
+                    publisher: reg.map(|x| x.publisher.clone()).unwrap_or_else(|| {
+                        root.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Windows")
+                            .to_string()
+                    }),
+                    version: reg.map(|x| x.version.clone()).unwrap_or_default(),
                     category: category.into(),
                     drive_letter: drive_letter.clone(),
                     original_drive_letter: drive_letter,
@@ -1382,8 +1461,78 @@ impl AppMover {
                     moved_at: None,
                     junction_active: false,
                     is_running,
+                    last_used_days,
+                    usage_status,
+                    usage_source: used.map(|u| u.1).unwrap_or_default(),
+                    uninstall_cmd: reg.and_then(|x| x.uninstall_cmd.clone()),
+                    repair_cmd: reg.and_then(|x| x.repair_cmd.clone()),
                 });
             }
+        }
+
+        // 3. Add Registry-installed programs not already covered by folder scan (for Uninstall / Unused Advisor)
+        for ra in reg_apps {
+            let name_l = ra.display_name.to_ascii_lowercase();
+            if seen_names.contains(&name_l) {
+                continue;
+            }
+            if let Some(loc) = &ra.install_location {
+                let k = loc
+                    .to_string_lossy()
+                    .trim_end_matches(&['\\', '/'][..])
+                    .to_ascii_lowercase();
+                if seen_paths.contains(&k) {
+                    continue;
+                }
+                seen_paths.insert(k);
+            }
+            seen_names.insert(name_l);
+
+            let install_path = ra.install_location.clone().unwrap_or_default();
+            let drive_letter = if install_path.as_os_str().is_empty() {
+                "C".to_string()
+            } else {
+                extract_drive_letter(&install_path)
+            };
+            let used = usage_snap.lookup_app(&install_path, &ra.display_name);
+            let (usage_status, last_used_days) =
+                usage::classify_usage(used.as_ref().map(|u| u.0), ra.install_date_unix, now_secs);
+            let is_movable = !install_path.as_os_str().is_empty()
+                && install_path.is_dir()
+                && check_move_allowed(&install_path).is_ok();
+            let block_reason_ar = if is_movable {
+                None
+            } else {
+                Some("متاح لإزالة التثبيت أو الإصلاح من إدارة البرامج".into())
+            };
+            let id = format!(
+                "reg-{:x}",
+                fnv1a_64(ra.display_name.to_ascii_lowercase().as_bytes())
+            );
+            apps.push(DetectedApp {
+                id,
+                name: ra.display_name,
+                publisher: ra.publisher,
+                version: ra.version,
+                category: "utility".into(),
+                drive_letter: drive_letter.clone(),
+                original_drive_letter: drive_letter,
+                install_path,
+                size_bytes: ra.estimated_size_bytes,
+                file_count: 0,
+                is_movable,
+                block_reason_ar,
+                is_moved: false,
+                moved_to_path: None,
+                moved_at: None,
+                junction_active: false,
+                is_running: false,
+                last_used_days,
+                usage_status,
+                usage_source: used.map(|u| u.1).unwrap_or_default(),
+                uninstall_cmd: ra.uninstall_cmd,
+                repair_cmd: ra.repair_cmd,
+            });
         }
 
         if let Some(df) = drive_filter {
@@ -1394,8 +1543,40 @@ impl AppMover {
         }
 
         apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
-        apps.truncate(80);
+        apps.truncate(200);
         apps
+    }
+
+    /// Launch the official Windows uninstaller for an installed program.
+    pub fn uninstall_app(&self, app: &DetectedApp) -> Result<String, String> {
+        let cmd = app
+            .uninstall_cmd
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "لا يوجد أمر إزالة مسجل لـ «{}» — يمكنك نقله لقرص آخر بدلاً من ذلك",
+                    app.name
+                )
+            })?;
+        let res = usage::launch_app_command(cmd, "إزالة التثبيت")?;
+        let _ = self
+            .audit
+            .record("uninstall_app", &app.name, "LAUNCHED", cmd);
+        Ok(res)
+    }
+
+    /// Launch the official Windows repair / modify wizard for an installed program.
+    pub fn repair_app(&self, app: &DetectedApp) -> Result<String, String> {
+        let cmd = app
+            .repair_cmd
+            .as_deref()
+            .or(app.uninstall_cmd.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("لا يوجد خيار إصلاح مسجل للبرنامج «{}»", app.name))?;
+        let res = usage::launch_app_command(cmd, "إصلاح البرنامج")?;
+        let _ = self.audit.record("repair_app", &app.name, "LAUNCHED", cmd);
+        Ok(res)
     }
 
     /// Moves any allowed folder or installed program from its current drive to `target_drive`

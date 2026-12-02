@@ -919,7 +919,11 @@ impl WindowHost {
     fn poll_worker(&mut self) {
         let mut changed = false;
         while let Ok(ev) = self.evt_rx.try_recv() {
+            let sync_theme = matches!(ev, WorkerEvent::Initialized { .. });
             self.state.apply_event(ev);
+            if sync_theme {
+                sync_dwm_titlebar(self.hwnd, self.state.theme.is_dark());
+            }
             changed = true;
         }
         if changed {
@@ -943,6 +947,12 @@ impl WindowHost {
             UiAction::ToggleTheme => {
                 self.state.theme = self.state.theme.toggle();
                 sync_dwm_titlebar(self.hwnd, self.state.theme.is_dark());
+                let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
+                    refpack_enabled: self.state.refpack_enabled,
+                    live_query_opt_in: self.state.live_query_opt_in,
+                    dark_mode: self.state.theme.is_dark(),
+                    quarantine_days: self.state.quarantine_days,
+                });
             }
             UiAction::ElevateAdmin => match relaunch_as_admin() {
                 Ok(()) => unsafe {
@@ -966,9 +976,105 @@ impl WindowHost {
                     self.state.cleaner_drive = drv;
                     self.state.summary = None;
                     self.state.analyzed_items.clear();
+                    self.state.inventory = None;
+                    self.state.tree_stack.clear();
+                    self.state.tree_nodes.clear();
+                    self.state.selected_smart_ids.clear();
                     self.state.confirm_clean = false;
                     self.state.expanded_item_idx = None;
                     self.state.cleaner_status = None;
+                }
+            }
+            UiAction::SetCleanerSubTab(sub) => {
+                self.state.cleaner_subtab = sub;
+                self.state.set_current_scroll(0.0);
+            }
+            UiAction::ToggleSmartFinding(id) => {
+                if !self.state.selected_smart_ids.remove(&id) {
+                    self.state.selected_smart_ids.insert(id);
+                }
+            }
+            UiAction::ToggleSmartSelectAll => {
+                if let Some(ref inv) = self.state.inventory {
+                    let all_sel = !inv.smart_findings.is_empty()
+                        && self.state.selected_smart_ids.len() >= inv.smart_findings.len();
+                    if all_sel {
+                        self.state.selected_smart_ids.clear();
+                    } else {
+                        self.state.selected_smart_ids =
+                            inv.smart_findings.iter().map(|f| f.id.clone()).collect();
+                    }
+                }
+            }
+            UiAction::QuarantineSelectedSmart => {
+                if !self.state.cleaner_busy && !self.state.selected_smart_ids.is_empty() {
+                    let paths: Vec<PathBuf> = self
+                        .state
+                        .inventory
+                        .as_ref()
+                        .map(|inv| {
+                            inv.smart_findings
+                                .iter()
+                                .filter(|f| self.state.selected_smart_ids.contains(&f.id))
+                                .map(|f| f.path.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !paths.is_empty() {
+                        self.state.cleaner_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::QuarantinePaths {
+                            paths,
+                            drive: self.state.cleaner_drive.clone(),
+                        });
+                    }
+                }
+            }
+            UiAction::DrillTreeNode(frn, name) => {
+                if frn > 0 {
+                    let total_bytes = self
+                        .state
+                        .inventory
+                        .as_ref()
+                        .map(|i| i.total_bytes)
+                        .unwrap_or(0);
+                    self.state.tree_stack.push((frn, name));
+                    self.state.set_current_scroll(0.0);
+                    let _ = self.cmd_tx.send(WorkerCmd::TreeChildren {
+                        parent_frn: frn,
+                        total_bytes,
+                    });
+                }
+            }
+            UiAction::TreeGoUp => {
+                self.state.tree_stack.pop();
+                self.state.set_current_scroll(0.0);
+                if let Some(&(parent_frn, _)) = self.state.tree_stack.last() {
+                    let total_bytes = self
+                        .state
+                        .inventory
+                        .as_ref()
+                        .map(|i| i.total_bytes)
+                        .unwrap_or(0);
+                    let _ = self.cmd_tx.send(WorkerCmd::TreeChildren {
+                        parent_frn,
+                        total_bytes,
+                    });
+                } else {
+                    self.state.tree_nodes = self
+                        .state
+                        .inventory
+                        .as_ref()
+                        .map(|i| i.top_dirs.clone())
+                        .unwrap_or_default();
+                }
+            }
+            UiAction::QuarantineTreePath(path) => {
+                if !self.state.cleaner_busy {
+                    self.state.cleaner_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::QuarantinePaths {
+                        paths: vec![path],
+                        drive: self.state.cleaner_drive.clone(),
+                    });
                 }
             }
             UiAction::RunAnalyze => {
@@ -1009,9 +1115,45 @@ impl WindowHost {
                     Some(idx)
                 };
             }
+            UiAction::SetAppSubTab(sub) => {
+                self.state.app_subtab = sub;
+                self.state.pending_move_idx = None;
+                self.state.set_current_scroll(0.0);
+                if !self.state.apps_loaded && !self.state.apps_busy {
+                    self.state.apps_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
+                }
+            }
             UiAction::SelectAppMoveTarget(drv) => {
                 self.state.appmove_target_drive = drv;
                 self.state.pending_move_idx = None;
+            }
+            UiAction::UninstallApp(idx) => {
+                if !self.state.apps_busy {
+                    if let Some(app) = self.state.all_apps.get(idx).cloned() {
+                        self.state.apps_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::UninstallApp(app));
+                    }
+                }
+            }
+            UiAction::RepairApp(idx) => {
+                if !self.state.apps_busy {
+                    if let Some(app) = self.state.all_apps.get(idx).cloned() {
+                        self.state.apps_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::RepairApp(app));
+                    }
+                }
+            }
+            UiAction::MovePersonalFolder(idx) => {
+                if !self.state.apps_busy {
+                    if let Some(folder) = self.state.personal_folders.get(idx).cloned() {
+                        self.state.apps_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::MovePersonalFolder {
+                            folder,
+                            target_drive: self.state.appmove_target_drive.clone(),
+                        });
+                    }
+                }
             }
             UiAction::RefreshApps => {
                 if !self.state.apps_busy {
@@ -1122,6 +1264,8 @@ impl WindowHost {
                 let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
                     refpack_enabled: self.state.refpack_enabled,
                     live_query_opt_in: self.state.live_query_opt_in,
+                    dark_mode: self.state.theme.is_dark(),
+                    quarantine_days: self.state.quarantine_days,
                 });
             }
             UiAction::ToggleLiveQuery => {
@@ -1129,6 +1273,17 @@ impl WindowHost {
                 let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
                     refpack_enabled: self.state.refpack_enabled,
                     live_query_opt_in: self.state.live_query_opt_in,
+                    dark_mode: self.state.theme.is_dark(),
+                    quarantine_days: self.state.quarantine_days,
+                });
+            }
+            UiAction::SetQuarantineDays(days) => {
+                self.state.quarantine_days = days;
+                let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
+                    refpack_enabled: self.state.refpack_enabled,
+                    live_query_opt_in: self.state.live_query_opt_in,
+                    dark_mode: self.state.theme.is_dark(),
+                    quarantine_days: self.state.quarantine_days,
                 });
             }
         }

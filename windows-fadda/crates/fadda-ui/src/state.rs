@@ -4,8 +4,11 @@
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
 use crate::UiSummary;
-use fadda_core::{drives::NativeDriveInfo, AnalyzedItem, FaddaSettings, VerdictTier};
-use fadda_mover::{DetectedApp, MoveOutcome};
+use fadda_core::{
+    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, TreeNodeSummary,
+    VerdictTier,
+};
+use fadda_mover::{AppUsageStatus, DetectedApp, MoveOutcome, PersonalFolderInfo};
 use fadda_undelete::{
     DeletedFileEntry, PayloadLocation, Recoverability, RecoveryOutcome, ScanSource,
     UndeleteScanReport,
@@ -86,6 +89,70 @@ pub trait DesktopGuiBackend: Send {
         entry: &DeletedFileEntry,
         dest_dir: &Path,
     ) -> Result<RecoveryOutcome, String>;
+
+    // Phase 1+ capabilities with safe defaults so existing mock backends keep compiling.
+    fn last_drive_inventory(&self) -> Option<DriveInventoryReport> {
+        None
+    }
+    fn tree_children(&self, _parent_frn: u64, _total_bytes: u64) -> Vec<TreeNodeSummary> {
+        Vec::new()
+    }
+    fn quarantine_selected_paths(&mut self, _paths: &[PathBuf], _drive: &str) -> ActionResult {
+        ActionResult::Err("خدمة الحجر الذكي غير متوفرة في هذا المحرك".into())
+    }
+    fn save_settings(&mut self) {}
+    fn uninstall_app(&mut self, _app: &DetectedApp) -> Result<String, String> {
+        Err("إزالة التثبيت غير مدعومة في هذا المحرك".into())
+    }
+    fn repair_app(&mut self, _app: &DetectedApp) -> Result<String, String> {
+        Err("إصلاح البرنامج غير مدعوم في هذا المحرك".into())
+    }
+    fn discover_personal_folders(&mut self) -> Vec<PersonalFolderInfo> {
+        Vec::new()
+    }
+    fn move_personal_folder(
+        &mut self,
+        _folder: &PersonalFolderInfo,
+        _target_drive: &str,
+    ) -> Result<MoveOutcome, String> {
+        Err("نقل المجلدات الشخصية غير مدعوم في هذا المحرك".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanerSubTab {
+    Safe,
+    Smart,
+    Tree,
+}
+
+impl CleanerSubTab {
+    pub const ALL: [CleanerSubTab; 3] = [Self::Safe, Self::Smart, Self::Tree];
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::Safe => "آمن للتنظيف",
+            Self::Smart => "ملفات ذكية ومهملة",
+            Self::Tree => "شجرة المساحة (WizTree)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppSubTab {
+    Move,
+    UnusedAndManage,
+    PersonalFolders,
+}
+
+impl AppSubTab {
+    pub const ALL: [AppSubTab; 3] = [Self::Move, Self::UnusedAndManage, Self::PersonalFolders];
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::Move => "نقل البرامج",
+            Self::UnusedAndManage => "برامج غير مستخدمة وإدارة",
+            Self::PersonalFolders => "نقل المجلدات الشخصية",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +257,14 @@ pub enum WorkerCmd {
     RefreshDrives,
     Analyze(String),
     DeleteSafe,
+    QuarantinePaths {
+        paths: Vec<PathBuf>,
+        drive: String,
+    },
+    TreeChildren {
+        parent_frn: u64,
+        total_bytes: u64,
+    },
     Undo,
     DiscoverApps,
     MoveApp {
@@ -198,6 +273,13 @@ pub enum WorkerCmd {
         target_drive: String,
     },
     RestoreApp(String),
+    UninstallApp(DetectedApp),
+    RepairApp(DetectedApp),
+    DiscoverPersonalFolders,
+    MovePersonalFolder {
+        folder: PersonalFolderInfo,
+        target_drive: String,
+    },
     UndeleteQuick(String),
     UndeleteDeep(String),
     UndeleteRecover {
@@ -207,6 +289,8 @@ pub enum WorkerCmd {
     UpdateSettings {
         refpack_enabled: bool,
         live_query_opt_in: bool,
+        dark_mode: bool,
+        quarantine_days: u32,
     },
 }
 
@@ -214,15 +298,24 @@ pub enum WorkerEvent {
     Initialized {
         drives: Vec<NativeDriveInfo>,
         has_quarantine: bool,
+        settings: FaddaSettings,
     },
     Drives(Vec<NativeDriveInfo>),
     Analyzed {
         summary: UiSummary,
         items: Vec<AnalyzedItem>,
+        inventory: Option<DriveInventoryReport>,
         has_quarantine: bool,
     },
+    TreeChildrenLoaded(Vec<TreeNodeSummary>),
     DeletedSafe {
         result: ActionResult,
+        drives: Vec<NativeDriveInfo>,
+        has_quarantine: bool,
+    },
+    QuarantinedSmart {
+        result: ActionResult,
+        removed_paths: Vec<PathBuf>,
         drives: Vec<NativeDriveInfo>,
         has_quarantine: bool,
     },
@@ -231,15 +324,27 @@ pub enum WorkerEvent {
         drives: Vec<NativeDriveInfo>,
         has_quarantine: bool,
     },
-    AppsDiscovered(Vec<DetectedApp>),
+    AppsDiscovered {
+        movable_apps: Vec<DetectedApp>,
+        all_apps: Vec<DetectedApp>,
+        personal_folders: Vec<PersonalFolderInfo>,
+    },
     AppMoved {
         result: Result<MoveOutcome, String>,
-        apps: Vec<DetectedApp>,
+        movable_apps: Vec<DetectedApp>,
+        all_apps: Vec<DetectedApp>,
         drives: Vec<NativeDriveInfo>,
     },
     AppRestored {
         result: Result<MoveOutcome, String>,
-        apps: Vec<DetectedApp>,
+        movable_apps: Vec<DetectedApp>,
+        all_apps: Vec<DetectedApp>,
+        drives: Vec<NativeDriveInfo>,
+    },
+    AppManaged(Result<String, String>),
+    PersonalFolderMoved {
+        result: Result<MoveOutcome, String>,
+        personal_folders: Vec<PersonalFolderInfo>,
         drives: Vec<NativeDriveInfo>,
     },
     UndeleteScanned(Result<UndeleteScanReport, String>),
@@ -266,29 +371,50 @@ where
                 WorkerCmd::Init => {
                     let drives = backend.list_drives();
                     let has_quarantine = backend.has_quarantine_items();
+                    let settings = backend.settings().clone();
                     Some(WorkerEvent::Initialized {
                         drives,
                         has_quarantine,
+                        settings,
                     })
                 }
                 WorkerCmd::RefreshDrives => Some(WorkerEvent::Drives(backend.list_drives())),
                 WorkerCmd::Analyze(drive) => {
                     let (summary, mut items) = backend.on_analyze(&drive);
+                    let inventory = backend.last_drive_inventory();
                     items.retain(|i| matches!(i.tier, VerdictTier::Safe));
                     items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
                     let has_quarantine = backend.has_quarantine_items();
                     Some(WorkerEvent::Analyzed {
                         summary,
                         items,
+                        inventory,
                         has_quarantine,
                     })
                 }
+                WorkerCmd::TreeChildren {
+                    parent_frn,
+                    total_bytes,
+                } => Some(WorkerEvent::TreeChildrenLoaded(
+                    backend.tree_children(parent_frn, total_bytes),
+                )),
                 WorkerCmd::DeleteSafe => {
                     let result = backend.on_delete_safe();
                     let drives = backend.list_drives();
                     let has_quarantine = backend.has_quarantine_items();
                     Some(WorkerEvent::DeletedSafe {
                         result,
+                        drives,
+                        has_quarantine,
+                    })
+                }
+                WorkerCmd::QuarantinePaths { paths, drive } => {
+                    let result = backend.quarantine_selected_paths(&paths, &drive);
+                    let drives = backend.list_drives();
+                    let has_quarantine = backend.has_quarantine_items();
+                    Some(WorkerEvent::QuarantinedSmart {
+                        result,
+                        removed_paths: paths,
                         drives,
                         has_quarantine,
                     })
@@ -304,10 +430,19 @@ where
                     })
                 }
                 WorkerCmd::DiscoverApps => {
-                    let mut apps = backend.discover_apps(None);
-                    apps.retain(|a| a.is_movable || a.is_moved);
-                    apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
-                    Some(WorkerEvent::AppsDiscovered(apps))
+                    let mut all_apps = backend.discover_apps(None);
+                    all_apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    let movable_apps: Vec<DetectedApp> = all_apps
+                        .iter()
+                        .filter(|a| a.is_movable || a.is_moved)
+                        .cloned()
+                        .collect();
+                    let personal_folders = backend.discover_personal_folders();
+                    Some(WorkerEvent::AppsDiscovered {
+                        movable_apps,
+                        all_apps,
+                        personal_folders,
+                    })
                 }
                 WorkerCmd::MoveApp {
                     source_path,
@@ -315,25 +450,69 @@ where
                     target_drive,
                 } => {
                     let result = backend.move_app(&source_path, &app_name, &target_drive);
-                    let mut apps = backend.discover_apps(None);
-                    apps.retain(|a| a.is_movable || a.is_moved);
-                    apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    let mut all_apps = backend.discover_apps(None);
+                    all_apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    let movable_apps = all_apps
+                        .iter()
+                        .filter(|a| a.is_movable || a.is_moved)
+                        .cloned()
+                        .collect();
                     let drives = backend.list_drives();
                     Some(WorkerEvent::AppMoved {
                         result,
-                        apps,
+                        movable_apps,
+                        all_apps,
                         drives,
                     })
                 }
                 WorkerCmd::RestoreApp(id) => {
                     let result = backend.restore_app(&id);
-                    let mut apps = backend.discover_apps(None);
-                    apps.retain(|a| a.is_movable || a.is_moved);
-                    apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    let mut all_apps = backend.discover_apps(None);
+                    all_apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    let movable_apps = all_apps
+                        .iter()
+                        .filter(|a| a.is_movable || a.is_moved)
+                        .cloned()
+                        .collect();
                     let drives = backend.list_drives();
                     Some(WorkerEvent::AppRestored {
                         result,
-                        apps,
+                        movable_apps,
+                        all_apps,
+                        drives,
+                    })
+                }
+                WorkerCmd::UninstallApp(app) => {
+                    Some(WorkerEvent::AppManaged(backend.uninstall_app(&app)))
+                }
+                WorkerCmd::RepairApp(app) => {
+                    Some(WorkerEvent::AppManaged(backend.repair_app(&app)))
+                }
+                WorkerCmd::DiscoverPersonalFolders => {
+                    let mut all_apps = backend.discover_apps(None);
+                    all_apps.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    let movable_apps = all_apps
+                        .iter()
+                        .filter(|a| a.is_movable || a.is_moved)
+                        .cloned()
+                        .collect();
+                    let personal_folders = backend.discover_personal_folders();
+                    Some(WorkerEvent::AppsDiscovered {
+                        movable_apps,
+                        all_apps,
+                        personal_folders,
+                    })
+                }
+                WorkerCmd::MovePersonalFolder {
+                    folder,
+                    target_drive,
+                } => {
+                    let result = backend.move_personal_folder(&folder, &target_drive);
+                    let personal_folders = backend.discover_personal_folders();
+                    let drives = backend.list_drives();
+                    Some(WorkerEvent::PersonalFolderMoved {
+                        result,
+                        personal_folders,
                         drives,
                     })
                 }
@@ -377,10 +556,15 @@ where
                 WorkerCmd::UpdateSettings {
                     refpack_enabled,
                     live_query_opt_in,
+                    dark_mode,
+                    quarantine_days,
                 } => {
                     let s = backend.settings();
                     s.refpack_enabled = refpack_enabled;
                     s.live_query_opt_in = live_query_opt_in;
+                    s.dark_mode = dark_mode;
+                    s.quarantine_days = quarantine_days;
+                    backend.save_settings();
                     None
                 }
             };
@@ -403,23 +587,32 @@ pub struct AppState {
     pub storage_root_display: String,
     pub refpack_enabled: bool,
     pub live_query_opt_in: bool,
+    pub quarantine_days: u32,
 
     pub drives: Vec<NativeDriveInfo>,
     pub drives_loaded: bool,
     pub drives_busy: bool,
 
-    // Cleaner
+    // Cleaner (+ WizTree inventory & smart useless findings)
     pub cleaner_drive: String,
+    pub cleaner_subtab: CleanerSubTab,
     pub cleaner_busy: bool,
     pub summary: Option<UiSummary>,
     pub analyzed_items: Vec<AnalyzedItem>,
+    pub inventory: Option<DriveInventoryReport>,
+    pub tree_stack: Vec<(u64, String)>,
+    pub tree_nodes: Vec<TreeNodeSummary>,
+    pub selected_smart_ids: HashSet<String>,
     pub expanded_item_idx: Option<usize>,
     pub confirm_clean: bool,
     pub can_undo: bool,
     pub cleaner_status: Option<StatusBanner>,
 
-    // AppMove
+    // AppMove + Unused Advisor + Personal Folders
+    pub app_subtab: AppSubTab,
     pub apps: Vec<DetectedApp>,
+    pub all_apps: Vec<DetectedApp>,
+    pub personal_folders: Vec<PersonalFolderInfo>,
     pub apps_loaded: bool,
     pub apps_busy: bool,
     pub appmove_target_drive: String,
@@ -454,18 +647,27 @@ impl AppState {
             storage_root_display,
             refpack_enabled,
             live_query_opt_in,
+            quarantine_days: 30,
             drives: Vec::new(),
             drives_loaded: false,
             drives_busy: true,
             cleaner_drive: "C".into(),
+            cleaner_subtab: CleanerSubTab::Safe,
             cleaner_busy: false,
             summary: None,
             analyzed_items: Vec::new(),
+            inventory: None,
+            tree_stack: Vec::new(),
+            tree_nodes: Vec::new(),
+            selected_smart_ids: HashSet::new(),
             expanded_item_idx: None,
             confirm_clean: false,
             can_undo: false,
             cleaner_status: None,
+            app_subtab: AppSubTab::Move,
             apps: Vec::new(),
+            all_apps: Vec::new(),
+            personal_folders: Vec::new(),
             apps_loaded: false,
             apps_busy: false,
             appmove_target_drive: "G".into(),
@@ -531,9 +733,18 @@ impl AppState {
             WorkerEvent::Initialized {
                 drives,
                 has_quarantine,
+                settings,
             } => {
                 self.apply_drives(drives, true);
                 self.can_undo = has_quarantine;
+                self.refpack_enabled = settings.refpack_enabled;
+                self.live_query_opt_in = settings.live_query_opt_in;
+                self.quarantine_days = settings.quarantine_days;
+                self.theme = if settings.dark_mode {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
             }
             WorkerEvent::Drives(drives) => {
                 self.apply_drives(drives, false);
@@ -541,6 +752,7 @@ impl AppState {
             WorkerEvent::Analyzed {
                 summary,
                 items,
+                inventory,
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
@@ -549,7 +761,17 @@ impl AppState {
                 self.cleaner_status = None;
                 self.summary = Some(summary);
                 self.analyzed_items = items;
+                self.selected_smart_ids.clear();
+                self.tree_stack.clear();
+                self.tree_nodes = inventory
+                    .as_ref()
+                    .map(|inv| inv.top_dirs.clone())
+                    .unwrap_or_default();
+                self.inventory = inventory;
                 self.can_undo = has_quarantine;
+            }
+            WorkerEvent::TreeChildrenLoaded(nodes) => {
+                self.tree_nodes = nodes;
             }
             WorkerEvent::DeletedSafe {
                 result,
@@ -568,6 +790,32 @@ impl AppState {
                 self.can_undo = has_quarantine;
                 self.apply_drives(drives, false);
             }
+            WorkerEvent::QuarantinedSmart {
+                result,
+                removed_paths,
+                drives,
+                has_quarantine,
+            } => {
+                self.cleaner_busy = false;
+                self.cleaner_status = Some(StatusBanner::from_action(&result));
+                self.can_undo = has_quarantine;
+                self.apply_drives(drives, false);
+                if matches!(result, ActionResult::Ok(_)) {
+                    let removed: HashSet<String> = removed_paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_ascii_lowercase())
+                        .collect();
+                    if let Some(ref mut inv) = self.inventory {
+                        inv.smart_findings.retain(|f| {
+                            !removed.contains(&f.path.to_string_lossy().to_ascii_lowercase())
+                        });
+                    }
+                    self.tree_nodes.retain(|n| {
+                        !removed.contains(&n.full_path.to_string_lossy().to_ascii_lowercase())
+                    });
+                    self.selected_smart_ids.clear();
+                }
+            }
             WorkerEvent::Undone {
                 result,
                 drives,
@@ -578,20 +826,28 @@ impl AppState {
                 self.can_undo = has_quarantine;
                 self.apply_drives(drives, false);
             }
-            WorkerEvent::AppsDiscovered(apps) => {
+            WorkerEvent::AppsDiscovered {
+                movable_apps,
+                all_apps,
+                personal_folders,
+            } => {
                 self.apps_busy = false;
                 self.apps_loaded = true;
-                self.apps = apps;
+                self.apps = movable_apps;
+                self.all_apps = all_apps;
+                self.personal_folders = personal_folders;
                 self.pending_move_idx = None;
             }
             WorkerEvent::AppMoved {
                 result,
-                apps,
+                movable_apps,
+                all_apps,
                 drives,
             } => {
                 self.apps_busy = false;
                 self.pending_move_idx = None;
-                self.apps = apps;
+                self.apps = movable_apps;
+                self.all_apps = all_apps;
                 self.apply_drives(drives, false);
                 self.appmove_status = Some(match result {
                     Ok(out) => StatusBanner {
@@ -606,11 +862,45 @@ impl AppState {
             }
             WorkerEvent::AppRestored {
                 result,
-                apps,
+                movable_apps,
+                all_apps,
                 drives,
             } => {
                 self.apps_busy = false;
-                self.apps = apps;
+                self.apps = movable_apps;
+                self.all_apps = all_apps;
+                self.apply_drives(drives, false);
+                self.appmove_status = Some(match result {
+                    Ok(out) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: out.message_ar,
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::AppManaged(res) => {
+                self.apps_busy = false;
+                self.appmove_status = Some(match res {
+                    Ok(msg) => StatusBanner {
+                        tone: StatusTone::Info,
+                        text: msg,
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::PersonalFolderMoved {
+                result,
+                personal_folders,
+                drives,
+            } => {
+                self.apps_busy = false;
+                self.personal_folders = personal_folders;
                 self.apply_drives(drives, false);
                 self.appmove_status = Some(match result {
                     Ok(out) => StatusBanner {
@@ -802,6 +1092,7 @@ impl AppState {
                 id: "vscode".into(),
                 name: "Visual Studio Code".into(),
                 publisher: "Microsoft".into(),
+                version: "1.96".into(),
                 category: "Development".into(),
                 drive_letter: "C".into(),
                 original_drive_letter: "C".into(),
@@ -817,11 +1108,17 @@ impl AppState {
                 moved_at: None,
                 junction_active: false,
                 is_running: false,
+                last_used_days: Some(2),
+                usage_status: AppUsageStatus::Active,
+                usage_source: "Prefetch".into(),
+                uninstall_cmd: None,
+                repair_cmd: None,
             },
             DetectedApp {
                 id: "blender".into(),
                 name: "Blender 4.2".into(),
                 publisher: "Blender Foundation".into(),
+                version: "4.2.1".into(),
                 category: "Design".into(),
                 drive_letter: "G".into(),
                 original_drive_letter: "C".into(),
@@ -835,11 +1132,17 @@ impl AppState {
                 moved_at: Some("2026-12-01".into()),
                 junction_active: true,
                 is_running: false,
+                last_used_days: Some(135),
+                usage_status: AppUsageStatus::UnusedRecommendRemove,
+                usage_source: "BAM".into(),
+                uninstall_cmd: None,
+                repair_cmd: None,
             },
             DetectedApp {
                 id: "obs".into(),
                 name: "OBS Studio".into(),
                 publisher: "OBS Project".into(),
+                version: "30.2".into(),
                 category: "Media".into(),
                 drive_letter: "C".into(),
                 original_drive_letter: "C".into(),
@@ -853,6 +1156,34 @@ impl AppState {
                 moved_at: None,
                 junction_active: false,
                 is_running: false,
+                last_used_days: Some(62),
+                usage_status: AppUsageStatus::RarelyUsed,
+                usage_source: "UserAssist".into(),
+                uninstall_cmd: None,
+                repair_cmd: None,
+            },
+        ];
+        s.all_apps = s.apps.clone();
+        s.personal_folders = vec![
+            PersonalFolderInfo {
+                id: "downloads".into(),
+                name_ar: "التنزيلات (Downloads)".into(),
+                reg_value_name: "Downloads".into(),
+                current_path: PathBuf::from(r"C:\Users\User\Downloads"),
+                drive_letter: "C".into(),
+                size_bytes: 6_400 * 1024 * 1024,
+                file_count: 342,
+                is_moved: false,
+            },
+            PersonalFolderInfo {
+                id: "documents".into(),
+                name_ar: "المستندات (Documents)".into(),
+                reg_value_name: "Personal".into(),
+                current_path: PathBuf::from(r"C:\Users\User\Documents"),
+                drive_letter: "C".into(),
+                size_bytes: 1_850 * 1024 * 1024,
+                file_count: 615,
+                is_moved: false,
             },
         ];
 
@@ -970,6 +1301,7 @@ mod tests {
         st.apply_event(WorkerEvent::Initialized {
             drives: vec![],
             has_quarantine: true,
+            settings: FaddaSettings::default(),
         });
         assert!(st.can_undo, "startup must detect existing quarantine slots");
 

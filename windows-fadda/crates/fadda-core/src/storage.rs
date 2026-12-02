@@ -40,6 +40,14 @@ impl StorageRoot {
     pub fn cold_completeness_path(&self) -> PathBuf {
         self.root.join("last_cold_completeness.json")
     }
+    /// Persisted user settings (theme, RefPack, live query opt-in, quarantine days). Never on C:.
+    pub fn settings_path(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+    /// Manifest of moved Windows personal shell folders (Desktop/Documents/Downloads/etc.).
+    pub fn moved_folders_path(&self) -> PathBuf {
+        self.root.join("moved_folders.json")
+    }
 }
 
 pub struct StorageRootResolver;

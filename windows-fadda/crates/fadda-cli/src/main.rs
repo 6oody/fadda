@@ -61,6 +61,7 @@ struct Engine {
     cached_index: Option<PersistentIndex>,
     last_tokens: Vec<ProvenSafeToken>,
     last_items: Vec<AnalyzedItem>,
+    last_inventory: Option<fadda_core::DriveInventoryReport>,
     last_completeness: Option<ScanCompletenessReport>,
     last_cold_completeness: Option<ScanCompletenessReport>,
 }
@@ -294,15 +295,17 @@ impl Engine {
         // Install or upgrade embedded signed pack (anti-rollback protected)
         let _ = netref.verify_and_install_pack(EMBEDDED_REFPACK_BYTES);
         let last_cold_completeness = load_persisted_cold_proof(&storage);
+        let settings = FaddaSettings::load_from(&storage.settings_path());
         Ok(Self {
             storage,
-            settings: FaddaSettings::default(),
+            settings,
             ai,
             netref,
             target_root,
             cached_index: None,
             last_tokens: Vec::new(),
             last_items: Vec::new(),
+            last_inventory: None,
             last_completeness: None,
             last_cold_completeness,
         })
@@ -638,6 +641,17 @@ impl Engine {
         self.last_completeness = Some(completeness);
 
         // Keep index cached in memory for subsequent GUI / --bench taps
+        let drv_letter = self
+            .target_root
+            .to_string_lossy()
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_else(|| "C".into());
+        let elapsed_so_far = t0.elapsed().as_millis() as u64;
+        let inventory =
+            index.build_inventory_report(&drv_letter, elapsed_so_far, now_secs, &items, true);
+        self.last_inventory = Some(inventory);
         self.cached_index = Some(index);
 
         // O(S * depth) deduplication of nested SAFE items so child dirs of an already-SAFE parent
@@ -1016,6 +1030,82 @@ impl DesktopGuiBackend for Engine {
         dest_dir: &Path,
     ) -> Result<fadda_undelete::RecoveryOutcome, String> {
         fadda_undelete::recover_entry_from_drive(entry, dest_dir)
+    }
+
+    fn last_drive_inventory(&self) -> Option<fadda_core::DriveInventoryReport> {
+        self.last_inventory.clone()
+    }
+
+    fn tree_children(&self, parent_frn: u64, total_bytes: u64) -> Vec<fadda_core::TreeNodeSummary> {
+        match self.cached_index.as_ref() {
+            Some(idx) => idx.children_of(parent_frn, total_bytes),
+            None => Vec::new(),
+        }
+    }
+
+    fn quarantine_selected_paths(&mut self, paths: &[PathBuf], drive: &str) -> ActionResult {
+        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
+        let vol_root = if cfg!(windows) && drive.len() == 1 {
+            PathBuf::from(format!("{drive}:\\"))
+        } else {
+            self.target_root.clone()
+        };
+        let batch = exec.quarantine_selected_paths(paths, &vol_root);
+        if batch.deleted_items == 0 && !batch.skipped_reasons.is_empty() {
+            ActionResult::Err(batch.skipped_reasons[0].1.clone())
+        } else if batch.deleted_items == 0 {
+            ActionResult::Info("لم يتم نقل أي ملف — ربما حُذف مسبقاً أو محمي بالنظام".into())
+        } else {
+            let mb = batch.estimated_bytes as f64 / (1024.0 * 1024.0);
+            if batch.skipped_items == 0 {
+                ActionResult::Ok(format!(
+                    "تم نقل {} عنصر ({mb:.1} MB) إلى الحجر الآمن خارج C: — يمكنك التراجع بضغطة واحدة",
+                    batch.deleted_items
+                ))
+            } else {
+                ActionResult::Ok(format!(
+                    "تم نقل {} عنصر ({mb:.1} MB) للحجر الآمن وتخطي {} عنصر قيد الاستخدام أو محمي",
+                    batch.deleted_items, batch.skipped_items
+                ))
+            }
+        }
+    }
+
+    fn save_settings(&mut self) {
+        let _ = self.settings.save_to(&self.storage.settings_path());
+    }
+
+    fn uninstall_app(&mut self, app: &fadda_mover::DetectedApp) -> Result<String, String> {
+        let Some(cmd) = app.uninstall_cmd.as_deref() else {
+            return Err("لم يُعثر على أمر إزالة مسجّل لهذا البرنامج".into());
+        };
+        fadda_mover::launch_app_command(cmd, "إزالة التثبيت")?;
+        Ok(format!(
+            "تم تشغيل معالج إزالة «{}» — اضغط تحديث القائمة بعد الانتهاء",
+            app.name
+        ))
+    }
+
+    fn repair_app(&mut self, app: &fadda_mover::DetectedApp) -> Result<String, String> {
+        let cmd = app
+            .repair_cmd
+            .as_deref()
+            .or(app.uninstall_cmd.as_deref())
+            .ok_or_else(|| "لم يُعثر على أمر إصلاح مسجّل لهذا البرنامج".to_string())?;
+        fadda_mover::launch_app_command(cmd, "الإصلاح")?;
+        Ok(format!("تم تشغيل معالج إصلاح «{}»", app.name))
+    }
+
+    fn discover_personal_folders(&mut self) -> Vec<fadda_mover::PersonalFolderInfo> {
+        fadda_mover::discover_personal_folders(&self.storage)
+    }
+
+    fn move_personal_folder(
+        &mut self,
+        folder: &fadda_mover::PersonalFolderInfo,
+        target_drive: &str,
+    ) -> Result<fadda_mover::MoveOutcome, String> {
+        fadda_mover::move_personal_folder(&self.storage, folder, target_drive)
     }
 }
 

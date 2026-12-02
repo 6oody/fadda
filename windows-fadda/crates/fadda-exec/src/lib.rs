@@ -149,6 +149,70 @@ impl SafeExecutor {
         rep
     }
 
+    /// Safely move user-confirmed smart/review files or folders into non-C: quarantine.
+    /// NEVER bypasses quarantine and NEVER allows HardGuard-protected paths.
+    pub fn quarantine_selected_paths(
+        &self,
+        paths: &[PathBuf],
+        target_volume: &Path,
+    ) -> DeleteReport {
+        let free_before = get_volume_free_bytes(target_volume);
+        let mut rep = DeleteReport {
+            dry_run: false,
+            deleted_items: 0,
+            skipped_items: 0,
+            estimated_bytes: 0,
+            volume_free_before: free_before,
+            volume_free_after: free_before,
+            bypassed_quarantine_low_disk: false,
+            skipped_reasons: Vec::new(),
+        };
+
+        for p in paths {
+            if !HardGuard::check(p).is_allowed() {
+                rep.skipped_items += 1;
+                rep.skipped_reasons
+                    .push((p.clone(), "محمي بواسطة HardGuard — لا يمكن حذفه".into()));
+                let _ = self.audit.record(
+                    "smart_quarantine_skip",
+                    &p.to_string_lossy(),
+                    "BLOCKED",
+                    "hardguard",
+                );
+                continue;
+            }
+            if !p.exists() {
+                continue;
+            }
+            let sz = dir_or_file_size(p);
+            match self.quarantine_move(p) {
+                Ok(()) => {
+                    rep.deleted_items += 1;
+                    rep.estimated_bytes = rep.estimated_bytes.saturating_add(sz);
+                    let _ = self.audit.record(
+                        "smart_quarantine",
+                        &p.to_string_lossy(),
+                        "QUARANTINED",
+                        "user_confirmed_smart",
+                    );
+                }
+                Err(e) => {
+                    rep.skipped_items += 1;
+                    rep.skipped_reasons.push((p.clone(), e.to_string()));
+                    let _ = self.audit.record(
+                        "smart_quarantine_err",
+                        &p.to_string_lossy(),
+                        "SKIP",
+                        &e.to_string(),
+                    );
+                }
+            }
+        }
+
+        rep.volume_free_after = get_volume_free_bytes(target_volume);
+        rep
+    }
+
     /// Move an item to non-C: quarantine with a manifest for byte-identical one-click Undo.
     pub fn quarantine_move(&self, src: &Path) -> io::Result<()> {
         if !HardGuard::check(src).is_allowed() {

@@ -4,9 +4,14 @@
 //! vector icons, and interactive hit-test regions so layout invariants are unit-tested
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
-use crate::state::{format_bytes_human, ActiveTab, AppState, StatusBanner, StatusTone, ThemeMode};
+use crate::state::{
+    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
+    ThemeMode,
+};
+use fadda_core::SmartFileCategory;
+use fadda_mover::AppUsageStatus;
 use fadda_undelete::{validate_recovery_destination, Recoverability};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const SIDEBAR_WIDTH: f32 = 232.0;
 pub const CONTENT_MAX_WIDTH: f32 = 840.0;
@@ -282,22 +287,33 @@ pub enum UiAction {
     ElevateAdmin,
     RefreshDrives,
 
-    // Cleaner
+    // Cleaner (+ WizTree inventory & smart findings)
     SelectCleanerDrive(String),
+    SetCleanerSubTab(CleanerSubTab),
     RunAnalyze,
     RequestConfirmClean,
     CancelConfirmClean,
     ConfirmClean,
     RunUndo,
     ToggleExpandItem(usize),
+    ToggleSmartFinding(String),
+    ToggleSmartSelectAll,
+    QuarantineSelectedSmart,
+    DrillTreeNode(u64, String),
+    TreeGoUp,
+    QuarantineTreePath(PathBuf),
 
-    // AppMove
+    // AppMove + Unused Advisor + Personal Folders
+    SetAppSubTab(AppSubTab),
     SelectAppMoveTarget(String),
     RefreshApps,
     RequestMoveApp(usize),
     CancelMoveApp,
     ConfirmMoveApp(usize),
     RestoreApp(String),
+    UninstallApp(usize),
+    RepairApp(usize),
+    MovePersonalFolder(usize),
 
     // Undelete
     SelectUndeleteSource(String),
@@ -312,6 +328,7 @@ pub enum UiAction {
     // Settings
     ToggleRefpack,
     ToggleLiveQuery,
+    SetQuarantineDays(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -1027,139 +1044,141 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         }
         y += 88.0;
     } else {
-        let max_per_row = if w >= 660.0 { 3 } else { 2 };
-        let gap = 12.0;
-        let card_h = 94.0;
-        for row_chunk in state.drives.chunks(max_per_row) {
-            let cols = row_chunk.len().max(1);
-            let card_w = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-            for (i, d) in row_chunk.iter().enumerate() {
-                // RTL order: index 0 on the rightmost slot
-                let cx = x + (cols - 1 - i) as f32 * (card_w + gap);
-                let rect = Rect::new(cx, y, card_w, card_h);
-                let active = state.cleaner_drive.eq_ignore_ascii_case(&d.letter);
-                let act = UiAction::SelectCleanerDrive(d.letter.clone());
-                let hovered = b.is_hovered(&act);
+        // Single-column vertical drive list — one clean full-width row per drive with aligned bars
+        let row_h = 62.0;
+        let list_h = state.drives.len() as f32 * row_h;
+        let list_card = Rect::new(x, y, w, list_h);
+        b.card(list_card);
 
-                b.fill_rounded(
-                    rect,
-                    12.0,
-                    if active {
-                        p.accent_soft
-                    } else if hovered {
-                        p.card_alt
-                    } else {
-                        p.card
-                    },
-                );
-                b.stroke_rounded(
-                    rect,
-                    12.0,
-                    if active { 1.75 } else { 1.0 },
-                    if active { p.accent } else { p.border },
-                );
-
-                // Drive letter pill on right
-                let letter_badge = Rect::new(rect.right() - 48.0, rect.y + 12.0, 36.0, 26.0);
-                b.fill_rounded(letter_badge, 7.0, if active { p.accent } else { p.track });
-                b.text(
-                    format!("{}:", d.letter),
-                    letter_badge,
-                    13.0,
-                    TextWeight::Bold,
-                    if active { Color::WHITE } else { p.ink },
-                    false,
-                    TextAlign::Center,
-                    VAlign::Center,
-                    false,
-                );
-
-                let used_pct = if d.total_bytes > 0 {
-                    ((d.used_bytes as f64 / d.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
-                } else {
-                    0.0
-                };
-
-                // Percentage on left
-                b.text(
-                    format!("{used_pct:.0}%"),
-                    Rect::new(rect.x + 12.0, rect.y + 12.0, 44.0, 26.0),
-                    12.5,
-                    TextWeight::SemiBold,
-                    if used_pct >= 92.0 {
-                        p.danger_fg
-                    } else if used_pct >= 80.0 {
-                        p.warning_fg
-                    } else {
-                        p.muted
-                    },
-                    false,
-                    TextAlign::Left,
-                    VAlign::Center,
-                    false,
-                );
-
-                // Volume label + FS in between
-                let lbl_x = rect.x + 56.0;
-                let lbl_w = (letter_badge.x - 8.0 - lbl_x).max(30.0);
-                b.text(
-                    format!("{} • {}", d.label, d.filesystem),
-                    Rect::new(lbl_x, rect.y + 12.0, lbl_w, 26.0),
-                    12.5,
-                    TextWeight::SemiBold,
-                    p.ink,
-                    false,
-                    TextAlign::Right,
-                    VAlign::Center,
-                    false,
-                );
-
-                // Usage bar
-                let bar_rect = Rect::new(rect.x + 14.0, rect.y + 50.0, rect.w - 28.0, 7.0);
-                b.fill_rounded(bar_rect, 3.5, p.track);
-                let fill_w = (bar_rect.w * (used_pct as f32 / 100.0)).max(if used_pct > 0.0 {
-                    6.0
-                } else {
-                    0.0
-                });
-                let bar_color = if used_pct >= 92.0 {
-                    p.danger_fg
-                } else if used_pct >= 80.0 {
-                    p.warning_fg
-                } else {
-                    p.accent
-                };
-                if fill_w > 0.0 {
-                    // Fill from right in RTL
-                    b.fill_rounded(
-                        Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
-                        3.5,
-                        bar_color,
-                    );
-                }
-
-                // Free / total footer
-                b.text(
-                    format!(
-                        "{} متاح من {}",
-                        format_bytes_human(d.free_bytes),
-                        format_bytes_human(d.total_bytes)
-                    ),
-                    Rect::new(rect.x + 14.0, rect.y + 64.0, rect.w - 28.0, 20.0),
-                    11.5,
-                    TextWeight::Regular,
-                    p.muted,
-                    true,
-                    TextAlign::Right,
-                    VAlign::Center,
-                    false,
-                );
-
-                b.push_hit(rect, act);
+        for (i, d) in state.drives.iter().enumerate() {
+            let ry = list_card.y + i as f32 * row_h;
+            if i > 0 {
+                b.hairline(list_card.x + 14.0, list_card.right() - 14.0, ry);
             }
-            y += card_h + 12.0;
+            let row_rect = Rect::new(list_card.x + 3.0, ry + 3.0, list_card.w - 6.0, row_h - 6.0);
+            let active = state.cleaner_drive.eq_ignore_ascii_case(&d.letter);
+            let act = UiAction::SelectCleanerDrive(d.letter.clone());
+            let hovered = b.is_hovered(&act);
+
+            if active {
+                b.fill_rounded(row_rect, 9.0, p.accent_soft);
+                b.stroke_rounded(row_rect, 9.0, 1.5, p.accent);
+            } else if hovered {
+                b.fill_rounded(row_rect, 9.0, p.card_alt);
+            }
+
+            // Rightmost: Drive letter badge (44 px)
+            let letter_badge = Rect::new(row_rect.right() - 54.0, ry + 16.0, 42.0, 30.0);
+            b.fill_rounded(letter_badge, 7.0, if active { p.accent } else { p.track });
+            b.text(
+                format!("{}:", d.letter),
+                letter_badge,
+                13.5,
+                TextWeight::Bold,
+                if active { Color::WHITE } else { p.ink },
+                false,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+
+            // Drive label + FS + type next to badge
+            let lbl_w = 188.0;
+            let lbl_x = letter_badge.x - 10.0 - lbl_w;
+            b.text(
+                &d.label,
+                Rect::new(lbl_x, ry + 9.0, lbl_w, 22.0),
+                13.0,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                format!("{} • {}", d.filesystem, d.drive_type),
+                Rect::new(lbl_x, ry + 32.0, lbl_w, 18.0),
+                11.0,
+                TextWeight::Regular,
+                p.muted,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+
+            let used_pct = if d.total_bytes > 0 {
+                ((d.used_bytes as f64 / d.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let bar_color = if used_pct >= 92.0 {
+                p.danger_fg
+            } else if used_pct >= 80.0 {
+                p.warning_fg
+            } else {
+                p.accent
+            };
+
+            // Leftmost: percentage + free/total text (fixed 195 px column so ALL bars align vertically!)
+            let stats_x = row_rect.x + 12.0;
+            let stats_w = 186.0;
+            b.text(
+                format!("{used_pct:.0}%"),
+                Rect::new(stats_x, ry + 9.0, 44.0, 22.0),
+                12.5,
+                TextWeight::Bold,
+                bar_color,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                format!("{} متاح", format_bytes_human(d.free_bytes)),
+                Rect::new(stats_x + 46.0, ry + 9.0, stats_w - 46.0, 22.0),
+                12.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                format!("من إجمالي {}", format_bytes_human(d.total_bytes)),
+                Rect::new(stats_x, ry + 32.0, stats_w, 18.0),
+                11.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+
+            // Middle: aligned wide usage bar
+            let bar_x = stats_x + stats_w + 14.0;
+            let bar_w = (lbl_x - 14.0 - bar_x).max(60.0);
+            let bar_rect = Rect::new(bar_x, ry + 26.0, bar_w, 10.0);
+            b.fill_rounded(bar_rect, 5.0, p.track);
+            let fill_w = (bar_rect.w * (used_pct as f32 / 100.0)).max(if used_pct > 0.0 {
+                8.0
+            } else {
+                0.0
+            });
+            if fill_w > 0.0 {
+                b.fill_rounded(
+                    Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
+                    5.0,
+                    bar_color,
+                );
+            }
+
+            b.push_hit(row_rect, act);
         }
-        y += 4.0;
+        y += list_h + 14.0;
     }
 
     // 2. Hero action card
@@ -1421,7 +1440,58 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += 54.0;
     }
 
-    // 3. Safe items list card
+    // 3. Cleaner sub-tab selector (Safe / Smart Useless & Duplicates / WizTree Size Tree)
+    if state.summary.is_some() {
+        let smart_count = state
+            .inventory
+            .as_ref()
+            .map(|i| i.smart_findings.len())
+            .unwrap_or(0);
+        let subbar = Rect::new(x, y, w, 46.0);
+        b.card(subbar);
+        let gap = 8.0;
+        let btn_w = (w - 20.0 - gap * 2.0) / 3.0;
+        for (idx, sub) in CleanerSubTab::ALL.iter().enumerate() {
+            // RTL right-to-left placement
+            let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
+            let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+            let active = state.cleaner_subtab == *sub;
+            let lbl = match sub {
+                CleanerSubTab::Safe => {
+                    format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
+                }
+                CleanerSubTab::Smart => format!("{} ({})", sub.label_ar(), smart_count),
+                CleanerSubTab::Tree => sub.label_ar().to_string(),
+            };
+            b.button(
+                brect,
+                &lbl,
+                if active { p.accent } else { p.ghost_bg },
+                if active {
+                    p.accent_hover
+                } else {
+                    p.ghost_hover
+                },
+                if active { Color::WHITE } else { p.ink },
+                if active { None } else { Some(p.border) },
+                true,
+                UiAction::SetCleanerSubTab(*sub),
+            );
+        }
+        y += 58.0;
+    }
+
+    if state.summary.is_some() && state.cleaner_subtab == CleanerSubTab::Smart {
+        y = build_cleaner_smart_panel(b, state, x, y, w);
+        return y;
+    }
+
+    if state.summary.is_some() && state.cleaner_subtab == CleanerSubTab::Tree {
+        y = build_cleaner_tree_panel(b, state, x, y, w);
+        return y;
+    }
+
+    // 3a. Safe items list card
     if state.summary.is_some() {
         let header_h = 46.0;
         let items_count = state.analyzed_items.len().min(300);
@@ -1613,6 +1683,420 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     y
 }
 
+fn build_cleaner_smart_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let findings = state
+        .inventory
+        .as_ref()
+        .map(|i| i.smart_findings.as_slice())
+        .unwrap_or(&[]);
+    let dup_wasted: u64 = state
+        .inventory
+        .as_ref()
+        .map(|i| i.duplicate_groups.iter().map(|g| g.wasted_bytes).sum())
+        .unwrap_or(0);
+    let total_smart: u64 = findings.iter().map(|f| f.size_bytes).sum();
+    let sel_bytes: u64 = findings
+        .iter()
+        .filter(|f| state.selected_smart_ids.contains(&f.id))
+        .map(|f| f.size_bytes)
+        .sum();
+    let sel_cnt = state.selected_smart_ids.len();
+
+    // Summary & quarantine action bar
+    let bar = Rect::new(x, y, w, 62.0);
+    b.card(bar);
+    b.text(
+        format!(
+            "تحليل ذكي لكل القرص: {} عنصر ({}) • مكررات مؤكدة: {}",
+            findings.len(),
+            format_bytes_human(total_smart),
+            format_bytes_human(dup_wasted)
+        ),
+        Rect::new(bar.x + 280.0, bar.y + 8.0, (bar.w - 296.0).max(120.0), 22.0),
+        12.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "اختر يدوياً ما تريد نقله للحجر الآمن خارج C: (قابل للاسترجاع خلال 30 يوماً — لا يُحذف شيء تلقائياً)",
+        Rect::new(bar.x + 280.0, bar.y + 32.0, (bar.w - 296.0).max(120.0), 20.0),
+        11.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.button(
+        Rect::new(bar.x + 14.0, bar.y + 14.0, 174.0, 34.0),
+        &if sel_cnt > 0 {
+            format!("حجر آمن ({sel_cnt} • {})", format_bytes_human(sel_bytes))
+        } else {
+            "حدد عناصر للحجر".into()
+        },
+        p.success_btn,
+        Color::rgb(12, 102, 52),
+        Color::WHITE,
+        None,
+        sel_cnt > 0 && !state.cleaner_busy,
+        UiAction::QuarantineSelectedSmart,
+    );
+    let all_sel = !findings.is_empty() && sel_cnt >= findings.len();
+    b.button(
+        Rect::new(bar.x + 196.0, bar.y + 14.0, 76.0, 34.0),
+        if all_sel { "إلغاء" } else { "الكل" },
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        !findings.is_empty() && !state.cleaner_busy,
+        UiAction::ToggleSmartSelectAll,
+    );
+    y += 74.0;
+
+    let count = findings.len().min(150);
+    let row_h = 62.0;
+    let body_h = if count == 0 {
+        96.0
+    } else {
+        count as f32 * row_h
+    };
+    let card = Rect::new(x, y, w, body_h);
+    b.card(card);
+
+    if count == 0 {
+        b.text(
+            "ممتاز! لم يُعثر على ملفات تثبيت قديمة أو مكررات أو بقايا مهملة كبيرة على هذا القرص",
+            Rect::new(card.x + 20.0, card.y + 34.0, card.w - 40.0, 28.0),
+            13.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        return y + card.h + 12.0;
+    }
+
+    let mut ry = card.y;
+    for (idx, f) in findings.iter().take(count).enumerate() {
+        if idx > 0 {
+            b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+        }
+        let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
+        let checked = state.selected_smart_ids.contains(&f.id);
+        let act = UiAction::ToggleSmartFinding(f.id.clone());
+        if checked {
+            b.fill_rounded(
+                Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
+                8.0,
+                p.accent_soft,
+            );
+        } else if b.is_hovered(&act) {
+            b.fill_rounded(
+                Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
+                8.0,
+                p.card_alt,
+            );
+        }
+
+        // Checkbox on right
+        let cb = Rect::new(row_rect.right() - 34.0, ry + 21.0, 20.0, 20.0);
+        b.fill_rounded(cb, 5.0, if checked { p.accent } else { p.card });
+        b.stroke_rounded(cb, 5.0, 1.5, if checked { p.accent } else { p.border });
+        if checked {
+            b.cmds.push(DrawCmd::Icon {
+                kind: IconKind::Check,
+                rect: Rect::new(cb.x + 3.0, cb.y + 3.0, 14.0, 14.0),
+                color: Color::WHITE,
+            });
+        }
+
+        // Size on left
+        b.text(
+            format_bytes_human(f.size_bytes),
+            Rect::new(row_rect.x + 14.0, ry + 8.0, 86.0, 22.0),
+            12.5,
+            TextWeight::Bold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        // Category badge next to size
+        let (cbg, cfg) = match f.category {
+            SmartFileCategory::DuplicateCopy => (p.danger_bg, p.danger_fg),
+            SmartFileCategory::OldInstaller | SmartFileCategory::ArchiveOrBackup => {
+                (p.warning_bg, p.warning_fg)
+            }
+            SmartFileCategory::LogOrDump | SmartFileCategory::TempOrCache => {
+                (p.success_bg, p.success_fg)
+            }
+            _ => (p.accent_soft, p.accent),
+        };
+        b.badge(
+            Rect::new(row_rect.x + 104.0, ry + 19.0, 118.0, 24.0),
+            f.category.label_ar(),
+            cbg,
+            cfg,
+            true,
+        );
+
+        let tx = row_rect.x + 230.0;
+        let tw = (cb.x - 10.0 - tx).max(100.0);
+        b.text(
+            &f.name,
+            Rect::new(tx, ry + 8.0, tw, 22.0),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            &f.reason_ar,
+            Rect::new(tx, ry + 32.0, tw, 20.0),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+
+        b.push_hit(row_rect, act);
+        ry += row_h;
+    }
+
+    y + card.h + 12.0
+}
+
+fn build_cleaner_tree_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let bar = Rect::new(x, y, w, 54.0);
+    b.card(bar);
+
+    let speed_info = match state.inventory.as_ref() {
+        Some(inv) => format!(
+            "فهرس WizTree الفوري ({:.2} ث) • {} ملف • {} مجلد • إجمالي {}",
+            inv.elapsed_ms as f64 / 1000.0,
+            inv.total_files,
+            inv.total_dirs,
+            format_bytes_human(inv.total_bytes)
+        ),
+        None => "اضغط «فحص الآن» لبناء خريطة المساحة الكاملة للقرص".into(),
+    };
+
+    let crumb = if state.tree_stack.is_empty() {
+        format!("{}:\\", state.cleaner_drive)
+    } else {
+        let mut s = format!("{}:\\", state.cleaner_drive);
+        for (_, name) in &state.tree_stack {
+            s.push_str(name);
+            s.push('\\');
+        }
+        s
+    };
+
+    if !state.tree_stack.is_empty() {
+        b.button(
+            Rect::new(bar.x + 12.0, bar.y + 10.0, 110.0, 34.0),
+            "رجوع للأعلى ↑",
+            p.ghost_bg,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            true,
+            UiAction::TreeGoUp,
+        );
+    }
+
+    let text_x = if state.tree_stack.is_empty() {
+        bar.x + 14.0
+    } else {
+        bar.x + 132.0
+    };
+    let text_w = (bar.right() - 14.0 - text_x).max(120.0);
+    b.text(
+        speed_info,
+        Rect::new(text_x, bar.y + 6.0, text_w, 22.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        crumb,
+        Rect::new(text_x, bar.y + 28.0, text_w, 18.0),
+        11.0,
+        TextWeight::Regular,
+        p.muted,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    y += 66.0;
+
+    let count = state.tree_nodes.len().min(120);
+    let row_h = 54.0;
+    let body_h = if count == 0 {
+        92.0
+    } else {
+        count as f32 * row_h
+    };
+    let card = Rect::new(x, y, w, body_h);
+    b.card(card);
+
+    if count == 0 {
+        b.text(
+            "لا توجد مجلدات فرعية كبيرة في هذا المسار",
+            Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 26.0),
+            13.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        return y + card.h + 12.0;
+    }
+
+    let mut ry = card.y;
+    for (idx, node) in state.tree_nodes.iter().take(count).enumerate() {
+        if idx > 0 {
+            b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+        }
+        let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
+        let drill_act = UiAction::DrillTreeNode(node.frn, node.name.clone());
+        if node.is_dir && b.is_hovered(&drill_act) {
+            b.fill_rounded(
+                Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
+                8.0,
+                p.card_alt,
+            );
+        }
+
+        // Rightmost folder/file badge
+        let icon_rect = Rect::new(row_rect.right() - 40.0, ry + 15.0, 24.0, 24.0);
+        b.cmds.push(DrawCmd::Icon {
+            kind: if node.is_dir {
+                IconKind::Folder
+            } else {
+                IconKind::Cleaner
+            },
+            rect: icon_rect,
+            color: if node.is_dir { p.accent } else { p.muted },
+        });
+
+        // Left: Quarantine button for non-system items + size & %
+        let q_btn = Rect::new(row_rect.x + 12.0, ry + 12.0, 74.0, 30.0);
+        let path_l = node.full_path.to_string_lossy().to_ascii_lowercase();
+        let is_sys = path_l.contains("\\windows") || path_l.contains("\\program files");
+        if !is_sys {
+            b.button(
+                q_btn,
+                "حجر آمن",
+                p.ghost_bg,
+                p.ghost_hover,
+                p.danger_fg,
+                Some(p.border),
+                !state.cleaner_busy,
+                UiAction::QuarantineTreePath(node.full_path.clone()),
+            );
+        }
+
+        b.text(
+            format_bytes_human(node.size_bytes),
+            Rect::new(row_rect.x + 92.0, ry + 8.0, 88.0, 20.0),
+            12.5,
+            TextWeight::Bold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{:.1}%", node.pct_of_drive),
+            Rect::new(row_rect.x + 92.0, ry + 28.0, 88.0, 18.0),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+
+        // Middle proportional size bar + name
+        let mid_x = row_rect.x + 188.0;
+        let mid_w = (icon_rect.x - 10.0 - mid_x).max(100.0);
+        b.text(
+            if node.is_dir {
+                format!("{}  ({} ملف)", node.name, node.file_count)
+            } else {
+                node.name.clone()
+            },
+            Rect::new(mid_x, ry + 6.0, mid_w, 22.0),
+            12.5,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        let bar_rect = Rect::new(mid_x, ry + 34.0, mid_w, 7.0);
+        b.fill_rounded(bar_rect, 3.5, p.track);
+        let fill_w = (bar_rect.w * (node.pct_of_drive / 100.0)).clamp(4.0, bar_rect.w);
+        b.fill_rounded(
+            Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
+            3.5,
+            if node.pct_of_drive >= 25.0 {
+                p.warning_fg
+            } else {
+                p.accent
+            },
+        );
+
+        if node.is_dir && node.frn > 0 {
+            let hit = Rect::new(mid_x, ry, row_rect.right() - mid_x, row_h);
+            b.push_hit(hit, drill_act);
+        }
+        ry += row_h;
+    }
+
+    y + card.h + 12.0
+}
+
 fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -1620,12 +2104,50 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         x,
         y,
         w,
-        "نقل البرامج",
-        "انقل البرامج الكبيرة لقرص آخر عبر NTFS Junction بدون التأثير على تشغيلها أو اختصاراتها",
+        "البرامج والمجلدات",
+        "انقل البرامج والمجلدات الشخصية لقرص آخر بأمان، واكتشف البرامج غير المستخدمة لإزالتها",
         Some(("تحديث القائمة", !state.apps_busy, UiAction::RefreshApps)),
     );
 
-    // Target drive control bar card
+    // Sub-tab switcher: App Migration / Unused Advisor & Manage / Move Personal Folders
+    let unused_cnt = state
+        .all_apps
+        .iter()
+        .filter(|a| a.usage_status.is_unused_candidate())
+        .count();
+    let subbar = Rect::new(x, y, w, 46.0);
+    b.card(subbar);
+    let gap = 8.0;
+    let btn_w = (w - 20.0 - gap * 2.0) / 3.0;
+    for (idx, sub) in AppSubTab::ALL.iter().enumerate() {
+        let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
+        let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+        let active = state.app_subtab == *sub;
+        let lbl = match sub {
+            AppSubTab::Move => format!("{} ({})", sub.label_ar(), state.apps.len()),
+            AppSubTab::UnusedAndManage => format!("{} ({})", sub.label_ar(), unused_cnt),
+            AppSubTab::PersonalFolders => {
+                format!("{} ({})", sub.label_ar(), state.personal_folders.len())
+            }
+        };
+        b.button(
+            brect,
+            &lbl,
+            if active { p.accent } else { p.ghost_bg },
+            if active {
+                p.accent_hover
+            } else {
+                p.ghost_hover
+            },
+            if active { Color::WHITE } else { p.ink },
+            if active { None } else { Some(p.border) },
+            true,
+            UiAction::SetAppSubTab(*sub),
+        );
+    }
+    y += 58.0;
+
+    // Target drive control bar card (used by Move Apps and Move Personal Folders)
     let bar_rect = Rect::new(x, y, w, 60.0);
     b.card(bar_rect);
     b.text(
@@ -1694,6 +2216,13 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     if let Some(ref status) = state.appmove_status {
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
+    }
+
+    if state.app_subtab == AppSubTab::UnusedAndManage {
+        return build_unused_apps_panel(b, state, x, y, w);
+    }
+    if state.app_subtab == AppSubTab::PersonalFolders {
+        return build_personal_folders_panel(b, state, x, y, w);
     }
 
     // Inline confirmation bar
@@ -1981,6 +2510,356 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     }
 
     y + card_rect.h + 12.0
+}
+
+fn build_unused_apps_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let unused_bytes: u64 = state
+        .all_apps
+        .iter()
+        .filter(|a| a.usage_status.is_unused_candidate())
+        .map(|a| a.size_bytes)
+        .sum();
+    let unused_cnt = state
+        .all_apps
+        .iter()
+        .filter(|a| a.usage_status.is_unused_candidate())
+        .count();
+
+    let banner = Rect::new(x, y, w, 58.0);
+    b.card(banner);
+    b.text(
+        format!(
+            "مستشار البرامج المهجورة: {unused_cnt} برنامج قليل/عديم الاستخدام يشغل {}",
+            format_bytes_human(unused_bytes)
+        ),
+        Rect::new(banner.x + 16.0, banner.y + 8.0, banner.w - 32.0, 22.0),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "يعتمد التحليل على سجلات التشغيل الحقيقية في ويندوز (Prefetch / BAM / UserAssist وتاريخ التثبيت)",
+        Rect::new(banner.x + 16.0, banner.y + 32.0, banner.w - 32.0, 18.0),
+        11.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    y += 70.0;
+
+    // Sort indices: UnusedRecommendRemove first, then RarelyUsed, then Unknown, then Active; by size desc.
+    let mut order: Vec<usize> = (0..state.all_apps.len()).collect();
+    order.sort_by(|&ia, &ib| {
+        let a = &state.all_apps[ia];
+        let b_app = &state.all_apps[ib];
+        let rank = |s: AppUsageStatus| match s {
+            AppUsageStatus::UnusedRecommendRemove => 0u8,
+            AppUsageStatus::RarelyUsed => 1,
+            AppUsageStatus::Unknown => 2,
+            AppUsageStatus::Active => 3,
+        };
+        rank(a.usage_status)
+            .cmp(&rank(b_app.usage_status))
+            .then_with(|| b_app.size_bytes.cmp(&a.size_bytes))
+    });
+
+    let count = order.len().min(150);
+    let row_h = 66.0;
+    let body_h = if state.apps_busy || count == 0 {
+        110.0
+    } else {
+        count as f32 * row_h
+    };
+    let card = Rect::new(x, y, w, body_h);
+    b.card(card);
+
+    if state.apps_busy {
+        b.text(
+            "جارٍ تحليل سجل البرامج وتواريخ آخر تشغيل...",
+            Rect::new(card.x + 20.0, card.y + 42.0, card.w - 40.0, 26.0),
+            13.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        return y + card.h + 12.0;
+    }
+    if count == 0 {
+        b.text(
+            "اضغط «تحديث القائمة» لتحليل كل البرامج المثبتة واكتشاف البرامج المهجورة",
+            Rect::new(card.x + 20.0, card.y + 42.0, card.w - 40.0, 26.0),
+            13.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        return y + card.h + 12.0;
+    }
+
+    let mut ry = card.y;
+    for (pos, orig_idx) in order.into_iter().take(count).enumerate() {
+        let app = &state.all_apps[orig_idx];
+        if pos > 0 {
+            b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+        }
+
+        // Left action buttons: Uninstall + Repair
+        let uninst_rect = Rect::new(card.x + 14.0, ry + 17.0, 74.0, 32.0);
+        b.button(
+            uninst_rect,
+            "إزالة",
+            p.danger_bg,
+            p.ghost_hover,
+            p.danger_fg,
+            Some(p.danger_fg),
+            !state.apps_busy && app.uninstall_cmd.is_some(),
+            UiAction::UninstallApp(orig_idx),
+        );
+        let repair_rect = Rect::new(card.x + 94.0, ry + 17.0, 62.0, 32.0);
+        b.button(
+            repair_rect,
+            "إصلاح",
+            p.ghost_bg,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            !state.apps_busy && (app.repair_cmd.is_some() || app.uninstall_cmd.is_some()),
+            UiAction::RepairApp(orig_idx),
+        );
+
+        // Size
+        b.text(
+            format_bytes_human(app.size_bytes),
+            Rect::new(card.x + 164.0, ry, 76.0, row_h),
+            12.5,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+
+        // Usage status badge
+        let (ubg, ufg) = match app.usage_status {
+            AppUsageStatus::UnusedRecommendRemove => (p.danger_bg, p.danger_fg),
+            AppUsageStatus::RarelyUsed => (p.warning_bg, p.warning_fg),
+            AppUsageStatus::Active => (p.success_bg, p.success_fg),
+            AppUsageStatus::Unknown => (p.track, p.muted),
+        };
+        b.badge(
+            Rect::new(card.x + 246.0, ry + 21.0, 128.0, 24.0),
+            app.usage_status.label_ar(),
+            ubg,
+            ufg,
+            true,
+        );
+
+        // App name + usage detail on right
+        let nx = card.x + 382.0;
+        let nw = (card.right() - 16.0 - nx).max(100.0);
+        let title = if app.version.is_empty() {
+            app.name.clone()
+        } else {
+            format!("{} ({})", app.name, app.version)
+        };
+        b.text(
+            title,
+            Rect::new(nx, ry + 10.0, nw, 22.0),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        let detail = match app.last_used_days {
+            Some(days) if !app.usage_source.is_empty() => format!(
+                "آخر استخدام: منذ {days} يوم ({}) • {}",
+                app.usage_source, app.publisher
+            ),
+            Some(days) => format!("مثبّت منذ {days} يوم بدون سجل تشغيل • {}", app.publisher),
+            None => format!("القرص {}: • {}", app.drive_letter, app.publisher),
+        };
+        b.text(
+            detail,
+            Rect::new(nx, ry + 36.0, nw, 18.0),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+
+        ry += row_h;
+    }
+
+    y + card.h + 12.0
+}
+
+fn build_personal_folders_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let info = Rect::new(x, y, w, 54.0);
+    b.card(info);
+    b.text(
+        format!(
+            "انقل مجلدات المستخدم الثقيلة (التنزيلات، المستندات، سطح المكتب، الصور، الفيديو) إلى القرص {}: لتفريغ C: فوراً",
+            state.appmove_target_drive
+        ),
+        Rect::new(info.x + 16.0, info.y, info.w - 32.0, info.h),
+        12.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    y += 66.0;
+
+    let count = state.personal_folders.len();
+    let row_h = 66.0;
+    let card = Rect::new(
+        x,
+        y,
+        w,
+        if count == 0 {
+            96.0
+        } else {
+            count as f32 * row_h
+        },
+    );
+    b.card(card);
+
+    if count == 0 {
+        b.text(
+            "اضغط «تحديث القائمة» لقراءة مسارات وأحجام المجلدات الشخصية",
+            Rect::new(card.x + 20.0, card.y + 34.0, card.w - 40.0, 26.0),
+            13.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        return y + card.h + 12.0;
+    }
+
+    let mut ry = card.y;
+    for (idx, fld) in state.personal_folders.iter().enumerate() {
+        if idx > 0 {
+            b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+        }
+        let same_target = fld
+            .drive_letter
+            .eq_ignore_ascii_case(&state.appmove_target_drive);
+        let btn_rect = Rect::new(card.x + 14.0, ry + 17.0, 106.0, 32.0);
+        if same_target {
+            b.badge(btn_rect, "موجود هنا", p.success_bg, p.success_fg, true);
+        } else {
+            b.button(
+                btn_rect,
+                &format!("انقل إلى {}:", state.appmove_target_drive),
+                p.accent_soft,
+                p.ghost_hover,
+                p.accent,
+                Some(p.accent),
+                !state.apps_busy && !state.appmove_target_drive.eq_ignore_ascii_case("C"),
+                UiAction::MovePersonalFolder(idx),
+            );
+        }
+
+        b.text(
+            format_bytes_human(fld.size_bytes),
+            Rect::new(card.x + 130.0, ry + 10.0, 88.0, 22.0),
+            13.0,
+            TextWeight::Bold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{} ملف", fld.file_count),
+            Rect::new(card.x + 130.0, ry + 34.0, 88.0, 18.0),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+
+        let is_c = fld.drive_letter.eq_ignore_ascii_case("C");
+        b.badge(
+            Rect::new(card.x + 226.0, ry + 21.0, 44.0, 24.0),
+            &format!("{}:", fld.drive_letter),
+            if is_c { p.warning_bg } else { p.success_bg },
+            if is_c { p.warning_fg } else { p.success_fg },
+            false,
+        );
+
+        let nx = card.x + 280.0;
+        let nw = (card.right() - 18.0 - nx).max(100.0);
+        b.text(
+            &fld.name_ar,
+            Rect::new(nx, ry + 10.0, nw, 22.0),
+            13.5,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            fld.current_path.to_string_lossy().as_ref(),
+            Rect::new(nx, ry + 36.0, nw, 18.0),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+
+        ry += row_h;
+    }
+
+    y + card.h + 12.0
 }
 
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
@@ -2561,6 +3440,52 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     );
     y += 166.0;
 
+    // Card 2b: Quarantine retention duration selector (persisted in settings.json outside C:)
+    let cq = Rect::new(x, y, w, 74.0);
+    b.card(cq);
+    b.text(
+        "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي",
+        Rect::new(cq.x + 280.0, cq.y + 12.0, (cq.w - 300.0).max(120.0), 24.0),
+        13.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "يُحفظ تلقائياً في settings.json على القرص غير C:",
+        Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    let mut qx = cq.x + 18.0;
+    for days in [7u32, 14, 30, 60] {
+        let active = state.quarantine_days == days;
+        b.button(
+            Rect::new(qx, cq.y + 21.0, 58.0, 32.0),
+            &format!("{days} يوم"),
+            if active { p.accent } else { p.ghost_bg },
+            if active {
+                p.accent_hover
+            } else {
+                p.ghost_hover
+            },
+            if active { Color::WHITE } else { p.ink },
+            if active { None } else { Some(p.border) },
+            true,
+            UiAction::SetQuarantineDays(days),
+        );
+        qx += 64.0;
+    }
+    y += 88.0;
+
     // Card 3: System & Storage info
     let c3 = Rect::new(x, y, w, 212.0);
     b.card(c3);
@@ -2573,7 +3498,10 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         ),
         (
             "سياسة الحجر المؤقت",
-            "احتفاظ آمن لمدة 30 يوماً مع استرجاع بضغطة واحدة".into(),
+            format!(
+                "احتفاظ آمن لمدة {} يوماً خارج C: مع استرجاع بضغطة واحدة",
+                state.quarantine_days
+            ),
             true,
         ),
         (

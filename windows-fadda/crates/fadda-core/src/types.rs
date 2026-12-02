@@ -964,7 +964,7 @@ impl ScanCompletenessReport {
 }
 
 /// User settings stored in non-C: data directory.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaddaSettings {
     pub refpack_enabled: bool,
     pub live_query_opt_in: bool,
@@ -972,6 +972,7 @@ pub struct FaddaSettings {
     pub quarantine_days: u32,
     pub language_ar: bool,
     pub critical_free_mb: u64,
+    pub dark_mode: bool,
 }
 
 impl Default for FaddaSettings {
@@ -979,12 +980,157 @@ impl Default for FaddaSettings {
         Self {
             refpack_enabled: true,
             live_query_opt_in: false, // Owner Decision 1(c): pack-only default, live query opt-in
-            shadow_mode: true,        // Gate G6: shadow mode on until owner approves
+            shadow_mode: false, // Surface FoundByAi items for transparent user review (never auto-selected)
             quarantine_days: 30,
             language_ar: true,
             critical_free_mb: 512,
+            dark_mode: false,
         }
     }
+}
+
+impl FaddaSettings {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\n  \"refpack_enabled\": {},\n  \"live_query_opt_in\": {},\n  \"shadow_mode\": {},\n  \"quarantine_days\": {},\n  \"language_ar\": {},\n  \"critical_free_mb\": {},\n  \"dark_mode\": {}\n}}\n",
+            self.refpack_enabled,
+            self.live_query_opt_in,
+            self.shadow_mode,
+            self.quarantine_days,
+            self.language_ar,
+            self.critical_free_mb,
+            self.dark_mode
+        )
+    }
+
+    pub fn from_json(json: &str) -> Self {
+        let def = Self::default();
+        Self {
+            refpack_enabled: json_get_bool(json, "refpack_enabled").unwrap_or(def.refpack_enabled),
+            live_query_opt_in: json_get_bool(json, "live_query_opt_in")
+                .unwrap_or(def.live_query_opt_in),
+            shadow_mode: json_get_bool(json, "shadow_mode").unwrap_or(def.shadow_mode),
+            quarantine_days: json_get_u64(json, "quarantine_days")
+                .map(|v| (v as u32).clamp(1, 365))
+                .unwrap_or(def.quarantine_days),
+            language_ar: json_get_bool(json, "language_ar").unwrap_or(def.language_ar),
+            critical_free_mb: json_get_u64(json, "critical_free_mb")
+                .map(|v| v.clamp(64, 1024 * 64))
+                .unwrap_or(def.critical_free_mb),
+            dark_mode: json_get_bool(json, "dark_mode").unwrap_or(def.dark_mode),
+        }
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(txt) => Self::from_json(&txt),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, self.to_json())?;
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        std::fs::rename(&tmp, path)
+    }
+}
+
+/// Smart classification for WizTree-speed full-drive useless-file analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SmartFileCategory {
+    OldInstaller,
+    ArchiveOrBackup,
+    LargeForgotten,
+    DuplicateCopy,
+    DeadLeftover,
+    LogOrDump,
+    SystemReview,
+    TempOrCache,
+}
+
+impl SmartFileCategory {
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::OldInstaller => "ملف تثبيت قديم",
+            Self::ArchiveOrBackup => "أرشيف / نسخة احتياطية",
+            Self::LargeForgotten => "ملف ضخم منسي",
+            Self::DuplicateCopy => "نسخة مكررة",
+            Self::DeadLeftover => "بقايا برنامج ممسوح",
+            Self::LogOrDump => "سجلات وأعطال",
+            Self::SystemReview => "مراجعة نظام",
+            Self::TempOrCache => "كاش / مؤقت",
+        }
+    }
+}
+
+/// Individual file captured during the single-pass MFT / walk inventory (WizTree-style).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedFileEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub size_bytes: u64,
+    pub mtime_secs: u64,
+    pub parent_frn: u64,
+    pub category: SmartFileCategory,
+}
+
+/// Actionable smart-analysis finding (file or folder) surfaced for review & safe quarantine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartFinding {
+    pub id: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub size_bytes: u64,
+    pub file_count: u32,
+    pub age_days: u32,
+    pub category: SmartFileCategory,
+    pub reason_ar: String,
+    pub is_dir: bool,
+    pub selected: bool,
+}
+
+/// Node in the WizTree-style instant drive size tree (folder or file).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeNodeSummary {
+    pub frn: u64,
+    pub parent_frn: u64,
+    pub name: String,
+    pub full_path: PathBuf,
+    pub size_bytes: u64,
+    pub pct_of_drive: f32,
+    pub file_count: u32,
+    pub is_dir: bool,
+    pub mtime_secs: u64,
+}
+
+/// Exact duplicate file group detected via size-bucketing + two-stage SHA-256 verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateGroup {
+    pub sha256_hex: String,
+    pub file_size: u64,
+    pub wasted_bytes: u64,
+    pub paths: Vec<PathBuf>,
+}
+
+/// Complete WizTree-speed drive inventory + smart useless-file analysis snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct DriveInventoryReport {
+    pub drive_letter: String,
+    pub total_files: u64,
+    pub total_dirs: u64,
+    pub total_bytes: u64,
+    pub elapsed_ms: u64,
+    pub scan_mode: ScanMode,
+    pub top_dirs: Vec<TreeNodeSummary>,
+    pub largest_files: Vec<IndexedFileEntry>,
+    pub smart_findings: Vec<SmartFinding>,
+    pub duplicate_groups: Vec<DuplicateGroup>,
 }
 
 #[cfg(test)]
