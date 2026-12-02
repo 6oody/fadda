@@ -92,7 +92,7 @@ pub fn classify_file_candidate(
 /// Conservative system-path check used so WizTree smart analysis never suggests deleting OS files.
 pub fn is_system_protected_path_lower(path_l: &str) -> bool {
     let norm = path_l.replace('/', "\\");
-    if norm.contains("\\windows\\system32\\")
+    norm.contains("\\windows\\system32\\")
         || norm.contains("\\windows\\syswow64\\")
         || norm.contains("\\windows\\winsxs\\")
         || norm.contains("\\windows\\servicing\\")
@@ -109,10 +109,6 @@ pub fn is_system_protected_path_lower(path_l: &str) -> bool {
         || norm.ends_with("\\swapfile.sys")
         || norm.ends_with("\\bootmgr")
         || norm.ends_with("\\ntuser.dat")
-    {
-        return true;
-    }
-    false
 }
 
 /// Returns true if a file should be retained in the bounded MFT file candidate vector.
@@ -139,7 +135,7 @@ pub fn should_track_mft_file(name: &str, size_bytes: u64) -> bool {
 /// Keep the most valuable tracked files bounded to `MAX_TRACKED_FILES` (largest first).
 pub fn compact_tracked_files(files: &mut Vec<IndexedFileEntry>) {
     if files.len() > MAX_TRACKED_FILES {
-        files.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        files.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         files.truncate(MAX_TRACKED_FILES);
     }
 }
@@ -227,7 +223,7 @@ pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> V
         }
     }
 
-    groups.sort_unstable_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    groups.sort_unstable_by_key(|a| std::cmp::Reverse(a.wasted_bytes));
     groups.truncate(max_groups);
     groups
 }
@@ -327,7 +323,7 @@ impl PersistentIndex {
             }
         }
 
-        out.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        out.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         out.truncate(150);
         out
     }
@@ -364,7 +360,7 @@ impl PersistentIndex {
             })
             .cloned()
             .collect();
-        largest_files.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        largest_files.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         largest_files.truncate(120);
 
         // Two-stage exact duplicate detection
@@ -517,7 +513,7 @@ impl PersistentIndex {
             }
         }
 
-        findings.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        findings.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         findings.truncate(150);
 
         DriveInventoryReport {

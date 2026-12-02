@@ -941,6 +941,12 @@ impl WindowHost {
                     {
                         self.state.apps_busy = true;
                         let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
+                    } else if tab == ActiveTab::Transfer
+                        && !self.state.transfer_loaded
+                        && !self.state.transfer_busy
+                    {
+                        self.state.transfer_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
                     }
                 }
             }
@@ -1186,6 +1192,83 @@ impl WindowHost {
                 if !self.state.apps_busy {
                     self.state.apps_busy = true;
                     let _ = self.cmd_tx.send(WorkerCmd::RestoreApp(id));
+                }
+            }
+            UiAction::SetTransferSubTab(sub) => {
+                self.state.transfer_subtab = sub;
+                self.state.set_current_scroll(0.0);
+                if !self.state.transfer_loaded && !self.state.transfer_busy {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
+                }
+            }
+            UiAction::RefreshTransferHub => {
+                if !self.state.transfer_busy {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
+                }
+            }
+            UiAction::CreatePersonalBackup => {
+                if !self.state.transfer_busy {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::CreatePersonalBackup(
+                        self.state.appmove_target_drive.clone(),
+                    ));
+                }
+            }
+            UiAction::RestoreBackup(archive_path) => {
+                if !self.state.transfer_busy {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RestoreBackup {
+                        archive_path,
+                        target_drive: self.state.appmove_target_drive.clone(),
+                    });
+                }
+            }
+            UiAction::StartLanReceive => {
+                if !self.state.transfer_busy {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::StartLanReceive {
+                        pin: self.state.lan_pin.clone(),
+                        target_drive: self.state.appmove_target_drive.clone(),
+                    });
+                }
+            }
+            UiAction::SelectRescueSourceDrive(drv) => {
+                self.state.rescue_source_drive = drv;
+                self.state.offline_profiles.clear();
+            }
+            UiAction::ScanOfflineDrive => {
+                if !self.state.transfer_busy {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::ScanOfflineDrive(
+                        self.state.rescue_source_drive.clone(),
+                    ));
+                }
+            }
+            UiAction::RescueOfflineProfile(idx) => {
+                if !self.state.transfer_busy {
+                    if let Some(entry) = self.state.offline_profiles.get(idx).cloned() {
+                        self.state.transfer_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::RescueOfflineEntry {
+                            entry,
+                            target_drive: self.state.appmove_target_drive.clone(),
+                        });
+                    }
+                }
+            }
+            UiAction::ToggleRevealKey(id) => {
+                if !self.state.revealed_key_ids.remove(&id) {
+                    self.state.revealed_key_ids.insert(id);
+                }
+            }
+            UiAction::ExportProductKeys => {
+                if !self.state.transfer_busy && !self.state.product_keys.is_empty() {
+                    self.state.transfer_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::ExportProductKeys {
+                        keys: self.state.product_keys.clone(),
+                        target_drive: self.state.appmove_target_drive.clone(),
+                    });
                 }
             }
             UiAction::SelectUndeleteSource(drv) => {

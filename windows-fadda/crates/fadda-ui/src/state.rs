@@ -8,7 +8,10 @@ use fadda_core::{
     drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, TreeNodeSummary,
     VerdictTier,
 };
-use fadda_mover::{AppUsageStatus, DetectedApp, MoveOutcome, PersonalFolderInfo};
+use fadda_mover::{
+    AppUsageStatus, BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey,
+    LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
+};
 use fadda_undelete::{
     DeletedFileEntry, PayloadLocation, Recoverability, RecoveryOutcome, ScanSource,
     UndeleteScanReport,
@@ -117,6 +120,73 @@ pub trait DesktopGuiBackend: Send {
     ) -> Result<MoveOutcome, String> {
         Err("نقل المجلدات الشخصية غير مدعوم في هذا المحرك".into())
     }
+
+    // Phase 2: PCTrans Pro capabilities (Backup/Restore, LAN PC-to-PC, Data Rescue, Product Keys)
+    fn list_backups(&mut self) -> Vec<BackupArchiveSummary> {
+        Vec::new()
+    }
+    fn create_personal_backup(&mut self, _target_drive: &str) -> Result<BackupOutcome, String> {
+        Err("النسخ الاحتياطي غير مدعوم في هذا المحرك".into())
+    }
+    fn restore_backup(
+        &mut self,
+        _archive_path: &Path,
+        _target_drive: &str,
+    ) -> Result<BackupOutcome, String> {
+        Err("استعادة النسخة غير مدعومة في هذا المحرك".into())
+    }
+    fn lan_receive_once(
+        &mut self,
+        _pin: &str,
+        _target_drive: &str,
+    ) -> Result<LanTransferSummary, String> {
+        Err("الاستقبال عبر الشبكة غير مدعوم في هذا المحرك".into())
+    }
+    fn scan_offline_drive(&mut self, _drive_letter: &str) -> Vec<OfflineProfileEntry> {
+        Vec::new()
+    }
+    fn rescue_offline_profile(
+        &mut self,
+        _entry: &OfflineProfileEntry,
+        _target_drive: &str,
+    ) -> Result<RescueOutcome, String> {
+        Err("إنقاذ البيانات غير مدعوم في هذا المحرك".into())
+    }
+    fn discover_product_keys(&mut self) -> Vec<DiscoveredProductKey> {
+        Vec::new()
+    }
+    fn export_product_keys(
+        &mut self,
+        _keys: &[DiscoveredProductKey],
+        _target_drive: &str,
+    ) -> Result<PathBuf, String> {
+        Err("تصدير المفاتيح غير مدعوم في هذا المحرك".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferSubTab {
+    BackupRestore,
+    LanTransfer,
+    DataRescue,
+    ProductKeys,
+}
+
+impl TransferSubTab {
+    pub const ALL: [TransferSubTab; 4] = [
+        Self::BackupRestore,
+        Self::LanTransfer,
+        Self::DataRescue,
+        Self::ProductKeys,
+    ];
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::BackupRestore => "نسخ احتياطي واستعادة",
+            Self::LanTransfer => "نقل عبر الشبكة",
+            Self::DataRescue => "إنقاذ قرص معطّل",
+            Self::ProductKeys => "مفاتيح المنتجات",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,14 +229,16 @@ impl AppSubTab {
 pub enum ActiveTab {
     Cleaner,
     AppMove,
+    Transfer,
     Undelete,
     Settings,
 }
 
 impl ActiveTab {
-    pub const ALL: [ActiveTab; 4] = [
+    pub const ALL: [ActiveTab; 5] = [
         ActiveTab::Cleaner,
         ActiveTab::AppMove,
+        ActiveTab::Transfer,
         ActiveTab::Undelete,
         ActiveTab::Settings,
     ];
@@ -175,8 +247,9 @@ impl ActiveTab {
         match self {
             Self::Cleaner => 0,
             Self::AppMove => 1,
-            Self::Undelete => 2,
-            Self::Settings => 3,
+            Self::Transfer => 2,
+            Self::Undelete => 3,
+            Self::Settings => 4,
         }
     }
 
@@ -184,6 +257,7 @@ impl ActiveTab {
         match self {
             Self::Cleaner => "تنظيف القرص",
             Self::AppMove => "نقل البرامج",
+            Self::Transfer => "نقل ونسخ الجهاز",
             Self::Undelete => "استعادة المحذوف",
             Self::Settings => "الإعدادات",
         }
@@ -193,6 +267,7 @@ impl ActiveTab {
         match self {
             Self::Cleaner => "cleaner",
             Self::AppMove => "appmove",
+            Self::Transfer => "transfer",
             Self::Undelete => "undelete",
             Self::Settings => "settings",
         }
@@ -292,6 +367,27 @@ pub enum WorkerCmd {
         dark_mode: bool,
         quarantine_days: u32,
     },
+    // Phase 2: Transfer suite commands
+    LoadTransferHub,
+    CreatePersonalBackup(String),
+    RestoreBackup {
+        archive_path: PathBuf,
+        target_drive: String,
+    },
+    StartLanReceive {
+        pin: String,
+        target_drive: String,
+    },
+    ScanOfflineDrive(String),
+    RescueOfflineEntry {
+        entry: OfflineProfileEntry,
+        target_drive: String,
+    },
+    RefreshProductKeys,
+    ExportProductKeys {
+        keys: Vec<DiscoveredProductKey>,
+        target_drive: String,
+    },
 }
 
 pub enum WorkerEvent {
@@ -353,6 +449,21 @@ pub enum WorkerEvent {
         fail_cnt: usize,
         first_error: Option<String>,
     },
+    TransferHubLoaded {
+        backups: Vec<BackupArchiveSummary>,
+        keys: Vec<DiscoveredProductKey>,
+        local_ip: String,
+        lan_pin: String,
+    },
+    BackupDone {
+        result: Result<BackupOutcome, String>,
+        backups: Vec<BackupArchiveSummary>,
+    },
+    LanReceiveDone(Result<LanTransferSummary, String>),
+    OfflineDriveScanned(Vec<OfflineProfileEntry>),
+    RescueDone(Result<RescueOutcome, String>),
+    ProductKeysLoaded(Vec<DiscoveredProductKey>),
+    ProductKeysExported(Result<PathBuf, String>),
 }
 
 pub fn spawn_worker<F>(
@@ -567,6 +678,51 @@ where
                     backend.save_settings();
                     None
                 }
+                WorkerCmd::LoadTransferHub => {
+                    let backups = backend.list_backups();
+                    let keys = backend.discover_product_keys();
+                    let local_ip = fadda_mover::detect_local_ipv4();
+                    let lan_pin = fadda_mover::generate_pin();
+                    Some(WorkerEvent::TransferHubLoaded {
+                        backups,
+                        keys,
+                        local_ip,
+                        lan_pin,
+                    })
+                }
+                WorkerCmd::CreatePersonalBackup(target_drive) => {
+                    let result = backend.create_personal_backup(&target_drive);
+                    let backups = backend.list_backups();
+                    Some(WorkerEvent::BackupDone { result, backups })
+                }
+                WorkerCmd::RestoreBackup {
+                    archive_path,
+                    target_drive,
+                } => {
+                    let result = backend.restore_backup(&archive_path, &target_drive);
+                    let backups = backend.list_backups();
+                    Some(WorkerEvent::BackupDone { result, backups })
+                }
+                WorkerCmd::StartLanReceive { pin, target_drive } => Some(
+                    WorkerEvent::LanReceiveDone(backend.lan_receive_once(&pin, &target_drive)),
+                ),
+                WorkerCmd::ScanOfflineDrive(drv) => Some(WorkerEvent::OfflineDriveScanned(
+                    backend.scan_offline_drive(&drv),
+                )),
+                WorkerCmd::RescueOfflineEntry {
+                    entry,
+                    target_drive,
+                } => Some(WorkerEvent::RescueDone(
+                    backend.rescue_offline_profile(&entry, &target_drive),
+                )),
+                WorkerCmd::RefreshProductKeys => Some(WorkerEvent::ProductKeysLoaded(
+                    backend.discover_product_keys(),
+                )),
+                WorkerCmd::ExportProductKeys { keys, target_drive } => {
+                    Some(WorkerEvent::ProductKeysExported(
+                        backend.export_product_keys(&keys, &target_drive),
+                    ))
+                }
             };
             if let Some(ev) = evt {
                 let _ = evt_tx.send(ev);
@@ -619,6 +775,19 @@ pub struct AppState {
     pub pending_move_idx: Option<usize>,
     pub appmove_status: Option<StatusBanner>,
 
+    // Transfer & Backup Suite (PCTrans Pro replacement)
+    pub transfer_subtab: TransferSubTab,
+    pub transfer_loaded: bool,
+    pub transfer_busy: bool,
+    pub transfer_status: Option<StatusBanner>,
+    pub backups: Vec<BackupArchiveSummary>,
+    pub lan_local_ip: String,
+    pub lan_pin: String,
+    pub rescue_source_drive: String,
+    pub offline_profiles: Vec<OfflineProfileEntry>,
+    pub product_keys: Vec<DiscoveredProductKey>,
+    pub revealed_key_ids: HashSet<String>,
+
     // Undelete
     pub undelete_source_drive: String,
     pub undelete_dest_dir: String,
@@ -629,7 +798,7 @@ pub struct AppState {
 
     // Global banner / scroll / spinner animation phase
     pub global_banner: Option<StatusBanner>,
-    pub scroll_offsets: [f32; 4],
+    pub scroll_offsets: [f32; 5],
     pub anim_tick: u32,
 }
 
@@ -673,6 +842,17 @@ impl AppState {
             appmove_target_drive: "G".into(),
             pending_move_idx: None,
             appmove_status: None,
+            transfer_subtab: TransferSubTab::BackupRestore,
+            transfer_loaded: false,
+            transfer_busy: false,
+            transfer_status: None,
+            backups: Vec::new(),
+            lan_local_ip: "127.0.0.1".into(),
+            lan_pin: "000000".into(),
+            rescue_source_drive: "D".into(),
+            offline_profiles: Vec::new(),
+            product_keys: Vec::new(),
+            revealed_key_ids: HashSet::new(),
             undelete_source_drive: "C".into(),
             undelete_dest_dir: r"G:\FaddaRecovered".into(),
             undelete_busy: false,
@@ -680,13 +860,17 @@ impl AppState {
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
             global_banner: None,
-            scroll_offsets: [0.0; 4],
+            scroll_offsets: [0.0; 5],
             anim_tick: 0,
         }
     }
 
     pub fn is_any_busy(&self) -> bool {
-        self.drives_busy || self.cleaner_busy || self.apps_busy || self.undelete_busy
+        self.drives_busy
+            || self.cleaner_busy
+            || self.apps_busy
+            || self.transfer_busy
+            || self.undelete_busy
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -967,6 +1151,104 @@ impl AppState {
                         text: format!("تعذّرت استعادة {fail_cnt} ملف: {detail}"),
                     });
                 }
+            }
+            WorkerEvent::TransferHubLoaded {
+                backups,
+                keys,
+                local_ip,
+                lan_pin,
+            } => {
+                self.transfer_busy = false;
+                self.transfer_loaded = true;
+                self.backups = backups;
+                self.product_keys = keys;
+                self.lan_local_ip = local_ip;
+                self.lan_pin = lan_pin;
+            }
+            WorkerEvent::BackupDone { result, backups } => {
+                self.transfer_busy = false;
+                self.backups = backups;
+                self.transfer_status = Some(match result {
+                    Ok(out) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: out.message_ar,
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::LanReceiveDone(res) => {
+                self.transfer_busy = false;
+                self.transfer_status = Some(match res {
+                    Ok(sum) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: sum.message_ar,
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Warning,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::OfflineDriveScanned(entries) => {
+                self.transfer_busy = false;
+                let cnt = entries.len();
+                self.offline_profiles = entries;
+                self.transfer_status = Some(StatusBanner {
+                    tone: if cnt > 0 {
+                        StatusTone::Info
+                    } else {
+                        StatusTone::Warning
+                    },
+                    text: if cnt > 0 {
+                        format!(
+                            "تم العثور على {cnt} مجلد بيانات مستخدم على القرص {}: جاهز للإنقاذ",
+                            self.rescue_source_drive
+                        )
+                    } else {
+                        format!(
+                            "لم يُعثر على مجلد Users يحتوي بيانات مستخدمين على القرص {}:",
+                            self.rescue_source_drive
+                        )
+                    },
+                });
+            }
+            WorkerEvent::RescueDone(res) => {
+                self.transfer_busy = false;
+                self.transfer_status = Some(match res {
+                    Ok(out) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: out.message_ar,
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::ProductKeysLoaded(keys) => {
+                self.transfer_busy = false;
+                let cnt = keys.len();
+                self.product_keys = keys;
+                self.transfer_status = Some(StatusBanner {
+                    tone: StatusTone::Info,
+                    text: format!("تم فحص الجهاز والعثور على {cnt} مفتاح منتج"),
+                });
+            }
+            WorkerEvent::ProductKeysExported(res) => {
+                self.transfer_busy = false;
+                self.transfer_status = Some(match res {
+                    Ok(p) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: format!("تم حفظ ملف المفاتيح بأمان في {}", p.display()),
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
             }
         }
     }

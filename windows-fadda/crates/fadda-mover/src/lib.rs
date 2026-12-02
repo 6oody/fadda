@@ -16,10 +16,28 @@
 //!    - Records every moved app in `<StorageRoot>/moved_apps.json`.
 //!    - `restore_moved_app()` deletes the reparse point, copies files back, verifies, and cleans up.
 
+pub mod backup;
 pub mod folders;
+pub mod keys;
+pub mod lan;
+pub mod rescue;
 pub mod usage;
 
+pub use backup::{
+    backups_dir, create_backup_archive, inspect_backup_archive, list_backups,
+    restore_backup_archive, BackupArchiveSummary, BackupOutcome,
+};
 pub use folders::{discover_personal_folders, move_personal_folder, PersonalFolderInfo};
+pub use keys::{
+    discover_product_keys, export_product_keys_to_file, mask_product_key, DiscoveredProductKey,
+};
+pub use lan::{
+    detect_local_ipv4, generate_pin, receive_once_on_listener, send_paths_over_lan, LanSessionInfo,
+    LanTransferSummary, DEFAULT_LAN_PORT,
+};
+pub use rescue::{
+    rescue_offline_entry, scan_offline_windows_drive, OfflineProfileEntry, RescueOutcome,
+};
 pub use usage::{launch_app_command, AppUsageStatus};
 
 use fadda_core::{drives::get_free_bytes_for_path, AuditLog, StorageRoot};

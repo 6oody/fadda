@@ -6,7 +6,7 @@
 
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
-    ThemeMode,
+    ThemeMode, TransferSubTab,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::AppUsageStatus;
@@ -314,6 +314,18 @@ pub enum UiAction {
     UninstallApp(usize),
     RepairApp(usize),
     MovePersonalFolder(usize),
+
+    // Transfer & Backup Suite (PCTrans Pro)
+    SetTransferSubTab(TransferSubTab),
+    RefreshTransferHub,
+    CreatePersonalBackup,
+    RestoreBackup(PathBuf),
+    StartLanReceive,
+    SelectRescueSourceDrive(String),
+    ScanOfflineDrive,
+    RescueOfflineProfile(usize),
+    ToggleRevealKey(String),
+    ExportProductKeys,
 
     // Undelete
     SelectUndeleteSource(String),
@@ -651,6 +663,7 @@ pub fn build_scene(
     y = match state.tab {
         ActiveTab::Cleaner => build_cleaner_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::AppMove => build_appmove_tab(&mut b, state, col_x, y, col_w),
+        ActiveTab::Transfer => build_transfer_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::Undelete => build_undelete_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::Settings => build_settings_tab(&mut b, state, col_x, y, col_w),
     };
@@ -770,6 +783,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         let icon_kind = match tab {
             ActiveTab::Cleaner => IconKind::Cleaner,
             ActiveTab::AppMove => IconKind::AppMove,
+            ActiveTab::Transfer => IconKind::Folder,
             ActiveTab::Undelete => IconKind::Undelete,
             ActiveTab::Settings => IconKind::Settings,
         };
@@ -2862,6 +2876,499 @@ fn build_personal_folders_panel(
     y + card.h + 12.0
 }
 
+fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    let p = b.p;
+    y = build_page_header(
+        b,
+        x,
+        y,
+        w,
+        "نقل ونسخ الجهاز",
+        "بديل EaseUS PCTrans المجاني بالكامل: نسخ احتياطي موثّق، نقل مباشر عبر الشبكة، إنقاذ قرص معطّل، ومفاتيح المنتجات",
+        Some(("تحديث", !state.transfer_busy, UiAction::RefreshTransferHub)),
+    );
+
+    // 4 sub-tabs
+    let subbar = Rect::new(x, y, w, 46.0);
+    b.card(subbar);
+    let gap = 6.0;
+    let btn_w = (w - 20.0 - gap * 3.0) / 4.0;
+    for (idx, sub) in TransferSubTab::ALL.iter().enumerate() {
+        let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
+        let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+        let active = state.transfer_subtab == *sub;
+        b.button(
+            brect,
+            sub.label_ar(),
+            if active { p.accent } else { p.ghost_bg },
+            if active {
+                p.accent_hover
+            } else {
+                p.ghost_hover
+            },
+            if active { Color::WHITE } else { p.ink },
+            if active { None } else { Some(p.border) },
+            true,
+            UiAction::SetTransferSubTab(*sub),
+        );
+    }
+    y += 58.0;
+
+    if let Some(ref st) = state.transfer_status {
+        b.status_banner(Rect::new(x, y, w, 42.0), st);
+        y += 54.0;
+    }
+
+    match state.transfer_subtab {
+        TransferSubTab::BackupRestore => {
+            let hero = Rect::new(x, y, w, 82.0);
+            b.card(hero);
+            b.text(
+                format!(
+                    "نسخة احتياطية موثّقة (SHA-256) لملفاتك الشخصية إلى القرص {}:\\FaddaData\\backups",
+                    state.appmove_target_drive
+                ),
+                Rect::new(hero.x + 204.0, hero.y + 12.0, (hero.w - 220.0).max(120.0), 24.0),
+                13.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                "يحفظ المستندات وسطح المكتب والصور في ملف .faddabak واحد يمكنك نقله على فلاشة واستعادته على أي جهاز",
+                Rect::new(hero.x + 204.0, hero.y + 40.0, (hero.w - 220.0).max(120.0), 22.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.button(
+                Rect::new(hero.x + 14.0, hero.y + 22.0, 178.0, 38.0),
+                if state.transfer_busy {
+                    "جارٍ الإنشاء..."
+                } else {
+                    "إنشاء نسخة الآن"
+                },
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                !state.transfer_busy,
+                UiAction::CreatePersonalBackup,
+            );
+            y += 96.0;
+
+            let count = state.backups.len();
+            let row_h = 62.0;
+            let card = Rect::new(
+                x,
+                y,
+                w,
+                if count == 0 {
+                    94.0
+                } else {
+                    count as f32 * row_h
+                },
+            );
+            b.card(card);
+            if count == 0 {
+                b.text(
+                    "لا توجد نسخ احتياطية .faddabak محفوظة بعد — اضغط «إنشاء نسخة الآن» للبدء",
+                    Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
+                    13.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+            } else {
+                let mut ry = card.y;
+                for (i, bk) in state.backups.iter().enumerate() {
+                    if i > 0 {
+                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                    }
+                    b.button(
+                        Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
+                        &format!("استعادة إلى {}:", state.appmove_target_drive),
+                        p.success_bg,
+                        p.ghost_hover,
+                        p.success_fg,
+                        Some(p.success_fg),
+                        !state.transfer_busy,
+                        UiAction::RestoreBackup(bk.archive_path.clone()),
+                    );
+                    b.text(
+                        format_bytes_human(bk.archive_bytes),
+                        Rect::new(card.x + 140.0, ry + 10.0, 88.0, 22.0),
+                        12.5,
+                        TextWeight::Bold,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        format!("{} ملف", bk.entry_count),
+                        Rect::new(card.x + 140.0, ry + 34.0, 88.0, 18.0),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                    let nx = card.x + 236.0;
+                    let nw = (card.right() - 16.0 - nx).max(100.0);
+                    b.text(
+                        &bk.label,
+                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        13.0,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        bk.archive_path.to_string_lossy().as_ref(),
+                        Rect::new(nx, ry + 34.0, nw, 18.0),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        false,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    ry += row_h;
+                }
+            }
+            y += card.h + 12.0;
+        }
+        TransferSubTab::LanTransfer => {
+            let card = Rect::new(x, y, w, 178.0);
+            b.card(card);
+            b.text(
+                "النقل المباشر بين جهازين عبر الشبكة المحلية (Wi-Fi / Ethernet)",
+                Rect::new(card.x + 18.0, card.y + 14.0, card.w - 36.0, 26.0),
+                14.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                "بدون إنترنت وبدون سحابة — اتصال TCP مباشر محمي برمز PIN من 6 أرقام وتحقق SHA-256 لكل ملف",
+                Rect::new(card.x + 18.0, card.y + 42.0, card.w - 36.0, 20.0),
+                12.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            let info_box = Rect::new(card.x + 18.0, card.y + 72.0, card.w - 36.0, 44.0);
+            b.fill_rounded(info_box, 8.0, p.accent_soft);
+            b.text(
+                format!(
+                    "عنوان هذا الجهاز: {}:{}   |   رمز PIN: {}   |   الحفظ في {}:\\FaddaReceived",
+                    state.lan_local_ip,
+                    fadda_mover::DEFAULT_LAN_PORT,
+                    state.lan_pin,
+                    state.appmove_target_drive
+                ),
+                info_box,
+                13.0,
+                TextWeight::Bold,
+                p.accent,
+                false,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+            b.button(
+                Rect::new(card.x + 18.0, card.y + 126.0, 224.0, 38.0),
+                if state.transfer_busy {
+                    "بانتظار اتصال الجهاز الآخر..."
+                } else {
+                    "بدء وضع الاستقبال الآن"
+                },
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                !state.transfer_busy,
+                UiAction::StartLanReceive,
+            );
+            y += card.h + 12.0;
+        }
+        TransferSubTab::DataRescue => {
+            let bar = Rect::new(x, y, w, 64.0);
+            b.card(bar);
+            b.text(
+                "اختر القرص الموصّل من الجهاز المعطّل لفحص ملفات المستخدمين (قراءة فقط):",
+                Rect::new(bar.x + 160.0, bar.y + 8.0, (bar.w - 176.0).max(120.0), 22.0),
+                12.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            let mut px = bar.right() - 16.0;
+            for d in &state.drives {
+                let pw = 46.0;
+                px -= pw;
+                let active = state.rescue_source_drive.eq_ignore_ascii_case(&d.letter);
+                b.button(
+                    Rect::new(px, bar.y + 32.0, pw, 24.0),
+                    &format!("{}:", d.letter),
+                    if active { p.accent } else { p.ghost_bg },
+                    if active {
+                        p.accent_hover
+                    } else {
+                        p.ghost_hover
+                    },
+                    if active { Color::WHITE } else { p.ink },
+                    if active { None } else { Some(p.border) },
+                    true,
+                    UiAction::SelectRescueSourceDrive(d.letter.clone()),
+                );
+                px -= 6.0;
+            }
+            b.button(
+                Rect::new(bar.x + 14.0, bar.y + 14.0, 136.0, 36.0),
+                if state.transfer_busy {
+                    "جارٍ الفحص..."
+                } else {
+                    "فحص القرص"
+                },
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                !state.transfer_busy,
+                UiAction::ScanOfflineDrive,
+            );
+            y += 76.0;
+
+            let count = state.offline_profiles.len();
+            let row_h = 62.0;
+            let card = Rect::new(
+                x,
+                y,
+                w,
+                if count == 0 {
+                    94.0
+                } else {
+                    count as f32 * row_h
+                },
+            );
+            b.card(card);
+            if count == 0 {
+                b.text(
+                    "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
+                    Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
+                    13.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+            } else {
+                let mut ry = card.y;
+                for (i, entry) in state.offline_profiles.iter().enumerate() {
+                    if i > 0 {
+                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                    }
+                    b.button(
+                        Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
+                        &format!("إنقاذ إلى {}:", state.appmove_target_drive),
+                        p.success_btn,
+                        Color::rgb(12, 102, 52),
+                        Color::WHITE,
+                        None,
+                        !state.transfer_busy,
+                        UiAction::RescueOfflineProfile(i),
+                    );
+                    b.text(
+                        format!(
+                            "{} ({} ملف)",
+                            format_bytes_human(entry.size_bytes),
+                            entry.file_count
+                        ),
+                        Rect::new(card.x + 140.0, ry, 140.0, row_h),
+                        12.0,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        true,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                    let nx = card.x + 288.0;
+                    let nw = (card.right() - 16.0 - nx).max(100.0);
+                    b.text(
+                        &entry.folder_label_ar,
+                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        13.0,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        entry.source_path.to_string_lossy().as_ref(),
+                        Rect::new(nx, ry + 34.0, nw, 18.0),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        false,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    ry += row_h;
+                }
+            }
+            y += card.h + 12.0;
+        }
+        TransferSubTab::ProductKeys => {
+            let bar = Rect::new(x, y, w, 62.0);
+            b.card(bar);
+            b.text(
+                "استخراج مفاتيح تفعيل Windows (BIOS/UEFI + Registry) و Microsoft Office بأمان محلياً",
+                Rect::new(bar.x + 186.0, bar.y, (bar.w - 202.0).max(120.0), bar.h),
+                12.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.button(
+                Rect::new(bar.x + 14.0, bar.y + 14.0, 160.0, 34.0),
+                &format!("تصدير ملف إلى {}:", state.appmove_target_drive),
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                !state.transfer_busy && !state.product_keys.is_empty(),
+                UiAction::ExportProductKeys,
+            );
+            y += 74.0;
+
+            let count = state.product_keys.len();
+            let row_h = 62.0;
+            let card = Rect::new(
+                x,
+                y,
+                w,
+                if count == 0 {
+                    94.0
+                } else {
+                    count as f32 * row_h
+                },
+            );
+            b.card(card);
+            if count == 0 {
+                b.text(
+                    "لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام",
+                    Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
+                    13.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+            } else {
+                let mut ry = card.y;
+                for (i, k) in state.product_keys.iter().enumerate() {
+                    if i > 0 {
+                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                    }
+                    let revealed = state.revealed_key_ids.contains(&k.id);
+                    b.button(
+                        Rect::new(card.x + 14.0, ry + 15.0, 86.0, 32.0),
+                        if revealed { "إخفاء" } else { "إظهار" },
+                        p.ghost_bg,
+                        p.ghost_hover,
+                        p.ink,
+                        Some(p.border),
+                        true,
+                        UiAction::ToggleRevealKey(k.id.clone()),
+                    );
+                    b.text(
+                        if revealed {
+                            &k.key_value
+                        } else {
+                            &k.masked_key
+                        },
+                        Rect::new(card.x + 108.0, ry, 250.0, row_h),
+                        12.5,
+                        TextWeight::Bold,
+                        p.accent,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                    let nx = card.x + 366.0;
+                    let nw = (card.right() - 16.0 - nx).max(100.0);
+                    b.text(
+                        &k.product_name,
+                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        13.0,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        false,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        &k.source_ar,
+                        Rect::new(nx, ry + 34.0, nw, 18.0),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    ry += row_h;
+                }
+            }
+            y += card.h + 12.0;
+        }
+    }
+
+    y
+}
+
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -3622,7 +4129,7 @@ mod tests {
             .filter(|h| matches!(h.action, UiAction::SwitchTab(_)))
             .map(|h| h.rect)
             .collect();
-        assert_eq!(tab_rects.len(), 4);
+        assert_eq!(tab_rects.len(), ActiveTab::ALL.len());
         for i in 0..tab_rects.len() {
             for j in (i + 1)..tab_rects.len() {
                 assert!(

@@ -71,7 +71,7 @@ pub fn discover_personal_folders(storage: &StorageRoot) -> Vec<PersonalFolderInf
             is_moved,
         });
     }
-    out.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    out.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     out
 }
 

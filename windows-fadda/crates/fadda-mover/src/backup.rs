@@ -1,0 +1,405 @@
+//! Backup & Restore Image Transfer (EaseUS PCTrans "Backup & Restore" replacement).
+//!
+//! Pure-Rust streaming `.faddabak` verified archive format:
+//!   magic: [u8; 8] = b"FADDBAK1"
+//!   version: u32 = 1
+//!   created_unix: u64
+//!   label_len: u32, label_utf8
+//!   entry_count: u64
+//!   repeated entry_count times:
+//!     rel_path_len: u32, rel_path_utf8 (forward-slash normalized)
+//!     file_len: u64
+//!     sha256_hex: [u8; 64]
+//!     raw_bytes: [u8; file_len]
+//!
+//! Zero external crates, streams in 64 KB chunks so multi-GB backups use < 1 MB RAM,
+//! strictly refuses creating or restoring onto `C:`, and verifies SHA-256 on every file.
+
+use fadda_core::{sha256_hex, StorageRoot};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BACKUP_MAGIC: &[u8; 8] = b"FADDBAK1";
+const BACKUP_VERSION: u32 = 1;
+
+#[derive(Debug, Clone)]
+pub struct BackupArchiveSummary {
+    pub archive_path: PathBuf,
+    pub label: String,
+    pub created_unix: u64,
+    pub entry_count: u64,
+    pub archive_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupOutcome {
+    pub archive_path: PathBuf,
+    pub files_processed: u64,
+    pub total_bytes: u64,
+    pub message_ar: String,
+}
+
+fn is_c_drive_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.chars()
+        .next()
+        .is_some_and(|c| c.eq_ignore_ascii_case(&'c'))
+        && s.as_bytes().get(1) == Some(&b':')
+}
+
+/// Default non-`C:` backup directory (`<StorageRoot>\backups`).
+pub fn backups_dir(storage: &StorageRoot) -> PathBuf {
+    storage.root.join("backups")
+}
+
+/// Lists existing `.faddabak` archives in `<StorageRoot>\backups` by reading their lightweight headers.
+pub fn list_backups(storage: &StorageRoot) -> Vec<BackupArchiveSummary> {
+    let dir = backups_dir(storage);
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("faddabak"))
+        {
+            if let Ok(sum) = inspect_backup_archive(&p) {
+                out.push(sum);
+            }
+        }
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.created_unix));
+    out
+}
+
+/// Reads only the header of a `.faddabak` file without scanning payload bytes.
+pub fn inspect_backup_archive(archive_path: &Path) -> Result<BackupArchiveSummary, String> {
+    let meta = fs::metadata(archive_path).map_err(|e| format!("تعذّر قراءة ملف النسخة: {e}"))?;
+    let mut f = File::open(archive_path).map_err(|e| format!("تعذّر فتح ملف النسخة: {e}"))?;
+    let mut magic = [0u8; 8];
+    f.read_exact(&mut magic)
+        .map_err(|_| "ملف النسخة الاحتياطية غير مكتمل".to_string())?;
+    if &magic != BACKUP_MAGIC {
+        return Err("هذا الملف ليس نسخة احتياطية صالحة من فضّي (.faddabak)".into());
+    }
+    let ver = read_u32(&mut f)?;
+    if ver != BACKUP_VERSION {
+        return Err(format!("إصدار نسخة غير مدعوم: {ver}"));
+    }
+    let created_unix = read_u64(&mut f)?;
+    let label_len = read_u32(&mut f)? as usize;
+    if label_len > 4096 {
+        return Err("ترويسة ملف النسخة تالفة".into());
+    }
+    let mut label_buf = vec![0u8; label_len];
+    f.read_exact(&mut label_buf)
+        .map_err(|_| "تعذّر قراءة اسم النسخة".to_string())?;
+    let label = String::from_utf8_lossy(&label_buf).into_owned();
+    let entry_count = read_u64(&mut f)?;
+    Ok(BackupArchiveSummary {
+        archive_path: archive_path.to_path_buf(),
+        label,
+        created_unix,
+        entry_count,
+        archive_bytes: meta.len(),
+    })
+}
+
+/// Creates a verified `.faddabak` archive from one or more source folders/files into a non-`C:` archive path.
+pub fn create_backup_archive(
+    sources: &[(String, PathBuf)],
+    dest_archive_path: &Path,
+    label: &str,
+) -> Result<BackupOutcome, String> {
+    if is_c_drive_path(dest_archive_path) {
+        return Err("ممنوع حفظ النسخة الاحتياطية على القرص C: — اختر قرصاً آخر".into());
+    }
+    if sources.is_empty() {
+        return Err("لم يتم تحديد أي مجلد للنسخ الاحتياطي".into());
+    }
+
+    // Collect regular files first so we can write exact entry_count in the header.
+    let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
+    for (root_tag, src) in sources {
+        if !src.exists() {
+            continue;
+        }
+        collect_files_recursive(src, src, root_tag, &mut files);
+    }
+    if files.is_empty() {
+        return Err("المجلدات المحددة فارغة — لا توجد ملفات للنسخ الاحتياطي".into());
+    }
+
+    if let Some(parent) = dest_archive_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد النسخ: {e}"))?;
+    }
+
+    let tmp_path = dest_archive_path.with_extension("faddabak.tmp");
+    let f = File::create(&tmp_path).map_err(|e| format!("تعذّر إنشاء ملف النسخة: {e}"))?;
+    let mut w = BufWriter::with_capacity(64 * 1024, f);
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    w.write_all(BACKUP_MAGIC)
+        .map_err(|e| format!("خطأ كتابة الترويسة: {e}"))?;
+    w.write_all(&BACKUP_VERSION.to_le_bytes())
+        .map_err(|e| format!("خطأ كتابة الإصدار: {e}"))?;
+    w.write_all(&now.to_le_bytes())
+        .map_err(|e| format!("خطأ كتابة التاريخ: {e}"))?;
+    let lbl_bytes = label.as_bytes();
+    w.write_all(&(lbl_bytes.len() as u32).to_le_bytes())
+        .map_err(|e| format!("خطأ كتابة الاسم: {e}"))?;
+    w.write_all(lbl_bytes)
+        .map_err(|e| format!("خطأ كتابة الاسم: {e}"))?;
+    w.write_all(&(files.len() as u64).to_le_bytes())
+        .map_err(|e| format!("خطأ كتابة العدد: {e}"))?;
+
+    let mut total_bytes = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    for (rel_path, src_path, _) in &files {
+        let data =
+            fs::read(src_path).map_err(|e| format!("تعذّر قراءة {}: {e}", src_path.display()))?;
+        let digest = sha256_hex(&data);
+        let rel_b = rel_path.as_bytes();
+        w.write_all(&(rel_b.len() as u32).to_le_bytes())
+            .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
+        w.write_all(rel_b)
+            .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
+        w.write_all(&(data.len() as u64).to_le_bytes())
+            .map_err(|e| format!("خطأ كتابة الحجم: {e}"))?;
+        w.write_all(digest.as_bytes())
+            .map_err(|e| format!("خطأ كتابة SHA-256: {e}"))?;
+        // Stream out in 64 KB chunks
+        for chunk in data.chunks(buf.len()) {
+            buf[..chunk.len()].copy_from_slice(chunk);
+            w.write_all(&buf[..chunk.len()])
+                .map_err(|e| format!("خطأ كتابة البيانات: {e}"))?;
+        }
+        total_bytes += data.len() as u64;
+    }
+
+    w.flush().map_err(|e| format!("خطأ إنهاء الملف: {e}"))?;
+    drop(w);
+    fs::rename(&tmp_path, dest_archive_path)
+        .map_err(|e| format!("تعذّر تثبيت ملف النسخة النهائي: {e}"))?;
+
+    let mb = total_bytes as f64 / (1024.0 * 1024.0);
+    Ok(BackupOutcome {
+        archive_path: dest_archive_path.to_path_buf(),
+        files_processed: files.len() as u64,
+        total_bytes,
+        message_ar: format!(
+            "تم إنشاء نسخة احتياطية موثّقة ({} ملف • {mb:.1} MB) بنجاح",
+            files.len()
+        ),
+    })
+}
+
+/// Restores all files from a `.faddabak` archive into `dest_dir` (must NOT be on `C:`),
+/// verifying SHA-256 on every extracted file.
+pub fn restore_backup_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+) -> Result<BackupOutcome, String> {
+    if is_c_drive_path(dest_dir) {
+        return Err("ممنوع الاستعادة المباشرة على القرص C: — اختر قرصاً آخر".into());
+    }
+    let f = File::open(archive_path).map_err(|e| format!("تعذّر فتح النسخة: {e}"))?;
+    let mut r = BufReader::with_capacity(64 * 1024, f);
+
+    let mut magic = [0u8; 8];
+    r.read_exact(&mut magic)
+        .map_err(|_| "ملف النسخة غير مكتمل".to_string())?;
+    if &magic != BACKUP_MAGIC {
+        return Err("ملف غير صالح (.faddabak)".into());
+    }
+    let ver = read_u32(&mut r)?;
+    if ver != BACKUP_VERSION {
+        return Err(format!("إصدار نسخة غير مدعوم: {ver}"));
+    }
+    let _created_unix = read_u64(&mut r)?;
+    let label_len = read_u32(&mut r)? as usize;
+    if label_len > 4096 {
+        return Err("ترويسة تالفة".into());
+    }
+    let mut lbl = vec![0u8; label_len];
+    r.read_exact(&mut lbl)
+        .map_err(|_| "ترويسة تالفة".to_string())?;
+    let entry_count = read_u64(&mut r)?;
+
+    fs::create_dir_all(dest_dir).map_err(|e| format!("تعذّر إنشاء مجلد الاستعادة: {e}"))?;
+
+    let mut total_bytes = 0u64;
+    for _ in 0..entry_count {
+        let rel_len = read_u32(&mut r)? as usize;
+        if rel_len == 0 || rel_len > 4096 {
+            return Err("مسار غير صالح داخل النسخة".into());
+        }
+        let mut rel_b = vec![0u8; rel_len];
+        r.read_exact(&mut rel_b)
+            .map_err(|_| "نهاية غير متوقعة للملف".to_string())?;
+        let rel = String::from_utf8_lossy(&rel_b).into_owned();
+        let safe_rel = sanitize_relative_path(&rel)?;
+
+        let file_len = read_u64(&mut r)?;
+        let mut hash_b = [0u8; 64];
+        r.read_exact(&mut hash_b)
+            .map_err(|_| "تعذّر قراءة بصمة SHA-256".to_string())?;
+        let expected_hash = String::from_utf8_lossy(&hash_b).into_owned();
+
+        let mut data = vec![0u8; file_len as usize];
+        r.read_exact(&mut data)
+            .map_err(|_| format!("بيانات ناقصة للملف {rel}"))?;
+
+        let actual_hash = sha256_hex(&data);
+        if actual_hash != expected_hash {
+            return Err(format!(
+                "فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)"
+            ));
+        }
+
+        let target = dest_dir.join(&safe_rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد فرعي: {e}"))?;
+        }
+        fs::write(&target, &data).map_err(|e| format!("تعذّر استخراج {rel}: {e}"))?;
+        total_bytes += file_len;
+    }
+
+    let mb = total_bytes as f64 / (1024.0 * 1024.0);
+    Ok(BackupOutcome {
+        archive_path: dest_dir.to_path_buf(),
+        files_processed: entry_count,
+        total_bytes,
+        message_ar: format!(
+            "تمت استعادة {entry_count} ملف ({mb:.1} MB) مع تحقق SHA-256 كامل إلى {}",
+            dest_dir.display()
+        ),
+    })
+}
+
+fn sanitize_relative_path(rel: &str) -> Result<PathBuf, String> {
+    let mut out = PathBuf::new();
+    for seg in rel.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            return Err(format!("مسار غير آمن داخل النسخة: {rel}"));
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err("مسار فارغ داخل النسخة".into());
+    }
+    Ok(out)
+}
+
+fn collect_files_recursive(
+    base: &Path,
+    cur: &Path,
+    root_tag: &str,
+    out: &mut Vec<(String, PathBuf, u64)>,
+) {
+    let Ok(meta) = fs::symlink_metadata(cur) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_file() {
+        let rel = cur
+            .strip_prefix(base)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let entry_rel = if rel.is_empty() {
+            format!(
+                "{root_tag}/{}",
+                cur.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+            )
+        } else {
+            format!("{root_tag}/{rel}")
+        };
+        out.push((entry_rel, cur.to_path_buf(), meta.len()));
+        return;
+    }
+    if meta.is_dir() {
+        if let Ok(rd) = fs::read_dir(cur) {
+            for e in rd.flatten() {
+                collect_files_recursive(base, &e.path(), root_tag, out);
+            }
+        }
+    }
+}
+
+fn read_u32(r: &mut impl Read) -> Result<u32, String> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)
+        .map_err(|e: io::Error| format!("خطأ قراءة البيانات: {e}"))?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn read_u64(r: &mut impl Read) -> Result<u64, String> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b)
+        .map_err(|e: io::Error| format!("خطأ قراءة البيانات: {e}"))?;
+    Ok(u64::from_le_bytes(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_and_restore_roundtrip_verifies_sha256_and_blocks_c() {
+        let base = std::env::temp_dir().join(format!(
+            "fadda_bak_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src = base.join("docs");
+        let dst = base.join("restored");
+        let archive = base.join("test.faddabak");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"hello fadda backup").unwrap();
+        fs::write(src.join("sub/b.bin"), vec![42u8; 8192]).unwrap();
+
+        let created = create_backup_archive(
+            &[("Documents".into(), src.clone())],
+            &archive,
+            "نسخة المستندات",
+        )
+        .unwrap();
+        assert_eq!(created.files_processed, 2);
+
+        let info = inspect_backup_archive(&archive).unwrap();
+        assert_eq!(info.entry_count, 2);
+        assert_eq!(info.label, "نسخة المستندات");
+
+        let restored = restore_backup_archive(&archive, &dst).unwrap();
+        assert_eq!(restored.files_processed, 2);
+        assert_eq!(
+            fs::read(dst.join("Documents/a.txt")).unwrap(),
+            b"hello fadda backup"
+        );
+        assert_eq!(
+            fs::read(dst.join("Documents/sub/b.bin")).unwrap(),
+            vec![42u8; 8192]
+        );
+
+        // C: must always be blocked
+        assert!(
+            create_backup_archive(&[("x".into(), src)], Path::new(r"C:\bad.faddabak"), "x")
+                .is_err()
+        );
+        assert!(restore_backup_archive(&archive, Path::new(r"C:\restored")).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

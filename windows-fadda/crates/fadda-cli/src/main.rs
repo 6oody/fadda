@@ -1107,6 +1107,129 @@ impl DesktopGuiBackend for Engine {
     ) -> Result<fadda_mover::MoveOutcome, String> {
         fadda_mover::move_personal_folder(&self.storage, folder, target_drive)
     }
+
+    fn list_backups(&mut self) -> Vec<fadda_mover::BackupArchiveSummary> {
+        fadda_mover::list_backups(&self.storage)
+    }
+
+    fn create_personal_backup(
+        &mut self,
+        target_drive: &str,
+    ) -> Result<fadda_mover::BackupOutcome, String> {
+        let folders = fadda_mover::discover_personal_folders(&self.storage);
+        let sources: Vec<(String, PathBuf)> = folders
+            .into_iter()
+            .filter(|f| matches!(f.id.as_str(), "documents" | "desktop" | "pictures"))
+            .map(|f| (f.id, f.current_path))
+            .collect();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let drv = target_drive
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let dest = if cfg!(windows) && drv.len() == 1 && drv != "C" {
+            PathBuf::from(format!(r"{drv}:\FaddaData\backups\backup_{now}.faddabak"))
+        } else {
+            fadda_mover::backups_dir(&self.storage).join(format!("backup_{now}.faddabak"))
+        };
+        fadda_mover::create_backup_archive(&sources, &dest, &format!("نسخة شخصية ({now})"))
+    }
+
+    fn restore_backup(
+        &mut self,
+        archive_path: &Path,
+        target_drive: &str,
+    ) -> Result<fadda_mover::BackupOutcome, String> {
+        let drv = target_drive
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let dest_dir = if cfg!(windows) && drv.len() == 1 && drv != "C" {
+            PathBuf::from(format!(r"{drv}:\FaddaRestored"))
+        } else {
+            self.storage.root.join("restored")
+        };
+        fadda_mover::restore_backup_archive(archive_path, &dest_dir)
+    }
+
+    fn lan_receive_once(
+        &mut self,
+        pin: &str,
+        target_drive: &str,
+    ) -> Result<fadda_mover::LanTransferSummary, String> {
+        let drv = target_drive
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let dest_dir = if cfg!(windows) && drv.len() == 1 && drv != "C" {
+            PathBuf::from(format!(r"{drv}:\FaddaReceived"))
+        } else {
+            self.storage.root.join("received")
+        };
+        let listener =
+            std::net::TcpListener::bind(format!("0.0.0.0:{}", fadda_mover::DEFAULT_LAN_PORT))
+                .map_err(|e| format!("تعذّر فتح منفذ الشبكة المحلية: {e}"))?;
+        fadda_mover::receive_once_on_listener(
+            &listener,
+            pin,
+            &dest_dir,
+            std::time::Duration::from_secs(120),
+        )
+    }
+
+    fn scan_offline_drive(&mut self, drive_letter: &str) -> Vec<fadda_mover::OfflineProfileEntry> {
+        let drv = drive_letter
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let root = if cfg!(windows) && drv.len() == 1 {
+            PathBuf::from(format!(r"{drv}:\"))
+        } else {
+            self.target_root.clone()
+        };
+        fadda_mover::scan_offline_windows_drive(&drv, &root)
+    }
+
+    fn rescue_offline_profile(
+        &mut self,
+        entry: &fadda_mover::OfflineProfileEntry,
+        target_drive: &str,
+    ) -> Result<fadda_mover::RescueOutcome, String> {
+        let drv = target_drive
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let dest = if cfg!(windows) && drv.len() == 1 && drv != "C" {
+            PathBuf::from(format!(r"{drv}:\FaddaRescue"))
+        } else {
+            self.storage.root.join("rescue")
+        };
+        fadda_mover::rescue_offline_entry(entry, &dest)
+    }
+
+    fn discover_product_keys(&mut self) -> Vec<fadda_mover::DiscoveredProductKey> {
+        fadda_mover::discover_product_keys()
+    }
+
+    fn export_product_keys(
+        &mut self,
+        keys: &[fadda_mover::DiscoveredProductKey],
+        target_drive: &str,
+    ) -> Result<PathBuf, String> {
+        let drv = target_drive
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let dest = if cfg!(windows) && drv.len() == 1 && drv != "C" {
+            PathBuf::from(format!(r"{drv}:\FaddaData\product_keys.txt"))
+        } else {
+            self.storage.root.join("product_keys.txt")
+        };
+        fadda_mover::export_product_keys_to_file(keys, &dest)
+    }
 }
 
 #[cfg(not(windows))]
