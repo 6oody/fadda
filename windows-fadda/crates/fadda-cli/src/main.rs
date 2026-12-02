@@ -1230,6 +1230,44 @@ impl DesktopGuiBackend for Engine {
         };
         fadda_mover::export_product_keys_to_file(keys, &dest)
     }
+
+    fn run_recovery_vault_snapshot(
+        &mut self,
+    ) -> Result<fadda_undelete::VaultSnapshotSummary, String> {
+        let folders = fadda_mover::discover_personal_folders(&self.storage);
+        let sources: Vec<(String, PathBuf)> = folders
+            .into_iter()
+            .filter(|f| matches!(f.id.as_str(), "documents" | "desktop" | "pictures"))
+            .map(|f| (f.id, f.current_path))
+            .collect();
+        // Mirror up to 16 MB per file into <StorageRoot>\recovery_vault (strictly non-C:)
+        fadda_undelete::snapshot_folders_to_vault(&self.storage, &sources, 16 * 1024 * 1024)
+    }
+
+    fn run_byte_backup(
+        &mut self,
+        source_drive: &str,
+        target_drive: &str,
+    ) -> Result<fadda_undelete::ByteBackupOutcome, String> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let drv = target_drive
+            .trim()
+            .trim_end_matches(&[':', '\\', '/'][..])
+            .to_ascii_uppercase();
+        let dest = if cfg!(windows) && drv.len() == 1 && drv != "C" {
+            PathBuf::from(format!(
+                r"{drv}:\FaddaData\disk_images\drive_{}_{now}.img",
+                source_drive.to_ascii_uppercase()
+            ))
+        } else {
+            self.storage.root.join(format!("drive_snapshot_{now}.img"))
+        };
+        // Bounded 512 MB raw sector snapshot (prevents filling user's destination drive)
+        fadda_undelete::create_volume_byte_backup(source_drive, &dest, 512 * 1024 * 1024)
+    }
 }
 
 #[cfg(not(windows))]

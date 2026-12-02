@@ -17,6 +17,22 @@
 //!    - Scope: NTFS volumes (Shift+Delete & emptied Recycle Bin). Formatted-drive recovery is
 //!      explicitly out of scope for v1.8.
 
+pub mod fat;
+pub mod signatures;
+pub mod tools;
+
+pub use fat::{
+    detect_filesystem_from_boot_sector, scan_exfat_image, scan_fat32_image, VolumeFilesystem,
+};
+pub use signatures::{
+    format_hex_preview, match_extended_signature, preview_entry_summary, refine_zip_extension,
+    EXTENDED_SIGNATURES,
+};
+pub use tools::{
+    create_byte_backup_from_reader, create_volume_byte_backup, query_disks_health,
+    snapshot_folders_to_vault, ByteBackupOutcome, DiskHealthInfo, VaultSnapshotSummary,
+};
+
 use fadda_core::crypto::sha256_hex;
 use fadda_index::mft::{
     apply_usa_fixup, filetime_to_unix_secs, parse_data_runs, MFT_RECORD_INDEX_MASK,
@@ -812,6 +828,24 @@ fn detect_cluster_signature(cluster: &[u8], max_cap: u64) -> Option<SignatureMat
             });
         }
     }
+    // Extended 55+ signature database (Camera RAW, HEIC, AVIF, PSD, OLE2 Office, PST, KDBX, VHDX, etc.)
+    if let Some(sig) = signatures::match_extended_signature(cluster) {
+        let ext = if sig.ext == "zip" {
+            signatures::refine_zip_extension(cluster).0
+        } else {
+            sig.ext
+        };
+        let est = sig
+            .footer
+            .and_then(|f| find_subslice(cluster, f).map(|i| (i + f.len()) as u64))
+            .unwrap_or(cluster.len() as u64)
+            .min(sig.default_max_bytes)
+            .min(max_cap);
+        return Some(SignatureMatch {
+            ext,
+            estimated_size: est,
+        });
+    }
     None
 }
 
@@ -1229,21 +1263,62 @@ impl RawVolumeReader for WindowsRawVolumeReader {
     }
 }
 
-/// High-level helper: run Quick Scan on a live drive (Windows NTFS raw read; returns clear error on non-Windows).
+/// High-level helper: run Quick Scan on a live drive (Windows NTFS / FAT32 / exFAT raw read).
 pub fn scan_drive_quick(
     drive_letter: &str,
     max_results: usize,
 ) -> Result<UndeleteScanReport, String> {
     #[cfg(windows)]
     {
-        let reader = WindowsRawVolumeReader::open_readonly(drive_letter)?;
-        quick_scan_mft(&reader, drive_letter, max_results)
-            .map_err(|e| format!("فشل المسح السريع لـ MFT: {}", e))
+        match WindowsRawVolumeReader::open_readonly(drive_letter) {
+            Ok(reader) => quick_scan_mft(&reader, drive_letter, max_results)
+                .map_err(|e| format!("فشل المسح السريع لـ MFT: {e}")),
+            Err(ntfs_err) => {
+                // Auto-detect FAT32 / exFAT (USB flash drives, SD cards) before returning NTFS error
+                let drv = drive_letter
+                    .trim()
+                    .trim_end_matches(&[':', '\\', '/'][..])
+                    .to_ascii_uppercase();
+                let raw = format!(r"\\.\{drv}:");
+                if let Ok(mut f) = File::open(&raw) {
+                    use std::io::Read;
+                    let mut boot = [0u8; 512];
+                    if f.read_exact(&mut boot).is_ok() {
+                        match fat::detect_filesystem_from_boot_sector(&boot) {
+                            fat::VolumeFilesystem::Fat32 | fat::VolumeFilesystem::ExFat => {
+                                let fs_kind = fat::detect_filesystem_from_boot_sector(&boot);
+                                let mut buf = Vec::with_capacity(32 * 1024 * 1024);
+                                buf.extend_from_slice(&boot);
+                                let mut chunk = vec![0u8; 256 * 1024];
+                                while buf.len() < 32 * 1024 * 1024 {
+                                    match f.read(&mut chunk) {
+                                        Ok(0) => break,
+                                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                        Err(_) => break,
+                                    }
+                                }
+                                return match fs_kind {
+                                    fat::VolumeFilesystem::Fat32 => {
+                                        fat::scan_fat32_image(&drv, &buf, max_results)
+                                    }
+                                    fat::VolumeFilesystem::ExFat => {
+                                        fat::scan_exfat_image(&drv, &buf, max_results)
+                                    }
+                                    _ => Err(ntfs_err),
+                                };
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(ntfs_err)
+            }
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = (drive_letter, max_results);
-        Err("المسح الخام لـ NTFS يعمل على نظام Windows (مع صلاحيات المسؤول).".into())
+        Err("المسح الخام يعمل على نظام Windows (مع صلاحيات المسؤول).".into())
     }
 }
 
@@ -1272,6 +1347,39 @@ pub fn recover_entry_from_drive(
     dest_dir: &Path,
 ) -> Result<RecoveryOutcome, String> {
     validate_recovery_destination(&entry.source_drive, dest_dir)?;
+    // Resident / FAT32 / exFAT payloads already carry their bytes directly in memory
+    if let PayloadLocation::Resident(bytes) = &entry.payload {
+        fs::create_dir_all(dest_dir).map_err(|e| format!("تعذّر إنشاء مجلد الاستعادة: {e}"))?;
+        let safe_name: String = entry
+            .name
+            .chars()
+            .map(|c| match c {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                _ => c,
+            })
+            .collect();
+        let safe_name = if safe_name.trim().is_empty() {
+            format!("{}.bin", entry.id)
+        } else {
+            safe_name
+        };
+        let mut out_path = dest_dir.join(&safe_name);
+        if out_path.exists() {
+            out_path = dest_dir.join(format!("{}_{}", entry.id, safe_name));
+        }
+        let mut f =
+            File::create(&out_path).map_err(|e| format!("تعذّر إنشاء الملف المستعاد: {e}"))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("تعذّر كتابة الملف المستعاد: {e}"))?;
+        return Ok(RecoveryOutcome {
+            entry_id: entry.id.clone(),
+            output_path: out_path.clone(),
+            bytes_written: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+            recoverability: entry.recoverability,
+            message_ar: format!("تمت استعادة الملف بنجاح إلى {}", out_path.display()),
+        });
+    }
     #[cfg(windows)]
     {
         let reader = WindowsRawVolumeReader::open_readonly(&entry.source_drive)?;

@@ -154,8 +154,8 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
-    type HKEY = isize;
-    const HKEY_LOCAL_MACHINE: HKEY = -2147483646isize;
+    type Hkey = isize;
+    const HKEY_LOCAL_MACHINE: Hkey = -2147483646isize;
     const KEY_READ: u32 = 0x20019;
     const KEY_WOW64_64KEY: u32 = 0x0100;
     const KEY_WOW64_32KEY: u32 = 0x0200;
@@ -165,14 +165,14 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
     #[link(name = "advapi32")]
     extern "system" {
         fn RegOpenKeyExW(
-            hkey: HKEY,
+            hkey: Hkey,
             subkey: *const u16,
             options: u32,
             sam: u32,
-            result: *mut HKEY,
+            result: *mut Hkey,
         ) -> i32;
         fn RegQueryValueExW(
-            hkey: HKEY,
+            hkey: Hkey,
             val_name: *const u16,
             reserved: *mut u32,
             typ: *mut u32,
@@ -180,16 +180,16 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
             len: *mut u32,
         ) -> i32;
         fn RegEnumKeyExW(
-            hkey: HKEY,
+            hkey: Hkey,
             index: u32,
             name: *mut u16,
             name_len: *mut u32,
             reserved: *mut u32,
             class: *mut u16,
             class_len: *mut u32,
-            last_write: *mut u8,
+            last_write: *mut core::ffi::c_void,
         ) -> i32;
-        fn RegCloseKey(hkey: HKEY) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -206,8 +206,8 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
-    fn read_reg_string(root: HKEY, subkey: &str, value: &str, sam: u32) -> Option<String> {
-        let mut hkey: HKEY = 0;
+    fn read_reg_string(root: Hkey, subkey: &str, value: &str, sam: u32) -> Option<String> {
+        let mut hkey: Hkey = 0;
         let sub_w = to_wide(subkey);
         if unsafe { RegOpenKeyExW(root, sub_w.as_ptr(), 0, sam, &mut hkey) } != 0 {
             return None;
@@ -225,7 +225,7 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
                 &mut len,
             )
         };
-        if rc != 0 || typ != REG_SZ || len < 2 || len > 1024 {
+        if rc != 0 || typ != REG_SZ || !(2..=1024).contains(&len) {
             unsafe { RegCloseKey(hkey) };
             return None;
         }
@@ -244,11 +244,15 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
         if rc2 != 0 {
             return None;
         }
-        let u16s: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|&w| w != 0)
-            .collect();
+        let n = buf.len() / 2;
+        let mut u16s = Vec::with_capacity(n);
+        for i in 0..n {
+            let w = u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]]);
+            if w == 0 {
+                break;
+            }
+            u16s.push(w);
+        }
         let s = String::from_utf16_lossy(&u16s).trim().to_string();
         if s.is_empty() {
             None
@@ -257,8 +261,8 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
         }
     }
 
-    fn read_reg_binary(root: HKEY, subkey: &str, value: &str, sam: u32) -> Option<Vec<u8>> {
-        let mut hkey: HKEY = 0;
+    fn read_reg_binary(root: Hkey, subkey: &str, value: &str, sam: u32) -> Option<Vec<u8>> {
+        let mut hkey: Hkey = 0;
         let sub_w = to_wide(subkey);
         if unsafe { RegOpenKeyExW(root, sub_w.as_ptr(), 0, sam, &mut hkey) } != 0 {
             return None;
@@ -276,7 +280,7 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
                 &mut len,
             )
         };
-        if rc != 0 || typ != REG_BINARY || len < 67 || len > 4096 {
+        if rc != 0 || typ != REG_BINARY || !(67..=4096).contains(&len) {
             unsafe { RegCloseKey(hkey) };
             return None;
         }
@@ -375,7 +379,7 @@ fn discover_product_keys_windows() -> Vec<DiscoveredProductKey> {
     for sam in [KEY_READ | KEY_WOW64_64KEY, KEY_READ | KEY_WOW64_32KEY] {
         for ver in ["16.0", "15.0", "14.0"] {
             let base = format!(r"SOFTWARE\Microsoft\Office\{ver}\Registration");
-            let mut hbase: HKEY = 0;
+            let mut hbase: Hkey = 0;
             let base_w = to_wide(&base);
             if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, base_w.as_ptr(), 0, sam, &mut hbase) }
                 != 0

@@ -1,0 +1,406 @@
+//! Read-Only FAT32 & exFAT Deleted-File Scanner (USB drives, SD cards, external disks).
+//!
+//! Pure-Rust parser requiring zero external crates:
+//! - Detects FAT32 BPB (`FAT32   ` signature at offset 82) and scans root directory cluster for
+//!   deleted `0xE5` directory entries, capturing filename, size, and starting cluster.
+//! - Detects exFAT VBR (`EXFAT   ` signature at offset 3) and scans root directory for deleted
+//!   file entries (`0x05` File + `0x40` Stream Extension + `0x41` File Name), recovering full
+//!   UTF-16 filenames, exact byte size, and first cluster!
+
+use crate::{DeletedFileEntry, PayloadLocation, Recoverability, ScanSource, UndeleteScanReport};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeFilesystem {
+    Ntfs,
+    Fat32,
+    ExFat,
+    Unknown,
+}
+
+/// Identifies the filesystem directly from the 512-byte boot sector (VBR).
+pub fn detect_filesystem_from_boot_sector(boot: &[u8]) -> VolumeFilesystem {
+    if boot.len() < 512 {
+        return VolumeFilesystem::Unknown;
+    }
+    if &boot[3..11] == b"NTFS    " {
+        VolumeFilesystem::Ntfs
+    } else if &boot[3..11] == b"EXFAT   " {
+        VolumeFilesystem::ExFat
+    } else if &boot[82..90] == b"FAT32   " {
+        VolumeFilesystem::Fat32
+    } else {
+        VolumeFilesystem::Unknown
+    }
+}
+
+/// Scans an in-memory or slice-backed FAT32 image for deleted (`0xE5`) files in the root cluster.
+pub fn scan_fat32_image(
+    drive_letter: &str,
+    volume: &[u8],
+    limit: usize,
+) -> Result<UndeleteScanReport, String> {
+    let t0 = Instant::now();
+    if volume.len() < 512 || &volume[82..90] != b"FAT32   " {
+        return Err("هذا القرص ليس بنظام ملفات FAT32 صالح".into());
+    }
+    let bytes_per_sector = u16::from_le_bytes([volume[11], volume[12]]) as u64;
+    let sectors_per_cluster = volume[13] as u64;
+    let reserved_sectors = u16::from_le_bytes([volume[14], volume[15]]) as u64;
+    let num_fats = volume[16] as u64;
+    let sectors_per_fat =
+        u32::from_le_bytes([volume[36], volume[37], volume[38], volume[39]]) as u64;
+    let root_cluster = u32::from_le_bytes([volume[44], volume[45], volume[46], volume[47]]) as u64;
+
+    if bytes_per_sector == 0 || sectors_per_cluster == 0 || root_cluster < 2 {
+        return Err("ترويسة FAT32 تالفة أو غير مدعومة".into());
+    }
+    let cluster_size = bytes_per_sector * sectors_per_cluster;
+    let first_data_sector = reserved_sectors + num_fats * sectors_per_fat;
+    let cluster_to_offset = |c: u64| -> Option<usize> {
+        if c < 2 {
+            return None;
+        }
+        let sec = first_data_sector.checked_add((c - 2).checked_mul(sectors_per_cluster)?)?;
+        let off = sec.checked_mul(bytes_per_sector)?;
+        usize::try_from(off).ok()
+    };
+
+    let Some(root_off) = cluster_to_offset(root_cluster) else {
+        return Err("تعذّر حساب موقع الدليل الجذري في FAT32".into());
+    };
+    let root_end = (root_off + cluster_size as usize).min(volume.len());
+    let root_bytes = &volume[root_off..root_end];
+
+    let mut files = Vec::new();
+    let mut entries_scanned = 0u64;
+    let total_entries = root_bytes.len() / 32;
+    for idx in 0..total_entries {
+        let ent = &root_bytes[idx * 32..(idx + 1) * 32];
+        entries_scanned += 1;
+        if ent[0] == 0x00 {
+            break;
+        }
+        if ent[0] != 0xE5 {
+            continue;
+        }
+        let attr = ent[11];
+        // Skip LFN, volume label, and subdirectories
+        if attr == 0x0F || (attr & 0x18) != 0 {
+            continue;
+        }
+        let size = u32::from_le_bytes([ent[28], ent[29], ent[30], ent[31]]) as u64;
+        if size == 0 {
+            continue;
+        }
+        let clus_hi = u16::from_le_bytes([ent[20], ent[21]]) as u64;
+        let clus_lo = u16::from_le_bytes([ent[26], ent[27]]) as u64;
+        let first_clus = (clus_hi << 16) | clus_lo;
+
+        let base = String::from_utf8_lossy(&ent[1..8]).trim().to_string();
+        let ext = String::from_utf8_lossy(&ent[8..11])
+            .trim()
+            .to_ascii_lowercase();
+        let name = if ext.is_empty() {
+            format!("_{base}")
+        } else {
+            format!("_{base}.{ext}")
+        };
+
+        let payload = if let Some(data_off) = cluster_to_offset(first_clus) {
+            let avail_end = (data_off + size as usize).min(volume.len());
+            if avail_end > data_off {
+                PayloadLocation::Resident(volume[data_off..avail_end].to_vec())
+            } else {
+                PayloadLocation::Missing
+            }
+        } else {
+            PayloadLocation::Missing
+        };
+
+        let recov = if matches!(payload, PayloadLocation::Resident(_)) {
+            Recoverability::Recoverable
+        } else {
+            Recoverability::Unrecoverable
+        };
+
+        files.push(DeletedFileEntry {
+            id: format!("fat32-{idx}-{first_clus}"),
+            source_drive: drive_letter.to_ascii_uppercase(),
+            mft_record: Some(first_clus),
+            name: name.clone(),
+            original_path: Some(format!(r"{}:\{name}", drive_letter.to_ascii_uppercase())),
+            extension: ext.clone(),
+            category: classify_ext(&ext),
+            size_bytes: size,
+            modified_unix_secs: 0,
+            scan_source: ScanSource::QuickMft,
+            recoverability: recov,
+            total_clusters: size.div_ceil(cluster_size),
+            overwritten_clusters: 0,
+            note_ar: "ملف محذوف على قرص FAT32 (USB / SD)".into(),
+            payload,
+        });
+        if files.len() >= limit {
+            break;
+        }
+    }
+
+    let recoverable_count = files
+        .iter()
+        .filter(|f| f.recoverability == Recoverability::Recoverable)
+        .count();
+    Ok(UndeleteScanReport {
+        drive_letter: drive_letter.to_ascii_uppercase(),
+        scan_source: ScanSource::QuickMft,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+        records_or_clusters_scanned: entries_scanned,
+        recoverable_count,
+        partial_count: 0,
+        unrecoverable_count: files.len().saturating_sub(recoverable_count),
+        files,
+        scope_note_ar: "فحص FAT32 (فلاشات USB وبطاقات SD) — قراءة فقط".into(),
+    })
+}
+
+/// Scans an in-memory or slice-backed exFAT volume for deleted directory entry sets (`0x05`/`0x40`/`0x41`).
+pub fn scan_exfat_image(
+    drive_letter: &str,
+    volume: &[u8],
+    limit: usize,
+) -> Result<UndeleteScanReport, String> {
+    let t0 = Instant::now();
+    if volume.len() < 512 || &volume[3..11] != b"EXFAT   " {
+        return Err("هذا القرص ليس بنظام ملفات exFAT صالح".into());
+    }
+    let cluster_heap_offset =
+        u32::from_le_bytes([volume[88], volume[89], volume[90], volume[91]]) as u64;
+    let root_cluster = u32::from_le_bytes([volume[96], volume[97], volume[98], volume[99]]) as u64;
+    let bps_shift = volume[108] as u32;
+    let spc_shift = volume[109] as u32;
+    if bps_shift > 16 || spc_shift > 20 || root_cluster < 2 {
+        return Err("ترويسة exFAT تالفة أو غير مدعومة".into());
+    }
+    let bytes_per_sector = 1u64 << bps_shift;
+    let sectors_per_cluster = 1u64 << spc_shift;
+    let cluster_size = bytes_per_sector * sectors_per_cluster;
+
+    let cluster_to_offset = |c: u64| -> Option<usize> {
+        if c < 2 {
+            return None;
+        }
+        let sec = cluster_heap_offset.checked_add((c - 2).checked_mul(sectors_per_cluster)?)?;
+        let off = sec.checked_mul(bytes_per_sector)?;
+        usize::try_from(off).ok()
+    };
+
+    let Some(root_off) = cluster_to_offset(root_cluster) else {
+        return Err("تعذّر حساب موقع الدليل الجذري في exFAT".into());
+    };
+    let root_end = (root_off + cluster_size as usize).min(volume.len());
+    let root_bytes = &volume[root_off..root_end];
+    let total_ents = root_bytes.len() / 32;
+    let entries: Vec<&[u8]> = (0..total_ents)
+        .map(|k| &root_bytes[k * 32..(k + 1) * 32])
+        .collect();
+
+    let mut files = Vec::new();
+    let mut i = 0usize;
+    while i < entries.len() {
+        let ent = entries[i];
+        if ent[0] == 0x00 {
+            break;
+        }
+        // 0x05 = deleted File directory entry (0x85 with bit7 cleared)
+        if ent[0] == 0x05 {
+            let sec_count = ent[1] as usize;
+            let file_attr = u16::from_le_bytes([ent[4], ent[5]]);
+            let is_dir = (file_attr & 0x0010) != 0;
+            if !is_dir && sec_count >= 2 && i + sec_count < entries.len() {
+                let stream = entries[i + 1];
+                if stream[0] == 0x40 {
+                    let name_len = stream[3] as usize;
+                    let data_len = u64::from_le_bytes([
+                        stream[8], stream[9], stream[10], stream[11], stream[12], stream[13],
+                        stream[14], stream[15],
+                    ]);
+                    let first_clus =
+                        u32::from_le_bytes([stream[20], stream[21], stream[22], stream[23]]) as u64;
+                    let mut utf16 = Vec::new();
+                    for s in 2..=sec_count {
+                        let fn_ent = entries[i + s];
+                        if fn_ent[0] == 0x41 {
+                            for p in 0..15 {
+                                let off = 2 + p * 2;
+                                utf16.push(u16::from_le_bytes([fn_ent[off], fn_ent[off + 1]]));
+                            }
+                        }
+                    }
+                    utf16.truncate(name_len);
+                    let name = String::from_utf16_lossy(&utf16);
+                    let ext = std::path::Path::new(&name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+
+                    let payload = if data_len > 0 {
+                        if let Some(off) = cluster_to_offset(first_clus) {
+                            let end = (off + data_len as usize).min(volume.len());
+                            if end > off {
+                                PayloadLocation::Resident(volume[off..end].to_vec())
+                            } else {
+                                PayloadLocation::Missing
+                            }
+                        } else {
+                            PayloadLocation::Missing
+                        }
+                    } else {
+                        PayloadLocation::Missing
+                    };
+                    let recov = if matches!(payload, PayloadLocation::Resident(_)) {
+                        Recoverability::Recoverable
+                    } else {
+                        Recoverability::Unrecoverable
+                    };
+                    if !name.is_empty() && data_len > 0 {
+                        files.push(DeletedFileEntry {
+                            id: format!("exfat-{i}-{first_clus}"),
+                            source_drive: drive_letter.to_ascii_uppercase(),
+                            mft_record: Some(first_clus),
+                            name: name.clone(),
+                            original_path: Some(format!(
+                                r"{}:\{name}",
+                                drive_letter.to_ascii_uppercase()
+                            )),
+                            extension: ext.clone(),
+                            category: classify_ext(&ext),
+                            size_bytes: data_len,
+                            modified_unix_secs: 0,
+                            scan_source: ScanSource::QuickMft,
+                            recoverability: recov,
+                            total_clusters: data_len.div_ceil(cluster_size),
+                            overwritten_clusters: 0,
+                            note_ar: "ملف محذوف على قرص exFAT (USB / بطاقة كاميرا)".into(),
+                            payload,
+                        });
+                    }
+                }
+            }
+            i += sec_count + 1;
+            if files.len() >= limit {
+                break;
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    let recoverable_count = files
+        .iter()
+        .filter(|f| f.recoverability == Recoverability::Recoverable)
+        .count();
+    Ok(UndeleteScanReport {
+        drive_letter: drive_letter.to_ascii_uppercase(),
+        scan_source: ScanSource::QuickMft,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+        records_or_clusters_scanned: entries.len() as u64,
+        recoverable_count,
+        partial_count: 0,
+        unrecoverable_count: files.len().saturating_sub(recoverable_count),
+        files,
+        scope_note_ar: "فحص exFAT (فلاشات USB وبطاقات SD) — قراءة فقط".into(),
+    })
+}
+
+fn classify_ext(ext: &str) -> String {
+    match ext {
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "cr2" | "cr3" | "tif" => {
+            "Images".into()
+        }
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "rtf" => {
+            "Documents".into()
+        }
+        "mp4" | "mov" | "avi" | "mkv" | "wmv" => "Video".into(),
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" => "Audio".into(),
+        "zip" | "rar" | "7z" | "gz" => "Archives".into(),
+        _ => "Other".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_synthetic_fat32_and_exfat_deleted_files() {
+        // Synthetic FAT32: 512 B/sector, 1 sec/cluster, 1 reserved, 1 FAT of 1 sector, root=2
+        let mut fat32 = vec![0u8; 4096];
+        fat32[11..13].copy_from_slice(&512u16.to_le_bytes());
+        fat32[13] = 1;
+        fat32[14..16].copy_from_slice(&1u16.to_le_bytes());
+        fat32[16] = 1;
+        fat32[36..40].copy_from_slice(&1u32.to_le_bytes());
+        fat32[44..48].copy_from_slice(&2u32.to_le_bytes());
+        fat32[82..90].copy_from_slice(b"FAT32   ");
+        assert_eq!(
+            detect_filesystem_from_boot_sector(&fat32),
+            VolumeFilesystem::Fat32
+        );
+
+        // Root dir at sector 2 (offset 1024): deleted file "PHOTO   JPG" at cluster 3, size 12
+        let root_off = 1024;
+        fat32[root_off] = 0xE5;
+        fat32[root_off + 1..root_off + 8].copy_from_slice(b"HOTO   ");
+        fat32[root_off + 8..root_off + 11].copy_from_slice(b"JPG");
+        fat32[root_off + 11] = 0x20;
+        fat32[root_off + 26..root_off + 28].copy_from_slice(&3u16.to_le_bytes());
+        fat32[root_off + 28..root_off + 32].copy_from_slice(&12u32.to_le_bytes());
+        fat32[1536..1548].copy_from_slice(b"FAT32_BYTES!");
+
+        let rep = scan_fat32_image("E", &fat32, 100).unwrap();
+        assert_eq!(rep.files.len(), 1);
+        assert_eq!(rep.files[0].extension, "jpg");
+        assert_eq!(
+            rep.files[0].payload,
+            PayloadLocation::Resident(b"FAT32_BYTES!".to_vec())
+        );
+
+        // Synthetic exFAT: 512 B/sec (shift 9), 1 sec/clus (shift 0), heap at sector 2, root=2
+        let mut exfat = vec![0u8; 4096];
+        exfat[3..11].copy_from_slice(b"EXFAT   ");
+        exfat[88..92].copy_from_slice(&2u32.to_le_bytes());
+        exfat[96..100].copy_from_slice(&2u32.to_le_bytes());
+        exfat[108] = 9;
+        exfat[109] = 0;
+        assert_eq!(
+            detect_filesystem_from_boot_sector(&exfat),
+            VolumeFilesystem::ExFat
+        );
+
+        let ro = 1024;
+        // 0x05 deleted file entry, 2 secondary entries
+        exfat[ro] = 0x05;
+        exfat[ro + 1] = 2;
+        // 0x40 deleted stream entry: name_len=8, data_len=11, first_cluster=3
+        exfat[ro + 32] = 0x40;
+        exfat[ro + 32 + 3] = 8;
+        exfat[ro + 32 + 8..ro + 32 + 16].copy_from_slice(&11u64.to_le_bytes());
+        exfat[ro + 32 + 20..ro + 32 + 24].copy_from_slice(&3u32.to_le_bytes());
+        // 0x41 deleted filename: "note.pdf"
+        exfat[ro + 64] = 0x41;
+        for (idx, ch) in "note.pdf".encode_utf16().enumerate() {
+            let p = ro + 64 + 2 + idx * 2;
+            exfat[p..p + 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        exfat[1536..1547].copy_from_slice(b"%PDF-exFAT!");
+
+        let exrep = scan_exfat_image("F", &exfat, 100).unwrap();
+        assert_eq!(exrep.files.len(), 1);
+        assert_eq!(exrep.files[0].name, "note.pdf");
+        assert_eq!(
+            exrep.files[0].payload,
+            PayloadLocation::Resident(b"%PDF-exFAT!".to_vec())
+        );
+    }
+}

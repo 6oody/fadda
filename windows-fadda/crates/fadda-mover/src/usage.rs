@@ -418,9 +418,9 @@ mod win_usage {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    type HKEY = isize;
-    const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as isize;
-    const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002u32 as isize;
+    type Hkey = isize;
+    const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as isize;
+    const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002u32 as isize;
     const KEY_READ: u32 = 0x0002_0019;
     const ERROR_SUCCESS: i32 = 0;
     const ERROR_NO_MORE_ITEMS: i32 = 259;
@@ -432,24 +432,24 @@ mod win_usage {
     #[link(name = "advapi32")]
     extern "system" {
         fn RegOpenKeyExW(
-            hkey: HKEY,
+            hkey: Hkey,
             lp_sub_key: *const u16,
             ul_options: u32,
             sam_desired: u32,
-            phk_result: *mut HKEY,
+            phk_result: *mut Hkey,
         ) -> i32;
         fn RegEnumKeyExW(
-            hkey: HKEY,
+            hkey: Hkey,
             dw_index: u32,
             lp_name: *mut u16,
             lpcch_name: *mut u32,
             lp_reserved: *mut u32,
             lp_class: *mut u16,
             lpcch_class: *mut u32,
-            lpft_last_write_time: *mut u64,
+            lpft_last_write_time: *mut core::ffi::c_void,
         ) -> i32;
         fn RegEnumValueW(
-            hkey: HKEY,
+            hkey: Hkey,
             dw_index: u32,
             lp_value_name: *mut u16,
             lpcch_value_name: *mut u32,
@@ -459,14 +459,14 @@ mod win_usage {
             lpcb_data: *mut u32,
         ) -> i32;
         fn RegQueryValueExW(
-            hkey: HKEY,
+            hkey: Hkey,
             lp_value_name: *const u16,
             lp_reserved: *mut u32,
             lp_type: *mut u32,
             lp_data: *mut u8,
             lpcb_data: *mut u32,
         ) -> i32;
-        fn RegCloseKey(hkey: HKEY) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -476,7 +476,7 @@ mod win_usage {
             .collect()
     }
 
-    fn read_str(hkey: HKEY, name: &str) -> Option<String> {
+    fn read_str(hkey: Hkey, name: &str) -> Option<String> {
         let wname = to_wide(name);
         let mut reg_type = 0u32;
         let mut cb = 0u32;
@@ -509,8 +509,8 @@ mod win_usage {
         }
         let n = (cb as usize) / 2;
         let mut wide = Vec::with_capacity(n);
-        for chunk in buf[..n * 2].chunks_exact(2) {
-            wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        for i in 0..n {
+            wide.push(u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]]));
         }
         while wide.last() == Some(&0) {
             wide.pop();
@@ -522,7 +522,7 @@ mod win_usage {
         }
     }
 
-    fn read_dword(hkey: HKEY, name: &str) -> Option<u32> {
+    fn read_dword(hkey: Hkey, name: &str) -> Option<u32> {
         let wname = to_wide(name);
         let mut reg_type = 0u32;
         let mut val = 0u32;
@@ -544,9 +544,9 @@ mod win_usage {
         }
     }
 
-    fn enum_subkeys(root: HKEY, path: &str) -> Vec<String> {
+    fn enum_subkeys(root: Hkey, path: &str) -> Vec<String> {
         let wpath = to_wide(path);
-        let mut h: HKEY = 0;
+        let mut h: Hkey = 0;
         if unsafe { RegOpenKeyExW(root, wpath.as_ptr(), 0, KEY_READ, &mut h) } != ERROR_SUCCESS
             || h == 0
         {
@@ -607,7 +607,7 @@ mod win_usage {
             for sub in enum_subkeys(root, base_path) {
                 let full_sub = format!("{base_path}\\{sub}");
                 let wsub = to_wide(&full_sub);
-                let mut hk: HKEY = 0;
+                let mut hk: Hkey = 0;
                 if unsafe { RegOpenKeyExW(root, wsub.as_ptr(), 0, KEY_READ, &mut hk) }
                     != ERROR_SUCCESS
                     || hk == 0
@@ -680,7 +680,7 @@ mod win_usage {
             for sid in enum_subkeys(HKEY_LOCAL_MACHINE, base) {
                 let path = format!("{base}\\{sid}");
                 let wpath = to_wide(&path);
-                let mut hk: HKEY = 0;
+                let mut hk: Hkey = 0;
                 if unsafe {
                     RegOpenKeyExW(HKEY_LOCAL_MACHINE, wpath.as_ptr(), 0, KEY_READ, &mut hk)
                 } != ERROR_SUCCESS
@@ -741,7 +741,7 @@ mod win_usage {
         for guid in enum_subkeys(HKEY_CURRENT_USER, ua_base) {
             let path = format!("{ua_base}\\{guid}\\Count");
             let wpath = to_wide(&path);
-            let mut hk: HKEY = 0;
+            let mut hk: Hkey = 0;
             if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wpath.as_ptr(), 0, KEY_READ, &mut hk) }
                 != ERROR_SUCCESS
                 || hk == 0

@@ -13,8 +13,8 @@ use fadda_mover::{
     LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
-    DeletedFileEntry, PayloadLocation, Recoverability, RecoveryOutcome, ScanSource,
-    UndeleteScanReport,
+    ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, PayloadLocation, Recoverability,
+    RecoveryOutcome, ScanSource, UndeleteScanReport, VaultSnapshotSummary,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -161,6 +161,80 @@ pub trait DesktopGuiBackend: Send {
         _target_drive: &str,
     ) -> Result<PathBuf, String> {
         Err("تصدير المفاتيح غير مدعوم في هذا المحرك".into())
+    }
+
+    // Phase 3: Disk Drill Pro extras (S.M.A.R.T., Byte-to-Byte Backup, Recovery Vault)
+    fn query_disk_health(&mut self) -> Vec<DiskHealthInfo> {
+        fadda_undelete::query_disks_health()
+    }
+    fn run_recovery_vault_snapshot(&mut self) -> Result<VaultSnapshotSummary, String> {
+        Err("خزنة الحماية غير مدعومة في هذا المحرك".into())
+    }
+    fn run_byte_backup(
+        &mut self,
+        _source_drive: &str,
+        _target_drive: &str,
+    ) -> Result<ByteBackupOutcome, String> {
+        Err("النسخ الخام غير مدعوم في هذا المحرك".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndeleteSubTab {
+    Recovery,
+    DiskHealth,
+    Protection,
+}
+
+impl UndeleteSubTab {
+    pub const ALL: [UndeleteSubTab; 3] = [Self::Recovery, Self::DiskHealth, Self::Protection];
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::Recovery => "استعادة الملفات (55+ صيغة)",
+            Self::DiskHealth => "صحة الأقراص (S.M.A.R.T.)",
+            Self::Protection => "خزنة الحماية ونسخ القرص",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndeleteCategoryFilter {
+    All,
+    Images,
+    Documents,
+    Video,
+    Audio,
+    Archives,
+}
+
+impl UndeleteCategoryFilter {
+    pub const ALL: [UndeleteCategoryFilter; 6] = [
+        Self::All,
+        Self::Images,
+        Self::Documents,
+        Self::Video,
+        Self::Audio,
+        Self::Archives,
+    ];
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::All => "الكل",
+            Self::Images => "صور",
+            Self::Documents => "مستندات",
+            Self::Video => "فيديو",
+            Self::Audio => "صوت",
+            Self::Archives => "أرشيف",
+        }
+    }
+    pub fn matches(self, cat: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Images => cat.eq_ignore_ascii_case("Images"),
+            Self::Documents => cat.eq_ignore_ascii_case("Documents"),
+            Self::Video => cat.eq_ignore_ascii_case("Video"),
+            Self::Audio => cat.eq_ignore_ascii_case("Audio"),
+            Self::Archives => cat.eq_ignore_ascii_case("Archives"),
+        }
     }
 }
 
@@ -388,6 +462,13 @@ pub enum WorkerCmd {
         keys: Vec<DiscoveredProductKey>,
         target_drive: String,
     },
+    // Phase 3: Disk Drill Pro extras
+    RefreshDiskHealth,
+    RunVaultSnapshot,
+    RunByteBackup {
+        source_drive: String,
+        target_drive: String,
+    },
 }
 
 pub enum WorkerEvent {
@@ -464,6 +545,9 @@ pub enum WorkerEvent {
     RescueDone(Result<RescueOutcome, String>),
     ProductKeysLoaded(Vec<DiscoveredProductKey>),
     ProductKeysExported(Result<PathBuf, String>),
+    DiskHealthLoaded(Vec<DiskHealthInfo>),
+    VaultSnapshotDone(Result<VaultSnapshotSummary, String>),
+    ByteBackupDone(Result<ByteBackupOutcome, String>),
 }
 
 pub fn spawn_worker<F>(
@@ -723,6 +807,18 @@ where
                         backend.export_product_keys(&keys, &target_drive),
                     ))
                 }
+                WorkerCmd::RefreshDiskHealth => {
+                    Some(WorkerEvent::DiskHealthLoaded(backend.query_disk_health()))
+                }
+                WorkerCmd::RunVaultSnapshot => Some(WorkerEvent::VaultSnapshotDone(
+                    backend.run_recovery_vault_snapshot(),
+                )),
+                WorkerCmd::RunByteBackup {
+                    source_drive,
+                    target_drive,
+                } => Some(WorkerEvent::ByteBackupDone(
+                    backend.run_byte_backup(&source_drive, &target_drive),
+                )),
             };
             if let Some(ev) = evt {
                 let _ = evt_tx.send(ev);
@@ -788,7 +884,12 @@ pub struct AppState {
     pub product_keys: Vec<DiscoveredProductKey>,
     pub revealed_key_ids: HashSet<String>,
 
-    // Undelete
+    // Undelete (Disk Drill Pro replacement)
+    pub undelete_subtab: UndeleteSubTab,
+    pub undelete_filter: UndeleteCategoryFilter,
+    pub undelete_preview_id: Option<String>,
+    pub disk_health: Vec<DiskHealthInfo>,
+    pub disk_health_loaded: bool,
     pub undelete_source_drive: String,
     pub undelete_dest_dir: String,
     pub undelete_busy: bool,
@@ -853,6 +954,11 @@ impl AppState {
             offline_profiles: Vec::new(),
             product_keys: Vec::new(),
             revealed_key_ids: HashSet::new(),
+            undelete_subtab: UndeleteSubTab::Recovery,
+            undelete_filter: UndeleteCategoryFilter::All,
+            undelete_preview_id: None,
+            disk_health: Vec::new(),
+            disk_health_loaded: false,
             undelete_source_drive: "C".into(),
             undelete_dest_dir: r"G:\FaddaRecovered".into(),
             undelete_busy: false,
@@ -1243,6 +1349,51 @@ impl AppState {
                     Ok(p) => StatusBanner {
                         tone: StatusTone::Success,
                         text: format!("تم حفظ ملف المفاتيح بأمان في {}", p.display()),
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::DiskHealthLoaded(disks) => {
+                self.undelete_busy = false;
+                self.disk_health_loaded = true;
+                let any_warn = disks.iter().any(|d| d.predict_failure);
+                let cnt = disks.len();
+                self.disk_health = disks;
+                self.undelete_status = Some(StatusBanner {
+                    tone: if any_warn {
+                        StatusTone::Error
+                    } else {
+                        StatusTone::Info
+                    },
+                    text: if any_warn {
+                        "تحذير S.M.A.R.T.: تم رصد قرص في خطر! انسخ بياناتك فوراً".into()
+                    } else {
+                        format!("تم فحص {cnt} قرص فعلي — الحالة سليمة")
+                    },
+                });
+            }
+            WorkerEvent::VaultSnapshotDone(res) => {
+                self.undelete_busy = false;
+                self.undelete_status = Some(match res {
+                    Ok(v) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: v.message_ar,
+                    },
+                    Err(e) => StatusBanner {
+                        tone: StatusTone::Error,
+                        text: e,
+                    },
+                });
+            }
+            WorkerEvent::ByteBackupDone(res) => {
+                self.undelete_busy = false;
+                self.undelete_status = Some(match res {
+                    Ok(b) => StatusBanner {
+                        tone: StatusTone::Success,
+                        text: b.message_ar,
                     },
                     Err(e) => StatusBanner {
                         tone: StatusTone::Error,

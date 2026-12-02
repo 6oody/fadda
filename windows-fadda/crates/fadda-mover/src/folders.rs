@@ -306,8 +306,8 @@ mod win_shell_reg {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::Path;
 
-    type HKEY = isize;
-    const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as isize;
+    type Hkey = isize;
+    const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as isize;
     const KEY_READ: u32 = 0x0002_0019;
     const KEY_SET_VALUE: u32 = 0x0002;
     const ERROR_SUCCESS: i32 = 0;
@@ -317,14 +317,14 @@ mod win_shell_reg {
     #[link(name = "advapi32")]
     extern "system" {
         fn RegOpenKeyExW(
-            hkey: HKEY,
+            hkey: Hkey,
             lp_sub_key: *const u16,
             ul_options: u32,
             sam_desired: u32,
-            phk_result: *mut HKEY,
+            phk_result: *mut Hkey,
         ) -> i32;
         fn RegQueryValueExW(
-            hkey: HKEY,
+            hkey: Hkey,
             lp_value_name: *const u16,
             lp_reserved: *mut u32,
             lp_type: *mut u32,
@@ -332,14 +332,14 @@ mod win_shell_reg {
             lpcb_data: *mut u32,
         ) -> i32;
         fn RegSetValueExW(
-            hkey: HKEY,
+            hkey: Hkey,
             lp_value_name: *const u16,
             reserved: u32,
             dw_type: u32,
             lp_data: *const u8,
             cb_data: u32,
         ) -> i32;
-        fn RegCloseKey(hkey: HKEY) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -351,7 +351,7 @@ mod win_shell_reg {
 
     pub fn get_user_shell_folder(value_name: &str) -> Option<String> {
         let sub = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
-        let mut hk: HKEY = 0;
+        let mut hk: Hkey = 0;
         if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hk) }
             != ERROR_SUCCESS
             || hk == 0
@@ -387,8 +387,8 @@ mod win_shell_reg {
             {
                 let n = (cb as usize) / 2;
                 let mut wide = Vec::with_capacity(n);
-                for chunk in buf[..n * 2].chunks_exact(2) {
-                    wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                for i in 0..n {
+                    wide.push(u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]]));
                 }
                 while wide.last() == Some(&0) {
                     wide.pop();
@@ -406,7 +406,7 @@ mod win_shell_reg {
 
     pub fn set_user_shell_folder(value_name: &str, new_path: &Path) -> Result<(), String> {
         let sub = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
-        let mut hk: HKEY = 0;
+        let mut hk: Hkey = 0;
         if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut hk) }
             != ERROR_SUCCESS
             || hk == 0

@@ -6,7 +6,7 @@
 
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
-    ThemeMode, TransferSubTab,
+    ThemeMode, TransferSubTab, UndeleteCategoryFilter, UndeleteSubTab,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::AppUsageStatus;
@@ -327,7 +327,13 @@ pub enum UiAction {
     ToggleRevealKey(String),
     ExportProductKeys,
 
-    // Undelete
+    // Undelete (Disk Drill Pro)
+    SetUndeleteSubTab(UndeleteSubTab),
+    SetUndeleteFilter(UndeleteCategoryFilter),
+    ToggleUndeletePreview(String),
+    RefreshDiskHealth,
+    RunVaultSnapshot,
+    RunByteBackup,
     SelectUndeleteSource(String),
     PickUndeleteFolder,
     QuickSetUndeleteDestDrive(String),
@@ -3377,9 +3383,253 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y,
         w,
         "استعادة المحذوف",
-        "فحص للقراءة فقط لسجل NTFS $MFT والقطاعات الحرة — الحفظ يتم دائماً على قرص مختلف",
+        "بديل Disk Drill Pro المجاني: استعادة NTFS/FAT32/exFAT + 55+ صيغة، معاينة فورية، صحة S.M.A.R.T.، خزنة حماية ونسخ قطاع-بقطاع",
         None,
     );
+
+    // 3 Disk Drill Pro sub-tabs
+    let subbar = Rect::new(x, y, w, 46.0);
+    b.card(subbar);
+    let gap = 6.0;
+    let btn_w = (w - 20.0 - gap * 2.0) / 3.0;
+    for (idx, sub) in UndeleteSubTab::ALL.iter().enumerate() {
+        let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
+        let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+        let active = state.undelete_subtab == *sub;
+        b.button(
+            brect,
+            sub.label_ar(),
+            if active { p.accent } else { p.ghost_bg },
+            if active {
+                p.accent_hover
+            } else {
+                p.ghost_hover
+            },
+            if active { Color::WHITE } else { p.ink },
+            if active { None } else { Some(p.border) },
+            true,
+            UiAction::SetUndeleteSubTab(*sub),
+        );
+    }
+    y += 58.0;
+
+    if state.undelete_subtab == UndeleteSubTab::DiskHealth {
+        if let Some(ref status) = state.undelete_status {
+            b.status_banner(Rect::new(x, y, w, 42.0), status);
+            y += 54.0;
+        }
+        let bar = Rect::new(x, y, w, 58.0);
+        b.card(bar);
+        b.text(
+            "مراقبة صحة الأقراص الصلبة و SSD (S.M.A.R.T.) لاكتشاف الأعطال المبكرة قبل فقدان البيانات",
+            Rect::new(bar.x + 160.0, bar.y, (bar.w - 176.0).max(120.0), bar.h),
+            12.5,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.button(
+            Rect::new(bar.x + 14.0, bar.y + 12.0, 136.0, 34.0),
+            if state.undelete_busy {
+                "جارٍ الفحص..."
+            } else {
+                "فحص S.M.A.R.T."
+            },
+            p.accent,
+            p.accent_hover,
+            Color::WHITE,
+            None,
+            !state.undelete_busy,
+            UiAction::RefreshDiskHealth,
+        );
+        y += 70.0;
+
+        let count = state.disk_health.len();
+        let row_h = 68.0;
+        let card = Rect::new(
+            x,
+            y,
+            w,
+            if count == 0 {
+                96.0
+            } else {
+                count as f32 * row_h
+            },
+        );
+        b.card(card);
+        if count == 0 {
+            b.text(
+                "اضغط «فحص S.M.A.R.T.» لقراءة حالة الأقراص الفعلية PhysicalDrive0..7",
+                Rect::new(card.x + 20.0, card.y + 34.0, card.w - 40.0, 28.0),
+                13.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            let mut ry = card.y;
+            for (i, d) in state.disk_health.iter().enumerate() {
+                if i > 0 {
+                    b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                }
+                let badge = Rect::new(card.x + 14.0, ry + 18.0, 210.0, 30.0);
+                let (bg, fg) = if d.predict_failure {
+                    (p.danger_bg, p.danger_fg)
+                } else {
+                    (p.success_bg, p.success_fg)
+                };
+                b.fill_rounded(badge, 8.0, bg);
+                b.text(
+                    &d.health_ar,
+                    badge,
+                    11.5,
+                    TextWeight::SemiBold,
+                    fg,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+                let nx = card.x + 236.0;
+                let nw = (card.right() - 16.0 - nx).max(100.0);
+                b.text(
+                    format!(
+                        "{}  •  {}",
+                        d.model,
+                        if d.size_bytes > 0 {
+                            format_bytes_human(d.size_bytes)
+                        } else {
+                            d.device_path.clone()
+                        }
+                    ),
+                    Rect::new(nx, ry + 10.0, nw, 24.0),
+                    13.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    &d.detail_ar,
+                    Rect::new(nx, ry + 36.0, nw, 20.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                ry += row_h;
+            }
+        }
+        return y + card.h + 12.0;
+    }
+
+    if state.undelete_subtab == UndeleteSubTab::Protection {
+        if let Some(ref status) = state.undelete_status {
+            b.status_banner(Rect::new(x, y, w, 42.0), status);
+            y += 54.0;
+        }
+        // Card 1: Recovery Vault
+        let c1 = Rect::new(x, y, w, 108.0);
+        b.card(c1);
+        b.text(
+            "خزنة الحماية (Recovery Vault) — حماية فورية ضد الحذف بالخطأ",
+            Rect::new(c1.x + 206.0, c1.y + 14.0, (c1.w - 222.0).max(120.0), 26.0),
+            14.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!(
+                "يأخذ لقطة آمنة للمستندات وسطح المكتب والصور داخل {}\\recovery_vault (خارج C:) لاستعادتها كاملة 100% لو حُذفت لاحقاً",
+                state.storage_root_display
+            ),
+            Rect::new(c1.x + 206.0, c1.y + 44.0, (c1.w - 222.0).max(120.0), 46.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+        b.button(
+            Rect::new(c1.x + 16.0, c1.y + 34.0, 176.0, 40.0),
+            if state.undelete_busy {
+                "جارٍ التأمين..."
+            } else {
+                "تحديث خزنة الحماية"
+            },
+            p.success_btn,
+            Color::rgb(12, 102, 52),
+            Color::WHITE,
+            None,
+            !state.undelete_busy,
+            UiAction::RunVaultSnapshot,
+        );
+        y += 122.0;
+
+        // Card 2: Byte-to-Byte Backup
+        let c2 = Rect::new(x, y, w, 114.0);
+        b.card(c2);
+        b.text(
+            format!(
+                "نسخ القرص قطاع-بقطاع (Byte-to-Byte .img) من القرص {}: إلى القرص {}:",
+                state.undelete_source_drive, state.appmove_target_drive
+            ),
+            Rect::new(c2.x + 206.0, c2.y + 14.0, (c2.w - 222.0).max(120.0), 26.0),
+            14.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            "ينشئ صورة خام للقراءة فقط (حتى 512 MB لأول القطاعات) لحفظ القرص المعرّض للتلف قبل محاولة الاستعادة — لا يكتب أبداً على C: أو نفس القرص",
+            Rect::new(c2.x + 206.0, c2.y + 44.0, (c2.w - 222.0).max(120.0), 50.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+        let same_drv = state
+            .undelete_source_drive
+            .eq_ignore_ascii_case(&state.appmove_target_drive);
+        b.button(
+            Rect::new(c2.x + 16.0, c2.y + 36.0, 176.0, 40.0),
+            if state.undelete_busy {
+                "جارٍ النسخ..."
+            } else {
+                "إنشاء صورة خام .img"
+            },
+            p.accent,
+            p.accent_hover,
+            Color::WHITE,
+            None,
+            !state.undelete_busy && !same_drv,
+            UiAction::RunByteBackup,
+        );
+        return y + c2.h + 12.0;
+    }
 
     let dest_check = validate_recovery_destination(
         &state.undelete_source_drive,
@@ -3629,13 +3879,99 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y += 54.0;
     }
 
+    // Category filter bar (Images / Documents / Video / Audio / Archives)
+    if state.undelete_report.is_some() {
+        let fbar = Rect::new(x, y, w, 44.0);
+        b.card(fbar);
+        let mut fx = fbar.right() - 12.0;
+        for fcat in UndeleteCategoryFilter::ALL {
+            let fw = 86.0;
+            fx -= fw;
+            let active = state.undelete_filter == fcat;
+            b.button(
+                Rect::new(fx, fbar.y + 7.0, fw, 30.0),
+                fcat.label_ar(),
+                if active { p.accent } else { p.ghost_bg },
+                if active {
+                    p.accent_hover
+                } else {
+                    p.ghost_hover
+                },
+                if active { Color::WHITE } else { p.ink },
+                if active { None } else { Some(p.border) },
+                true,
+                UiAction::SetUndeleteFilter(fcat),
+            );
+            fx -= 6.0;
+        }
+        y += 54.0;
+    }
+
+    // Live Hex / Metadata preview card when user clicks preview on any row
+    if let (Some(pid), Some(rep)) = (&state.undelete_preview_id, &state.undelete_report) {
+        if let Some(entry) = rep.files.iter().find(|f| &f.id == pid) {
+            let pcard = Rect::new(x, y, w, 134.0);
+            b.card(pcard);
+            b.text(
+                format!(
+                    "معاينة الملف: {}  ({})",
+                    entry.name,
+                    format_bytes_human(entry.size_bytes)
+                ),
+                Rect::new(
+                    pcard.x + 96.0,
+                    pcard.y + 8.0,
+                    (pcard.w - 112.0).max(120.0),
+                    22.0,
+                ),
+                12.5,
+                TextWeight::SemiBold,
+                p.accent,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.button(
+                Rect::new(pcard.x + 12.0, pcard.y + 6.0, 74.0, 26.0),
+                "إغلاق",
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                true,
+                UiAction::ToggleUndeletePreview(entry.id.clone()),
+            );
+            let preview_txt = fadda_undelete::preview_entry_summary(entry);
+            b.text(
+                preview_txt,
+                Rect::new(pcard.x + 14.0, pcard.y + 34.0, pcard.w - 28.0, 92.0),
+                10.5,
+                TextWeight::Regular,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Top,
+                true,
+            );
+            y += 146.0;
+        }
+    }
+
     // Results card
-    let header_h = 46.0;
-    let files_count = state
+    let filtered_files: Vec<&fadda_undelete::DeletedFileEntry> = state
         .undelete_report
         .as_ref()
-        .map(|r| r.files.len().min(250))
-        .unwrap_or(0);
+        .map(|r| {
+            r.files
+                .iter()
+                .filter(|f| state.undelete_filter.matches(&f.category))
+                .take(250)
+                .collect()
+        })
+        .unwrap_or_default();
+    let header_h = 46.0;
+    let files_count = filtered_files.len();
     let body_h = if state.undelete_busy || files_count == 0 {
         118.0
     } else {
@@ -3706,10 +4042,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Center,
             false,
         );
-    } else if let Some(ref rep) = state.undelete_report {
-        if rep.files.is_empty() {
+    } else if state.undelete_report.is_some() {
+        if filtered_files.is_empty() {
             b.text(
-                "لم يتم العثور على ملفات محذوفة قابلة للاستعادة في هذا الفحص",
+                "لم يتم العثور على ملفات مطابقة لهذا التصنيف في نتائج الفحص",
                 Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
                 13.5,
                 TextWeight::Regular,
@@ -3720,7 +4056,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
         } else {
-            for (idx, file) in rep.files.iter().take(250).enumerate() {
+            for (idx, file) in filtered_files.iter().enumerate() {
                 if idx > 0 {
                     b.hairline(res_rect.x + 16.0, res_rect.right() - 16.0, ry);
                 }
@@ -3765,10 +4101,25 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     });
                 }
 
-                // Size on far left
+                // Row click hit area (registered before Preview button so Preview wins on click)
+                b.push_hit(row_rect, act);
+
+                // Preview button on far left
+                b.button(
+                    Rect::new(row_rect.x + 12.0, ry + 15.0, 58.0, 28.0),
+                    "معاينة",
+                    p.ghost_bg,
+                    p.ghost_hover,
+                    p.accent,
+                    Some(p.border),
+                    true,
+                    UiAction::ToggleUndeletePreview(file.id.clone()),
+                );
+
+                // Size next to Preview
                 b.text(
                     format_bytes_human(file.size_bytes),
-                    Rect::new(row_rect.x + 18.0, ry, 86.0, row_h),
+                    Rect::new(row_rect.x + 76.0, ry, 76.0, row_h),
                     12.5,
                     TextWeight::SemiBold,
                     p.ink,
@@ -3785,7 +4136,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     Recoverability::Unrecoverable => (p.danger_bg, p.danger_fg, "غير قابل"),
                 };
                 b.badge(
-                    Rect::new(row_rect.x + 110.0, ry + 17.0, 108.0, 24.0),
+                    Rect::new(row_rect.x + 156.0, ry + 17.0, 104.0, 24.0),
                     rlbl,
                     rbg,
                     rfg,
@@ -3793,7 +4144,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 );
 
                 // Filename & original path
-                let fx = row_rect.x + 228.0;
+                let fx = row_rect.x + 268.0;
                 let fw = (cb.x - 12.0 - fx).max(80.0);
                 b.text(
                     &file.name,
@@ -3819,7 +4170,6 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
 
-                b.push_hit(row_rect, act);
                 ry += row_h;
             }
         }

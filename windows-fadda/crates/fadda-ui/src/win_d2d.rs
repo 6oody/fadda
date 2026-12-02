@@ -1271,6 +1271,48 @@ impl WindowHost {
                     });
                 }
             }
+            UiAction::SetUndeleteSubTab(sub) => {
+                self.state.undelete_subtab = sub;
+                self.state.set_current_scroll(0.0);
+                if sub == crate::state::UndeleteSubTab::DiskHealth
+                    && !self.state.disk_health_loaded
+                    && !self.state.undelete_busy
+                {
+                    self.state.undelete_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RefreshDiskHealth);
+                }
+            }
+            UiAction::SetUndeleteFilter(f) => {
+                self.state.undelete_filter = f;
+            }
+            UiAction::ToggleUndeletePreview(id) => {
+                if self.state.undelete_preview_id.as_deref() == Some(id.as_str()) {
+                    self.state.undelete_preview_id = None;
+                } else {
+                    self.state.undelete_preview_id = Some(id);
+                }
+            }
+            UiAction::RefreshDiskHealth => {
+                if !self.state.undelete_busy {
+                    self.state.undelete_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RefreshDiskHealth);
+                }
+            }
+            UiAction::RunVaultSnapshot => {
+                if !self.state.undelete_busy {
+                    self.state.undelete_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RunVaultSnapshot);
+                }
+            }
+            UiAction::RunByteBackup => {
+                if !self.state.undelete_busy {
+                    self.state.undelete_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RunByteBackup {
+                        source_drive: self.state.undelete_source_drive.clone(),
+                        target_drive: self.state.appmove_target_drive.clone(),
+                    });
+                }
+            }
             UiAction::SelectUndeleteSource(drv) => {
                 self.state.set_undelete_source_drive(drv);
             }
