@@ -34,13 +34,16 @@
 
 ## حالة التحقق المرصودة وحدودها
 
-- **المراجعة البصرية لصور `d32d560`**: **PASS** — تم تنزيل الـ Artifact `15570337540` وفحص جميع لقطات Direct2D + DirectWrite الفعلية (`native-{cleaner,appmove,undelete,settings}.png`, `demo-{cleaner,appmove,undelete,settings}-light.png`, `demo-cleaner-dark.png`): العربية المتصلة وRTL والتباين في الوضعين الفاتح والداكن كلها واضحة وبلا تداخل أو قصّ.
 - **اختبارات وحدة Workspace (64/64)**: **PASS** على Linux وعلى Windows CI (`run 46808955340`).
-- **النشر والتحقق من سلامة الملف على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`)**: **PASS**:
-  - حُفظت النسخة السابقة احتياطياً في `G:\FaddaTask\backups\fadda-pre-d32d560-20261202.exe` (`SHA-256`: `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`).
-  - نُشر `fadda.exe` الجديد على `G:\FaddaTask\fadda.exe` وتُحقّق منه بعد الكتابة: الحجم `1,209,856` بايت (1.15 MB)، ترويسة `PE` / `0x8664` (x86_64)، و`SHA-256` مطابق تماماً للـ Artifact: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`.
-  - عند تشغيل عملية الخلفية لحظة الفحص سُجّل استهلاك ذاكرة Working Set قدره **6.45 MB** (`PID 16096`).
-- **الاختبارات الحية المتبقية على `DESKTOP-SHT4V9P` للنسخة `d32d560` (`--selftest` + `--render-preview` المحلي + Cleaner المعزول)**: **BLOCKED (انقطاع اتصال Desktop)** — انقطع اتصال `DESKTOP-SHT4V9P` (`offline`) فور بدء أمر الفحص الحي بعد اكتمال النشر والتحقق من SHA-256. لم تُسجَّل هذه الاختبارات الحية كـ PASS بعد.
+- **المراجعة البصرية لصور CI (`d32d560`, Artifact `15570337540`)**: **PASS** (9 لقطات Direct2D + DirectWrite في الوضعين الفاتح والداكن).
+- **النشر والتحقق الحي على `DESKTOP-SHT4V9P` (Windows 10 22H2) على نفس `G:\FaddaTask\fadda.exe`**:
+  - **النسخة الاحتياطية**: `G:\FaddaTask\backups\fadda-pre-d32d560-20261202.exe` (`SHA-256`: `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`).
+  - **التحقق من الملف المنشور**: **PASS** — الحجم `1,209,856` بايت (1.15 MB)، ترويسة `PE` / `0x8664` (x86_64)، و`SHA-256` مطابق تماماً للـ Artifact: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`.
+  - **`--selftest`** (مع `FADDA_DATA_DIR=G:\FaddaTask\tmp\verify-d32d560-data`): **PASS** (`exit=0` في `1,072 ms` — `G5 model verified, G7 refpack verified, StorageRoot` خارج `C:`).
+  - **`--render-preview`** الحي على Windows 10 22H2 + المراجعة البصرية: **PASS** (`exit=0` في `1,019 ms`، التقط 4 لقطات في `G:\FaddaTask\evidence\native-d32d560\` وأُرفقت في المستودع تحت `evidence/native-d32d560/`، وفُحصت كلها بصرياً: عربية RTL طبيعية بـ `Segoe UI` ورسالة غياب الأقراص وتعطيل زر الفحص داخل ProcessContainer واضحان وسليمان).
+  - **`--serve 18766` وقياس الذاكرة**: **PASS** (`GET /api/healthz` استجاب `ok` في `550 ms`، استهلاك الذاكرة Working Set = **`6.43 MB`**).
+  - **اختبار Cleaner المعزول الكامل (`--dry` -> `--delete` -> الحجر المؤقت -> `POST /api/quarantine/restore-last`)**: **PASS** — ملف عشوائي 4,096 بايت داخل `G:\FaddaTask\fixtures\verify-d32d560\AppData\Local\Temp\fadda_test_payload.tmp` (`SHA-256`: `ABA13E2FBB489B4C0C78B012F00A5536D3478095279DCE29776E994AC8196A01`): `--dry` أبقاه، `--delete` نقله للحجر (`1 entry / 4151 bytes`)، `restore-last` أعاده بنفس `SHA-256` حرفياً، وأصبح الحجر `0` ثم حُذفت بيانات الاختبار المؤقتة.
+  - **AppMove الحي / Undelete الخام الحي**: **BLOCKED** (تتطلب AppMove مجلد اختبار مصرحاً به على قرص ثانٍ مختلف عن `G:`؛ وتتطلب Undelete وسيط اختبار خام مخصصاً ووجهة منفصلة — لم تُمس أي تطبيقات أو بيانات مستخدم).
 
 ## القيود الدائمة
 

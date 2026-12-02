@@ -15,8 +15,8 @@
   - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (64/64), release build, smoke test, وتصيير 9 لقطات Direct2D + DirectWrite: كلها **PASS**.
   - حجم `fadda.exe`: **1,209,856 بايت (1.15 MB)** بدلاً من `4,770,816` بايت (4.55 MB) — **انخفاض 74.6%**.
   - `SHA-256`: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`، Artifact `15570337540`.
-  - المراجعة البصرية لجميع لقطات Direct2D + DirectWrite: **PASS**.
-  - النشر على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`): **PASS** (بعد حفظ النسخة الاحتياطية `G:\FaddaTask\backups\fadda-pre-d32d560-20261202.exe` ومطابقة `SHA-256` و`PE x64`؛ رُصد Working Set = 6.45 MB للعملية). انقطع اتصال Desktop (`offline`) قبل إتمام `--selftest` و`--render-preview` المحليين.
+  - المراجعة البصرية لجميع لقطات Direct2D + DirectWrite (CI + Windows 10 22H2 الحي تحت `evidence/native-d32d560/`): **PASS**.
+  - النشر والفحص الحي الكامل على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`): **PASS** (النسخة الاحتياطية `G:\FaddaTask\backups\fadda-pre-d32d560-20261202.exe`، مطابقة `SHA-256` و`PE x64`، `--selftest` `1072 ms`، `--render-preview` `1019 ms`، `--serve` `550 ms` بـ `6.43 MB` RAM، واختبار Cleaner كامل `--dry` -> `--delete` -> حجر -> `restore-last` مع مطابقة `SHA-256 = ABA13E2F...`). AppMove الحي وUndelete الخام الحي يبقيان **BLOCKED** لعدم وجود قرص اختبار ثانٍ مصرح به أو وسيط خام مخصص.
 
 ## 0. إصلاحات الأداء ثم قرار إعادة تصميم الواجهة — `bdd9faa` (2 ديسمبر 2026)
 - أصلح commit `e534520` نوافذ CMD الظاهرة من استدعاءات `reg` عبر `CREATE_NO_WINDOW`، وخفّض استعلامات Windows services المتكررة، واستبعد المجلدات المحظورة قبل قياسها.
