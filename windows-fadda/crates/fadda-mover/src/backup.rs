@@ -354,15 +354,28 @@ fn read_u64(r: &mut impl Read) -> Result<u64, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn backup_and_restore_roundtrip_verifies_sha256_and_blocks_c() {
-        let base = std::env::temp_dir().join(format!(
-            "fadda_bak_test_{}",
+    fn non_c_test_dir(prefix: &str) -> PathBuf {
+        let tmp = std::env::temp_dir();
+        let root = if tmp.to_string_lossy().to_ascii_uppercase().starts_with("C:") {
+            std::env::current_dir()
+                .unwrap_or(tmp)
+                .join("target")
+                .join("fadda_test_tmp")
+        } else {
+            tmp
+        };
+        root.join(format!(
+            "{prefix}_{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+    }
+
+    #[test]
+    fn backup_and_restore_roundtrip_verifies_sha256_and_blocks_c() {
+        let base = non_c_test_dir("fadda_bak_test");
         let src = base.join("docs");
         let dst = base.join("restored");
         let archive = base.join("test.faddabak");

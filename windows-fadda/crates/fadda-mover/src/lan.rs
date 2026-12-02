@@ -315,7 +315,16 @@ mod tests {
 
     #[test]
     fn lan_transfer_authenticates_pin_and_transfers_byte_identical_files() {
-        let base = std::env::temp_dir().join(format!(
+        let tmp = std::env::temp_dir();
+        let root = if tmp.to_string_lossy().to_ascii_uppercase().starts_with("C:") {
+            std::env::current_dir()
+                .unwrap_or(tmp)
+                .join("target")
+                .join("fadda_test_tmp")
+        } else {
+            tmp
+        };
+        let base = root.join(format!(
             "fadda_lan_test_{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
