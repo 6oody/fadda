@@ -659,19 +659,30 @@ unsafe fn draw_vector_icon(
             }
         }
         IconKind::Moon => {
-            let ell = D2D1_ELLIPSE {
-                point: to_d2d_pt(cx, cy),
-                radiusX: w * 0.34,
-                radiusY: h * 0.34,
-            };
-            rt.DrawEllipse(&ell, brush, sw, stroke);
-            rt.DrawLine(
-                to_d2d_pt(cx - w * 0.05, cy - h * 0.24),
-                to_d2d_pt(cx + w * 0.16, cy + h * 0.18),
-                brush,
-                sw,
-                stroke,
-            );
+            // Crisp crescent moon silhouette using smooth arc segments
+            let r_out = w * 0.36;
+            let pts = [
+                (0.18f32, -0.92f32),
+                (-0.42, -0.78),
+                (-0.82, -0.30),
+                (-0.82, 0.34),
+                (-0.40, 0.80),
+                (0.22, 0.90),
+                (0.72, 0.56),
+                (0.22, 0.50),
+                (-0.14, 0.14),
+                (-0.14, -0.34),
+                (0.18, -0.92),
+            ];
+            for seg in pts.windows(2) {
+                rt.DrawLine(
+                    to_d2d_pt(cx + seg[0].0 * r_out, cy + seg[0].1 * r_out),
+                    to_d2d_pt(cx + seg[1].0 * r_out, cy + seg[1].1 * r_out),
+                    brush,
+                    sw,
+                    stroke,
+                );
+            }
         }
         IconKind::Folder => {
             let rr = D2D1_ROUNDED_RECT {
