@@ -47,6 +47,13 @@ jobs:
           } finally {
             Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
           }
+      - name: Render native Direct2D + DirectWrite UI previews
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:FADDA_DATA_DIR = Join-Path $PWD "target\smoke-data"
+          & "target\release\fadda.exe" --render-preview "target\release\ui-previews" --demo
+          Get-ChildItem "target\release\ui-previews" | Format-Table Name, Length
       - name: Compute size & SHA-256
         shell: pwsh
         run: |
@@ -68,4 +75,5 @@ jobs:
           path: |
             windows-fadda/target/release/fadda.exe
             windows-fadda/target/release/fadda.exe.sha256
+            windows-fadda/target/release/ui-previews/*.png
             fadda-v1.8-src.zip

@@ -1,7 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Fadda (فضّي) v2.0 — Native Windows Smart Disk Cleaner, Multi-Drive $MFT Explorer & NTFS Junction Program Mover.
 //! Modes:
-//!   (no args)                                : Launches native Rust desktop GUI (egui/eframe: Cleaner, AppMove, Undelete)
+//!   (no args)                                : Launches native Rust desktop GUI (Win32 + Direct2D + DirectWrite: Cleaner, AppMove, Undelete, Settings)
+//!   --render-preview <DIR> [--demo]          : Renders Direct2D + DirectWrite PNG screenshots of all 4 tabs (WIC offscreen)
 //!   --serve [PORT]                           : Opt-in developer API on 127.0.0.1:PORT (not the desktop UI)
 //!   --drives                                 : Lists all connected drives (C:, D:, E:, G:, ...) with free/used stats
 //!   --move <SRC> <TARGET_DRIVE>              : Moves a program or folder to another drive via NTFS Directory Junction
@@ -29,7 +30,10 @@ use fadda_index::{
 };
 use fadda_netref::ReferenceStore;
 use fadda_proof::{ProvenSafeToken, RebuildProof, RebuildRule, SystemDirSizes};
-use fadda_ui::{run_desktop_gui, run_native_rtl_window, DesktopGuiBackend, UiCallbacks, UiSummary};
+use fadda_ui::{
+    render_preview_pngs, run_desktop_gui, run_native_rtl_window, ActionResult, DesktopGuiBackend,
+    UiCallbacks, UiSummary,
+};
 use fadda_usn::{apply_usn_delta, validate_journal_cursor, FallbackReason};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -763,7 +767,10 @@ impl Engine {
         }
     }
 
-    fn delete_safe(&self, dry_run: bool) -> String {
+    fn delete_safe_outcome(&self, dry_run: bool) -> ActionResult {
+        if self.last_tokens.is_empty() {
+            return ActionResult::Info("لا توجد عناصر آمنة محددة للحذف — شغّل الفحص أولاً".into());
+        }
         let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
         if !dry_run {
             let _ = exec.purge_expired_quarantine(self.settings.quarantine_days);
@@ -772,16 +779,46 @@ impl Engine {
         // Dry-run ALWAYS uses estimated_bytes (never noisy OS free-space churn).
         let freed_mb = rep.display_freed_bytes() as f64 / 1_048_576.0;
         if dry_run {
-            format!(
+            ActionResult::Info(format!(
                 "تجربة آمنة (لم يُمسح شيء): {} عنصر آمن — سيوفّر {:.1} ميجا (تم تخطي {} عنصر)",
                 rep.deleted_items, freed_mb, rep.skipped_items
-            )
+            ))
+        } else if rep.deleted_items == 0 && rep.skipped_items > 0 {
+            let reason = rep
+                .skipped_reasons
+                .first()
+                .map(|(_, r)| format!(" ({r})"))
+                .unwrap_or_default();
+            ActionResult::Err(format!(
+                "تعذّر تنظيف {} عنصر بسبب قفل الملفات أو الصلاحيات{reason}",
+                rep.skipped_items
+            ))
+        } else if rep.deleted_items == 0 {
+            ActionResult::Info("لم يتم حذف أي عناصر — ربما تم تنظيفها مسبقاً".into())
         } else {
-            format!(
+            ActionResult::Ok(format!(
                 "تم تنظيف {} عنصر بنجاح — رجعلك {:.1} ميجا (تم تخطي {} عنصر)",
                 rep.deleted_items, freed_mb, rep.skipped_items
-            )
+            ))
         }
+    }
+
+    fn delete_safe(&self, dry_run: bool) -> String {
+        self.delete_safe_outcome(dry_run).message().to_string()
+    }
+
+    fn undo_outcome(&self) -> ActionResult {
+        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
+        match exec.restore_latest_quarantine() {
+            Ok(0) => ActionResult::Info("لا توجد ملفات في الحجر المؤقت للاسترجاع".into()),
+            Ok(n) => ActionResult::Ok(format!("تم استرجاع {n} عنصر من الحجر بأمان")),
+            Err(e) => ActionResult::Err(format!("تعذر الاسترجاع: {e}")),
+        }
+    }
+
+    fn has_quarantine_items(&self) -> bool {
+        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
+        exec.has_quarantine_slots()
     }
 }
 
@@ -793,11 +830,7 @@ impl UiCallbacks for Engine {
         self.delete_safe(false)
     }
     fn on_undo(&mut self) -> String {
-        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
-        match exec.restore_latest_quarantine() {
-            Ok(n) => format!("تم استرجاع {n} عنصر من الحجر بأمان"),
-            Err(e) => format!("تعذر الاسترجاع: {e}"),
-        }
+        self.undo_outcome().message().to_string()
     }
     fn settings(&mut self) -> &mut FaddaSettings {
         &mut self.settings
@@ -912,6 +945,10 @@ impl DesktopGuiBackend for Engine {
         self.storage.root.to_string_lossy().into_owned()
     }
 
+    fn has_quarantine_items(&self) -> bool {
+        Engine::has_quarantine_items(self)
+    }
+
     fn on_analyze(&mut self, drive_letter: &str) -> (UiSummary, Vec<AnalyzedItem>) {
         let drv = drive_letter
             .trim()
@@ -927,12 +964,12 @@ impl DesktopGuiBackend for Engine {
         self.analyze()
     }
 
-    fn on_delete_safe(&mut self) -> String {
-        self.delete_safe(false)
+    fn on_delete_safe(&mut self) -> ActionResult {
+        self.delete_safe_outcome(false)
     }
 
-    fn on_undo(&mut self) -> String {
-        UiCallbacks::on_undo(self)
+    fn on_undo(&mut self) -> ActionResult {
+        self.undo_outcome()
     }
 
     fn settings(&mut self) -> &mut FaddaSettings {
@@ -1045,6 +1082,31 @@ fn main() {
             let engine = Engine::new(default_root).expect("Failed to initialize Fadda engine");
             if let Err(e) = run_desktop_gui(Box::new(engine)) {
                 eprintln!("Fadda native GUI launch error: {e}");
+            }
+            return;
+        }
+        Some("--render-preview") => {
+            let Some(out_dir) = args.get(2) else {
+                eprintln!("Usage: fadda --render-preview <OUTPUT_DIR> [--demo]");
+                std::process::exit(2);
+            };
+            let include_demo = args.iter().any(|a| a == "--demo");
+            let default_root = if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from(".")
+            };
+            let engine = Engine::new(default_root).expect("Failed to initialize Fadda engine");
+            match render_preview_pngs(Box::new(engine), Path::new(out_dir), include_demo) {
+                Ok(paths) => {
+                    for p in paths {
+                        println!("RENDERED: {}", p.display());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Render preview error: {e}");
+                    std::process::exit(1);
+                }
             }
             return;
         }

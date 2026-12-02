@@ -283,39 +283,183 @@ fn match_registered_service_in_dir(dir: &Path, services: &[(String, String)]) ->
 }
 
 #[cfg(windows)]
-fn snapshot_windows_services() -> Vec<(String, String)> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[allow(clippy::upper_case_acronyms)]
+mod win_reg {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    let Ok(out) = Command::new("reg")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "query",
-            r"HKLM\SYSTEM\CurrentControlSet\Services",
-            "/v",
-            "ImagePath",
-            "/s",
-        ])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
+    pub type HKEY = isize;
+    pub const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002u32 as i32 as isize;
+    pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize;
+    const KEY_READ: u32 = 0x0002_0019;
+    const ERROR_SUCCESS: i32 = 0;
+    const ERROR_NO_MORE_ITEMS: i32 = 259;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            h_key: HKEY,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut HKEY,
+        ) -> i32;
+        fn RegEnumKeyExW(
+            h_key: HKEY,
+            dw_index: u32,
+            lp_name: *mut u16,
+            lpcch_name: *mut u32,
+            lp_reserved: *mut u32,
+            lp_class: *mut u16,
+            lpcch_class: *mut u32,
+            lpft_last_write_time: *mut core::ffi::c_void,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: HKEY,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(h_key: HKEY) -> i32;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut services = Vec::new();
-    let mut current_svc = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) =
-            trimmed.strip_prefix(r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\")
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
+    }
+
+    fn read_reg_string(hkey: HKEY, value_name: &str) -> Option<String> {
+        let wname = to_wide(value_name);
+        let mut reg_type = 0u32;
+        let mut cb_data = 0u32;
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                wname.as_ptr(),
+                core::ptr::null_mut(),
+                &mut reg_type,
+                core::ptr::null_mut(),
+                &mut cb_data,
+            )
+        };
+        if rc != ERROR_SUCCESS
+            || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ)
+            || cb_data < 2
+            || cb_data > 65_536
         {
-            current_svc = rest.split('\\').next().unwrap_or("").to_string();
-        } else if trimmed.to_ascii_lowercase().contains("imagepath") && !current_svc.is_empty() {
-            let line_l = trimmed.replace('/', "\\").to_ascii_lowercase();
-            services.push((current_svc.clone(), line_l));
+            return None;
+        }
+        let mut buf = vec![0u8; cb_data as usize];
+        let rc2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                wname.as_ptr(),
+                core::ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr(),
+                &mut cb_data,
+            )
+        };
+        if rc2 != ERROR_SUCCESS {
+            return None;
+        }
+        let u16_len = (cb_data as usize) / 2;
+        let mut wide = Vec::with_capacity(u16_len);
+        for chunk in buf[..u16_len * 2].chunks_exact(2) {
+            wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        while wide.last() == Some(&0) {
+            wide.pop();
+        }
+        if wide.is_empty() {
+            None
+        } else {
+            Some(OsString::from_wide(&wide).to_string_lossy().into_owned())
+        }
+    }
+
+    pub fn enum_subkey_values(
+        root: HKEY,
+        subkey: &str,
+        value_names: &[&str],
+    ) -> Vec<(String, Vec<String>)> {
+        let wsub = to_wide(subkey);
+        let mut parent: HKEY = 0;
+        let rc = unsafe { RegOpenKeyExW(root, wsub.as_ptr(), 0, KEY_READ, &mut parent) };
+        if rc != ERROR_SUCCESS || parent == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut idx = 0u32;
+        let mut name_buf = [0u16; 512];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let erc = unsafe {
+                RegEnumKeyExW(
+                    parent,
+                    idx,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            };
+            if erc == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            idx = idx.saturating_add(1);
+            if erc != ERROR_SUCCESS || name_len == 0 {
+                continue;
+            }
+            let child_name = OsString::from_wide(&name_buf[..name_len as usize])
+                .to_string_lossy()
+                .into_owned();
+            let wchild = to_wide(&child_name);
+            let mut child_key: HKEY = 0;
+            if unsafe { RegOpenKeyExW(parent, wchild.as_ptr(), 0, KEY_READ, &mut child_key) }
+                == ERROR_SUCCESS
+                && child_key != 0
+            {
+                let mut vals = Vec::new();
+                for vn in value_names {
+                    if let Some(v) = read_reg_string(child_key, vn) {
+                        vals.push(v);
+                    }
+                }
+                unsafe {
+                    RegCloseKey(child_key);
+                }
+                if !vals.is_empty() {
+                    out.push((child_name, vals));
+                }
+            }
+        }
+        unsafe {
+            RegCloseKey(parent);
+        }
+        out
+    }
+}
+
+#[cfg(windows)]
+fn snapshot_windows_services() -> Vec<(String, String)> {
+    let entries = win_reg::enum_subkey_values(
+        win_reg::HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Services",
+        &["ImagePath"],
+    );
+    let mut services = Vec::with_capacity(entries.len());
+    for (svc_name, vals) in entries {
+        for v in vals {
+            services.push((svc_name.clone(), v.replace('/', "\\").to_ascii_lowercase()));
         }
     }
     services
@@ -716,47 +860,41 @@ pub fn verify_shortcuts_for_junction(
 
 #[cfg(windows)]
 fn discover_uninstall_refs_for_path(junction_path: &Path) -> Vec<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let needle = junction_path
         .to_string_lossy()
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase();
     let mut refs = Vec::new();
-    for key in [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+    for (root, subkey) in [
+        (
+            win_reg::HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            win_reg::HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            win_reg::HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
     ] {
-        for val_name in ["InstallLocation", "UninstallString"] {
-            let Ok(out) = Command::new("reg")
-                .creation_flags(CREATE_NO_WINDOW)
-                .args(["query", key, "/v", val_name, "/s"])
-                .output()
-            else {
-                continue;
-            };
-            if !out.status.success() {
-                continue;
-            }
-            let txt = String::from_utf8_lossy(&out.stdout);
-            for line in txt.lines() {
-                let norm = line.replace('/', "\\");
-                if norm.to_ascii_lowercase().contains(&needle) {
-                    if let Some(idx) = norm.to_ascii_lowercase().find(&needle) {
-                        let candidate = norm[idx..].trim().trim_matches('"');
-                        // Strip command-line arguments after `.exe` if present
-                        let clean = if let Some(exe_i) = candidate.to_ascii_lowercase().find(".exe")
-                        {
-                            &candidate[..exe_i + 4]
-                        } else {
-                            candidate
-                        };
-                        if !clean.is_empty() {
-                            refs.push(clean.to_string());
-                        }
+        for (_sub, vals) in
+            win_reg::enum_subkey_values(root, subkey, &["InstallLocation", "UninstallString"])
+        {
+            for raw in vals {
+                let norm = raw.replace('/', "\\");
+                let norm_l = norm.to_ascii_lowercase();
+                if let Some(idx) = norm_l.find(&needle) {
+                    let candidate = norm[idx..].trim().trim_matches('"');
+                    let clean = if let Some(exe_i) = candidate.to_ascii_lowercase().find(".exe") {
+                        &candidate[..exe_i + 4]
+                    } else {
+                        candidate
+                    };
+                    if !clean.is_empty() {
+                        refs.push(clean.to_string());
                     }
                 }
             }

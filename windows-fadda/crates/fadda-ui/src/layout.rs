@@ -1,0 +1,2758 @@
+//! Declarative RTL Fluent layout & Direct2D display-list builder for Fadda.
+//!
+//! Pure cross-platform Rust: computes exact DIP geometry, colors, typography runs,
+//! vector icons, and interactive hit-test regions so layout invariants are unit-tested
+//! on both Linux and Windows before rendering with Direct2D + DirectWrite.
+
+use crate::state::{format_bytes_human, ActiveTab, AppState, StatusBanner, StatusTone, ThemeMode};
+use fadda_undelete::{validate_recovery_destination, Recoverability};
+use std::path::Path;
+
+pub const SIDEBAR_WIDTH: f32 = 232.0;
+pub const CONTENT_MAX_WIDTH: f32 = 840.0;
+pub const CONTENT_PAD_X: f32 = 28.0;
+pub const CONTENT_PAD_Y: f32 = 24.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: a as f32 / 255.0,
+        }
+    }
+
+    pub const WHITE: Self = Self::rgb(255, 255, 255);
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub canvas: Color,
+    pub sidebar: Color,
+    pub card: Color,
+    pub card_alt: Color,
+    pub border: Color,
+    pub hairline: Color,
+    pub ink: Color,
+    pub muted: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_soft: Color,
+    pub nav_hover: Color,
+    pub nav_active: Color,
+    pub track: Color,
+    pub ghost_bg: Color,
+    pub ghost_hover: Color,
+    pub success_fg: Color,
+    pub success_bg: Color,
+    pub warning_fg: Color,
+    pub warning_bg: Color,
+    pub danger_fg: Color,
+    pub danger_bg: Color,
+    pub info_fg: Color,
+    pub info_bg: Color,
+    pub scrollbar: Color,
+    pub scrollbar_hover: Color,
+}
+
+impl Palette {
+    pub fn for_theme(theme: ThemeMode) -> Self {
+        match theme {
+            ThemeMode::Light => Self {
+                canvas: Color::rgb(244, 246, 249),
+                sidebar: Color::rgb(255, 255, 255),
+                card: Color::rgb(255, 255, 255),
+                card_alt: Color::rgb(248, 250, 252),
+                border: Color::rgb(226, 232, 240),
+                hairline: Color::rgb(236, 240, 245),
+                ink: Color::rgb(20, 25, 35),
+                muted: Color::rgb(92, 102, 118),
+                accent: Color::rgb(15, 108, 189),
+                accent_hover: Color::rgb(17, 94, 163),
+                accent_soft: Color::rgb(235, 244, 253),
+                nav_hover: Color::rgb(243, 246, 250),
+                nav_active: Color::rgb(235, 244, 253),
+                track: Color::rgb(232, 236, 242),
+                ghost_bg: Color::rgb(243, 245, 248),
+                ghost_hover: Color::rgb(231, 236, 243),
+                success_fg: Color::rgb(14, 122, 62),
+                success_bg: Color::rgb(234, 248, 240),
+                warning_fg: Color::rgb(154, 91, 0),
+                warning_bg: Color::rgb(255, 246, 229),
+                danger_fg: Color::rgb(196, 43, 28),
+                danger_bg: Color::rgb(253, 236, 235),
+                info_fg: Color::rgb(15, 108, 189),
+                info_bg: Color::rgb(235, 244, 253),
+                scrollbar: Color::rgba(100, 116, 139, 95),
+                scrollbar_hover: Color::rgba(100, 116, 139, 165),
+            },
+            ThemeMode::Dark => Self {
+                canvas: Color::rgb(18, 22, 29),
+                sidebar: Color::rgb(24, 29, 38),
+                card: Color::rgb(28, 34, 45),
+                card_alt: Color::rgb(33, 40, 53),
+                border: Color::rgb(46, 56, 73),
+                hairline: Color::rgb(39, 47, 62),
+                ink: Color::rgb(241, 245, 249),
+                muted: Color::rgb(148, 163, 184),
+                accent: Color::rgb(75, 163, 245),
+                accent_hover: Color::rgb(99, 179, 250),
+                accent_soft: Color::rgb(25, 45, 69),
+                nav_hover: Color::rgb(34, 42, 56),
+                nav_active: Color::rgb(27, 46, 70),
+                track: Color::rgb(46, 55, 72),
+                ghost_bg: Color::rgb(37, 45, 59),
+                ghost_hover: Color::rgb(49, 59, 77),
+                success_fg: Color::rgb(61, 214, 140),
+                success_bg: Color::rgb(19, 44, 32),
+                warning_fg: Color::rgb(245, 183, 79),
+                warning_bg: Color::rgb(49, 37, 16),
+                danger_fg: Color::rgb(248, 113, 113),
+                danger_bg: Color::rgb(52, 24, 28),
+                info_fg: Color::rgb(96, 176, 250),
+                info_bg: Color::rgb(24, 43, 66),
+                scrollbar: Color::rgba(148, 163, 184, 90),
+                scrollbar_hover: Color::rgba(148, 163, 184, 165),
+            },
+        }
+    }
+
+    pub fn tone_colors(&self, tone: StatusTone) -> (Color, Color) {
+        match tone {
+            StatusTone::Success => (self.success_bg, self.success_fg),
+            StatusTone::Info => (self.info_bg, self.info_fg),
+            StatusTone::Warning => (self.warning_bg, self.warning_fg),
+            StatusTone::Error => (self.danger_bg, self.danger_fg),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    pub fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.right() && py >= self.y && py <= self.bottom()
+    }
+
+    pub fn intersect(self, other: Rect) -> Option<Rect> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        if x1 > x0 && y1 > y0 {
+            Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextWeight {
+    Regular,
+    SemiBold,
+    Bold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAlign {
+    Right,
+    Left,
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VAlign {
+    Top,
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    BrandEmblem,
+    Cleaner,
+    AppMove,
+    Undelete,
+    Settings,
+    Shield,
+    Sun,
+    Moon,
+    Folder,
+    Refresh,
+    Check,
+    ChevronDown,
+    ChevronLeft,
+    Spinner(u32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DrawCmd {
+    FillRect {
+        rect: Rect,
+        color: Color,
+    },
+    FillRoundedRect {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+    },
+    StrokeRoundedRect {
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        color: Color,
+    },
+    FillCircle {
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: Color,
+    },
+    Line {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        width: f32,
+        color: Color,
+    },
+    Icon {
+        kind: IconKind,
+        rect: Rect,
+        color: Color,
+    },
+    Text {
+        text: String,
+        rect: Rect,
+        size: f32,
+        weight: TextWeight,
+        color: Color,
+        rtl: bool,
+        align: TextAlign,
+        valign: VAlign,
+        wrap: bool,
+    },
+    PushClip(Rect),
+    PopClip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiAction {
+    SwitchTab(ActiveTab),
+    ToggleTheme,
+    ElevateAdmin,
+    RefreshDrives,
+
+    // Cleaner
+    SelectCleanerDrive(String),
+    RunAnalyze,
+    RequestConfirmClean,
+    CancelConfirmClean,
+    ConfirmClean,
+    RunUndo,
+    ToggleExpandItem(usize),
+
+    // AppMove
+    SelectAppMoveTarget(String),
+    RefreshApps,
+    RequestMoveApp(usize),
+    CancelMoveApp,
+    ConfirmMoveApp(usize),
+    RestoreApp(String),
+
+    // Undelete
+    SelectUndeleteSource(String),
+    PickUndeleteFolder,
+    QuickSetUndeleteDestDrive(String),
+    RunUndeleteQuick,
+    RunUndeleteDeep,
+    ToggleUndeleteSelect(String),
+    ToggleUndeleteSelectAll,
+    RunUndeleteRecover,
+
+    // Settings
+    ToggleRefpack,
+    ToggleLiveQuery,
+}
+
+#[derive(Debug, Clone)]
+pub struct HitRegion {
+    pub rect: Rect,
+    pub action: UiAction,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScrollbarGeometry {
+    pub track: Rect,
+    pub thumb: Rect,
+    pub max_scroll: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Scene {
+    pub width: f32,
+    pub height: f32,
+    pub content_viewport: Rect,
+    pub content_height: f32,
+    pub max_scroll: f32,
+    pub scrollbar: Option<ScrollbarGeometry>,
+    pub cmds: Vec<DrawCmd>,
+    pub hits: Vec<HitRegion>,
+}
+
+impl Scene {
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<&UiAction> {
+        // Reverse order so topmost element wins.
+        for h in self.hits.iter().rev() {
+            if h.rect.contains(x, y) {
+                return Some(&h.action);
+            }
+        }
+        None
+    }
+}
+
+struct Builder<'a> {
+    p: Palette,
+    hovered: Option<&'a UiAction>,
+    pressed: Option<&'a UiAction>,
+    clip_rect: Option<Rect>,
+    cmds: Vec<DrawCmd>,
+    hits: Vec<HitRegion>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(p: Palette, hovered: Option<&'a UiAction>, pressed: Option<&'a UiAction>) -> Self {
+        Self {
+            p,
+            hovered,
+            pressed,
+            clip_rect: None,
+            cmds: Vec::with_capacity(256),
+            hits: Vec::with_capacity(48),
+        }
+    }
+
+    fn is_hovered(&self, act: &UiAction) -> bool {
+        self.hovered == Some(act)
+    }
+
+    fn is_pressed(&self, act: &UiAction) -> bool {
+        self.pressed == Some(act)
+    }
+
+    fn push_hit(&mut self, rect: Rect, action: UiAction) {
+        let effective = match self.clip_rect {
+            Some(clip) => match rect.intersect(clip) {
+                Some(r) => r,
+                None => return,
+            },
+            None => rect,
+        };
+        self.hits.push(HitRegion {
+            rect: effective,
+            action,
+        });
+    }
+
+    fn fill_rounded(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.cmds.push(DrawCmd::FillRoundedRect {
+            rect,
+            radius,
+            color,
+        });
+    }
+
+    fn stroke_rounded(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+        self.cmds.push(DrawCmd::StrokeRoundedRect {
+            rect,
+            radius,
+            width,
+            color,
+        });
+    }
+
+    fn card(&mut self, rect: Rect) {
+        self.fill_rounded(rect, 12.0, self.p.card);
+        self.stroke_rounded(rect, 12.0, 1.0, self.p.border);
+    }
+
+    fn hairline(&mut self, x0: f32, x1: f32, y: f32) {
+        self.cmds.push(DrawCmd::Line {
+            x0,
+            y0: y,
+            x1,
+            y1: y,
+            width: 1.0,
+            color: self.p.hairline,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        text: impl Into<String>,
+        rect: Rect,
+        size: f32,
+        weight: TextWeight,
+        color: Color,
+        rtl: bool,
+        align: TextAlign,
+        valign: VAlign,
+        wrap: bool,
+    ) {
+        self.cmds.push(DrawCmd::Text {
+            text: text.into(),
+            rect,
+            size,
+            weight,
+            color,
+            rtl,
+            align,
+            valign,
+            wrap,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button(
+        &mut self,
+        rect: Rect,
+        label: &str,
+        bg: Color,
+        bg_hover: Color,
+        fg: Color,
+        border: Option<Color>,
+        enabled: bool,
+        action: UiAction,
+    ) {
+        let hovered = enabled && self.is_hovered(&action);
+        let pressed = enabled && self.is_pressed(&action);
+        let fill = if !enabled {
+            self.p.track
+        } else if pressed {
+            Color {
+                r: (bg_hover.r * 0.90).clamp(0.0, 1.0),
+                g: (bg_hover.g * 0.90).clamp(0.0, 1.0),
+                b: (bg_hover.b * 0.90).clamp(0.0, 1.0),
+                a: bg_hover.a,
+            }
+        } else if hovered {
+            bg_hover
+        } else {
+            bg
+        };
+        let text_color = if enabled { fg } else { self.p.muted };
+        self.fill_rounded(rect, 9.0, fill);
+        if let Some(bc) = border {
+            self.stroke_rounded(rect, 9.0, 1.0, if enabled { bc } else { self.p.border });
+        }
+        self.text(
+            label,
+            Rect::new(rect.x + 8.0, rect.y, (rect.w - 16.0).max(8.0), rect.h),
+            13.0,
+            TextWeight::SemiBold,
+            text_color,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        if enabled {
+            self.push_hit(rect, action);
+        }
+    }
+
+    fn badge(&mut self, rect: Rect, label: &str, bg: Color, fg: Color, rtl: bool) {
+        self.fill_rounded(rect, rect.h * 0.5, bg);
+        self.text(
+            label,
+            Rect::new(rect.x + 6.0, rect.y, (rect.w - 12.0).max(8.0), rect.h),
+            11.5,
+            TextWeight::SemiBold,
+            fg,
+            rtl,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+    }
+
+    fn status_banner(&mut self, rect: Rect, banner: &StatusBanner) {
+        let (bg, fg) = self.p.tone_colors(banner.tone);
+        self.fill_rounded(rect, 10.0, bg);
+        self.stroke_rounded(rect, 10.0, 1.0, Color { a: 0.35, ..fg });
+        self.text(
+            &banner.text,
+            Rect::new(
+                rect.x + 14.0,
+                rect.y + 4.0,
+                (rect.w - 28.0).max(20.0),
+                rect.h - 8.0,
+            ),
+            12.5,
+            TextWeight::SemiBold,
+            fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+    }
+
+    fn toggle_switch(&mut self, rect: Rect, on: bool, action: UiAction) {
+        let bg = if on { self.p.accent } else { self.p.track };
+        self.fill_rounded(rect, rect.h * 0.5, bg);
+        let knob_r = (rect.h - 6.0) * 0.5;
+        let cx = if on {
+            rect.x + rect.w - knob_r - 3.0
+        } else {
+            rect.x + knob_r + 3.0
+        };
+        let cy = rect.y + rect.h * 0.5;
+        self.cmds.push(DrawCmd::FillCircle {
+            cx,
+            cy,
+            radius: knob_r,
+            color: Color::WHITE,
+        });
+        self.push_hit(rect, action);
+    }
+}
+
+fn avatar_color(category: &str) -> Color {
+    match category.to_ascii_lowercase().as_str() {
+        "games" | "gaming" => Color::rgb(124, 58, 237),
+        "development" | "dev" => Color::rgb(15, 108, 189),
+        "design" | "creative" => Color::rgb(217, 70, 239),
+        "media" | "video" => Color::rgb(225, 29, 72),
+        "browser" | "internet" => Color::rgb(2, 132, 199),
+        _ => Color::rgb(14, 122, 62),
+    }
+}
+
+pub fn build_scene(
+    state: &AppState,
+    width: f32,
+    height: f32,
+    hovered: Option<&UiAction>,
+    pressed: Option<&UiAction>,
+) -> Scene {
+    let w = width.max(640.0);
+    let h = height.max(460.0);
+    let p = Palette::for_theme(state.theme);
+    let mut b = Builder::new(p, hovered, pressed);
+
+    // Full canvas background
+    b.cmds.push(DrawCmd::FillRect {
+        rect: Rect::new(0.0, 0.0, w, h),
+        color: p.canvas,
+    });
+
+    // Right-hand sidebar (RTL navigation rail)
+    let sb_x = (w - SIDEBAR_WIDTH).max(0.0);
+    let sb_rect = Rect::new(sb_x, 0.0, SIDEBAR_WIDTH, h);
+    b.cmds.push(DrawCmd::FillRect {
+        rect: sb_rect,
+        color: p.sidebar,
+    });
+    b.cmds.push(DrawCmd::Line {
+        x0: sb_x,
+        y0: 0.0,
+        x1: sb_x,
+        y1: h,
+        width: 1.0,
+        color: p.border,
+    });
+
+    build_sidebar(&mut b, state, sb_rect);
+
+    // Main content viewport (to the left of the sidebar)
+    let vp_w = sb_x;
+    let content_viewport = Rect::new(0.0, 0.0, vp_w, h);
+
+    // First compute content height and draw inside clipped, scrolled viewport.
+    let col_w = (vp_w - CONTENT_PAD_X * 2.0).clamp(320.0, CONTENT_MAX_WIDTH);
+    let col_x = ((vp_w - col_w) * 0.5).max(CONTENT_PAD_X);
+
+    // Measure & build content into a temporary offset, then clamp scroll cleanly.
+    // We do a fast two-step layout using the requested scroll offset (clamped on next frame
+    // or during input handling, and we clamp here against a dry-measured height if needed).
+    let raw_scroll = state.current_scroll();
+
+    // Build content at y = CONTENT_PAD_Y - raw_scroll, clip to content_viewport.
+    b.cmds.push(DrawCmd::PushClip(content_viewport));
+    b.clip_rect = Some(content_viewport);
+
+    let start_y = CONTENT_PAD_Y - raw_scroll;
+    let mut y = start_y;
+
+    if let Some(ref gb) = state.global_banner {
+        b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
+        y += 54.0;
+    }
+
+    y = match state.tab {
+        ActiveTab::Cleaner => build_cleaner_tab(&mut b, state, col_x, y, col_w),
+        ActiveTab::AppMove => build_appmove_tab(&mut b, state, col_x, y, col_w),
+        ActiveTab::Undelete => build_undelete_tab(&mut b, state, col_x, y, col_w),
+        ActiveTab::Settings => build_settings_tab(&mut b, state, col_x, y, col_w),
+    };
+
+    let content_height = (y - start_y) + CONTENT_PAD_Y * 2.0;
+    let max_scroll = (content_height - h).max(0.0);
+
+    b.clip_rect = None;
+    b.cmds.push(DrawCmd::PopClip);
+
+    // Draw subtle vertical scrollbar on the LEFT edge of the RTL content pane when needed.
+    let scrollbar = if max_scroll > 1.0 {
+        let track_x = 6.0;
+        let track_y = 10.0;
+        let track_w = 7.0;
+        let track_h = (h - 20.0).max(40.0);
+        let visible_ratio = (h / content_height).clamp(0.12, 1.0);
+        let thumb_h = (track_h * visible_ratio).max(34.0);
+        let clamped_scroll = raw_scroll.clamp(0.0, max_scroll);
+        let scroll_ratio = clamped_scroll / max_scroll;
+        let thumb_y = track_y + (track_h - thumb_h) * scroll_ratio;
+        let track = Rect::new(track_x, track_y, track_w, track_h);
+        let thumb = Rect::new(track_x, thumb_y, track_w, thumb_h);
+        b.fill_rounded(thumb, 3.5, p.scrollbar);
+        Some(ScrollbarGeometry {
+            track,
+            thumb,
+            max_scroll,
+        })
+    } else {
+        None
+    };
+
+    Scene {
+        width: w,
+        height: h,
+        content_viewport,
+        content_height,
+        max_scroll,
+        scrollbar,
+        cmds: b.cmds,
+        hits: b.hits,
+    }
+}
+
+fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
+    let p = b.p;
+    let pad = 16.0;
+
+    // Brand header (RTL: emblem on the right, title & subtitle to its left)
+    let emblem_size = 42.0;
+    let emblem_rect = Rect::new(
+        sb.right() - pad - emblem_size,
+        22.0,
+        emblem_size,
+        emblem_size,
+    );
+    b.fill_rounded(emblem_rect, 11.0, p.accent);
+    b.cmds.push(DrawCmd::Icon {
+        kind: IconKind::BrandEmblem,
+        rect: Rect::new(
+            emblem_rect.x + 8.0,
+            emblem_rect.y + 8.0,
+            emblem_size - 16.0,
+            emblem_size - 16.0,
+        ),
+        color: Color::WHITE,
+    });
+
+    let title_x = sb.x + pad;
+    let title_w = (emblem_rect.x - 10.0 - title_x).max(40.0);
+    b.text(
+        "فضّي",
+        Rect::new(title_x, 20.0, title_w, 26.0),
+        20.0,
+        TextWeight::Bold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "منظّف ويندوز الذكي",
+        Rect::new(title_x, 45.0, title_w, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+
+    b.hairline(sb.x + pad, sb.right() - pad, 82.0);
+
+    // Navigation items
+    let mut ny = 96.0;
+    for tab in ActiveTab::ALL {
+        let act = UiAction::SwitchTab(tab);
+        let active = state.tab == tab;
+        let hovered = b.is_hovered(&act);
+        let item_rect = Rect::new(sb.x + 12.0, ny, sb.w - 24.0, 44.0);
+
+        if active {
+            b.fill_rounded(item_rect, 9.0, p.nav_active);
+            // Fluent right-side indicator pill
+            b.fill_rounded(
+                Rect::new(item_rect.right() - 4.0, item_rect.y + 11.0, 3.5, 22.0),
+                2.0,
+                p.accent,
+            );
+        } else if hovered {
+            b.fill_rounded(item_rect, 9.0, p.nav_hover);
+        }
+
+        let icon_kind = match tab {
+            ActiveTab::Cleaner => IconKind::Cleaner,
+            ActiveTab::AppMove => IconKind::AppMove,
+            ActiveTab::Undelete => IconKind::Undelete,
+            ActiveTab::Settings => IconKind::Settings,
+        };
+        let fg = if active { p.accent } else { p.ink };
+        let icon_color = if active { p.accent } else { p.muted };
+
+        let icon_rect = Rect::new(item_rect.right() - 34.0, item_rect.y + 13.0, 18.0, 18.0);
+        b.cmds.push(DrawCmd::Icon {
+            kind: icon_kind,
+            rect: icon_rect,
+            color: icon_color,
+        });
+
+        b.text(
+            tab.label_ar(),
+            Rect::new(
+                item_rect.x + 12.0,
+                item_rect.y,
+                (icon_rect.x - 10.0 - (item_rect.x + 12.0)).max(40.0),
+                item_rect.h,
+            ),
+            13.5,
+            if active {
+                TextWeight::SemiBold
+            } else {
+                TextWeight::Regular
+            },
+            fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+
+        b.push_hit(item_rect, act);
+        ny += 50.0;
+    }
+
+    // Bottom utility controls pinned near bottom of sidebar
+    let footer_h = 132.0;
+    let footer_y = (sb.h - footer_h).max(ny + 16.0);
+    b.hairline(sb.x + pad, sb.right() - pad, footer_y);
+
+    // Admin status / Elevate button
+    let admin_rect = Rect::new(sb.x + 14.0, footer_y + 14.0, sb.w - 28.0, 36.0);
+    if state.is_elevated {
+        b.fill_rounded(admin_rect, 9.0, p.success_bg);
+        b.cmds.push(DrawCmd::Icon {
+            kind: IconKind::Shield,
+            rect: Rect::new(admin_rect.right() - 28.0, admin_rect.y + 10.0, 16.0, 16.0),
+            color: p.success_fg,
+        });
+        b.text(
+            "وضع المسؤول مفعّل",
+            Rect::new(
+                admin_rect.x + 10.0,
+                admin_rect.y,
+                admin_rect.w - 44.0,
+                admin_rect.h,
+            ),
+            12.0,
+            TextWeight::SemiBold,
+            p.success_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    } else {
+        let act = UiAction::ElevateAdmin;
+        let fill = if b.is_hovered(&act) {
+            p.warning_bg
+        } else {
+            p.card_alt
+        };
+        b.fill_rounded(admin_rect, 9.0, fill);
+        b.stroke_rounded(
+            admin_rect,
+            9.0,
+            1.0,
+            Color {
+                a: 0.45,
+                ..p.warning_fg
+            },
+        );
+        b.cmds.push(DrawCmd::Icon {
+            kind: IconKind::Shield,
+            rect: Rect::new(admin_rect.right() - 28.0, admin_rect.y + 10.0, 16.0, 16.0),
+            color: p.warning_fg,
+        });
+        b.text(
+            "تشغيل كمسؤول",
+            Rect::new(
+                admin_rect.x + 10.0,
+                admin_rect.y,
+                admin_rect.w - 44.0,
+                admin_rect.h,
+            ),
+            12.0,
+            TextWeight::SemiBold,
+            p.warning_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.push_hit(admin_rect, act);
+    }
+
+    // Theme toggle button
+    let theme_rect = Rect::new(sb.x + 14.0, footer_y + 58.0, sb.w - 28.0, 36.0);
+    let theme_act = UiAction::ToggleTheme;
+    let theme_bg = if b.is_hovered(&theme_act) {
+        p.ghost_hover
+    } else {
+        p.ghost_bg
+    };
+    b.fill_rounded(theme_rect, 9.0, theme_bg);
+    b.cmds.push(DrawCmd::Icon {
+        kind: if state.theme.is_dark() {
+            IconKind::Sun
+        } else {
+            IconKind::Moon
+        },
+        rect: Rect::new(theme_rect.right() - 28.0, theme_rect.y + 10.0, 16.0, 16.0),
+        color: p.muted,
+    });
+    b.text(
+        if state.theme.is_dark() {
+            "الوضع الفاتح"
+        } else {
+            "الوضع الداكن"
+        },
+        Rect::new(
+            theme_rect.x + 10.0,
+            theme_rect.y,
+            theme_rect.w - 44.0,
+            theme_rect.h,
+        ),
+        12.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.push_hit(theme_rect, theme_act);
+
+    // Subtle footer signature
+    b.text(
+        "Rust • Direct2D • v2.0",
+        Rect::new(sb.x + 14.0, footer_y + 102.0, sb.w - 28.0, 18.0),
+        10.5,
+        TextWeight::Regular,
+        p.muted,
+        false,
+        TextAlign::Center,
+        VAlign::Center,
+        false,
+    );
+}
+
+fn build_page_header(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    title: &str,
+    subtitle: &str,
+    left_btn: Option<(&str, bool, UiAction)>,
+) -> f32 {
+    let p = b.p;
+    let btn_reserve = if left_btn.is_some() { 132.0 } else { 0.0 };
+    b.text(
+        title,
+        Rect::new(x + btn_reserve, y, (w - btn_reserve).max(120.0), 30.0),
+        22.0,
+        TextWeight::Bold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        subtitle,
+        Rect::new(
+            x + btn_reserve,
+            y + 32.0,
+            (w - btn_reserve).max(120.0),
+            20.0,
+        ),
+        12.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    if let Some((label, enabled, act)) = left_btn {
+        b.button(
+            Rect::new(x, y + 6.0, 120.0, 34.0),
+            label,
+            p.card,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            enabled,
+            act,
+        );
+    }
+    y + 66.0
+}
+
+fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    let p = b.p;
+    y = build_page_header(
+        b,
+        x,
+        y,
+        w,
+        "تنظيف القرص",
+        "تحديد تلقائي لملفات الكاش والملفات المؤقتة الآمنة فقط — ملفاتك وبرامجك محمية",
+        Some(("تحديث الأقراص", !state.drives_busy, UiAction::RefreshDrives)),
+    );
+
+    // 1. Drive cards strip
+    if state.drives.is_empty() {
+        let strip_rect = Rect::new(x, y, w, 72.0);
+        b.card(strip_rect);
+        if state.drives_busy {
+            b.cmds.push(DrawCmd::Icon {
+                kind: IconKind::Spinner(state.anim_tick),
+                rect: Rect::new(strip_rect.right() - 40.0, strip_rect.y + 24.0, 22.0, 22.0),
+                color: p.accent,
+            });
+            b.text(
+                "جارٍ قراءة الأقراص المتصلة...",
+                Rect::new(
+                    strip_rect.x + 18.0,
+                    strip_rect.y,
+                    strip_rect.w - 68.0,
+                    strip_rect.h,
+                ),
+                13.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            b.text(
+                "لم يتم اكتشاف أقراص — اضغط تحديث الأقراص",
+                Rect::new(
+                    strip_rect.x + 18.0,
+                    strip_rect.y,
+                    strip_rect.w - 36.0,
+                    strip_rect.h,
+                ),
+                13.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
+        y += 88.0;
+    } else {
+        let max_per_row = if w >= 660.0 { 3 } else { 2 };
+        let gap = 12.0;
+        let card_h = 94.0;
+        for row_chunk in state.drives.chunks(max_per_row) {
+            let cols = row_chunk.len().max(1);
+            let card_w = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+            for (i, d) in row_chunk.iter().enumerate() {
+                // RTL order: index 0 on the rightmost slot
+                let cx = x + (cols - 1 - i) as f32 * (card_w + gap);
+                let rect = Rect::new(cx, y, card_w, card_h);
+                let active = state.cleaner_drive.eq_ignore_ascii_case(&d.letter);
+                let act = UiAction::SelectCleanerDrive(d.letter.clone());
+                let hovered = b.is_hovered(&act);
+
+                b.fill_rounded(
+                    rect,
+                    12.0,
+                    if active {
+                        p.accent_soft
+                    } else if hovered {
+                        p.card_alt
+                    } else {
+                        p.card
+                    },
+                );
+                b.stroke_rounded(
+                    rect,
+                    12.0,
+                    if active { 1.75 } else { 1.0 },
+                    if active { p.accent } else { p.border },
+                );
+
+                // Drive letter pill on right
+                let letter_badge = Rect::new(rect.right() - 48.0, rect.y + 12.0, 36.0, 26.0);
+                b.fill_rounded(letter_badge, 7.0, if active { p.accent } else { p.track });
+                b.text(
+                    format!("{}:", d.letter),
+                    letter_badge,
+                    13.0,
+                    TextWeight::Bold,
+                    if active { Color::WHITE } else { p.ink },
+                    false,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+
+                let used_pct = if d.total_bytes > 0 {
+                    ((d.used_bytes as f64 / d.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+
+                // Percentage on left
+                b.text(
+                    format!("{used_pct:.0}%"),
+                    Rect::new(rect.x + 12.0, rect.y + 12.0, 44.0, 26.0),
+                    12.5,
+                    TextWeight::SemiBold,
+                    if used_pct >= 92.0 {
+                        p.danger_fg
+                    } else if used_pct >= 80.0 {
+                        p.warning_fg
+                    } else {
+                        p.muted
+                    },
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+
+                // Volume label + FS in between
+                let lbl_x = rect.x + 56.0;
+                let lbl_w = (letter_badge.x - 8.0 - lbl_x).max(30.0);
+                b.text(
+                    format!("{} • {}", d.label, d.filesystem),
+                    Rect::new(lbl_x, rect.y + 12.0, lbl_w, 26.0),
+                    12.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+
+                // Usage bar
+                let bar_rect = Rect::new(rect.x + 14.0, rect.y + 50.0, rect.w - 28.0, 7.0);
+                b.fill_rounded(bar_rect, 3.5, p.track);
+                let fill_w = (bar_rect.w * (used_pct as f32 / 100.0)).max(if used_pct > 0.0 {
+                    6.0
+                } else {
+                    0.0
+                });
+                let bar_color = if used_pct >= 92.0 {
+                    p.danger_fg
+                } else if used_pct >= 80.0 {
+                    p.warning_fg
+                } else {
+                    p.accent
+                };
+                if fill_w > 0.0 {
+                    // Fill from right in RTL
+                    b.fill_rounded(
+                        Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
+                        3.5,
+                        bar_color,
+                    );
+                }
+
+                // Free / total footer
+                b.text(
+                    format!(
+                        "{} متاح من {}",
+                        format_bytes_human(d.free_bytes),
+                        format_bytes_human(d.total_bytes)
+                    ),
+                    Rect::new(rect.x + 14.0, rect.y + 64.0, rect.w - 28.0, 20.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+
+                b.push_hit(rect, act);
+            }
+            y += card_h + 12.0;
+        }
+        y += 4.0;
+    }
+
+    // 2. Hero action card
+    let mut extra_notices: Vec<(StatusTone, String)> = Vec::new();
+    if let Some(ref sum) = state.summary {
+        if let Some(ref low) = sum.low_disk_notice_ar {
+            extra_notices.push((StatusTone::Warning, low.clone()));
+        }
+        if let Some(ref fb) = sum.fallback_notice_ar {
+            extra_notices.push((StatusTone::Info, fb.clone()));
+        }
+        if let Some(ref comp) = sum.completeness_notice_ar {
+            extra_notices.push((StatusTone::Info, comp.clone()));
+        }
+    }
+
+    let confirm_h = if state.confirm_clean { 62.0 } else { 0.0 };
+    let notices_h = extra_notices.len() as f32 * 38.0;
+    let hero_h = 152.0 + confirm_h + notices_h;
+    let hero_rect = Rect::new(x, y, w, hero_h);
+    b.card(hero_rect);
+
+    let pad = 20.0;
+    let inner_x = hero_rect.x + pad;
+    let inner_w = hero_rect.w - pad * 2.0;
+    let mut hy = hero_rect.y + 18.0;
+
+    if state.cleaner_busy {
+        b.cmds.push(DrawCmd::Icon {
+            kind: IconKind::Spinner(state.anim_tick),
+            rect: Rect::new(hero_rect.right() - pad - 28.0, hy + 6.0, 26.0, 26.0),
+            color: p.accent,
+        });
+        b.text(
+            format!("جارٍ فحص القرص {}: بأمان...", state.cleaner_drive),
+            Rect::new(inner_x, hy, inner_w - 38.0, 34.0),
+            18.0,
+            TextWeight::Bold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            "يتم التحقق من القواعد الآمنة وفهرس الملفات في الخلفية بدون تجميد الواجهة",
+            Rect::new(inner_x, hy + 38.0, inner_w, 22.0),
+            12.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    } else if let Some(ref sum) = state.summary {
+        // Speed/mode badge on the left
+        let mode_lbl = if sum.warm_path {
+            format!("{:.2} ث • فحص سريع", sum.elapsed_ms as f64 / 1000.0)
+        } else {
+            format!("{:.2} ث • فحص كامل", sum.elapsed_ms as f64 / 1000.0)
+        };
+        b.badge(
+            Rect::new(inner_x, hy + 4.0, 146.0, 26.0),
+            &mode_lbl,
+            p.accent_soft,
+            p.accent,
+            true,
+        );
+        b.text(
+            sum.headline_ar(),
+            Rect::new(inner_x + 156.0, hy, (inner_w - 156.0).max(120.0), 34.0),
+            20.0,
+            TextWeight::Bold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        let sub_text = if state.analyzed_items.is_empty() {
+            "القرص نظيف حالياً — لا توجد ملفات مؤقتة آمنة للحذف".into()
+        } else {
+            format!(
+                "تم التحقق من {} عنصر آمن للحذف (إجمالي {}) مع حماية كاملة لملفاتك وبرامجك",
+                state.analyzed_items.len(),
+                format_bytes_human(sum.safe_bytes)
+            )
+        };
+        b.text(
+            sub_text,
+            Rect::new(inner_x, hy + 38.0, inner_w, 22.0),
+            12.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    } else {
+        b.text(
+            format!("جاهز لفحص القرص {}:", state.cleaner_drive),
+            Rect::new(inner_x, hy, inner_w, 34.0),
+            20.0,
+            TextWeight::Bold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            "اضغط «فحص الآن» لاكتشاف الكاش والملفات المؤقتة الآمنة فقط — مع إمكانية الاسترجاع لمدة 30 يوماً",
+            Rect::new(inner_x, hy + 38.0, inner_w, 22.0),
+            12.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    }
+
+    hy += 76.0;
+
+    // Action buttons row (RTL from right to left)
+    let mut bx = hero_rect.right() - pad;
+    let scan_w = 132.0;
+    bx -= scan_w;
+    let scan_lbl = if state.summary.is_some() {
+        "إعادة الفحص"
+    } else {
+        "فحص الآن"
+    };
+    b.button(
+        Rect::new(bx, hy, scan_w, 38.0),
+        scan_lbl,
+        p.accent,
+        p.accent_hover,
+        Color::WHITE,
+        None,
+        !state.cleaner_busy && !state.drives.is_empty(),
+        UiAction::RunAnalyze,
+    );
+
+    if !state.analyzed_items.is_empty() && !state.confirm_clean {
+        let safe_bytes = state
+            .summary
+            .as_ref()
+            .map(|s| s.safe_bytes)
+            .unwrap_or_else(|| state.analyzed_items.iter().map(|i| i.size_bytes).sum());
+        let clean_lbl = format!("تنظيف آمن ({})", format_bytes_human(safe_bytes));
+        let clean_w = 186.0;
+        bx -= 10.0 + clean_w;
+        b.button(
+            Rect::new(bx, hy, clean_w, 38.0),
+            &clean_lbl,
+            p.success_fg,
+            Color::rgb(12, 102, 52),
+            Color::WHITE,
+            None,
+            !state.cleaner_busy,
+            UiAction::RequestConfirmClean,
+        );
+    }
+
+    if state.can_undo {
+        let undo_w = 156.0;
+        bx -= 10.0 + undo_w;
+        b.button(
+            Rect::new(bx, hy, undo_w, 38.0),
+            "استرجاع آخر تنظيف",
+            p.ghost_bg,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            !state.cleaner_busy,
+            UiAction::RunUndo,
+        );
+    }
+
+    hy += 50.0;
+
+    // Inline confirmation bar
+    if state.confirm_clean {
+        let conf_rect = Rect::new(inner_x, hy, inner_w, 50.0);
+        b.fill_rounded(conf_rect, 10.0, p.success_bg);
+        b.stroke_rounded(conf_rect, 10.0, 1.0, p.success_fg);
+        let safe_bytes: u64 = state.analyzed_items.iter().map(|i| i.size_bytes).sum();
+        b.text(
+            format!(
+                "تأكيد تنظيف {} عنصر آمن ({})؟ لا تتأثر أي ملفات شخصية.",
+                state.analyzed_items.len(),
+                format_bytes_human(safe_bytes)
+            ),
+            Rect::new(
+                conf_rect.x + 210.0,
+                conf_rect.y,
+                (conf_rect.w - 224.0).max(80.0),
+                conf_rect.h,
+            ),
+            12.5,
+            TextWeight::SemiBold,
+            p.success_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.button(
+            Rect::new(conf_rect.x + 10.0, conf_rect.y + 8.0, 96.0, 34.0),
+            "تأكيد التنظيف",
+            p.success_fg,
+            Color::rgb(12, 102, 52),
+            Color::WHITE,
+            None,
+            !state.cleaner_busy,
+            UiAction::ConfirmClean,
+        );
+        b.button(
+            Rect::new(conf_rect.x + 114.0, conf_rect.y + 8.0, 80.0, 34.0),
+            "إلغاء",
+            p.card,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            true,
+            UiAction::CancelConfirmClean,
+        );
+        hy += 60.0;
+    }
+
+    // Surfaced UiSummary notices (low disk, fallback, completeness)
+    for (tone, msg) in &extra_notices {
+        let nrect = Rect::new(inner_x, hy, inner_w, 30.0);
+        let (nbg, nfg) = p.tone_colors(*tone);
+        b.fill_rounded(nrect, 7.0, nbg);
+        b.text(
+            msg,
+            Rect::new(nrect.x + 10.0, nrect.y, nrect.w - 20.0, nrect.h),
+            11.5,
+            TextWeight::Regular,
+            nfg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        hy += 36.0;
+    }
+
+    y += hero_h + 14.0;
+
+    // Action result banner (honest success/info/error colors)
+    if let Some(ref status) = state.cleaner_status {
+        b.status_banner(Rect::new(x, y, w, 42.0), status);
+        y += 54.0;
+    }
+
+    // 3. Safe items list card
+    if state.summary.is_some() {
+        let header_h = 46.0;
+        let items_count = state.analyzed_items.len().min(300);
+        let body_h = if items_count == 0 {
+            106.0
+        } else {
+            let mut sum_h = 0.0;
+            for idx in 0..items_count {
+                sum_h += if state.expanded_item_idx == Some(idx) {
+                    82.0
+                } else {
+                    54.0
+                };
+            }
+            sum_h
+        };
+        let list_rect = Rect::new(x, y, w, header_h + body_h);
+        b.card(list_rect);
+
+        // Card header
+        let total_safe: u64 = state.analyzed_items.iter().map(|i| i.size_bytes).sum();
+        b.text(
+            format!("العناصر الآمنة للتنظيف ({})", state.analyzed_items.len()),
+            Rect::new(
+                list_rect.x + 140.0,
+                list_rect.y,
+                list_rect.w - 158.0,
+                header_h,
+            ),
+            13.5,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format_bytes_human(total_safe),
+            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, header_h),
+            13.0,
+            TextWeight::Bold,
+            p.accent,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        b.hairline(list_rect.x, list_rect.right(), list_rect.y + header_h);
+
+        let mut ry = list_rect.y + header_h;
+        if items_count == 0 {
+            b.cmds.push(DrawCmd::Icon {
+                kind: IconKind::Check,
+                rect: Rect::new(
+                    list_rect.x + list_rect.w * 0.5 - 14.0,
+                    ry + 20.0,
+                    28.0,
+                    28.0,
+                ),
+                color: p.success_fg,
+            });
+            b.text(
+                "القرص نظيف — لم يتم العثور على ملفات كاش آمنة للحذف",
+                Rect::new(list_rect.x + 20.0, ry + 54.0, list_rect.w - 40.0, 28.0),
+                13.5,
+                TextWeight::SemiBold,
+                p.success_fg,
+                true,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            for (idx, item) in state.analyzed_items.iter().take(items_count).enumerate() {
+                if idx > 0 {
+                    b.hairline(list_rect.x + 16.0, list_rect.right() - 16.0, ry);
+                }
+                let expanded = state.expanded_item_idx == Some(idx);
+                let row_h = if expanded { 82.0 } else { 54.0 };
+                let row_rect = Rect::new(list_rect.x + 2.0, ry, list_rect.w - 4.0, row_h);
+                let act = UiAction::ToggleExpandItem(idx);
+                if b.is_hovered(&act) {
+                    b.fill_rounded(
+                        Rect::new(
+                            row_rect.x + 4.0,
+                            row_rect.y + 2.0,
+                            row_rect.w - 8.0,
+                            row_rect.h - 4.0,
+                        ),
+                        8.0,
+                        p.card_alt,
+                    );
+                }
+
+                // Expand chevron on far right
+                b.cmds.push(DrawCmd::Icon {
+                    kind: if expanded {
+                        IconKind::ChevronDown
+                    } else {
+                        IconKind::ChevronLeft
+                    },
+                    rect: Rect::new(row_rect.right() - 32.0, ry + 19.0, 14.0, 14.0),
+                    color: p.muted,
+                });
+
+                // Size pill on far left
+                b.text(
+                    format_bytes_human(item.size_bytes),
+                    Rect::new(row_rect.x + 18.0, ry + 8.0, 92.0, 24.0),
+                    13.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    format!("{} ملف", item.file_count),
+                    Rect::new(row_rect.x + 18.0, ry + 30.0, 92.0, 18.0),
+                    11.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+
+                // Display title (owner_app or folder name) + Arabic reason
+                let folder_name = item
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Cache");
+                let primary = match item.owner_app.as_deref() {
+                    Some(owner) if !owner.is_empty() => format!("{owner} — {folder_name}"),
+                    _ => folder_name.to_string(),
+                };
+                let text_x = row_rect.x + 118.0;
+                let text_w = (row_rect.right() - 42.0 - text_x).max(100.0);
+                b.text(
+                    primary,
+                    Rect::new(text_x, ry + 7.0, text_w, 22.0),
+                    13.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    &item.reason_ar,
+                    Rect::new(text_x, ry + 29.0, text_w, 18.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+
+                if expanded {
+                    let path_box = Rect::new(row_rect.x + 18.0, ry + 52.0, row_rect.w - 36.0, 22.0);
+                    b.fill_rounded(path_box, 6.0, p.ghost_bg);
+                    b.text(
+                        item.path.to_string_lossy().as_ref(),
+                        Rect::new(path_box.x + 8.0, path_box.y, path_box.w - 16.0, path_box.h),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                }
+
+                b.push_hit(row_rect, act);
+                ry += row_h;
+            }
+        }
+        y += list_rect.h + 12.0;
+    }
+
+    y
+}
+
+fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    let p = b.p;
+    y = build_page_header(
+        b,
+        x,
+        y,
+        w,
+        "نقل البرامج",
+        "انقل البرامج الكبيرة لقرص آخر عبر NTFS Junction بدون التأثير على تشغيلها أو اختصاراتها",
+        Some(("تحديث القائمة", !state.apps_busy, UiAction::RefreshApps)),
+    );
+
+    // Target drive control bar card
+    let bar_rect = Rect::new(x, y, w, 60.0);
+    b.card(bar_rect);
+    b.text(
+        "انقل إلى القرص:",
+        Rect::new(bar_rect.right() - 122.0, bar_rect.y, 104.0, bar_rect.h),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+
+    let mut px = bar_rect.right() - 130.0;
+    for d in &state.drives {
+        let pw = 46.0;
+        px -= pw;
+        let active = state.appmove_target_drive.eq_ignore_ascii_case(&d.letter);
+        let pill = Rect::new(px, bar_rect.y + 14.0, pw, 32.0);
+        let act = UiAction::SelectAppMoveTarget(d.letter.clone());
+        let bg = if active {
+            p.accent
+        } else if b.is_hovered(&act) {
+            p.ghost_hover
+        } else {
+            p.ghost_bg
+        };
+        b.fill_rounded(pill, 8.0, bg);
+        b.text(
+            format!("{}:", d.letter),
+            pill,
+            12.5,
+            TextWeight::SemiBold,
+            if active { Color::WHITE } else { p.ink },
+            false,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.push_hit(pill, act);
+        px -= 6.0;
+    }
+
+    // Free space indicator for chosen target drive on the left
+    if let Some(target_drv) = state
+        .drives
+        .iter()
+        .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
+    {
+        b.badge(
+            Rect::new(bar_rect.x + 16.0, bar_rect.y + 16.0, 178.0, 28.0),
+            &format!(
+                "متاح على {}: {}",
+                target_drv.letter,
+                format_bytes_human(target_drv.free_bytes)
+            ),
+            p.success_bg,
+            p.success_fg,
+            true,
+        );
+    }
+
+    y += 72.0;
+
+    if let Some(ref status) = state.appmove_status {
+        b.status_banner(Rect::new(x, y, w, 42.0), status);
+        y += 54.0;
+    }
+
+    // Inline confirmation bar
+    if let Some(idx) = state.pending_move_idx {
+        if let Some(app) = state.apps.get(idx) {
+            let conf = Rect::new(x, y, w, 58.0);
+            b.fill_rounded(conf, 12.0, p.accent_soft);
+            b.stroke_rounded(conf, 12.0, 1.5, p.accent);
+            b.text(
+                format!(
+                    "تأكيد نقل {} ({}) من {}: إلى {}:؟",
+                    app.name,
+                    format_bytes_human(app.size_bytes),
+                    app.drive_letter,
+                    state.appmove_target_drive
+                ),
+                Rect::new(conf.x + 206.0, conf.y, (conf.w - 224.0).max(80.0), conf.h),
+                13.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.button(
+                Rect::new(conf.x + 12.0, conf.y + 12.0, 96.0, 34.0),
+                "تأكيد النقل",
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                !state.apps_busy,
+                UiAction::ConfirmMoveApp(idx),
+            );
+            b.button(
+                Rect::new(conf.x + 116.0, conf.y + 12.0, 78.0, 34.0),
+                "إلغاء",
+                p.card,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                true,
+                UiAction::CancelMoveApp,
+            );
+            y += 70.0;
+        }
+    }
+
+    // Apps table card
+    let header_h = 44.0;
+    let body_h = if state.apps_busy || state.apps.is_empty() {
+        132.0
+    } else {
+        state.apps.len().min(200) as f32 * 62.0
+    };
+    let card_rect = Rect::new(x, y, w, header_h + body_h);
+    b.card(card_rect);
+
+    b.text(
+        "البرنامج",
+        Rect::new(card_rect.right() - 220.0, card_rect.y, 200.0, header_h),
+        12.5,
+        TextWeight::SemiBold,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "الإجراء",
+        Rect::new(card_rect.x + 18.0, card_rect.y, 92.0, header_h),
+        12.5,
+        TextWeight::SemiBold,
+        p.muted,
+        true,
+        TextAlign::Center,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "الحجم",
+        Rect::new(card_rect.x + 124.0, card_rect.y, 82.0, header_h),
+        12.5,
+        TextWeight::SemiBold,
+        p.muted,
+        true,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "القرص",
+        Rect::new(card_rect.x + 216.0, card_rect.y, 52.0, header_h),
+        12.5,
+        TextWeight::SemiBold,
+        p.muted,
+        true,
+        TextAlign::Center,
+        VAlign::Center,
+        false,
+    );
+    b.hairline(card_rect.x, card_rect.right(), card_rect.y + header_h);
+
+    let mut ry = card_rect.y + header_h;
+    if state.apps_busy {
+        b.cmds.push(DrawCmd::Icon {
+            kind: IconKind::Spinner(state.anim_tick),
+            rect: Rect::new(
+                card_rect.x + card_rect.w * 0.5 - 14.0,
+                ry + 34.0,
+                28.0,
+                28.0,
+            ),
+            color: p.accent,
+        });
+        b.text(
+            "جارٍ البحث عن البرامج القابلة للنقل...",
+            Rect::new(card_rect.x + 20.0, ry + 72.0, card_rect.w - 40.0, 24.0),
+            13.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+    } else if state.apps.is_empty() {
+        let msg = if state.apps_loaded {
+            "لم يتم العثور على برامج قابلة للنقل حالياً"
+        } else {
+            "اضغط «تحديث القائمة» لاكتشاف البرامج المثبتة القابلة للنقل"
+        };
+        b.text(
+            msg,
+            Rect::new(card_rect.x + 20.0, ry + 26.0, card_rect.w - 40.0, 26.0),
+            13.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        if !state.apps_loaded {
+            b.button(
+                Rect::new(
+                    card_rect.x + card_rect.w * 0.5 - 66.0,
+                    ry + 66.0,
+                    132.0,
+                    36.0,
+                ),
+                "عرض البرامج",
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                true,
+                UiAction::RefreshApps,
+            );
+        }
+    } else {
+        for (i, app) in state.apps.iter().take(200).enumerate() {
+            if i > 0 {
+                b.hairline(card_rect.x + 16.0, card_rect.right() - 16.0, ry);
+            }
+            let row_h = 62.0;
+
+            // Colored initial avatar on right
+            let av_x = card_rect.right() - 52.0;
+            let av_y = ry + 13.0;
+            b.cmds.push(DrawCmd::FillCircle {
+                cx: av_x + 18.0,
+                cy: av_y + 18.0,
+                radius: 18.0,
+                color: avatar_color(&app.category),
+            });
+            let initial = app
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| "A".into());
+            b.text(
+                initial,
+                Rect::new(av_x, av_y, 36.0, 36.0),
+                14.5,
+                TextWeight::Bold,
+                Color::WHITE,
+                false,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+
+            // Name & publisher
+            let name_x = card_rect.x + 278.0;
+            let name_w = (av_x - 12.0 - name_x).max(80.0);
+            b.text(
+                &app.name,
+                Rect::new(name_x, ry + 10.0, name_w, 22.0),
+                13.5,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            let sub = if app.is_moved {
+                format!("منقول عبر Junction • {}", app.publisher)
+            } else if app.publisher.is_empty() {
+                app.category.clone()
+            } else {
+                format!("{} • {}", app.publisher, app.category)
+            };
+            b.text(
+                sub,
+                Rect::new(name_x, ry + 34.0, name_w, 18.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+
+            // Drive badge
+            b.badge(
+                Rect::new(card_rect.x + 220.0, ry + 19.0, 44.0, 24.0),
+                &format!("{}:", app.drive_letter),
+                if app.is_moved { p.success_bg } else { p.track },
+                if app.is_moved { p.success_fg } else { p.ink },
+                false,
+            );
+
+            // Size
+            b.text(
+                format_bytes_human(app.size_bytes),
+                Rect::new(card_rect.x + 124.0, ry, 86.0, row_h),
+                13.0,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+
+            // Action button
+            let act_rect = Rect::new(card_rect.x + 18.0, ry + 15.0, 92.0, 32.0);
+            if app.is_moved {
+                b.button(
+                    act_rect,
+                    "استعادة",
+                    p.success_bg,
+                    p.ghost_hover,
+                    p.success_fg,
+                    Some(p.success_fg),
+                    !state.apps_busy,
+                    UiAction::RestoreApp(app.id.clone()),
+                );
+            } else if app
+                .drive_letter
+                .eq_ignore_ascii_case(&state.appmove_target_drive)
+            {
+                b.badge(act_rect, "هنا", p.track, p.muted, true);
+            } else {
+                b.button(
+                    act_rect,
+                    "انقل",
+                    p.accent_soft,
+                    p.ghost_hover,
+                    p.accent,
+                    Some(p.accent),
+                    !state.apps_busy,
+                    UiAction::RequestMoveApp(i),
+                );
+            }
+
+            ry += row_h;
+        }
+    }
+
+    y + card_rect.h + 12.0
+}
+
+fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    let p = b.p;
+    y = build_page_header(
+        b,
+        x,
+        y,
+        w,
+        "استعادة المحذوف",
+        "فحص للقراءة فقط لسجل NTFS $MFT والقطاعات الحرة — الحفظ يتم دائماً على قرص مختلف",
+        None,
+    );
+
+    let dest_check = validate_recovery_destination(
+        &state.undelete_source_drive,
+        Path::new(&state.undelete_dest_dir),
+    );
+
+    // Controls card
+    let warn_h = if dest_check.is_err() { 34.0 } else { 0.0 };
+    let admin_h = if !state.is_elevated { 46.0 } else { 0.0 };
+    let ctrl_h = 166.0 + warn_h + admin_h;
+    let ctrl_rect = Rect::new(x, y, w, ctrl_h);
+    b.card(ctrl_rect);
+
+    let pad = 20.0;
+    let mut cy = ctrl_rect.y + 16.0;
+
+    // Row 1: Source drive pills
+    b.text(
+        "القرص المراد فحصه:",
+        Rect::new(ctrl_rect.right() - pad - 134.0, cy, 134.0, 32.0),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    let mut dx = ctrl_rect.right() - pad - 142.0;
+    let letters: Vec<String> = if state.drives.is_empty() {
+        vec!["C".into(), "D".into(), "G".into()]
+    } else {
+        state.drives.iter().map(|d| d.letter.clone()).collect()
+    };
+    for letter in &letters {
+        let pw = 44.0;
+        dx -= pw;
+        let active = state.undelete_source_drive.eq_ignore_ascii_case(letter);
+        let pill = Rect::new(dx, cy, pw, 32.0);
+        let act = UiAction::SelectUndeleteSource(letter.clone());
+        let bg = if active {
+            p.accent
+        } else if b.is_hovered(&act) {
+            p.ghost_hover
+        } else {
+            p.ghost_bg
+        };
+        b.fill_rounded(pill, 8.0, bg);
+        b.text(
+            format!("{letter}:"),
+            pill,
+            12.5,
+            TextWeight::SemiBold,
+            if active { Color::WHITE } else { p.ink },
+            false,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.push_hit(pill, act);
+        dx -= 6.0;
+    }
+
+    cy += 46.0;
+
+    // Row 2: Destination folder (native Windows folder picker + path box + quick drive buttons)
+    b.text(
+        "مجلد الحفظ:",
+        Rect::new(ctrl_rect.right() - pad - 96.0, cy, 96.0, 36.0),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+
+    let pick_btn = Rect::new(ctrl_rect.x + pad, cy, 128.0, 36.0);
+    b.button(
+        pick_btn,
+        "اختيار مجلد...",
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        !state.undelete_busy,
+        UiAction::PickUndeleteFolder,
+    );
+
+    let path_x = pick_btn.right() + 10.0;
+    let path_w = (ctrl_rect.right() - pad - 104.0 - path_x).max(120.0);
+    let path_box = Rect::new(path_x, cy, path_w, 36.0);
+    b.fill_rounded(path_box, 8.0, p.card_alt);
+    b.stroke_rounded(
+        path_box,
+        8.0,
+        1.0,
+        if dest_check.is_err() {
+            p.danger_fg
+        } else {
+            p.border
+        },
+    );
+    b.cmds.push(DrawCmd::Icon {
+        kind: IconKind::Folder,
+        rect: Rect::new(path_box.x + 10.0, path_box.y + 10.0, 16.0, 16.0),
+        color: p.muted,
+    });
+    b.text(
+        &state.undelete_dest_dir,
+        Rect::new(
+            path_box.x + 34.0,
+            path_box.y,
+            (path_box.w - 44.0).max(40.0),
+            path_box.h,
+        ),
+        12.5,
+        TextWeight::Regular,
+        p.ink,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    b.push_hit(path_box, UiAction::PickUndeleteFolder);
+
+    cy += 46.0;
+
+    if let Err(ref msg) = dest_check {
+        let wrect = Rect::new(ctrl_rect.x + pad, cy, ctrl_rect.w - pad * 2.0, 26.0);
+        b.fill_rounded(wrect, 6.0, p.danger_bg);
+        b.text(
+            msg,
+            Rect::new(wrect.x + 10.0, wrect.y, wrect.w - 20.0, wrect.h),
+            11.5,
+            TextWeight::SemiBold,
+            p.danger_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        cy += 34.0;
+    }
+
+    if !state.is_elevated {
+        let arect = Rect::new(ctrl_rect.x + pad, cy, ctrl_rect.w - pad * 2.0, 38.0);
+        b.fill_rounded(arect, 8.0, p.warning_bg);
+        b.text(
+            "فحص الملفات المحذوفة يحتاج صلاحية المسؤول لقراءة سجل NTFS مباشرة",
+            Rect::new(
+                arect.x + 132.0,
+                arect.y,
+                (arect.w - 144.0).max(80.0),
+                arect.h,
+            ),
+            12.0,
+            TextWeight::SemiBold,
+            p.warning_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.button(
+            Rect::new(arect.x + 8.0, arect.y + 5.0, 114.0, 28.0),
+            "تشغيل كمسؤول",
+            p.warning_fg,
+            Color::rgb(130, 74, 0),
+            Color::WHITE,
+            None,
+            true,
+            UiAction::ElevateAdmin,
+        );
+        cy += 46.0;
+    }
+
+    // Row 3: Scan & Recover action buttons
+    let mut bx = ctrl_rect.right() - pad;
+    let quick_w = 148.0;
+    bx -= quick_w;
+    b.button(
+        Rect::new(bx, cy + 4.0, quick_w, 38.0),
+        "مسح سريع (MFT)",
+        p.accent,
+        p.accent_hover,
+        Color::WHITE,
+        None,
+        !state.undelete_busy,
+        UiAction::RunUndeleteQuick,
+    );
+
+    let deep_w = 128.0;
+    bx -= 10.0 + deep_w;
+    b.button(
+        Rect::new(bx, cy + 4.0, deep_w, 38.0),
+        "مسح عميق",
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        !state.undelete_busy,
+        UiAction::RunUndeleteDeep,
+    );
+
+    let sel_count = state.selected_undelete_ids.len();
+    if sel_count > 0 {
+        let rec_w = 158.0;
+        bx -= 10.0 + rec_w;
+        b.button(
+            Rect::new(bx, cy + 4.0, rec_w, 38.0),
+            &format!("استعادة ({sel_count})"),
+            p.success_fg,
+            Color::rgb(12, 102, 52),
+            Color::WHITE,
+            None,
+            !state.undelete_busy && dest_check.is_ok(),
+            UiAction::RunUndeleteRecover,
+        );
+    }
+
+    // Quick non-source drive destination pills on left if available
+    let mut qx = ctrl_rect.x + pad;
+    for d in &state.drives {
+        if !d.letter.eq_ignore_ascii_case(&state.undelete_source_drive) && qx + 76.0 < bx - 12.0 {
+            let pill = Rect::new(qx, cy + 9.0, 70.0, 28.0);
+            let act = UiAction::QuickSetUndeleteDestDrive(d.letter.clone());
+            b.button(
+                pill,
+                &format!("حفظ {}: ", d.letter),
+                p.card_alt,
+                p.ghost_hover,
+                p.muted,
+                Some(p.border),
+                !state.undelete_busy,
+                act,
+            );
+            qx += 76.0;
+        }
+    }
+
+    y += ctrl_h + 14.0;
+
+    if let Some(ref status) = state.undelete_status {
+        b.status_banner(Rect::new(x, y, w, 42.0), status);
+        y += 54.0;
+    }
+
+    // Results card
+    let header_h = 46.0;
+    let files_count = state
+        .undelete_report
+        .as_ref()
+        .map(|r| r.files.len().min(250))
+        .unwrap_or(0);
+    let body_h = if state.undelete_busy || files_count == 0 {
+        118.0
+    } else {
+        files_count as f32 * 58.0
+    };
+    let res_rect = Rect::new(x, y, w, header_h + body_h);
+    b.card(res_rect);
+
+    let title_str = match state.undelete_report.as_ref() {
+        Some(rep) => format!(
+            "الملفات القابلة للاستعادة ({}) • قابل: {} • جزئي: {}",
+            rep.files.len(),
+            rep.recoverable_count,
+            rep.partial_count
+        ),
+        None => "نتائج الفحص".into(),
+    };
+    b.text(
+        title_str,
+        Rect::new(res_rect.x + 140.0, res_rect.y, res_rect.w - 158.0, header_h),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    if files_count > 0 {
+        let all_selected = state.undelete_report.as_ref().is_some_and(|r| {
+            !r.files.is_empty() && state.selected_undelete_ids.len() >= r.files.len()
+        });
+        b.button(
+            Rect::new(res_rect.x + 14.0, res_rect.y + 8.0, 114.0, 30.0),
+            if all_selected {
+                "إلغاء التحديد"
+            } else {
+                "تحديد الكل"
+            },
+            p.ghost_bg,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            !state.undelete_busy,
+            UiAction::ToggleUndeleteSelectAll,
+        );
+    }
+    b.hairline(res_rect.x, res_rect.right(), res_rect.y + header_h);
+
+    let mut ry = res_rect.y + header_h;
+    if state.undelete_busy {
+        b.cmds.push(DrawCmd::Icon {
+            kind: IconKind::Spinner(state.anim_tick),
+            rect: Rect::new(res_rect.x + res_rect.w * 0.5 - 14.0, ry + 26.0, 28.0, 28.0),
+            color: p.accent,
+        });
+        b.text(
+            format!(
+                "جارٍ فحص القرص {}: للقراءة فقط...",
+                state.undelete_source_drive
+            ),
+            Rect::new(res_rect.x + 20.0, ry + 64.0, res_rect.w - 40.0, 24.0),
+            13.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+    } else if let Some(ref rep) = state.undelete_report {
+        if rep.files.is_empty() {
+            b.text(
+                "لم يتم العثور على ملفات محذوفة قابلة للاستعادة في هذا الفحص",
+                Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
+                13.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            for (idx, file) in rep.files.iter().take(250).enumerate() {
+                if idx > 0 {
+                    b.hairline(res_rect.x + 16.0, res_rect.right() - 16.0, ry);
+                }
+                let row_h = 58.0;
+                let row_rect = Rect::new(res_rect.x + 2.0, ry, res_rect.w - 4.0, row_h);
+                let checked = state.selected_undelete_ids.contains(&file.id);
+                let act = UiAction::ToggleUndeleteSelect(file.id.clone());
+
+                if checked {
+                    b.fill_rounded(
+                        Rect::new(
+                            row_rect.x + 4.0,
+                            row_rect.y + 2.0,
+                            row_rect.w - 8.0,
+                            row_rect.h - 4.0,
+                        ),
+                        8.0,
+                        p.accent_soft,
+                    );
+                } else if b.is_hovered(&act) {
+                    b.fill_rounded(
+                        Rect::new(
+                            row_rect.x + 4.0,
+                            row_rect.y + 2.0,
+                            row_rect.w - 8.0,
+                            row_rect.h - 4.0,
+                        ),
+                        8.0,
+                        p.card_alt,
+                    );
+                }
+
+                // Checkbox on right
+                let cb = Rect::new(row_rect.right() - 36.0, ry + 19.0, 20.0, 20.0);
+                b.fill_rounded(cb, 5.0, if checked { p.accent } else { p.card });
+                b.stroke_rounded(cb, 5.0, 1.5, if checked { p.accent } else { p.border });
+                if checked {
+                    b.cmds.push(DrawCmd::Icon {
+                        kind: IconKind::Check,
+                        rect: Rect::new(cb.x + 3.0, cb.y + 3.0, 14.0, 14.0),
+                        color: Color::WHITE,
+                    });
+                }
+
+                // Size on far left
+                b.text(
+                    format_bytes_human(file.size_bytes),
+                    Rect::new(row_rect.x + 18.0, ry, 86.0, row_h),
+                    12.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+
+                // Recoverability pill next to size
+                let (rbg, rfg, rlbl) = match file.recoverability {
+                    Recoverability::Recoverable => (p.success_bg, p.success_fg, "قابل للاستعادة"),
+                    Recoverability::PartiallyOverwritten => (p.warning_bg, p.warning_fg, "جزئي"),
+                    Recoverability::Unrecoverable => (p.danger_bg, p.danger_fg, "غير قابل"),
+                };
+                b.badge(
+                    Rect::new(row_rect.x + 110.0, ry + 17.0, 108.0, 24.0),
+                    rlbl,
+                    rbg,
+                    rfg,
+                    true,
+                );
+
+                // Filename & original path
+                let fx = row_rect.x + 228.0;
+                let fw = (cb.x - 12.0 - fx).max(80.0);
+                b.text(
+                    &file.name,
+                    Rect::new(fx, ry + 8.0, fw, 22.0),
+                    13.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                let orig = file.original_path.as_deref().unwrap_or(&file.note_ar);
+                b.text(
+                    orig,
+                    Rect::new(fx, ry + 32.0, fw, 18.0),
+                    11.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    file.original_path.is_none(),
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+
+                b.push_hit(row_rect, act);
+                ry += row_h;
+            }
+        }
+    } else {
+        b.text(
+            "اختر القرص ثم اضغط «مسح سريع (MFT)» لاكتشاف الملفات المحذوفة",
+            Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
+            13.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+    }
+
+    y + res_rect.h + 12.0
+}
+
+fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    let p = b.p;
+    y = build_page_header(
+        b,
+        x,
+        y,
+        w,
+        "الإعدادات",
+        "تحكم في المظهر والخصوصية ومكان تخزين بيانات فضّي",
+        None,
+    );
+
+    // Card 1: Appearance
+    let c1 = Rect::new(x, y, w, 78.0);
+    b.card(c1);
+    b.text(
+        "المظهر الداكن",
+        Rect::new(c1.x + 90.0, c1.y + 14.0, c1.w - 110.0, 24.0),
+        14.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "تبديل فوري بين الوضع الفاتح والوضع الداكن مع مزامنة شريط عنوان ويندوز",
+        Rect::new(c1.x + 90.0, c1.y + 40.0, c1.w - 110.0, 22.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.toggle_switch(
+        Rect::new(c1.x + 22.0, c1.y + 25.0, 48.0, 28.0),
+        state.theme.is_dark(),
+        UiAction::ToggleTheme,
+    );
+    y += 92.0;
+
+    // Card 2: Privacy & Rules
+    let c2 = Rect::new(x, y, w, 152.0);
+    b.card(c2);
+
+    b.text(
+        "حزمة القواعد المحلية (RefPack)",
+        Rect::new(c2.x + 90.0, c2.y + 14.0, c2.w - 110.0, 24.0),
+        14.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "مطابقة أسماء مجلدات الكاش المعروفة محلياً بسرعة فائقة وبدون اتصال بالإنترنت",
+        Rect::new(c2.x + 90.0, c2.y + 40.0, c2.w - 110.0, 22.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.toggle_switch(
+        Rect::new(c2.x + 22.0, c2.y + 24.0, 48.0, 28.0),
+        state.refpack_enabled,
+        UiAction::ToggleRefpack,
+    );
+
+    b.hairline(c2.x + 18.0, c2.right() - 18.0, c2.y + 76.0);
+
+    b.text(
+        "الاستعلام السحابي الاختياري",
+        Rect::new(c2.x + 90.0, c2.y + 88.0, c2.w - 110.0, 24.0),
+        14.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "التحقق من اسم المجلد فقط دون إرسال أي مسار كامل أو ملفات (مغلق افتراضياً)",
+        Rect::new(c2.x + 90.0, c2.y + 114.0, c2.w - 110.0, 22.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.toggle_switch(
+        Rect::new(c2.x + 22.0, c2.y + 98.0, 48.0, 28.0),
+        state.live_query_opt_in,
+        UiAction::ToggleLiveQuery,
+    );
+    y += 166.0;
+
+    // Card 3: System & Storage info
+    let c3 = Rect::new(x, y, w, 212.0);
+    b.card(c3);
+
+    let rows: [(&str, String, bool); 4] = [
+        (
+            "مجلد تخزين فضّي (خارج C:)",
+            state.storage_root_display.clone(),
+            false,
+        ),
+        (
+            "سياسة الحجر المؤقت",
+            "احتفاظ آمن لمدة 30 يوماً مع استرجاع بضغطة واحدة".into(),
+            true,
+        ),
+        (
+            "مستوى الصلاحيات",
+            if state.is_elevated {
+                "مسؤول النظام (Administrator)".into()
+            } else {
+                "مستخدم قياسي (Standard)".into()
+            },
+            true,
+        ),
+        (
+            "البنية التقنية",
+            "Rust أصلي • Win32 + Direct2D + DirectWrite • بدون WebView".into(),
+            true,
+        ),
+    ];
+
+    let mut ry = c3.y;
+    for (idx, (label, val, rtl_val)) in rows.iter().enumerate() {
+        if idx > 0 {
+            b.hairline(c3.x + 18.0, c3.right() - 18.0, ry);
+        }
+        let rh = 53.0;
+        b.text(
+            *label,
+            Rect::new(c3.right() - 250.0, ry, 230.0, rh),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        if idx == 2 && !state.is_elevated {
+            b.button(
+                Rect::new(c3.x + 20.0, ry + 10.0, 128.0, 33.0),
+                "تشغيل كمسؤول",
+                p.accent,
+                p.accent_hover,
+                Color::WHITE,
+                None,
+                true,
+                UiAction::ElevateAdmin,
+            );
+            b.text(
+                val,
+                Rect::new(c3.x + 160.0, ry, (c3.w - 420.0).max(80.0), rh),
+                12.5,
+                TextWeight::Regular,
+                p.warning_fg,
+                *rtl_val,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            b.text(
+                val,
+                Rect::new(c3.x + 20.0, ry, (c3.w - 280.0).max(120.0), rh),
+                12.5,
+                TextWeight::Regular,
+                if idx == 2 && state.is_elevated {
+                    p.success_fg
+                } else {
+                    p.muted
+                },
+                *rtl_val,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        }
+        ry += rh;
+    }
+
+    y + c3.h + 12.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_four_tabs_build_clean_non_empty_scenes_at_multiple_sizes() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        for &(w, h) in &[(820.0, 560.0), (1060.0, 720.0), (1440.0, 900.0)] {
+            for tab in ActiveTab::ALL {
+                st.tab = tab;
+                let scene = build_scene(&st, w, h, None, None);
+                assert!(!scene.cmds.is_empty(), "empty scene for {tab:?} at {w}x{h}");
+                assert!(!scene.hits.is_empty(), "no hit regions for {tab:?}");
+                // All sidebar nav tabs must be present and inside the right-hand sidebar.
+                for target_tab in ActiveTab::ALL {
+                    let hit = scene
+                        .hits
+                        .iter()
+                        .find(|r| r.action == UiAction::SwitchTab(target_tab))
+                        .expect("sidebar tab hit missing");
+                    assert!(
+                        hit.rect.x >= w - SIDEBAR_WIDTH,
+                        "RTL sidebar tab must sit on the right rail"
+                    );
+                    assert!(hit.rect.right() <= w);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_tabs_never_overlap_each_other() {
+        let st = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        let scene = build_scene(&st, 1060.0, 720.0, None, None);
+        let tab_rects: Vec<Rect> = scene
+            .hits
+            .iter()
+            .filter(|h| matches!(h.action, UiAction::SwitchTab(_)))
+            .map(|h| h.rect)
+            .collect();
+        assert_eq!(tab_rects.len(), 4);
+        for i in 0..tab_rects.len() {
+            for j in (i + 1)..tab_rects.len() {
+                assert!(
+                    tab_rects[i].intersect(tab_rects[j]).is_none(),
+                    "sidebar tabs {i} and {j} overlapped"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_surfaces_summary_notices_and_undo_only_when_quarantine_exists() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.can_undo = false;
+        let scene_no_undo = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(
+            !scene_no_undo
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::RunUndo),
+            "Undo button must not show when can_undo is false"
+        );
+        assert!(
+            scene_no_undo.cmds.iter().any(|c| matches!(
+                c,
+                DrawCmd::Text { text, .. } if text.contains("MFT/USN")
+            )),
+            "Completeness notice from UiSummary must be rendered"
+        );
+
+        st.can_undo = true;
+        let scene_with_undo = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(
+            scene_with_undo
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::RunUndo),
+            "Undo button must show when can_undo is true"
+        );
+    }
+
+    #[test]
+    fn undelete_tab_exposes_native_folder_picker_and_disables_same_drive_recovery() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_source_drive = "C".into();
+        st.undelete_dest_dir = r"C:\BadSameDrive".into();
+        let scene = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(
+            scene
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::PickUndeleteFolder),
+            "Native folder picker trigger must exist"
+        );
+        assert!(
+            !scene
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::RunUndeleteRecover),
+            "Recovery button must be disabled when dest is on the same drive"
+        );
+    }
+}

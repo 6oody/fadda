@@ -177,6 +177,17 @@ impl SafeExecutor {
         Ok(())
     }
 
+    /// Returns true if at least one restorable quarantine slot (with `origin.txt`) exists.
+    pub fn has_quarantine_slots(&self) -> bool {
+        let qroot = self.storage.quarantine_dir();
+        let Ok(entries) = fs::read_dir(&qroot) else {
+            return false;
+        };
+        entries
+            .flatten()
+            .any(|ent| ent.path().join("origin.txt").is_file())
+    }
+
     /// One-click Undo: restore all quarantined slots byte-identically back to their original paths.
     pub fn restore_latest_quarantine(&self) -> io::Result<usize> {
         let qroot = self.storage.quarantine_dir();
@@ -354,11 +365,14 @@ mod tests {
         fs::write(&target, payload).unwrap();
 
         let exec = SafeExecutor::new(StorageRoot { root: qroot }, 512);
+        assert!(!exec.has_quarantine_slots());
         exec.quarantine_move(&target).unwrap();
         assert!(!target.exists(), "Target must be moved out on quarantine");
+        assert!(exec.has_quarantine_slots());
 
         let restored = exec.restore_latest_quarantine().unwrap();
         assert_eq!(restored, 1);
+        assert!(!exec.has_quarantine_slots());
         assert_eq!(fs::read(&target).unwrap(), payload);
 
         let _ = fs::remove_dir_all(&base);

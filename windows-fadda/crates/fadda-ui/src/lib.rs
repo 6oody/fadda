@@ -1,12 +1,47 @@
 //! Native Windows Desktop UI for Fadda (فضّي — نضّف جهازك بأمان).
-//! Primary GUI: pure-Rust `egui/eframe` desktop app (`desktop_gui`) covering Cleaner, AppMove, and Undelete.
+//! Primary GUI: pure-Rust Win32 + Direct2D + DirectWrite + WIC native desktop app
+//! covering Cleaner, AppMove, Undelete, and Settings with real Windows Arabic shaping & RTL.
 //! Legacy fallback: zero-dependency Win32 RTL window (`run_native_rtl_window`).
 
-pub mod arabic_rtl;
-pub mod desktop_gui;
-pub use desktop_gui::{run_desktop_gui, DesktopGuiBackend};
+pub mod layout;
+pub mod state;
+#[cfg(windows)]
+mod win_d2d;
+
+pub use state::{ActionResult, ActiveTab, AppState, DesktopGuiBackend, ThemeMode};
 
 use fadda_core::{AnalyzedItem, FaddaSettings, VerdictTier};
+use std::path::{Path, PathBuf};
+
+/// Launches the pure-Rust native Win32 + Direct2D + DirectWrite desktop GUI.
+pub fn run_desktop_gui(backend: Box<dyn DesktopGuiBackend>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win_d2d::run_native_d2d_window(backend)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = backend;
+        Err("Native Windows Direct2D GUI is only available on Windows".into())
+    }
+}
+
+/// Renders crisp offscreen Direct2D + DirectWrite PNG previews of all 4 tabs (for CI & QA).
+pub fn render_preview_pngs(
+    backend: Box<dyn DesktopGuiBackend>,
+    out_dir: &Path,
+    include_demo: bool,
+) -> Result<Vec<PathBuf>, String> {
+    #[cfg(windows)]
+    {
+        win_d2d::render_preview_pngs(backend, out_dir, include_demo)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (backend, out_dir, include_demo);
+        Err("Direct2D WIC preview rendering is only available on Windows".into())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct UiSummary {

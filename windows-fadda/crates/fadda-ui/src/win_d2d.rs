@@ -1,0 +1,1694 @@
+//! Pure-Rust Native Windows Desktop Renderer & Host: Win32 + Direct2D + DirectWrite + WIC.
+//!
+//! - True native Windows Arabic shaping, ligatures, diacritics, BiDi, and RTL layout via DirectWrite (`Segoe UI`).
+//! - Hardware-accelerated Direct2D rounded geometry, vector icons, and ClearType text.
+//! - Per-Monitor-V2 DPI awareness + DWM immersive dark/light title bar sync (Windows 10 22H2 & Windows 11).
+//! - Event-driven Win32 message loop: 0% CPU when idle; timer active only during background animations.
+//! - Native Windows Shell `IFileOpenDialog` (`FOS_PICKFOLDERS`) folder picker for Undelete.
+//! - Native WIC offscreen Direct2D PNG renderer (`render_preview_pngs`) for CI & QA verification.
+
+use crate::layout::{
+    build_scene, Color, DrawCmd, IconKind, Rect, Scene, TextAlign, TextWeight, UiAction, VAlign,
+};
+use crate::state::{
+    spawn_worker, ActiveTab, AppState, DesktopGuiBackend, StatusBanner, StatusTone, ThemeMode,
+    WorkerCmd, WorkerEvent,
+};
+use fadda_undelete::DeletedFileEntry;
+use std::collections::HashMap;
+use std::ffi::{c_void, OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    BOOL, D2DERR_RECREATE_TARGET, GENERIC_WRITE, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    RECT, WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D_SIZE_U,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, InvalidateRect, UpdateWindow, PAINTSTRUCT,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
+    IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapCacheOnDemand, WICBitmapEncoderNoCache,
+};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_NEXT, VK_PRIOR, VK_UP,
+};
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+    SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+    GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
+    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HCURSOR, IDC_ARROW, IDC_HAND, MINMAXINFO, MSG,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNORMAL, WM_APP, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSELEAVE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+};
+
+const WM_APP_WORKER_EVENT: u32 = WM_APP + 1;
+const ANIM_TIMER_ID: usize = 1;
+const ANIM_TIMER_MS: u32 = 70;
+const INITIAL_W_DIP: f32 = 1080.0;
+const INITIAL_H_DIP: f32 = 720.0;
+const MIN_W_DIP: f32 = 820.0;
+const MIN_H_DIP: f32 = 560.0;
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn to_utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+#[inline]
+fn to_d2d_color(c: Color) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+}
+
+#[inline]
+fn to_d2d_rect(r: Rect) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.x,
+        top: r.y,
+        right: r.right(),
+        bottom: r.bottom(),
+    }
+}
+
+#[inline]
+fn to_d2d_pt(x: f32, y: f32) -> D2D_POINT_2F {
+    D2D_POINT_2F { x, y }
+}
+
+pub fn is_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+pub fn relaunch_as_admin() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let verb = to_wide("runas");
+    let file = to_wide(&exe.to_string_lossy());
+    let rc = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (rc.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err("تم إلغاء طلب صلاحية المسؤول".into())
+    }
+}
+
+fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let cur_opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(cur_opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        let wtitle = to_wide(title);
+        let _ = dialog.SetTitle(PCWSTR(wtitle.as_ptr()));
+        dialog.Show(owner).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let pwstr: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let mut len = 0usize;
+        while *pwstr.0.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(pwstr.0, len);
+        let path = PathBuf::from(OsString::from_wide(slice));
+        CoTaskMemFree(Some(pwstr.0.cast()));
+        Some(path)
+    }
+}
+
+fn sync_dwm_titlebar(hwnd: HWND, dark: bool) {
+    let val: BOOL = BOOL::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&val as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TextFormatKey {
+    size_tenths: u32,
+    weight: TextWeight,
+    rtl: bool,
+    align: TextAlign,
+    valign: VAlign,
+    wrap: bool,
+}
+
+struct D2dResources {
+    d2d_factory: ID2D1Factory,
+    dwrite_factory: IDWriteFactory,
+    round_stroke: ID2D1StrokeStyle,
+    formats: HashMap<TextFormatKey, IDWriteTextFormat>,
+}
+
+impl D2dResources {
+    fn new() -> Result<Self, String> {
+        unsafe {
+            let d2d_factory: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                    .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+            let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
+            let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 4.0,
+                dashStyle: D2D1_DASH_STYLE_SOLID,
+                dashOffset: 0.0,
+            };
+            let round_stroke = d2d_factory
+                .CreateStrokeStyle(&stroke_props, None)
+                .map_err(|e| format!("CreateStrokeStyle failed: {e}"))?;
+            Ok(Self {
+                d2d_factory,
+                dwrite_factory,
+                round_stroke,
+                formats: HashMap::new(),
+            })
+        }
+    }
+
+    fn text_format(&mut self, key: TextFormatKey) -> Option<IDWriteTextFormat> {
+        if let Some(fmt) = self.formats.get(&key) {
+            return Some(fmt.clone());
+        }
+        unsafe {
+            let font_name = to_wide("Segoe UI");
+            let locale = to_wide(if key.rtl { "ar-EG" } else { "en-US" });
+            let weight = match key.weight {
+                TextWeight::Regular => DWRITE_FONT_WEIGHT_NORMAL,
+                TextWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                TextWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+            };
+            let fmt = self
+                .dwrite_factory
+                .CreateTextFormat(
+                    PCWSTR(font_name.as_ptr()),
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    key.size_tenths as f32 / 10.0,
+                    PCWSTR(locale.as_ptr()),
+                )
+                .ok()?;
+
+            let _ = fmt.SetReadingDirection(if key.rtl {
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            });
+
+            let h_align = match (key.rtl, key.align) {
+                (true, TextAlign::Right) | (false, TextAlign::Left) => {
+                    DWRITE_TEXT_ALIGNMENT_LEADING
+                }
+                (true, TextAlign::Left) | (false, TextAlign::Right) => {
+                    DWRITE_TEXT_ALIGNMENT_TRAILING
+                }
+                (_, TextAlign::Center) => DWRITE_TEXT_ALIGNMENT_CENTER,
+            };
+            let _ = fmt.SetTextAlignment(h_align);
+
+            let v_align = match key.valign {
+                VAlign::Top => DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                VAlign::Center => DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            };
+            let _ = fmt.SetParagraphAlignment(v_align);
+
+            let _ = fmt.SetWordWrapping(if key.wrap {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            });
+
+            if !key.wrap {
+                if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
+                    let trim = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = fmt.SetTrimming(&trim, &ellipsis);
+                }
+            }
+
+            self.formats.insert(key, fmt.clone());
+            Some(fmt)
+        }
+    }
+
+    fn render_scene(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        scene: &Scene,
+    ) {
+        unsafe {
+            for cmd in &scene.cmds {
+                match cmd {
+                    DrawCmd::FillRect { rect, color } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let r = to_d2d_rect(*rect);
+                        rt.FillRectangle(&r, brush);
+                    }
+                    DrawCmd::FillRoundedRect {
+                        rect,
+                        radius,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(*rect),
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        rt.FillRoundedRectangle(&rr, brush);
+                    }
+                    DrawCmd::StrokeRoundedRect {
+                        rect,
+                        radius,
+                        width,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let inset = width * 0.5;
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: rect.x + inset,
+                                top: rect.y + inset,
+                                right: rect.right() - inset,
+                                bottom: rect.bottom() - inset,
+                            },
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        rt.DrawRoundedRectangle(&rr, brush, *width, None);
+                    }
+                    DrawCmd::FillCircle {
+                        cx,
+                        cy,
+                        radius,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let ell = D2D1_ELLIPSE {
+                            point: to_d2d_pt(*cx, *cy),
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        rt.FillEllipse(&ell, brush);
+                    }
+                    DrawCmd::Line {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        width,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        rt.DrawLine(
+                            to_d2d_pt(*x0, *y0),
+                            to_d2d_pt(*x1, *y1),
+                            brush,
+                            *width,
+                            None,
+                        );
+                    }
+                    DrawCmd::Icon { kind, rect, color } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        draw_vector_icon(rt, brush, &self.round_stroke, *kind, *rect);
+                    }
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        color,
+                        rtl,
+                        align,
+                        valign,
+                        wrap,
+                    } => {
+                        if text.is_empty() || rect.w <= 1.0 || rect.h <= 1.0 {
+                            continue;
+                        }
+                        let key = TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: *wrap,
+                        };
+                        if let Some(fmt) = self.text_format(key) {
+                            let utf16 = to_utf16(text);
+                            if let Ok(layout) = self.dwrite_factory.CreateTextLayout(
+                                &utf16,
+                                &fmt,
+                                rect.w.max(1.0),
+                                rect.h.max(1.0),
+                            ) {
+                                brush.SetColor(&to_d2d_color(*color));
+                                rt.DrawTextLayout(
+                                    to_d2d_pt(rect.x, rect.y),
+                                    &layout,
+                                    brush,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                );
+                            }
+                        }
+                    }
+                    DrawCmd::PushClip(rect) => {
+                        let r = to_d2d_rect(*rect);
+                        rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    }
+                    DrawCmd::PopClip => {
+                        rt.PopAxisAlignedClip();
+                    }
+                }
+            }
+        }
+    }
+}
+
+unsafe fn draw_vector_icon(
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    stroke: &ID2D1StrokeStyle,
+    kind: IconKind,
+    r: Rect,
+) {
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.5;
+    let w = r.w;
+    let h = r.h;
+    let sw = (w * 0.11).clamp(1.4, 2.2);
+
+    match kind {
+        IconKind::BrandEmblem => {
+            // Crisp geometric sparkle + layered disk emblem
+            let s = w * 0.36;
+            rt.DrawLine(
+                to_d2d_pt(cx, cy - s),
+                to_d2d_pt(cx, cy + s),
+                brush,
+                sw * 1.1,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(cx - s, cy),
+                to_d2d_pt(cx + s, cy),
+                brush,
+                sw * 1.1,
+                stroke,
+            );
+            let d = s * 0.62;
+            rt.DrawLine(
+                to_d2d_pt(cx - d, cy - d),
+                to_d2d_pt(cx + d, cy + d),
+                brush,
+                sw * 0.9,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(cx + d, cy - d),
+                to_d2d_pt(cx - d, cy + d),
+                brush,
+                sw * 0.9,
+                stroke,
+            );
+            let center = D2D1_ELLIPSE {
+                point: to_d2d_pt(cx, cy),
+                radiusX: w * 0.14,
+                radiusY: h * 0.14,
+            };
+            rt.FillEllipse(&center, brush);
+        }
+        IconKind::Cleaner => {
+            // Four-point sparkle icon
+            let s = w * 0.38;
+            rt.DrawLine(
+                to_d2d_pt(cx, cy - s),
+                to_d2d_pt(cx, cy + s),
+                brush,
+                sw,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(cx - s, cy),
+                to_d2d_pt(cx + s, cy),
+                brush,
+                sw,
+                stroke,
+            );
+            let d = s * 0.48;
+            rt.DrawLine(
+                to_d2d_pt(cx - d, cy - d),
+                to_d2d_pt(cx + d, cy + d),
+                brush,
+                sw * 0.85,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(cx + d, cy - d),
+                to_d2d_pt(cx - d, cy + d),
+                brush,
+                sw * 0.85,
+                stroke,
+            );
+        }
+        IconKind::AppMove => {
+            // Bidirectional horizontal transfer arrows
+            let y1 = r.y + h * 0.32;
+            let y2 = r.y + h * 0.68;
+            let x0 = r.x + w * 0.16;
+            let x1 = r.x + w * 0.84;
+            rt.DrawLine(to_d2d_pt(x0, y1), to_d2d_pt(x1, y1), brush, sw, stroke);
+            rt.DrawLine(
+                to_d2d_pt(x1 - w * 0.2, y1 - h * 0.16),
+                to_d2d_pt(x1, y1),
+                brush,
+                sw,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(x1 - w * 0.2, y1 + h * 0.16),
+                to_d2d_pt(x1, y1),
+                brush,
+                sw,
+                stroke,
+            );
+            rt.DrawLine(to_d2d_pt(x0, y2), to_d2d_pt(x1, y2), brush, sw, stroke);
+            rt.DrawLine(
+                to_d2d_pt(x0 + w * 0.2, y2 - h * 0.16),
+                to_d2d_pt(x0, y2),
+                brush,
+                sw,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(x0 + w * 0.2, y2 + h * 0.16),
+                to_d2d_pt(x0, y2),
+                brush,
+                sw,
+                stroke,
+            );
+        }
+        IconKind::Undelete => {
+            // History clock/restore circle + hands
+            let ell = D2D1_ELLIPSE {
+                point: to_d2d_pt(cx, cy),
+                radiusX: w * 0.38,
+                radiusY: h * 0.38,
+            };
+            rt.DrawEllipse(&ell, brush, sw, stroke);
+            rt.DrawLine(
+                to_d2d_pt(cx, cy),
+                to_d2d_pt(cx, cy - h * 0.22),
+                brush,
+                sw,
+                stroke,
+            );
+            rt.DrawLine(
+                to_d2d_pt(cx, cy),
+                to_d2d_pt(cx + w * 0.18, cy + h * 0.10),
+                brush,
+                sw,
+                stroke,
+            );
+        }
+        IconKind::Settings => {
+            // Three horizontal sliders with knobs
+            for (frac, knob_frac) in [(0.25f32, 0.35f32), (0.50, 0.68), (0.75, 0.42)] {
+                let ly = r.y + h * frac;
+                rt.DrawLine(
+                    to_d2d_pt(r.x + w * 0.14, ly),
+                    to_d2d_pt(r.x + w * 0.86, ly),
+                    brush,
+                    sw * 0.9,
+                    stroke,
+                );
+                let ell = D2D1_ELLIPSE {
+                    point: to_d2d_pt(r.x + w * knob_frac, ly),
+                    radiusX: w * 0.11,
+                    radiusY: h * 0.11,
+                };
+                rt.FillEllipse(&ell, brush);
+            }
+        }
+        IconKind::Shield => {
+            let top = to_d2d_pt(cx, r.y + h * 0.1);
+            let lt = to_d2d_pt(r.x + w * 0.18, r.y + h * 0.28);
+            let rt_p = to_d2d_pt(r.x + w * 0.82, r.y + h * 0.28);
+            let lm = to_d2d_pt(r.x + w * 0.22, r.y + h * 0.64);
+            let rm = to_d2d_pt(r.x + w * 0.78, r.y + h * 0.64);
+            let bot = to_d2d_pt(cx, r.y + h * 0.9);
+            rt.DrawLine(top, lt, brush, sw, stroke);
+            rt.DrawLine(top, rt_p, brush, sw, stroke);
+            rt.DrawLine(lt, lm, brush, sw, stroke);
+            rt.DrawLine(rt_p, rm, brush, sw, stroke);
+            rt.DrawLine(lm, bot, brush, sw, stroke);
+            rt.DrawLine(rm, bot, brush, sw, stroke);
+        }
+        IconKind::Sun => {
+            let ell = D2D1_ELLIPSE {
+                point: to_d2d_pt(cx, cy),
+                radiusX: w * 0.22,
+                radiusY: h * 0.22,
+            };
+            rt.DrawEllipse(&ell, brush, sw, stroke);
+            for i in 0..8 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let (s, c) = a.sin_cos();
+                rt.DrawLine(
+                    to_d2d_pt(cx + c * w * 0.33, cy + s * h * 0.33),
+                    to_d2d_pt(cx + c * w * 0.45, cy + s * h * 0.45),
+                    brush,
+                    sw * 0.9,
+                    stroke,
+                );
+            }
+        }
+        IconKind::Moon => {
+            let ell = D2D1_ELLIPSE {
+                point: to_d2d_pt(cx, cy),
+                radiusX: w * 0.34,
+                radiusY: h * 0.34,
+            };
+            rt.DrawEllipse(&ell, brush, sw, stroke);
+            rt.DrawLine(
+                to_d2d_pt(cx - w * 0.05, cy - h * 0.24),
+                to_d2d_pt(cx + w * 0.16, cy + h * 0.18),
+                brush,
+                sw,
+                stroke,
+            );
+        }
+        IconKind::Folder => {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: r.x + w * 0.12,
+                    top: r.y + h * 0.28,
+                    right: r.x + w * 0.88,
+                    bottom: r.y + h * 0.84,
+                },
+                radiusX: 2.0,
+                radiusY: 2.0,
+            };
+            rt.DrawRoundedRectangle(&rr, brush, sw, stroke);
+            rt.DrawLine(
+                to_d2d_pt(r.x + w * 0.14, r.y + h * 0.22),
+                to_d2d_pt(r.x + w * 0.48, r.y + h * 0.22),
+                brush,
+                sw,
+                stroke,
+            );
+        }
+        IconKind::Refresh => {
+            let ell = D2D1_ELLIPSE {
+                point: to_d2d_pt(cx, cy),
+                radiusX: w * 0.34,
+                radiusY: h * 0.34,
+            };
+            rt.DrawEllipse(&ell, brush, sw, stroke);
+        }
+        IconKind::Check => {
+            let p0 = to_d2d_pt(r.x + w * 0.18, r.y + h * 0.54);
+            let p1 = to_d2d_pt(r.x + w * 0.42, r.y + h * 0.78);
+            let p2 = to_d2d_pt(r.x + w * 0.84, r.y + h * 0.24);
+            rt.DrawLine(p0, p1, brush, sw * 1.15, stroke);
+            rt.DrawLine(p1, p2, brush, sw * 1.15, stroke);
+        }
+        IconKind::ChevronDown => {
+            let p0 = to_d2d_pt(r.x + w * 0.20, r.y + h * 0.34);
+            let p1 = to_d2d_pt(cx, r.y + h * 0.68);
+            let p2 = to_d2d_pt(r.x + w * 0.80, r.y + h * 0.34);
+            rt.DrawLine(p0, p1, brush, sw, stroke);
+            rt.DrawLine(p1, p2, brush, sw, stroke);
+        }
+        IconKind::ChevronLeft => {
+            let p0 = to_d2d_pt(r.x + w * 0.64, r.y + h * 0.20);
+            let p1 = to_d2d_pt(r.x + w * 0.32, cy);
+            let p2 = to_d2d_pt(r.x + w * 0.64, r.y + h * 0.80);
+            rt.DrawLine(p0, p1, brush, sw, stroke);
+            rt.DrawLine(p1, p2, brush, sw, stroke);
+        }
+        IconKind::Spinner(tick) => {
+            let segs = 8usize;
+            let active = (tick as usize) % segs;
+            let r_in = w * 0.22;
+            let r_out = w * 0.42;
+            for i in 0..segs {
+                let a = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                let (s, c) = a.sin_cos();
+                let dist = (i + segs - active) % segs;
+                let width = if dist == 0 {
+                    sw * 1.35
+                } else if dist <= 2 {
+                    sw * 1.0
+                } else {
+                    sw * 0.55
+                };
+                rt.DrawLine(
+                    to_d2d_pt(cx + c * r_in, cy + s * r_in),
+                    to_d2d_pt(cx + c * r_out, cy + s * r_out),
+                    brush,
+                    width,
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+struct WindowHost {
+    hwnd: HWND,
+    dpi: u32,
+    width_dip: f32,
+    height_dip: f32,
+    state: AppState,
+    cmd_tx: Sender<WorkerCmd>,
+    evt_rx: Receiver<WorkerEvent>,
+    d2d: D2dResources,
+    render_target: Option<ID2D1HwndRenderTarget>,
+    brush: Option<ID2D1SolidColorBrush>,
+    last_scene: Option<Scene>,
+    hovered: Option<UiAction>,
+    pressed: Option<UiAction>,
+    tracking_mouse: bool,
+    dragging_scrollbar: bool,
+    drag_start_y: f32,
+    drag_start_scroll: f32,
+    timer_running: bool,
+    cursor_arrow: HCURSOR,
+    cursor_hand: HCURSOR,
+}
+
+impl WindowHost {
+    fn ensure_render_target(&mut self) -> Result<(), String> {
+        if self.render_target.is_some() && self.brush.is_some() {
+            return Ok(());
+        }
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut rc);
+            let px_w = (rc.right - rc.left).max(1) as u32;
+            let px_h = (rc.bottom - rc.top).max(1) as u32;
+
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: self.dpi as f32,
+                dpiY: self.dpi as f32,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: self.hwnd,
+                pixelSize: D2D_SIZE_U {
+                    width: px_w,
+                    height: px_h,
+                },
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            let rt = self
+                .d2d
+                .d2d_factory
+                .CreateHwndRenderTarget(&rt_props, &hwnd_props)
+                .map_err(|e| format!("CreateHwndRenderTarget failed: {e}"))?;
+            rt.SetDpi(self.dpi as f32, self.dpi as f32);
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            let brush = rt
+                .CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
+                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+            self.render_target = Some(rt);
+            self.brush = Some(brush);
+        }
+        Ok(())
+    }
+
+    fn discard_render_target(&mut self) {
+        self.brush = None;
+        self.render_target = None;
+    }
+
+    fn sync_busy_timer(&mut self) {
+        let should_run = self.state.is_any_busy();
+        unsafe {
+            if should_run && !self.timer_running {
+                let _ = SetTimer(self.hwnd, ANIM_TIMER_ID, ANIM_TIMER_MS, None);
+                self.timer_running = true;
+            } else if !should_run && self.timer_running {
+                let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
+                self.timer_running = false;
+            }
+        }
+    }
+
+    fn invalidate(&self) {
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, BOOL(0));
+        }
+    }
+
+    fn px_to_dip(&self, px: i32) -> f32 {
+        (px as f32) * 96.0 / (self.dpi.max(96) as f32)
+    }
+
+    fn on_paint(&mut self) {
+        unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(self.hwnd, &mut ps);
+
+            if self.ensure_render_target().is_ok() {
+                let scene = build_scene(
+                    &self.state,
+                    self.width_dip,
+                    self.height_dip,
+                    self.hovered.as_ref(),
+                    self.pressed.as_ref(),
+                );
+                // Clamp scroll cleanly if window grew
+                if self.state.current_scroll() > scene.max_scroll {
+                    self.state.set_current_scroll(scene.max_scroll);
+                }
+
+                let mut recreate = false;
+                if let (Some(rt), Some(brush)) = (&self.render_target, &self.brush) {
+                    rt.BeginDraw();
+                    self.d2d.render_scene(rt, brush, &scene);
+                    if let Err(err) = rt.EndDraw(None, None) {
+                        if err.code() == D2DERR_RECREATE_TARGET {
+                            recreate = true;
+                        }
+                    }
+                }
+                self.last_scene = Some(scene);
+                if recreate {
+                    self.discard_render_target();
+                    self.invalidate();
+                }
+            }
+
+            let _ = EndPaint(self.hwnd, &ps);
+        }
+    }
+
+    fn on_resize(&mut self, px_w: u32, px_h: u32) {
+        let w = px_w.max(1);
+        let h = px_h.max(1);
+        self.width_dip = (w as f32) * 96.0 / (self.dpi.max(96) as f32);
+        self.height_dip = (h as f32) * 96.0 / (self.dpi.max(96) as f32);
+        if let Some(ref rt) = self.render_target {
+            let size = D2D_SIZE_U {
+                width: w,
+                height: h,
+            };
+            unsafe {
+                if rt.Resize(&size).is_err() {
+                    self.discard_render_target();
+                }
+            }
+        }
+        self.invalidate();
+    }
+
+    fn poll_worker(&mut self) {
+        let mut changed = false;
+        while let Ok(ev) = self.evt_rx.try_recv() {
+            self.state.apply_event(ev);
+            changed = true;
+        }
+        if changed {
+            self.sync_busy_timer();
+            self.invalidate();
+        }
+    }
+
+    fn handle_action(&mut self, action: UiAction) {
+        match action {
+            UiAction::SwitchTab(tab) => {
+                if self.state.tab != tab {
+                    self.state.tab = tab;
+                    if tab == ActiveTab::AppMove && !self.state.apps_loaded && !self.state.apps_busy
+                    {
+                        self.state.apps_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
+                    }
+                }
+            }
+            UiAction::ToggleTheme => {
+                self.state.theme = self.state.theme.toggle();
+                sync_dwm_titlebar(self.hwnd, self.state.theme.is_dark());
+            }
+            UiAction::ElevateAdmin => match relaunch_as_admin() {
+                Ok(()) => unsafe {
+                    PostQuitMessage(0);
+                },
+                Err(msg) => {
+                    self.state.global_banner = Some(StatusBanner {
+                        tone: StatusTone::Warning,
+                        text: msg,
+                    });
+                }
+            },
+            UiAction::RefreshDrives => {
+                if !self.state.drives_busy {
+                    self.state.drives_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RefreshDrives);
+                }
+            }
+            UiAction::SelectCleanerDrive(drv) => {
+                if !self.state.cleaner_drive.eq_ignore_ascii_case(&drv) {
+                    self.state.cleaner_drive = drv;
+                    self.state.summary = None;
+                    self.state.analyzed_items.clear();
+                    self.state.confirm_clean = false;
+                    self.state.expanded_item_idx = None;
+                    self.state.cleaner_status = None;
+                }
+            }
+            UiAction::RunAnalyze => {
+                if !self.state.cleaner_busy && !self.state.drives.is_empty() {
+                    self.state.cleaner_busy = true;
+                    self.state.confirm_clean = false;
+                    self.state.cleaner_status = None;
+                    let _ = self
+                        .cmd_tx
+                        .send(WorkerCmd::Analyze(self.state.cleaner_drive.clone()));
+                }
+            }
+            UiAction::RequestConfirmClean => {
+                if !self.state.analyzed_items.is_empty() && !self.state.cleaner_busy {
+                    self.state.confirm_clean = true;
+                }
+            }
+            UiAction::CancelConfirmClean => {
+                self.state.confirm_clean = false;
+            }
+            UiAction::ConfirmClean => {
+                if !self.state.cleaner_busy {
+                    self.state.confirm_clean = false;
+                    self.state.cleaner_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::DeleteSafe);
+                }
+            }
+            UiAction::RunUndo => {
+                if !self.state.cleaner_busy && self.state.can_undo {
+                    self.state.cleaner_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::Undo);
+                }
+            }
+            UiAction::ToggleExpandItem(idx) => {
+                self.state.expanded_item_idx = if self.state.expanded_item_idx == Some(idx) {
+                    None
+                } else {
+                    Some(idx)
+                };
+            }
+            UiAction::SelectAppMoveTarget(drv) => {
+                self.state.appmove_target_drive = drv;
+                self.state.pending_move_idx = None;
+            }
+            UiAction::RefreshApps => {
+                if !self.state.apps_busy {
+                    self.state.apps_busy = true;
+                    self.state.pending_move_idx = None;
+                    self.state.appmove_status = None;
+                    let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
+                }
+            }
+            UiAction::RequestMoveApp(idx) => {
+                self.state.pending_move_idx = Some(idx);
+            }
+            UiAction::CancelMoveApp => {
+                self.state.pending_move_idx = None;
+            }
+            UiAction::ConfirmMoveApp(idx) => {
+                if !self.state.apps_busy {
+                    if let Some(app) = self.state.apps.get(idx).cloned() {
+                        self.state.pending_move_idx = None;
+                        self.state.apps_busy = true;
+                        let _ = self.cmd_tx.send(WorkerCmd::MoveApp {
+                            source_path: app.install_path,
+                            app_name: app.name,
+                            target_drive: self.state.appmove_target_drive.clone(),
+                        });
+                    }
+                }
+            }
+            UiAction::RestoreApp(id) => {
+                if !self.state.apps_busy {
+                    self.state.apps_busy = true;
+                    let _ = self.cmd_tx.send(WorkerCmd::RestoreApp(id));
+                }
+            }
+            UiAction::SelectUndeleteSource(drv) => {
+                self.state.set_undelete_source_drive(drv);
+            }
+            UiAction::PickUndeleteFolder => {
+                if let Some(folder) =
+                    pick_folder_dialog(self.hwnd, "اختر مجلد الحفظ (على قرص مختلف)")
+                {
+                    self.state.undelete_dest_dir = folder.to_string_lossy().into_owned();
+                }
+            }
+            UiAction::QuickSetUndeleteDestDrive(drv) => {
+                self.state.undelete_dest_dir = format!(r"{drv}:\FaddaRecovered");
+            }
+            UiAction::RunUndeleteQuick => {
+                if !self.state.undelete_busy {
+                    self.state.undelete_busy = true;
+                    self.state.undelete_status = None;
+                    let _ = self.cmd_tx.send(WorkerCmd::UndeleteQuick(
+                        self.state.undelete_source_drive.clone(),
+                    ));
+                }
+            }
+            UiAction::RunUndeleteDeep => {
+                if !self.state.undelete_busy {
+                    self.state.undelete_busy = true;
+                    self.state.undelete_status = None;
+                    let _ = self.cmd_tx.send(WorkerCmd::UndeleteDeep(
+                        self.state.undelete_source_drive.clone(),
+                    ));
+                }
+            }
+            UiAction::ToggleUndeleteSelect(id) => {
+                if !self.state.selected_undelete_ids.remove(&id) {
+                    self.state.selected_undelete_ids.insert(id);
+                }
+            }
+            UiAction::ToggleUndeleteSelectAll => {
+                if let Some(ref rep) = self.state.undelete_report {
+                    let all_sel = !rep.files.is_empty()
+                        && self.state.selected_undelete_ids.len() >= rep.files.len();
+                    if all_sel {
+                        self.state.selected_undelete_ids.clear();
+                    } else {
+                        self.state.selected_undelete_ids =
+                            rep.files.iter().map(|f| f.id.clone()).collect();
+                    }
+                }
+            }
+            UiAction::RunUndeleteRecover => {
+                if !self.state.undelete_busy && !self.state.selected_undelete_ids.is_empty() {
+                    let dest_dir = PathBuf::from(&self.state.undelete_dest_dir);
+                    let entries: Vec<DeletedFileEntry> = self
+                        .state
+                        .undelete_report
+                        .as_ref()
+                        .map(|r| {
+                            r.files
+                                .iter()
+                                .filter(|f| self.state.selected_undelete_ids.contains(&f.id))
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !entries.is_empty() {
+                        self.state.undelete_busy = true;
+                        let _ = self
+                            .cmd_tx
+                            .send(WorkerCmd::UndeleteRecover { entries, dest_dir });
+                    }
+                }
+            }
+            UiAction::ToggleRefpack => {
+                self.state.refpack_enabled = !self.state.refpack_enabled;
+                let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
+                    refpack_enabled: self.state.refpack_enabled,
+                    live_query_opt_in: self.state.live_query_opt_in,
+                });
+            }
+            UiAction::ToggleLiveQuery => {
+                self.state.live_query_opt_in = !self.state.live_query_opt_in;
+                let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
+                    refpack_enabled: self.state.refpack_enabled,
+                    live_query_opt_in: self.state.live_query_opt_in,
+                });
+            }
+        }
+        self.sync_busy_timer();
+        self.invalidate();
+    }
+
+    fn scroll_by(&mut self, delta_dip: f32) {
+        let max_scroll = self
+            .last_scene
+            .as_ref()
+            .map(|s| s.max_scroll)
+            .unwrap_or(0.0);
+        let next = (self.state.current_scroll() + delta_dip).clamp(0.0, max_scroll);
+        if (next - self.state.current_scroll()).abs() > 0.1 {
+            self.state.set_current_scroll(next);
+            self.invalidate();
+        }
+    }
+}
+
+fn loword_i16(lp: LPARAM) -> i32 {
+    ((lp.0 & 0xFFFF) as u16 as i16) as i32
+}
+
+fn hiword_i16(lp: LPARAM) -> i32 {
+    (((lp.0 >> 16) & 0xFFFF) as u16 as i16) as i32
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowHost;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let host = &mut *ptr;
+
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            host.on_paint();
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as u32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            host.on_resize(w, h);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            let scale = host.dpi.max(96) as f32 / 96.0;
+            mmi.ptMinTrackSize = POINT {
+                x: (MIN_W_DIP * scale).round() as i32,
+                y: (MIN_H_DIP * scale).round() as i32,
+            };
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as u32;
+            host.dpi = new_dpi.max(96);
+            if let Some(ref rt) = host.render_target {
+                rt.SetDpi(host.dpi as f32, host.dpi as f32);
+            }
+            let suggested = &*(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            host.invalidate();
+            LRESULT(0)
+        }
+        WM_APP_WORKER_EVENT => {
+            host.poll_worker();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == ANIM_TIMER_ID {
+                host.state.anim_tick = host.state.anim_tick.wrapping_add(1);
+                host.poll_worker();
+                host.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if !host.tracking_mouse {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                if TrackMouseEvent(&mut tme).is_ok() {
+                    host.tracking_mouse = true;
+                }
+            }
+            let x = host.px_to_dip(loword_i16(lparam));
+            let y = host.px_to_dip(hiword_i16(lparam));
+
+            if host.dragging_scrollbar {
+                if let Some(ref sb) = host.last_scene.as_ref().and_then(|s| s.scrollbar.clone()) {
+                    let travel = (sb.track.h - sb.thumb.h).max(1.0);
+                    let dy = y - host.drag_start_y;
+                    let next = (host.drag_start_scroll + (dy / travel) * sb.max_scroll)
+                        .clamp(0.0, sb.max_scroll);
+                    host.state.set_current_scroll(next);
+                    host.invalidate();
+                }
+                return LRESULT(0);
+            }
+
+            let next_hover = host
+                .last_scene
+                .as_ref()
+                .and_then(|s| s.hit_test(x, y).cloned());
+            if next_hover != host.hovered {
+                host.hovered = next_hover;
+                host.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            host.tracking_mouse = false;
+            if host.hovered.is_some() {
+                host.hovered = None;
+                host.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let hit_code = (lparam.0 & 0xFFFF) as u32;
+            if hit_code == 1 {
+                // HTCLIENT
+                let cursor = if host.hovered.is_some() || host.dragging_scrollbar {
+                    host.cursor_hand
+                } else {
+                    host.cursor_arrow
+                };
+                SetCursor(cursor);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let x = host.px_to_dip(loword_i16(lparam));
+            let y = host.px_to_dip(hiword_i16(lparam));
+            if let Some(ref sb) = host.last_scene.as_ref().and_then(|s| s.scrollbar.clone()) {
+                let hit_bar = Rect::new(sb.track.x - 4.0, sb.track.y, sb.track.w + 8.0, sb.track.h);
+                if hit_bar.contains(x, y) {
+                    host.dragging_scrollbar = true;
+                    host.drag_start_y = y;
+                    host.drag_start_scroll = host.state.current_scroll();
+                    SetCapture(hwnd);
+                    return LRESULT(0);
+                }
+            }
+            host.pressed = host
+                .last_scene
+                .as_ref()
+                .and_then(|s| s.hit_test(x, y).cloned());
+            if host.pressed.is_some() {
+                SetCapture(hwnd);
+                host.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = host.px_to_dip(loword_i16(lparam));
+            let y = host.px_to_dip(hiword_i16(lparam));
+            if host.dragging_scrollbar {
+                host.dragging_scrollbar = false;
+                let _ = ReleaseCapture();
+                return LRESULT(0);
+            }
+            let pressed = host.pressed.take();
+            let _ = ReleaseCapture();
+            if let Some(act) = pressed {
+                let released_on = host
+                    .last_scene
+                    .as_ref()
+                    .and_then(|s| s.hit_test(x, y).cloned());
+                if released_on.as_ref() == Some(&act) {
+                    host.handle_action(act);
+                } else {
+                    host.invalidate();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16 as i16) as f32;
+            host.scroll_by(-delta * 0.45);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            if ctrl {
+                match vk {
+                    0x31 => host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner)),
+                    0x32 => host.handle_action(UiAction::SwitchTab(ActiveTab::AppMove)),
+                    0x33 => host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete)),
+                    0x34 => host.handle_action(UiAction::SwitchTab(ActiveTab::Settings)),
+                    _ => {}
+                }
+            } else if vk == VK_F5.0 {
+                match host.state.tab {
+                    ActiveTab::Cleaner => host.handle_action(UiAction::RunAnalyze),
+                    ActiveTab::AppMove => host.handle_action(UiAction::RefreshApps),
+                    ActiveTab::Undelete => host.handle_action(UiAction::RunUndeleteQuick),
+                    ActiveTab::Settings => {}
+                }
+            } else if vk == VK_ESCAPE.0 {
+                host.state.confirm_clean = false;
+                host.state.pending_move_idx = None;
+                host.invalidate();
+            } else if vk == VK_DOWN.0 {
+                host.scroll_by(48.0);
+            } else if vk == VK_UP.0 {
+                host.scroll_by(-48.0);
+            } else if vk == VK_NEXT.0 {
+                host.scroll_by(240.0);
+            } else if vk == VK_PRIOR.0 {
+                host.scroll_by(-240.0);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            if host.timer_running {
+                let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+                host.timer_running = false;
+            }
+            host.discard_render_target();
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Launches the pure-Rust native Win32 + Direct2D + DirectWrite desktop window.
+pub fn run_native_d2d_window(backend: Box<dyn DesktopGuiBackend>) -> Result<(), String> {
+    if let Ok(capture_dir) = std::env::var("FADDA_CAPTURE_DIR") {
+        let dir = PathBuf::from(capture_dir.trim());
+        if !dir.as_os_str().is_empty() {
+            let include_demo = std::env::var("FADDA_CAPTURE_DEMO").is_ok();
+            let _ = render_preview_pngs(backend, &dir, include_demo)?;
+            let _ = std::fs::write(
+                dir.join("capture-complete.txt"),
+                "Rendered native Direct2D + DirectWrite PNG captures.",
+            );
+            return Ok(());
+        }
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let com_init = com_hr.is_ok();
+
+        let res = run_window_loop(backend);
+
+        if com_init {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(), String> {
+    let storage_root_display = backend.storage_root_display();
+    let refpack_enabled = backend.settings().refpack_enabled;
+    let live_query_opt_in = backend.settings().live_query_opt_in;
+    let is_elevated = is_process_elevated();
+
+    let hmodule =
+        GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+    let hinstance = HINSTANCE(hmodule.0);
+
+    let cursor_arrow =
+        LoadCursorW(HINSTANCE::default(), IDC_ARROW).map_err(|e| format!("LoadCursorW: {e}"))?;
+    let cursor_hand =
+        LoadCursorW(HINSTANCE::default(), IDC_HAND).map_err(|e| format!("LoadCursorW: {e}"))?;
+
+    let class_name = to_wide("FaddaNativeD2DWindowV2");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: Default::default(),
+        hCursor: cursor_arrow,
+        hbrBackground: Default::default(),
+        lpszMenuName: PCWSTR::null(),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        hIconSm: Default::default(),
+    };
+    let _ = RegisterClassExW(&wc);
+
+    let title = to_wide("فضّي — منظّف ويندوز الذكي");
+    let hwnd = CreateWindowExW(
+        WS_EX_APPWINDOW,
+        PCWSTR(class_name.as_ptr()),
+        PCWSTR(title.as_ptr()),
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        INITIAL_W_DIP as i32,
+        INITIAL_H_DIP as i32,
+        HWND::default(),
+        Default::default(),
+        hinstance,
+        None,
+    )
+    .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let scale = dpi as f32 / 96.0;
+    let init_px_w = (INITIAL_W_DIP * scale).round() as i32;
+    let init_px_h = (INITIAL_H_DIP * scale).round() as i32;
+    let _ = SetWindowPos(
+        hwnd,
+        HWND::default(),
+        0,
+        0,
+        init_px_w,
+        init_px_h,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+    );
+
+    sync_dwm_titlebar(hwnd, false);
+
+    let d2d = D2dResources::new()?;
+    let hwnd_raw = hwnd.0 as usize;
+    let (cmd_tx, evt_rx) = spawn_worker(backend, move || {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut c_void),
+            WM_APP_WORKER_EVENT,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    });
+
+    let state = AppState::new(
+        storage_root_display,
+        refpack_enabled,
+        live_query_opt_in,
+        is_elevated,
+    );
+
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let width_dip = ((rc.right - rc.left).max(1) as f32) * 96.0 / (dpi as f32);
+    let height_dip = ((rc.bottom - rc.top).max(1) as f32) * 96.0 / (dpi as f32);
+
+    let mut host = Box::new(WindowHost {
+        hwnd,
+        dpi,
+        width_dip,
+        height_dip,
+        state,
+        cmd_tx,
+        evt_rx,
+        d2d,
+        render_target: None,
+        brush: None,
+        last_scene: None,
+        hovered: None,
+        pressed: None,
+        tracking_mouse: false,
+        dragging_scrollbar: false,
+        drag_start_y: 0.0,
+        drag_start_scroll: 0.0,
+        timer_running: false,
+        cursor_arrow,
+        cursor_hand,
+    });
+
+    SetWindowLongPtrW(
+        hwnd,
+        GWLP_USERDATA,
+        (&mut *host as *mut WindowHost) as isize,
+    );
+
+    // Kick off non-blocking drive & quarantine detection right after the window is created.
+    let _ = host.cmd_tx.send(WorkerCmd::Init);
+    host.sync_busy_timer();
+
+    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    let _ = UpdateWindow(hwnd);
+
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    // Clear GWLP_USERDATA before dropping host
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    Ok(())
+}
+
+/// Offscreen WIC + Direct2D + DirectWrite PNG renderer for deterministic visual verification
+/// on both headless Windows CI runners and live Windows machines.
+pub fn render_preview_pngs(
+    mut backend: Box<dyn DesktopGuiBackend>,
+    out_dir: &Path,
+    include_demo: bool,
+) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all failed: {e}"))?;
+
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let com_init = com_hr.is_ok();
+        let res = render_preview_pngs_inner(&mut *backend, out_dir, include_demo);
+        if com_init {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+unsafe fn render_preview_pngs_inner(
+    backend: &mut dyn DesktopGuiBackend,
+    out_dir: &Path,
+    include_demo: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let mut d2d = D2dResources::new()?;
+    let wic: IWICImagingFactory =
+        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("CoCreateInstance(WIC) failed: {e}"))?;
+
+    let width = 1080u32;
+    let height = 720u32;
+
+    let mut live_state = AppState::new(
+        backend.storage_root_display(),
+        backend.settings().refpack_enabled,
+        backend.settings().live_query_opt_in,
+        is_process_elevated(),
+    );
+    let drives = backend.list_drives();
+    live_state.apply_drives(drives, true);
+    live_state.can_undo = backend.has_quarantine_items();
+
+    let mut written = Vec::new();
+
+    for tab in ActiveTab::ALL {
+        live_state.tab = tab;
+        let scene = build_scene(&live_state, width as f32, height as f32, None, None);
+        let path = out_dir.join(format!("native-{}.png", tab.slug()));
+        render_scene_to_png(&mut d2d, &wic, &scene, width, height, &path)?;
+        written.push(path);
+    }
+
+    if include_demo {
+        let mut demo =
+            AppState::demo_preview(backend.storage_root_display(), is_process_elevated());
+        for tab in ActiveTab::ALL {
+            demo.tab = tab;
+            demo.theme = ThemeMode::Light;
+            let scene = build_scene(&demo, width as f32, height as f32, None, None);
+            let path = out_dir.join(format!("demo-{}-light.png", tab.slug()));
+            render_scene_to_png(&mut d2d, &wic, &scene, width, height, &path)?;
+            written.push(path);
+        }
+        demo.tab = ActiveTab::Cleaner;
+        demo.theme = ThemeMode::Dark;
+        let dark_scene = build_scene(&demo, width as f32, height as f32, None, None);
+        let dark_path = out_dir.join("demo-cleaner-dark.png");
+        render_scene_to_png(&mut d2d, &wic, &dark_scene, width, height, &dark_path)?;
+        written.push(dark_path);
+    }
+
+    Ok(written)
+}
+
+unsafe fn render_scene_to_png(
+    d2d: &mut D2dResources,
+    wic: &IWICImagingFactory,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+) -> Result<(), String> {
+    let bitmap = wic
+        .CreateBitmap(
+            width,
+            height,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapCacheOnDemand,
+        )
+        .map_err(|e| format!("WIC CreateBitmap failed: {e}"))?;
+
+    let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        usage: D2D1_RENDER_TARGET_USAGE_NONE,
+        minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+    };
+    let rt = d2d
+        .d2d_factory
+        .CreateWicBitmapRenderTarget(&bitmap, &rt_props)
+        .map_err(|e| format!("CreateWicBitmapRenderTarget failed: {e}"))?;
+    rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    let brush = rt
+        .CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
+        .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+
+    rt.BeginDraw();
+    d2d.render_scene(&rt, &brush, scene);
+    rt.EndDraw(None, None)
+        .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
+
+    let stream = wic
+        .CreateStream()
+        .map_err(|e| format!("WIC CreateStream failed: {e}"))?;
+    let wpath = to_wide(&out_path.to_string_lossy());
+    stream
+        .InitializeFromFilename(PCWSTR(wpath.as_ptr()), GENERIC_WRITE.0)
+        .map_err(|e| format!("WIC InitializeFromFilename failed: {e}"))?;
+
+    let encoder = wic
+        .CreateEncoder(&GUID_ContainerFormatPng, core::ptr::null())
+        .map_err(|e| format!("WIC CreateEncoder failed: {e}"))?;
+    encoder
+        .Initialize(&stream, WICBitmapEncoderNoCache)
+        .map_err(|e| format!("WIC encoder Initialize failed: {e}"))?;
+
+    let mut frame_opt: Option<IWICBitmapFrameEncode> = None;
+    encoder
+        .CreateNewFrame(&mut frame_opt, core::ptr::null_mut())
+        .map_err(|e| format!("WIC CreateNewFrame failed: {e}"))?;
+    let frame = frame_opt.ok_or_else(|| "WIC CreateNewFrame returned None".to_string())?;
+    frame
+        .Initialize(None)
+        .map_err(|e| format!("WIC frame Initialize failed: {e}"))?;
+    frame
+        .SetSize(width, height)
+        .map_err(|e| format!("WIC frame SetSize failed: {e}"))?;
+    let mut pixel_fmt = GUID_WICPixelFormat32bppPBGRA;
+    frame
+        .SetPixelFormat(&mut pixel_fmt)
+        .map_err(|e| format!("WIC frame SetPixelFormat failed: {e}"))?;
+    frame
+        .WriteSource(&bitmap, core::ptr::null())
+        .map_err(|e| format!("WIC frame WriteSource failed: {e}"))?;
+    frame
+        .Commit()
+        .map_err(|e| format!("WIC frame Commit failed: {e}"))?;
+    encoder
+        .Commit()
+        .map_err(|e| format!("WIC encoder Commit failed: {e}"))?;
+    Ok(())
+}
