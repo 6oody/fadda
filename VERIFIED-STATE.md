@@ -1,39 +1,42 @@
-# الحالة النهائية المرصودة — Fadda Native
+# أحدث حالة مرصودة — Fadda
 
-1 ديسمبر 2026. هذه الصفحة و`gate_report.json` هما مرجع أحدث حالة، بدل لقطات التسليم السابقة.
+آخر تحديث توثيقي: 2 ديسمبر 2026. هذه الصفحة تسجل ما تحقق في النسخة `bdd9faa`، لا تعني أن المستخدم رضي بالواجهة. المرجع التنفيذي بعد ذلك هو GitHub Actions الأحدث وGit.
 
-## أحدث بناء منشور ومختبَر
+## البناء والرفع
 
-- الفرع `agent-handoff/2026-11-29`؛ كود Rust ما زال `b7eff42`. مصدر البناء `cc781aab38f22ec0ed612cb26d1f64be77ef767b`.
-- [Windows CI 46692669876](https://github.com/6oody/fadda/actions/runs/46692669876) **PASS**: fmt وClippy واختبارات workspace **64/64** وبناء release وsmoke API وتغليف المصدر ورفع الحزمة. عُدّت نتائج الاختبارات من سجل job `142804040932` في `evidence/native-cc781aa/ci-test-summary.txt`.
-- [Artifact 15513860230](https://github.com/6oody/fadda/actions/runs/46692669876/artifacts/15513860230)، ZIP SHA-256 `EC9095BC5A9FF3669EAF9BDAC3C6EBAF194C96821FA34C5BC3C50424A984A6E5`.
-- المنشور `G:\FaddaTask\fadda.exe`: **4709888 بايت**، SHA-256 `788BB813942D790BF5697506921F05D479A805A84CAB5DFAF35CC6BBBD9343E9`. قورنت ببصمة exe المرفقة وتحققت ترويسة PE32+ x64.
-- backup قبل النشر `G:\FaddaTask\bin\backups\fadda-before-ci46692669876-20261201-184148.exe`، SHA-256 `A6779623E27ACCB736718BADFF95434FA548D24AAB317B8BD2C38E5CABD3CC02`.
+- المستودع `6oody/fadda`، الفرع `agent-handoff/2026-11-29`، commit موثق `bdd9faa` وقت التحقق.
+- [GitHub Actions run 46707255392](https://github.com/6oody/fadda/actions/runs/46707255392): **PASS**. مرّت بوابات التنسيق وClippy واختبارات workspace وبناء release وsmoke test المعرّف في workflow.
+- [Artifact 15520530724](https://github.com/6oody/fadda/actions/runs/46707255392/artifacts/15520530724) باسم `fadda-v1.8-windows-x86_64`.
+- الملف المنشور على `G:\FaddaTask\fadda.exe`: 4,770,816 بايت، SHA-256:
+  `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`.
+- تحقق الهاش بعد النقل إلى الجهاز مطابقًا للـArtifact. حُفظت النسخة السابقة كـ `G:\FaddaTask\fadda.exe.bak-0c51256`.
 
-## نتائج النسخة الأحدث نفسها
+## ما أُنجز في `bdd9faa`
 
-| الفحص | النتيجة | النطاق |
-| --- | --- | --- |
-| selftest | PASS | G5/G7 وStorageRoot على `G:\FaddaTask\data` |
-| GUI Native وRTL | PASS | أربع صور framebuffer جديدة راجعها الوكيل؛ العربية متصلة، رسالة الأقراص واضحة وAnalyze معطل بلا أقراص؛ لا Browser/WebView |
-| Cleaner | PASS | dry-run SAFE/`user_temp` لملف `.tmp` عشوائي واحد 4096 بايت، ثم Delete إلى الحجر وUndo عبر developer API داخل العزل |
-| تطابق SHA في Cleaner | PASS | قبل الحذف وفي الحجر وبعد Undo: `74C4697933E78D1C9B75C7FB7CA937F983F5A50575807703E135C874D4EFB809` |
-| cleanup | PASS | الحجر فارغ وfixture المملوك للاختبار أزيل بعد تحقق SHA؛ لا عمليات Fadda باقية |
-| `--drives` | BLOCKED | stdout صفر بايت؛ اختلاف عن API آخر عدّد أحرف الأقراص؛ لا ادعاء بتحديد السبب التفصيلي |
-| AppMove junction/restore | BLOCKED | مجلد الهدف غير مشترك؛ طلب Desktop لـ `E:\FaddaApps\FaddaFixture-20261201` رُفض لأن المجلد غير موجود |
-| Undelete Quick/Deep/SHA | BLOCKED | لا Administrator ولا وسيط اختبار raw مخصص ووجهة منفصلة؛ لم يُحذف payload ولم يُفحص قرص مستخدم |
-| نقرات أزرار العمليات في GUI | NOT RUN | الصور فحص بصري؛ Cleaner تشغيلي عبر CLI وAPI، لا نقرة واجهة |
+- استدعاءات Windows Registry التي تستخدم `reg` مخفية عبر `CREATE_NO_WINDOW`، واستعلام خدمات Windows لم يعد يُكرر لكل برنامج.
+- المجلدات الممنوعة تُستبعد قبل قياسها.
+- نُقلت عمليات المسح والتنظيف والنقل والاستعادة إلى worker خلفي مع رسائل تحميل، بدل حبس واجهة egui أثناء أغلب العمليات الثقيلة.
+- Cleaner يعرض العناصر المصنفة آمنة فقط ويزيل فرز «مراجعة» اليدوي؛ برامج النقل مرتبة بالحجم مع أعمدة أبسط؛ عُدّل toolbar.
+- Workflow ناجح لا يثبت أن تجربة المستخدم أصبحت مرضية: المستخدم قال صراحةً إن النتيجة النهائية غير مرضية وذكر التصميم/البطء/العربية/وظائف لا تعمل كما ينبغي.
 
-أدلة هذه النسخة في `evidence/native-cc781aa/`. أدلة `native-b7eff42` تخص البناء السابق من `910540a` ولا تنسب للنسخة الجديدة. نُشرت النسخة الجديدة وأعيدت الاختبارات لأن بصمتها مختلفة رغم تطابق المصدر البرمجي.
+## دليل التشغيل المرصود وحدوده
 
-## المتبقي الذي يحتاج صلاحية المستخدم
+- تم تشغيل `G:\FaddaTask\fadda.exe` والتقاط framebuffer لأربع التابات، وظهرت الملفات:
+  `native-cleaner.png`, `native-appmove.png`, `native-undelete.png`, `native-settings.png`
+  تحت `G:\FaddaTask\evidence\native-bdd9faa\`.
+- نتيجة الالتقاط كاملة؛ لكن لم يستطع الوكيل سحب الصور من الكمبيوتر أو رؤيتها بسبب انقطاع اتصال Desktop. لذلك **المراجعة البصرية: NOT RUN**. هذه الصور ليست مرفقة بهذا المستودع حتى الآن.
+- **الاختبارات التشغيلية لوظائف التنظيف/النقل/الاستعادة في النسخة `bdd9faa`: NOT RUN**؛ CI بنى المحركات واختبر workspace، لكن هذا لا يثبت حركة ملفات حقيقية أو استعادة.
+- آخر مشاهدة لاتصال `DESKTOP-SHT4V9P` أظهرت `starting` ثم فشل الوصول؛ أعد فحص الحالة قبل أي عمل محلي.
 
-لاستكمال AppMove: ينشئ المستخدم المجلد الفارغ `E:\FaddaApps\FaddaFixture-20261201` ثم يشاركه عبر **Files → My Computer → Add folders** في Replit Desktop، أو يخبر الوكيل بوجوده ليعيد طلب مشاركة المسار نفسه. لا نحتاج مشاركة drive root. لا تنشئه من خارج حدود العزل.
+## القرار التالي من المستخدم
 
-بعد المشاركة يفحص الوكيل صلاحياتها ثم ينشئ dummy fixture على G: بالاسم الموافق، ويتحقق من النقل وjunction والهدف وrestore وSHA، وينظف ما أنشأه فقط. هذه المشاركة لا تمنح صلاحية raw أو Administrator لـ Undelete.
+المستخدم طلب واجهة جديدة تناسب الهدف السابق: «أسرع وأخف لغة برمجة Rust». المقصود native desktop مبني بـRust. لا تستخدم Tauri أو WebView أو واجهة ويب دون إذن صريح؛ الاقتراح السابق لـTauri لم يكن قرارًا للمستخدم. لا تعتمد egui تلقائيًا بعد عدم رضاه. اختبر فعليًا toolkit Rust native قادرًا على عرض العربية وRTL، وقِس الحجم والأداء قبل أي ادعاء.
 
-## التوثيق وأرشيف المصدر
+تفاصيل التنفيذ وخطة التسليم في [AGENT_HANDOFF_PROMPT.md](AGENT_HANDOFF_PROMPT.md) و[NEXT_STEPS.md](NEXT_STEPS.md).
 
-آخر CI ناجح يبني commit `cc781aa` وحزمته تتضمن source ZIP لذلك الالتزام. مزامنة نتائج الاختبار اللاحقة توثيق وأدلة فقط بـ`[skip ci]`، لا تعديل Rust ولا بناء جديد. أرشيف HEAD النهائي يُسلّم منفصلًا ليشمل هذه النتائج دون نسبة ملف exe مُعاد بناؤه إلى اختبار لم يُجرَ عليه.
+## القيود
 
-لا بيانات Windows جديدة على C:، لا تعديل بيانات مستخدم أو تطبيق مثبت أو Registry أو إعدادات نظام، لا تجاوز ProcessContainer، ولا ادعاء مساحة محررة أو قياس C:.
+- لا عمليات على ملفات المستخدم أو التطبيقات المثبتة الحقيقية، ولا تغيير Registry/إعدادات نظام.
+- AppMove يتطلب fixture مملوكًا للاختبار وهدفًا مختلفًا مصرحًا به. Undelete يتطلب وسيط اختبار مخصصًا وصلاحية raw ووجهة منفصلة؛ وإلا يبقى `BLOCKED`.
+- لا تخزين build/cache/tmp/fixtures/recovery على `C:`. لا تجاوز لعزل Desktop أو ProcessContainer.
+- سجّل PASS/FAIL/NOT RUN/BLOCKED بدقة. لا تنسب صورًا أو اختبارًا إلى binary مختلف البصمة.

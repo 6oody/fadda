@@ -2,6 +2,13 @@
 
 التاريخ: 1 ديسمبر 2026 | الفرع: `agent-handoff/2026-11-29`
 
+## 0. إصلاحات الأداء ثم قرار إعادة تصميم الواجهة — `bdd9faa` (2 ديسمبر 2026)
+- أصلح commit `e534520` نوافذ CMD الظاهرة من استدعاءات `reg` عبر `CREATE_NO_WINDOW`، وخفّض استعلامات Windows services المتكررة، واستبعد المجلدات المحظورة قبل قياسها.
+- نقل العمليات الثقيلة في واجهة egui إلى worker خلفي، أزال قائمة «مراجعة» اليدوية من Cleaner، وحسّن عرض البرامج والـtoolbar.
+- GitHub Actions run `46707255392` على `bdd9faa` **PASS**؛ artifact `15520530724`. نُشر binary بحجم `4,770,816` بايت وSHA-256 `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C` على `G:\FaddaTask\fadda.exe`.
+- تم التقاط framebuffer للتبويبات الأربعة على جهاز المستخدم، لكن لم تُراجع الصور بصريًا أو تُنقل للمستودع بسبب انقطاع اتصال Desktop.
+- **النتيجة غير مرضية للمستخدم** رغم نجاح البناء والنشر. طلب المستخدم واجهة جديدة ملائمة لهدف السرعة والخفة مع Rust. هذا يفتح القرار السابق عن egui؛ لا تستبدلها بـWebView/Tauri دون موافقة صريحة. راجع `AGENT_HANDOFF_PROMPT.md` قبل المتابعة.
+
 ## 1. فك تعطل البناء والاختبارات (Phase 0 — `fadda-server` & Workspace)
 - إصلاح جميع أخطاء التوافق الخمسة في `windows-fadda/crates/fadda-server/src/lib.rs` (`AiSuggestion`، `NetRefVerdict` مع `NetRefLabel::KnownCache`، استدعاء `RebuildProof::evaluate_and_mint` الثلاثي، الحقول الاختيارية `owner_app`/`rule_id`، وإزالة `AuditLog` غير المستخدم) مع 5 اختبارات انحدار `phase0_*`.
 - تحديث `fadda-core/src/crypto.rs` لاستخدام `as_chunks` بدلاً من `chunks_exact` لاجتياز Clippy الصارم (`-D warnings`) على أحدث إصدارات Rust على Windows وLinux.

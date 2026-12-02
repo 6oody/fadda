@@ -1,5 +1,11 @@
 # قائمة التحقق — DESKTOP-SHT4V9P
 
+## تحديث أحدث — 2 ديسمبر 2026
+
+آخر نسخة منشورة الآن `bdd9faa`، CI run `46707255392` PASS، artifact `15520530724`. الملف `G:\FaddaTask\fadda.exe` بحجم 4,770,816 بايت وSHA-256 `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`، مع backup للنسخة السابقة. تم التقاط صور framebuffer للتابات الأربع في `G:\FaddaTask\evidence\native-bdd9faa\`، لكن تعذر معاينتها أو نقلها بسبب انقطاع Desktop. مراجعة الصور والاختبارات التشغيلية على هذه النسخة **NOT RUN**.
+
+المستخدم غير راضٍ عن الواجهة، وطلب إعادة تصميمها لتكون native مبنية بـRust وسريعة وخفيفة. لا تعتبر egui قرارًا ثابتًا، ولا تستخدم WebView/Tauri دون موافقته. راجع `../AGENT_HANDOFF_PROMPT.md` و`../VERIFIED-STATE.md`؛ ما يلي سجل تاريخي ولا يمثل أحدث binary.
+
 آخر تحقق 1 ديسمبر 2026، ProcessContainer، غير Administrator. كل ملفات Windows الجديدة تحت `G:\FaddaTask`، لا C:.
 
 ## الحالة الحالية
