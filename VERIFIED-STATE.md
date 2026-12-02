@@ -1,42 +1,47 @@
 # أحدث حالة مرصودة — Fadda
 
-آخر تحديث توثيقي: 2 ديسمبر 2026. هذه الصفحة تسجل ما تحقق في النسخة `bdd9faa`، لا تعني أن المستخدم رضي بالواجهة. المرجع التنفيذي بعد ذلك هو GitHub Actions الأحدث وGit.
+آخر تحديث توثيقي: 2 ديسمبر 2026. هذه الصفحة تسجل ما تحقق بعد إعادة بناء الواجهة بالكامل بـ **Rust الأصلي + Win32 + Direct2D + DirectWrite + WIC** (بدون `egui/eframe` وبدون `WebView/Tauri`).
 
-## البناء والرفع
+## البناء والرفع (الإصدار الجديد `d32d560`)
 
-- المستودع `6oody/fadda`، الفرع `agent-handoff/2026-11-29`، commit موثق `bdd9faa` وقت التحقق.
-- [GitHub Actions run 46707255392](https://github.com/6oody/fadda/actions/runs/46707255392): **PASS**. مرّت بوابات التنسيق وClippy واختبارات workspace وبناء release وsmoke test المعرّف في workflow.
-- [Artifact 15520530724](https://github.com/6oody/fadda/actions/runs/46707255392/artifacts/15520530724) باسم `fadda-v1.8-windows-x86_64`.
-- الملف المنشور على `G:\FaddaTask\fadda.exe`: 4,770,816 بايت، SHA-256:
-  `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`.
-- تحقق الهاش بعد النقل إلى الجهاز مطابقًا للـArtifact. حُفظت النسخة السابقة كـ `G:\FaddaTask\fadda.exe.bak-0c51256`.
+- المستودع `6oody/fadda`، الفرع `agent-handoff/2026-11-29`، commit الكود المبني والموثّق: `d32d56074c18005498061699a8f818c7898b7b64`.
+- [GitHub Actions run 46808955340](https://github.com/6oody/fadda/actions/runs/46808955340): **PASS** في جميع البوابات:
+  - `cargo fmt --check`: **PASS**
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **PASS**
+  - `cargo test --workspace` (64 اختباراً على 13 crate): **PASS**
+  - `cargo build --release --bin fadda`: **PASS**
+  - Smoke test للمحرك (`--serve`): **PASS**
+  - تصيير لقطات Direct2D + DirectWrite الفعلية (`--render-preview --demo`، 9 صور PNG): **PASS**
+- [Artifact 15570337540](https://github.com/6oody/fadda/actions/runs/46808955340/artifacts/15570337540) باسم `fadda-v1.8-windows-x86_64`.
+- **`fadda.exe` الجديد (x86_64 Windows MSVC)**:
+  - الحجم: **1,209,856 بايت (1.15 MB)** — أصغر بنسبة **74.6%** من نسخة `egui` السابقة `bdd9faa` (`4,770,816` بايت / 4.55 MB)، ومع حذف ~150 crate من `Cargo.lock`.
+  - البصمة `SHA-256`: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`.
 
-## ما أُنجز في `bdd9faa`
+## ما أُنجز في إعادة بناء الواجهة وإصلاح الخلفية
 
-- استدعاءات Windows Registry التي تستخدم `reg` مخفية عبر `CREATE_NO_WINDOW`، واستعلام خدمات Windows لم يعد يُكرر لكل برنامج.
-- المجلدات الممنوعة تُستبعد قبل قياسها.
-- نُقلت عمليات المسح والتنظيف والنقل والاستعادة إلى worker خلفي مع رسائل تحميل، بدل حبس واجهة egui أثناء أغلب العمليات الثقيلة.
-- Cleaner يعرض العناصر المصنفة آمنة فقط ويزيل فرز «مراجعة» اليدوي؛ برامج النقل مرتبة بالحجم مع أعمدة أبسط؛ عُدّل toolbar.
-- Workflow ناجح لا يثبت أن تجربة المستخدم أصبحت مرضية: المستخدم قال صراحةً إن النتيجة النهائية غير مرضية وذكر التصميم/البطء/العربية/وظائف لا تعمل كما ينبغي.
+1. **إزالة `egui/eframe` بالكامل** واستبدالها بواجهة ويندوز أصلية خالصة بـ Rust (`windows 0.58`):
+   - **Win32 + Direct2D + DirectWrite (`Segoe UI`) + WIC + DWM + Shell `IFileOpenDialog`**.
+   - تشكيل عربي حقيقي وRTL أصلي من نظام ويندوز مباشرة (لا تشكيل يدوي ولا أحرف مقطوعة).
+   - تصميم Fluent نظيف بشريط تنقّل جانبي أيمن للتبويبات الأربعة (تنظيف القرص، نقل البرامج، استعادة المحذوف، الإعدادات)، ووضع فاتح + وضع داكن متزامن مع شريط عنوان ويندوز (`DWMWA_USE_IMMERSIVE_DARK_MODE`)، ودعم Per-Monitor-V2 DPI.
+   - حلقة رسائل Win32 تعتمد على الأحداث (0% استهلاك معالج في وضع السكون، مع مؤقت حركة يعمل فقط أثناء الفحص/العمليات الجارية).
+2. **إصلاحات جوهرية في الواجهة والمحرك**:
+   - نقل تهيئة الأقراص وحالة الحجر المؤقت إلى `WorkerCmd::Init` في الخلفية لعدم تعليق الواجهة عند التشغيل أبداً.
+   - استبدال استدعاءات `reg.exe` الفرعية في `fadda-mover` باستعلامات Win32 `advapi32` FFI المباشرة (`RegOpenKeyExW` / `RegEnumKeyExW` / `RegQueryValueExW` / `RegCloseKey`).
+   - تفعيل زر «استرجاع آخر تنظيف» فقط عند وجود ملفات فعلية في الحجر المؤقت (`SafeExecutor::has_quarantine_slots()`).
+   - إرجاع نتائج منظّمة (`ActionResult::Ok | Info | Err`) من التنظيف والاسترجاع مع تمييز الفشل عن النجاح، وعرض السبب الفعلي لأول خطأ في استعادة الملفات (`first_error`).
+   - إظهار تنبيهات `UiSummary` (التغطية، الفحص الاحتياطي، انخفاض المساحة) داخل واجهة التنظيف.
+   - إضافة منتقي مجلدات ويندوز الأصلي (`IFileOpenDialog` / `FOS_PICKFOLDERS`) في تبويب استعادة المحذوفات مع منع الاستعادة على نفس القرص.
 
-## دليل التشغيل المرصود وحدوده
+## حالة التحقق المرصودة وحدودها
 
-- تم تشغيل `G:\FaddaTask\fadda.exe` والتقاط framebuffer لأربع التابات، وظهرت الملفات:
-  `native-cleaner.png`, `native-appmove.png`, `native-undelete.png`, `native-settings.png`
-  تحت `G:\FaddaTask\evidence\native-bdd9faa\`.
-- نتيجة الالتقاط كاملة؛ لكن لم يستطع الوكيل سحب الصور من الكمبيوتر أو رؤيتها بسبب انقطاع اتصال Desktop. لذلك **المراجعة البصرية: NOT RUN**. هذه الصور ليست مرفقة بهذا المستودع حتى الآن.
-- **الاختبارات التشغيلية لوظائف التنظيف/النقل/الاستعادة في النسخة `bdd9faa`: NOT RUN**؛ CI بنى المحركات واختبر workspace، لكن هذا لا يثبت حركة ملفات حقيقية أو استعادة.
-- آخر مشاهدة لاتصال `DESKTOP-SHT4V9P` أظهرت `starting` ثم فشل الوصول؛ أعد فحص الحالة قبل أي عمل محلي.
+- **المراجعة البصرية لصور `d32d560`**: **PASS** — تم تنزيل الـ Artifact `15570337540` وفحص جميع لقطات Direct2D + DirectWrite الفعلية (`native-{cleaner,appmove,undelete,settings}.png`, `demo-{cleaner,appmove,undelete,settings}-light.png`, `demo-cleaner-dark.png`): العربية المتصلة وRTL والتباين في الوضعين الفاتح والداكن كلها واضحة وبلا تداخل أو قصّ.
+- **اختبارات وحدة Workspace (64/64)**: **PASS** على Linux وعلى Windows CI (`run 46808955340`).
+- **النشر والتشغيل الحي على `DESKTOP-SHT4V9P` (`G:\FaddaTask\fadda.exe`)**: **BLOCKED (`ENOSPC`)** — الجهاز `DESKTOP-SHT4V9P` متصل، لكن القرص `G:` ممتلئ بالكامل (فشلت محاولة النسخ الاحتياطي والكتابة بـ `There is not enough space on the disk` / `ENOSPC`). لم تُحذف أي ملفات من `G:` دون إذن المستخدم، وظلّ `G:\FaddaTask\fadda.exe` القديم (`bdd9faa`، `4,770,816` بايت) كما هو دون مساس.
+- **الاختبارات الحية للعمليات على `DESKTOP-SHT4V9P` للنسخة `d32d560`**: **NOT RUN** حتى تتوفر مساحة (~5 MB على الأقل) على `G:` لنشر `fadda.exe` الجديد وتجربته محلياً.
 
-## القرار التالي من المستخدم
-
-المستخدم طلب واجهة جديدة تناسب الهدف السابق: «أسرع وأخف لغة برمجة Rust». المقصود native desktop مبني بـRust. لا تستخدم Tauri أو WebView أو واجهة ويب دون إذن صريح؛ الاقتراح السابق لـTauri لم يكن قرارًا للمستخدم. لا تعتمد egui تلقائيًا بعد عدم رضاه. اختبر فعليًا toolkit Rust native قادرًا على عرض العربية وRTL، وقِس الحجم والأداء قبل أي ادعاء.
-
-تفاصيل التنفيذ وخطة التسليم في [AGENT_HANDOFF_PROMPT.md](AGENT_HANDOFF_PROMPT.md) و[NEXT_STEPS.md](NEXT_STEPS.md).
-
-## القيود
+## القيود الدائمة
 
 - لا عمليات على ملفات المستخدم أو التطبيقات المثبتة الحقيقية، ولا تغيير Registry/إعدادات نظام.
-- AppMove يتطلب fixture مملوكًا للاختبار وهدفًا مختلفًا مصرحًا به. Undelete يتطلب وسيط اختبار مخصصًا وصلاحية raw ووجهة منفصلة؛ وإلا يبقى `BLOCKED`.
-- لا تخزين build/cache/tmp/fixtures/recovery على `C:`. لا تجاوز لعزل Desktop أو ProcessContainer.
-- سجّل PASS/FAIL/NOT RUN/BLOCKED بدقة. لا تنسب صورًا أو اختبارًا إلى binary مختلف البصمة.
+- لا تخزين build/cache/tmp/fixtures/recovery على `C:`.
+- AppMove يتطلب fixture مملوكًا للاختبار وقرصًا هدفًا مصرحًا به؛ Undelete يتطلب وسيط اختبار مخصصًا وصلاحية raw ووجهة منفصلة.
+- لا تُنسب أدلة أو اختبارات بين ملفات `fadda.exe` ذات بصمات SHA-256 مختلفة.

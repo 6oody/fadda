@@ -1,6 +1,22 @@
-# Fadda v1.8.4 — سجل التغييرات (CHANGES)
+# Fadda v2.0 — سجل التغييرات (CHANGES)
 
-التاريخ: 1 ديسمبر 2026 | الفرع: `agent-handoff/2026-11-29`
+التاريخ: 2 ديسمبر 2026 | الفرع: `agent-handoff/2026-11-29`
+
+## 0.1 إعادة بناء الواجهة بالكامل بـ Rust أصلي (Win32 + Direct2D + DirectWrite + WIC) — `d32d560` (2 ديسمبر 2026)
+- **إزالة `egui/eframe` بالكامل** وحذف `desktop_gui.rs` و`arabic_rtl.rs` وإسقاط ~150 crate من `Cargo.lock` (تقليص 2,695 سطراً من lockfile).
+- **واجهة سطح مكتب ويندوز أصلية خالصة بـ Rust (`windows 0.58`)**:
+  - `fadda-ui/src/state.rs`: حالة تطبيق موحّدة + نتائج عمليات مصنّفة (`ActionResult::Ok | Info | Err`) + تهيئة غير حاجبة (`WorkerCmd::Init`) للأقراص والحجر المؤقت + حفظ `first_error` في نتائج استعادة المحذوفات.
+  - `fadda-ui/src/layout.rs`: محرك تخطيط Fluent عربي RTL أصلي بشريط تنقل جانبي أيمن وأيقونات متجهية ووضعين فاتح/داكن بتباين WCAG AA، مع شريط تمرير RTL وعرض تنبيهات `UiSummary` وتأكيدات مضمّنة.
+  - `fadda-ui/src/win_d2d.rs`: مُصيّر Win32 + Direct2D + DirectWrite (`Segoe UI`) + WIC PNG (`--render-preview <DIR> [--demo]`) + مزامنة شريط عنوان ويندوز (`DWMWA_USE_IMMERSIVE_DARK_MODE`) + دعم Per-Monitor-V2 DPI + منتقي مجلدات ويندوز الأصلي (`IFileOpenDialog` / `FOS_PICKFOLDERS`).
+- **إصلاحات المحرك والخلفية**:
+  - استبدال استدعاءات `reg.exe` الفرعية في `fadda-mover` باستعلامات Win32 `advapi32` FFI المباشرة.
+  - إضافة `SafeExecutor::has_quarantine_slots()` في `fadda-exec` حتى لا يُفعَّل زر الاسترجاع عند فراغ الحجر.
+- **نتائج التحقق (Windows CI Run `46808955340` على `d32d560` — PASS)**:
+  - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (64/64), release build, smoke test, وتصيير 9 لقطات Direct2D + DirectWrite: كلها **PASS**.
+  - حجم `fadda.exe`: **1,209,856 بايت (1.15 MB)** بدلاً من `4,770,816` بايت (4.55 MB) — **انخفاض 74.6%**.
+  - `SHA-256`: `C9B0A7C6C05F08C53808025075B5286C4832EFE0A206BF502031C21EE28ACF27`، Artifact `15570337540`.
+  - المراجعة البصرية لجميع لقطات Direct2D + DirectWrite: **PASS**.
+  - النشر المحلي على `G:\FaddaTask\fadda.exe`: **BLOCKED (`ENOSPC`)** بسبب امتلاء القرص `G:` بالكامل دون حذف أي ملفات قبل موافقة المستخدم.
 
 ## 0. إصلاحات الأداء ثم قرار إعادة تصميم الواجهة — `bdd9faa` (2 ديسمبر 2026)
 - أصلح commit `e534520` نوافذ CMD الظاهرة من استدعاءات `reg` عبر `CREATE_NO_WINDOW`، وخفّض استعلامات Windows services المتكررة، واستبعد المجلدات المحظورة قبل قياسها.
