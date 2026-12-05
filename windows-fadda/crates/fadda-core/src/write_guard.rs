@@ -215,12 +215,6 @@ mod win {
             lp_file_information: *const c_void,
             dw_buffer_size: u32,
         ) -> i32;
-        fn GetFileInformationByHandleEx(
-            h_file: Handle,
-            file_information_class: i32,
-            lp_file_information: *mut c_void,
-            dw_buffer_size: u32,
-        ) -> i32;
     }
 
     #[link(name = "ntdll")]
@@ -297,10 +291,8 @@ mod win {
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const FILE_BASIC_INFO_CLASS: i32 = 0;
-    const FILE_FULL_DIRECTORY_INFO_CLASS: i32 = 2;
     const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
     const FILE_RENAME_INFORMATION_CLASS: u32 = 10;
-    const ERROR_NO_MORE_FILES: i32 = 18;
 
     fn open_with_root(
         root: Handle,
@@ -679,6 +671,7 @@ mod win {
     }
 
     fn remove_handle_tree(
+        cur_path: &Path,
         root_handle: Handle,
         leaf_name: Option<&str>,
         full_nt: Option<&str>,
@@ -746,63 +739,23 @@ mod win {
         }
 
         let mut children = Vec::new();
-        let mut aligned = vec![0u64; 2048];
-        let buf_len = (aligned.len() * 8) as u32;
-        loop {
-            let ok = unsafe {
-                GetFileInformationByHandleEx(
-                    dir_handle.as_raw_handle() as Handle,
-                    FILE_FULL_DIRECTORY_INFO_CLASS,
-                    aligned.as_mut_ptr().cast::<c_void>(),
-                    buf_len,
-                )
-            };
-            if ok == 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
-                    break;
-                }
-                return Err(err);
+        for entry in std::fs::read_dir(cur_path)? {
+            let entry = entry?;
+            let fname = entry.file_name();
+            let name = fname.to_str().ok_or_else(denied)?;
+            if !is_safe_child_name(name) {
+                return Err(denied());
             }
-            let buf = unsafe {
-                core::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), buf_len as usize)
-            };
-            let mut offset = 0usize;
-            loop {
-                if offset + 68 > buf.len() {
-                    break;
-                }
-                let next_offset =
-                    u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
-                let name_bytes =
-                    u32::from_le_bytes(buf[offset + 60..offset + 64].try_into().unwrap()) as usize;
-                let name_start = offset + 68;
-                let name_end = name_start + name_bytes;
-                if name_end <= buf.len() && name_bytes.is_multiple_of(2) {
-                    let mut u16s = Vec::with_capacity(name_bytes / 2);
-                    for chunk in buf[name_start..name_end].as_chunks::<2>().0 {
-                        u16s.push(u16::from_le_bytes(*chunk));
-                    }
-                    if let Ok(name) = String::from_utf16(&u16s) {
-                        if name != "." && name != ".." {
-                            if !is_safe_child_name(&name) {
-                                return Err(denied());
-                            }
-                            children.push(name);
-                        }
-                    } else {
-                        return Err(denied());
-                    }
-                }
-                if next_offset == 0 {
-                    break;
-                }
-                offset += next_offset;
-            }
+            children.push(name.to_string());
         }
 
         for child in children {
-            remove_handle_tree(dir_handle.as_raw_handle() as Handle, Some(&child), None)?;
+            remove_handle_tree(
+                &cur_path.join(&child),
+                dir_handle.as_raw_handle() as Handle,
+                Some(&child),
+                None,
+            )?;
         }
 
         clear_readonly_if_needed(&dir_handle, dir_info.dw_file_attributes)?;
@@ -815,7 +768,7 @@ mod win {
         for p in parts {
             push(&mut name, p);
         }
-        remove_handle_tree(ptr::null_mut(), None, Some(&name))
+        remove_handle_tree(path, ptr::null_mut(), None, Some(&name))
     }
 }
 
