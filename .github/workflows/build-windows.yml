@@ -1,13 +1,11 @@
 name: Build Windows fadda.exe (x86_64)
 
-
 on:
   push:
     branches:
       - "agent-handoff/**"
       - main
   workflow_dispatch:
-
 
 jobs:
   build-windows:
