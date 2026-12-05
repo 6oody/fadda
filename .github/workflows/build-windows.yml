@@ -24,7 +24,7 @@ jobs:
         run: cargo fmt --check
       - name: Verify clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Provision G: test volume (512 MB NTFS VHDX)
+      - name: "Provision G: test volume (512 MB NTFS VHDX)"
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
