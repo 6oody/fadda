@@ -28,7 +28,7 @@ jobs:
             $vhdx = Join-Path $env:RUNNER_TEMP "fadda-g.vhdx"
             if (Test-Path $vhdx) { Remove-Item $vhdx -Force }
             $dp = @"
-          create vdisk file="$vhdx" maximum=512 type=expandable
+          create vdisk file="$vhdx" maximum=1024 type=expandable
           select vdisk file="$vhdx"
           attach vdisk
           attributes disk clear readonly
