@@ -20,7 +20,7 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           components: clippy, rustfmt
-      - name: Provision NTFS G: test volume (VHDX)
+      - name: "Provision NTFS G: test volume (VHDX)"
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
