@@ -20,6 +20,33 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           components: clippy, rustfmt
+      - name: Provision NTFS G: test volume (VHDX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "G:\")) {
+            $vhdx = Join-Path $env:RUNNER_TEMP "fadda-g.vhdx"
+            if (Test-Path $vhdx) { Remove-Item $vhdx -Force }
+            $dp = @"
+          create vdisk file="$vhdx" maximum=512 type=expandable
+          select vdisk file="$vhdx"
+          attach vdisk
+          attributes disk clear readonly
+          online disk noerr
+          convert mbr
+          create partition primary
+          format fs=ntfs quick label="FaddaG"
+          assign letter=G
+          "@
+            $dpScript = Join-Path $env:RUNNER_TEMP "diskpart-g.txt"
+            $dp | Out-File -Encoding ascii $dpScript
+            diskpart /s $dpScript
+            Remove-Item $dpScript -Force -ErrorAction SilentlyContinue
+          }
+          if (-not (Test-Path "G:\")) { throw "G: drive failed to mount" }
+          $vol = Get-Volume -DriveLetter G
+          if ($vol.FileSystem -ne "NTFS") { throw "G: is not NTFS ($($vol.FileSystem))" }
+          Write-Output "Mounted G: ($($vol.FileSystem), $([math]::Round($vol.Size / 1MB)) MB)"
       - name: Verify formatting (cargo fmt --check)
         run: cargo fmt --check
       - name: Verify clippy (-D warnings)
@@ -51,7 +78,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:FADDA_DATA_DIR = Join-Path $PWD "target\smoke-data"
+          $env:FADDA_DATA_DIR = "G:\FaddaSmokeData"
           $p = Start-Process "target\release\fadda.exe" -ArgumentList "--serve", "17845" -PassThru
           try {
             $ready = $false
@@ -70,7 +97,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:FADDA_DATA_DIR = Join-Path $PWD "target\smoke-data"
+          $env:FADDA_DATA_DIR = "G:\FaddaSmokeData"
           & "target\release\fadda.exe" --render-preview "target\release\ui-previews" --demo
           Get-ChildItem "target\release\ui-previews" | Format-Table Name, Length
       - name: Compute size & SHA-256

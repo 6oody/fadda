@@ -399,17 +399,9 @@ fn split_args(s: &str) -> Vec<String> {
     out
 }
 
-/// Safely launches an app's official Windows uninstaller or modifier/repair wizard.
-pub fn launch_app_command(cmd: &str, action_label_ar: &str) -> Result<String, String> {
-    let (prog, args) = split_windows_command_line(cmd)
-        .ok_or_else(|| "أمر التشغيل غير صالح أو فارغ".to_string())?;
-    std::process::Command::new(&prog)
-        .args(&args)
-        .spawn()
-        .map_err(|e| format!("تعذر تشغيل {action_label_ar} ({prog}): {e}"))?;
-    Ok(format!(
-        "تم فتح معالج {action_label_ar} الرسمي بنجاح — أكمل الخطوات في نافذة البرنامج"
-    ))
+/// Registry-derived external uninstaller/repair execution is blocked under Fadda's write guard.
+pub fn launch_app_command(_cmd: &str, _action_label_ar: &str) -> Result<String, String> {
+    Err("تشغيل أوامر الإزالة أو الإصلاح الخارجية غير مسموح: لا يمكن تقييد كتابتها على القرص C:.".into())
 }
 
 #[cfg(windows)]

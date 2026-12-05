@@ -1076,24 +1076,11 @@ impl DesktopGuiBackend for Engine {
     }
 
     fn uninstall_app(&mut self, app: &fadda_mover::DetectedApp) -> Result<String, String> {
-        let Some(cmd) = app.uninstall_cmd.as_deref() else {
-            return Err("لم يُعثر على أمر إزالة مسجّل لهذا البرنامج".into());
-        };
-        fadda_mover::launch_app_command(cmd, "إزالة التثبيت")?;
-        Ok(format!(
-            "تم تشغيل معالج إزالة «{}» — اضغط تحديث القائمة بعد الانتهاء",
-            app.name
-        ))
+        fadda_mover::AppMover::new(self.storage.clone()).uninstall_app(app)
     }
 
     fn repair_app(&mut self, app: &fadda_mover::DetectedApp) -> Result<String, String> {
-        let cmd = app
-            .repair_cmd
-            .as_deref()
-            .or(app.uninstall_cmd.as_deref())
-            .ok_or_else(|| "لم يُعثر على أمر إصلاح مسجّل لهذا البرنامج".to_string())?;
-        fadda_mover::launch_app_command(cmd, "الإصلاح")?;
-        Ok(format!("تم تشغيل معالج إصلاح «{}»", app.name))
+        fadda_mover::AppMover::new(self.storage.clone()).repair_app(app)
     }
 
     fn discover_personal_folders(&mut self) -> Vec<fadda_mover::PersonalFolderInfo> {

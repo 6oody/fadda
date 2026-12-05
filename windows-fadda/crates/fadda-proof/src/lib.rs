@@ -797,6 +797,78 @@ impl RebuildProof {
         }
     }
 
+    /// Pure read-only scan classifier (HardGuard string rules + NetRef veto + AI veto + RebuildRule + age).
+    /// NEVER touches disk and NEVER mints a `ProvenSafeToken`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn classify_path_rules_fast(
+        norm_lower: &str,
+        prematched_rule: Option<&'static RebuildRule>,
+        has_cachedir_tag: bool,
+        newest_mtime_secs: u64,
+        now_secs: u64,
+        ai: Option<&AiSuggestion>,
+        netref: &NetRefVerdict,
+    ) -> (VerdictTier, Option<&'static RebuildRule>) {
+        if !HardGuard::check_path_rules_norm(norm_lower).is_allowed() {
+            return (VerdictTier::ProtectedOrUnknown, None);
+        }
+        if netref.label.is_veto() {
+            return (VerdictTier::ProtectedOrUnknown, None);
+        }
+        if let Some(a) = ai {
+            if a.veto_confidence >= 0.60 || a.top_class.is_protected_veto() {
+                return (VerdictTier::ProtectedOrUnknown, None);
+            }
+        }
+
+        let rule = prematched_rule;
+        let proof_passes = rule.is_some() || has_cachedir_tag;
+        if proof_passes {
+            if let Some(r) = rule {
+                if r.min_age_days > 0 && newest_mtime_secs > 0 && now_secs > 0 {
+                    let age_secs = now_secs.saturating_sub(newest_mtime_secs);
+                    let min_secs = (r.min_age_days as u64) * 86_400;
+                    if age_secs < min_secs {
+                        return (VerdictTier::Review, rule);
+                    }
+                }
+            }
+            let ai_agrees_safe = match ai {
+                Some(a) => !a.abstained && a.junk_confidence >= 0.98,
+                None => true,
+            };
+            if ai_agrees_safe {
+                return (VerdictTier::Safe, rule);
+            } else {
+                return (VerdictTier::Review, rule);
+            }
+        }
+
+        if let Some(a) = ai {
+            if !a.abstained && a.junk_confidence >= 0.97 {
+                return (VerdictTier::FoundByAi, None);
+            }
+            if a.abstained && netref.label == NetRefLabel::KnownCache {
+                return (VerdictTier::Review, None);
+            }
+        } else if netref.label == NetRefLabel::KnownCache {
+            return (VerdictTier::Review, None);
+        }
+
+        (VerdictTier::ProtectedOrUnknown, None)
+    }
+
+    /// Pure read-only rule/AI/NetRef classifier for a path (no disk check, never mints `ProvenSafeToken`).
+    pub fn classify_path_rules(
+        path: &Path,
+        ai: Option<&AiSuggestion>,
+        netref: &NetRefVerdict,
+    ) -> (VerdictTier, Option<&'static RebuildRule>) {
+        let norm = normalize_path_lower(path);
+        let rule = Self::match_rule_norm(&norm);
+        Self::classify_path_rules_fast(&norm, rule, false, 0, 0, ai, netref)
+    }
+
     /// Fast scan-path evaluation using pre-normalized path, pre-matched rule, indexed `has_cache_tag`,
     /// and `min_age_days` enforcement. Always verifies full `HardGuard::check(path)` (symlink/reparse/lock)
     /// before minting any SAFE/REVIEW/FoundByAi verdict.
@@ -1186,9 +1258,13 @@ mod tests {
             source: "test".into(),
             from_live_query: false,
         };
+        let (class_tier, class_rule) = RebuildProof::classify_path_rules(p, Some(&ai), &nr);
+        assert_eq!(class_tier, VerdictTier::FoundByAi);
+        assert!(class_rule.is_none());
+
         let (tier, tok, _) = RebuildProof::evaluate_and_mint(p, Some(&ai), &nr);
-        assert_eq!(tier, VerdictTier::FoundByAi);
-        assert!(tok.is_none(), "No rule => NEVER SAFE token!");
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok.is_none(), "No rule and C: => NEVER SAFE token!");
     }
 
     #[test]
@@ -1212,9 +1288,52 @@ mod tests {
         );
         let ai = mock_ai(FolderClass::Cache, 0.992, 0.001, false);
         let nr = NetRefVerdict::default();
-        let (tier, tok, _) = RebuildProof::evaluate_and_mint(p, Some(&ai), &nr);
+        let (class_tier, class_rule) = RebuildProof::classify_path_rules(p, Some(&ai), &nr);
+        assert_eq!(class_tier, VerdictTier::Safe);
+        assert!(class_rule.is_some());
+
+        // C: write policy must still forbid minting a deletion token
+        let (tier, tok, matched) = RebuildProof::evaluate_and_mint(p, Some(&ai), &nr);
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok.is_none());
+        assert!(matched.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn all_three_agree_mints_safe_token_on_existing_g_fixture() {
+        use fadda_core::storage::write_guard;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = PathBuf::from(format!(
+            r"G:\FaddaProofTest_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let cache = root
+            .join("Users")
+            .join("Ahmed")
+            .join("AppData")
+            .join("Local")
+            .join("Google")
+            .join("Chrome")
+            .join("User Data")
+            .join("Default")
+            .join("Cache");
+        write_guard::create_dirs(&cache).unwrap();
+
+        let ai = mock_ai(FolderClass::Cache, 0.992, 0.001, false);
+        let nr = NetRefVerdict::default();
+        let (tier, tok, matched) = RebuildProof::evaluate_and_mint(&cache, Some(&ai), &nr);
         assert_eq!(tier, VerdictTier::Safe);
         assert!(tok.is_some());
+        assert!(matched.is_some());
+
+        write_guard::remove_tree_guarded(&root).unwrap();
     }
 
     #[test]
@@ -1226,9 +1345,8 @@ mod tests {
         let ai = mock_ai(FolderClass::TempLog, 0.995, 0.001, false);
         let nr = NetRefVerdict::default();
         let now = 1_700_100_000u64;
-        // 1 hour old (< 3 days min_age_days) => Review, no token
-        let (tier_fresh, tok_fresh, _) = RebuildProof::evaluate_and_mint_fast(
-            p,
+        // 1 hour old (< 3 days min_age_days) => Review in read-only classifier
+        let (tier_fresh, _) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
             false,
@@ -1238,10 +1356,8 @@ mod tests {
             &nr,
         );
         assert_eq!(tier_fresh, VerdictTier::Review);
-        assert!(tok_fresh.is_none());
-        // 10 days old (>= 3 days) => Safe + token
-        let (tier_old, tok_old, _) = RebuildProof::evaluate_and_mint_fast(
-            p,
+        // 10 days old (>= 3 days) => Safe in read-only classifier
+        let (tier_old, matched_old) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
             false,
@@ -1251,7 +1367,21 @@ mod tests {
             &nr,
         );
         assert_eq!(tier_old, VerdictTier::Safe);
-        assert!(tok_old.is_some());
+        assert!(matched_old.is_some());
+
+        // C: path must never mint a token
+        let (mint_tier, tok_old, _) = RebuildProof::evaluate_and_mint_fast(
+            p,
+            &norm,
+            rule,
+            false,
+            now - 10 * 86_400,
+            now,
+            Some(&ai),
+            &nr,
+        );
+        assert_eq!(mint_tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_old.is_none());
     }
 
     #[test]
@@ -1270,15 +1400,30 @@ mod tests {
             "C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache",
         ];
         for p in safe_cases {
+            let (class_tier, class_rule) =
+                RebuildProof::classify_path_rules(Path::new(p), Some(&ai), &nr);
+            assert_eq!(
+                class_tier,
+                VerdictTier::Safe,
+                "Expected SAFE classification for {p}"
+            );
+            assert!(class_rule.is_some(), "Expected matched rule for {p}");
+
             let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
-            assert_eq!(tier, VerdictTier::Safe, "Expected SAFE for {p}");
-            assert!(tok.is_some(), "Expected ProvenSafeToken for {p}");
+            assert_eq!(
+                tier,
+                VerdictTier::ProtectedOrUnknown,
+                "C: path must never receive a deletion token: {p}"
+            );
+            assert!(tok.is_none());
         }
 
         // Unknown app CacheStorage must NOT match cloud_app_cachestorage -> never SAFE
         let unknown_sw = Path::new(
             "C:\\Users\\bodyz\\AppData\\Roaming\\OfflineMedicalApp\\Service Worker\\CacheStorage",
         );
+        let (class_u, _) = RebuildProof::classify_path_rules(unknown_sw, Some(&ai), &nr);
+        assert_ne!(class_u, VerdictTier::Safe);
         let (tier_u, tok_u, _) = RebuildProof::evaluate_and_mint(unknown_sw, Some(&ai), &nr);
         assert_ne!(tier_u, VerdictTier::Safe);
         assert!(tok_u.is_none());
@@ -1295,6 +1440,8 @@ mod tests {
             "C:\\Windows\\SoftwareDistribution\\DataStore\\Logs",
         ];
         for p in dangerous_cases {
+            let (class_d, _) = RebuildProof::classify_path_rules(Path::new(p), Some(&ai), &nr);
+            assert_eq!(class_d, VerdictTier::ProtectedOrUnknown);
             let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
             assert_eq!(
                 tier,
@@ -1318,8 +1465,7 @@ mod tests {
         let now = 1_700_500_000u64;
 
         // 2 days old (< 7 days) => Review
-        let (t_fresh, tok_fresh, _) = RebuildProof::evaluate_and_mint_fast(
-            p,
+        let (t_fresh, _) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
             false,
@@ -1329,11 +1475,9 @@ mod tests {
             &nr,
         );
         assert_eq!(t_fresh, VerdictTier::Review);
-        assert!(tok_fresh.is_none());
 
-        // 14 days old (>= 7 days) => Safe
-        let (t_old, tok_old, _) = RebuildProof::evaluate_and_mint_fast(
-            p,
+        // 14 days old (>= 7 days) => Safe classification
+        let (t_old, matched_old) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
             false,
@@ -1343,7 +1487,21 @@ mod tests {
             &nr,
         );
         assert_eq!(t_old, VerdictTier::Safe);
-        assert!(tok_old.is_some());
+        assert!(matched_old.is_some());
+
+        // C: path must never mint a token
+        let (mint_tier, tok_old, _) = RebuildProof::evaluate_and_mint_fast(
+            p,
+            &norm,
+            rule,
+            false,
+            now - 14 * 86_400,
+            now,
+            Some(&ai),
+            &nr,
+        );
+        assert_eq!(mint_tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_old.is_none());
     }
 
     #[test]

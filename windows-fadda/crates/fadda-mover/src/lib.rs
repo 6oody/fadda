@@ -13,8 +13,8 @@
 //!    - Verifies `<Source>` resolves cleanly; if anything fails, rolls back `<Source>.fadda_backup`!
 //!    - Deletes `<Source>.fadda_backup` only AFTER junction verification succeeds.
 //! 4. Manifest + One-Click Restore:
-//!    - Records every moved app in `<StorageRoot>/moved_apps.json`.
-//!    - `restore_moved_app()` deletes the reparse point, copies files back, verifies, and cleans up.
+//!    - Records every moved app in `<StorageRoot>/moved_apps.tsv`.
+//!    - `restore_moved_app()` stages and verifies restoration before removing the reparse point.
 
 pub mod backup;
 pub mod folders;
@@ -38,9 +38,10 @@ pub use lan::{
 pub use rescue::{
     rescue_offline_entry, scan_offline_windows_drive, OfflineProfileEntry, RescueOutcome,
 };
-pub use usage::{launch_app_command, AppUsageStatus};
+pub use usage::AppUsageStatus;
 
-use fadda_core::{drives::get_free_bytes_for_path, AuditLog, StorageRoot};
+use fadda_core::{drives::get_free_bytes_for_path, storage::write_guard, AuditLog, StorageRoot};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -706,9 +707,9 @@ fn collect_key_files(root: &Path) -> Vec<(PathBuf, u64)> {
     }
 }
 
-/// Verifies after creating the junction that the junction is active, resolves to a readable directory,
-/// and all key files (.exe and sampled assets) resolve through the junction with exact sizes.
-pub fn verify_junction_post_move(
+/// Verifies after creating the junction that the junction is active, points to the verified G: target,
+/// resolves to a readable directory, and all key files (.exe and sampled assets) resolve with exact sizes.
+fn verify_junction_post_move(
     junction_path: &Path,
     dest_path: &Path,
     key_files: &[(PathBuf, u64)],
@@ -718,6 +719,7 @@ pub fn verify_junction_post_move(
     if !is_reparse_point_path(junction_path) {
         return Err("الرابط ليس NTFS Junction صالحاً".into());
     }
+    verify_junction_target_identity(junction_path, dest_path)?;
     if !junction_path.is_dir() {
         return Err("مسار الـ Junction لا يفتح كمجلد صالح".into());
     }
@@ -1026,21 +1028,32 @@ pub fn is_reparse_point_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<(u64, u64)> {
-    fs::create_dir_all(dst)?;
+pub(crate) fn copy_dir_into_guarded_dir(
+    src: &Path,
+    dst: &write_guard::GuardedDir,
+) -> io::Result<(u64, u64)> {
     let mut bytes = 0u64;
     let mut files = 0u64;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
         let meta = fs::symlink_metadata(&src_path)?;
-        if meta.is_dir() && !is_reparse_point_path(&src_path) {
-            let (b, f) = copy_dir_recursive(&src_path, &dst_path)?;
+        if meta.file_type().is_symlink() || is_reparse_point_path(&src_path) {
+            continue;
+        }
+        let fname = entry.file_name();
+        let name = fname
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "اسم ملف غير صالح UTF-8"))?;
+        if meta.is_dir() {
+            let sub_dst = dst.create_subdir_exclusive(name)?;
+            let (b, f) = copy_dir_into_guarded_dir(&src_path, &sub_dst)?;
             bytes = bytes.saturating_add(b);
             files = files.saturating_add(f);
         } else if meta.is_file() {
-            let copied = fs::copy(&src_path, &dst_path)?;
+            let mut src_file = fs::File::open(&src_path)?;
+            let mut dst_file = dst.create_file_exclusive(name)?;
+            let copied = io::copy(&mut src_file, &mut dst_file)?;
             bytes = bytes.saturating_add(copied);
             files = files.saturating_add(1);
         }
@@ -1048,25 +1061,119 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<(u64, u64)> {
     Ok((bytes, files))
 }
 
-/// Creates a genuine native Windows NTFS Directory Junction (`IO_REPARSE_TAG_MOUNT_POINT`)
-/// at `junction_path` pointing to `target_dir` using `DeviceIoControl(FSCTL_SET_REPARSE_POINT)`.
+pub(crate) fn sibling_with_suffix(path: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "المسار ليس له مجلد أب"))?;
+    let leaf = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "المسار ليس له اسم مجلد"))?;
+    let mut name = OsString::from(leaf);
+    name.push(suffix);
+    Ok(parent.join(name))
+}
+
 #[cfg(windows)]
-pub fn create_ntfs_junction(junction_path: &Path, target_dir: &Path) -> io::Result<()> {
+fn clean_win_path(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+pub(crate) fn remove_tree_no_reparse(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || is_reparse_point_path(path) {
+        if meta.is_dir() {
+            return fs::remove_dir(path);
+        }
+        return fs::remove_file(path);
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            remove_tree_no_reparse(&entry.path())?;
+        }
+        fs::remove_dir(path)
+    } else {
+        #[cfg(windows)]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(path, perms);
+                }
+            }
+        }
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(windows)]
+mod win_nt {
+    use super::*;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::ptr;
+
+    type Handle = *mut c_void;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root: Handle,
+        name: *mut UnicodeString,
+        attributes: u32,
+        security: Handle,
+        qos: Handle,
+    }
+
+    #[repr(C)]
+    struct IoStatus {
+        status_or_pointer: usize,
+        information: usize,
+    }
+
+    #[repr(C)]
+    struct FileDispositionInfo {
+        delete_file: u8,
+    }
 
     const GENERIC_WRITE: u32 = 0x4000_0000;
-    const FILE_SHARE_READ: u32 = 1;
-    const FILE_SHARE_WRITE: u32 = 2;
-    const FILE_SHARE_DELETE: u32 = 4;
-    const OPEN_EXISTING: u32 = 3;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const DELETE_RIGHT: u32 = 0x0001_0000;
+    const READ_ATTR: u32 = 0x80;
+    const FILE_ADD_FILE: u32 = 2;
+    const FILE_ADD_SUBDIRECTORY: u32 = 4;
+    const FILE_GENERIC_WRITE_MASK: u32 = 0x0012_0116;
+    const FILE_SHARE_ALL: u32 = 7;
+    const OPEN: u32 = 1;
+    const CREATE: u32 = 2;
+    const DIR: u32 = 1;
+    const NON_DIR: u32 = 0x40;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
     const INVALID_HANDLE_VALUE: isize = -1;
 
+    #[link(name = "kernel32")]
     extern "system" {
+        fn QueryDosDeviceW(name: *const u16, target: *mut u16, size: u32) -> u32;
         fn CreateFileW(
             lpFileName: *const u16,
             dwDesiredAccess: u32,
@@ -1077,7 +1184,7 @@ pub fn create_ntfs_junction(junction_path: &Path, target_dir: &Path) -> io::Resu
             hTemplateFile: isize,
         ) -> isize;
         fn DeviceIoControl(
-            hDevice: isize,
+            hDevice: Handle,
             dwIoControlCode: u32,
             lpInBuffer: *const c_void,
             nInBufferSize: u32,
@@ -1086,121 +1193,550 @@ pub fn create_ntfs_junction(junction_path: &Path, target_dir: &Path) -> io::Resu
             lpBytesReturned: *mut u32,
             lpOverlapped: *mut c_void,
         ) -> i32;
-        fn CloseHandle(hObject: isize) -> i32;
+        fn SetFileInformationByHandle(
+            h_file: Handle,
+            file_information_class: i32,
+            lp_file_information: *const c_void,
+            dw_buffer_size: u32,
+        ) -> i32;
+        fn MoveFileExW(
+            lpExistingFileName: *const u16,
+            lpNewFileName: *const u16,
+            dwFlags: u32,
+        ) -> i32;
     }
 
-    fs::create_dir_all(junction_path)?;
-
-    let target_clean = target_dir
-        .to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_string();
-    let subst_str = format!("\\??\\{}", target_clean);
-    let print_str = target_clean;
-
-    let subst_u16: Vec<u16> = std::ffi::OsStr::new(&subst_str).encode_wide().collect();
-    let print_u16: Vec<u16> = std::ffi::OsStr::new(&print_str).encode_wide().collect();
-
-    let subst_bytes = (subst_u16.len() * 2) as u16;
-    let print_bytes = (print_u16.len() * 2) as u16;
-
-    // REPARSE_DATA_BUFFER for MountPoint:
-    // u32 ReparseTag (4) + u16 ReparseDataLength (2) + u16 Reserved (2)
-    // + u16 SubstituteNameOffset (2) + u16 SubstituteNameLength (2)
-    // + u16 PrintNameOffset (2) + u16 PrintNameLength (2)
-    // + PathBuffer: subst_u16 + NUL + print_u16 + NUL
-    let path_buf_bytes = (subst_u16.len() + 1 + print_u16.len() + 1) * 2;
-    let reparse_data_len = (8 + path_buf_bytes) as u16;
-    let mut buf: Vec<u8> = Vec::with_capacity(8 + reparse_data_len as usize);
-
-    buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
-    buf.extend_from_slice(&reparse_data_len.to_le_bytes());
-    buf.extend_from_slice(&0u16.to_le_bytes());
-    // SubstituteNameOffset = 0
-    buf.extend_from_slice(&0u16.to_le_bytes());
-    buf.extend_from_slice(&subst_bytes.to_le_bytes());
-    // PrintNameOffset = subst_bytes + 2 (NUL)
-    let print_offset = subst_bytes + 2;
-    buf.extend_from_slice(&print_offset.to_le_bytes());
-    buf.extend_from_slice(&print_bytes.to_le_bytes());
-
-    for &ch in &subst_u16 {
-        buf.extend_from_slice(&ch.to_le_bytes());
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtCreateFile(
+            handle: *mut Handle,
+            access: u32,
+            attrs: *mut ObjectAttributes,
+            status: *mut IoStatus,
+            allocation: *const i64,
+            file_attrs: u32,
+            share: u32,
+            disposition: u32,
+            options: u32,
+            ea: Handle,
+            ea_len: u32,
+        ) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
     }
-    buf.extend_from_slice(&0u16.to_le_bytes());
-    for &ch in &print_u16 {
-        buf.extend_from_slice(&ch.to_le_bytes());
-    }
-    buf.extend_from_slice(&0u16.to_le_bytes());
 
-    let jw: Vec<u16> = junction_path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    let handle = unsafe {
-        CreateFileW(
-            jw.as_ptr(),
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            core::ptr::null_mut(),
-            OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-            0,
+    fn invalid() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Invalid or unsafe Windows path",
         )
-    };
-    if handle == INVALID_HANDLE_VALUE || handle == 0 {
-        let err = io::Error::last_os_error();
-        let _ = fs::remove_dir(junction_path);
-        return Err(err);
     }
 
-    let mut returned = 0u32;
-    let ok = unsafe {
-        DeviceIoControl(
-            handle,
-            FSCTL_SET_REPARSE_POINT,
-            buf.as_ptr() as *const c_void,
-            buf.len() as u32,
-            core::ptr::null_mut(),
+    fn device_volume_for_letter(letter: u8) -> io::Result<String> {
+        let name = [u16::from(letter), u16::from(b':'), 0];
+        let mut buf = [0u16; 4096];
+        let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let end = buf[..n as usize]
+            .iter()
+            .position(|&x| x == 0)
+            .ok_or_else(invalid)?;
+        let vol = String::from_utf16(&buf[..end]).map_err(|_| invalid())?;
+        let id = vol
+            .strip_prefix(r"\Device\HarddiskVolume")
+            .ok_or_else(invalid)?;
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        Ok(vol)
+    }
+
+    fn parse_nt_dir_path(path: &Path) -> io::Result<String> {
+        let s = path.to_str().ok_or_else(invalid)?;
+        let b = s.as_bytes();
+        if b.len() < 3
+            || !b[0].is_ascii_alphabetic()
+            || b[1] != b':'
+            || !matches!(b[2], b'\\' | b'/')
+        {
+            return Err(invalid());
+        }
+        let mut nt = device_volume_for_letter(b[0].to_ascii_uppercase())?;
+        let rest = &s[3..];
+        if rest.is_empty() {
+            nt.push('\\');
+            return Ok(nt);
+        }
+        for part in rest.split(['\\', '/']) {
+            let clean = write_guard::validate_component(part)?;
+            nt.push('\\');
+            nt.push_str(clean);
+        }
+        Ok(nt)
+    }
+
+    fn open_nt_with_root(
+        root: Handle,
+        name: &str,
+        access: u32,
+        disposition: u32,
+        options: u32,
+        file_attrs: u32,
+        share: u32,
+    ) -> io::Result<fs::File> {
+        let mut wide: Vec<u16> = name.encode_utf16().collect();
+        let length = u16::try_from(wide.len() * 2).map_err(|_| invalid())?;
+        let mut string = UnicodeString {
+            length,
+            maximum_length: length,
+            buffer: wide.as_mut_ptr(),
+        };
+        let mut attrs = ObjectAttributes {
+            length: core::mem::size_of::<ObjectAttributes>() as u32,
+            root,
+            name: &mut string,
+            attributes: 0x40 | 0x1000, // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
+            security: ptr::null_mut(),
+            qos: ptr::null_mut(),
+        };
+        let mut handle = ptr::null_mut();
+        let mut ios = IoStatus {
+            status_or_pointer: 0,
+            information: 0,
+        };
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access | 0x0010_0000, // SYNCHRONIZE
+                &mut attrs,
+                &mut ios,
+                ptr::null(),
+                file_attrs,
+                share,
+                disposition,
+                options | 0x20, // FILE_SYNCHRONOUS_IO_NONALERT
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if status != 0 {
+            let err = unsafe { RtlNtStatusToDosError(status) };
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        Ok(unsafe { fs::File::from_raw_handle(handle) })
+    }
+
+    fn open_nt_dir_existing(dir_path: &Path) -> io::Result<fs::File> {
+        let nt = parse_nt_dir_path(dir_path)?;
+        open_nt_with_root(
+            ptr::null_mut(),
+            &nt,
+            READ_ATTR,
+            OPEN,
+            DIR,
             0,
-            &mut returned,
-            core::ptr::null_mut(),
+            FILE_SHARE_ALL,
         )
-    };
-    unsafe { CloseHandle(handle) };
-
-    if ok == 0 {
-        let err = io::Error::last_os_error();
-        let _ = fs::remove_dir(junction_path);
-        return Err(err);
     }
-    Ok(())
-}
 
-#[cfg(not(windows))]
-pub fn create_ntfs_junction(junction_path: &Path, target_dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target_dir, junction_path)
+    fn set_delete_on_close(file: &fs::File) -> io::Result<()> {
+        let disp = FileDispositionInfo { delete_file: 1 };
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle() as Handle,
+                FILE_DISPOSITION_INFO_CLASS,
+                (&disp as *const FileDispositionInfo).cast::<c_void>(),
+                core::mem::size_of::<FileDispositionInfo>() as u32,
+            )
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (junction_path, target_dir);
+
+    fn read_mount_point_substitute_name(handle: Handle) -> io::Result<String> {
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut returned = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_GET_REPARSE_POINT,
+                ptr::null(),
+                0,
+                buf.as_mut_ptr().cast::<c_void>(),
+                buf.len() as u32,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let n = returned as usize;
+        if n < 16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Reparse buffer too short",
+            ));
+        }
+        let tag = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+        if tag != IO_REPARSE_TAG_MOUNT_POINT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Reparse point is not an NTFS mount point",
+            ));
+        }
+        let subst_off = u16::from_le_bytes(buf[8..10].try_into().unwrap()) as usize;
+        let subst_len = u16::from_le_bytes(buf[10..12].try_into().unwrap()) as usize;
+        let start = 16usize.saturating_add(subst_off);
+        let end = start.saturating_add(subst_len);
+        if end > n || !subst_len.is_multiple_of(2) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid mount point reparse offsets",
+            ));
+        }
+        let u16s: Vec<u16> = buf[start..end]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16(&u16s)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-16 mount target"))
+    }
+
+    pub(crate) fn create_ntfs_junction(junction_path: &Path, target_dir: &Path) -> io::Result<()> {
+        // Target MUST already exist on verified G: before creating any junction pointing to it.
+        drop(write_guard::open_dir_existing(target_dir)?);
+
+        let parent = junction_path.parent().ok_or_else(invalid)?;
+        let leaf = junction_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(invalid)?;
+        write_guard::validate_component(leaf)?;
+
+        let parent_handle = open_nt_dir_existing(parent)?;
+        let leaf_handle = open_nt_with_root(
+            parent_handle.as_raw_handle() as Handle,
+            leaf,
+            GENERIC_WRITE | DELETE_RIGHT,
+            CREATE,
+            DIR | FILE_OPEN_REPARSE_POINT,
+            FILE_ATTRIBUTE_DIRECTORY,
+            FILE_SHARE_ALL,
+        )?;
+
+        let target_clean = clean_win_path(target_dir);
+        let subst_str = format!("\\??\\{target_clean}");
+        let print_str = target_clean;
+
+        let subst_u16: Vec<u16> = std::ffi::OsStr::new(&subst_str).encode_wide().collect();
+        let print_u16: Vec<u16> = std::ffi::OsStr::new(&print_str).encode_wide().collect();
+
+        let subst_bytes = u16::try_from(subst_u16.len() * 2).map_err(|_| {
+            let _ = set_delete_on_close(&leaf_handle);
+            invalid()
+        })?;
+        let print_bytes = u16::try_from(print_u16.len() * 2).map_err(|_| {
+            let _ = set_delete_on_close(&leaf_handle);
+            invalid()
+        })?;
+        let path_buf_bytes = (subst_u16.len() + 1 + print_u16.len() + 1) * 2;
+        let reparse_data_len = u16::try_from(8 + path_buf_bytes).map_err(|_| {
+            let _ = set_delete_on_close(&leaf_handle);
+            invalid()
+        })?;
+
+        let mut buf: Vec<u8> = Vec::with_capacity(8 + reparse_data_len as usize);
+        buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buf.extend_from_slice(&reparse_data_len.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&subst_bytes.to_le_bytes());
+        let print_offset = subst_bytes.saturating_add(2);
+        buf.extend_from_slice(&print_offset.to_le_bytes());
+        buf.extend_from_slice(&print_bytes.to_le_bytes());
+        for &ch in &subst_u16 {
+            buf.extend_from_slice(&ch.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        for &ch in &print_u16 {
+            buf.extend_from_slice(&ch.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut returned = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                leaf_handle.as_raw_handle() as Handle,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast::<c_void>(),
+                buf.len() as u32,
+                ptr::null_mut(),
+                0,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            let _ = set_delete_on_close(&leaf_handle);
+            return Err(err);
+        }
         Ok(())
+    }
+
+    pub(crate) fn verify_junction_target_identity(
+        junction_path: &Path,
+        dest_path: &Path,
+    ) -> Result<(), String> {
+        let dest_guard = write_guard::open_dir_existing(dest_path)
+            .map_err(|e| format!("المجلد الهدف غير صالح على القرص G:: {e}"))?;
+
+        let parent = junction_path
+            .parent()
+            .ok_or_else(|| "مسار الرابط غير صالح".to_string())?;
+        let leaf = junction_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| "اسم مجلد الرابط غير صالح".to_string())?;
+        write_guard::validate_component(leaf)
+            .map_err(|e| format!("اسم مجلد الرابط غير صالح: {e}"))?;
+
+        let parent_handle =
+            open_nt_dir_existing(parent).map_err(|e| format!("تعذر فتح المجلد الأب للرابط: {e}"))?;
+        let junc_handle = open_nt_with_root(
+            parent_handle.as_raw_handle() as Handle,
+            leaf,
+            READ_ATTR,
+            OPEN,
+            DIR | FILE_OPEN_REPARSE_POINT,
+            0,
+            FILE_SHARE_ALL,
+        )
+        .map_err(|e| format!("تعذر فتح نقطة إعادة التوجيه للتحقق: {e}"))?;
+
+        let subst = read_mount_point_substitute_name(junc_handle.as_raw_handle() as Handle)
+            .map_err(|e| format!("نقطة إعادة التوجيه ليست NTFS MountPoint صالحاً: {e}"))?;
+        let expected_subst = format!("\\??\\{}", clean_win_path(dest_path));
+        if subst.trim_end_matches('\\').to_lowercase() != expected_subst.to_lowercase() {
+            return Err(format!(
+                "هدف NTFS Junction لا يطابق المجلد المنقول (فعلي: {subst}، متوقع: {expected_subst})"
+            ));
+        }
+
+        // Open through the junction (without FILE_FLAG_OPEN_REPARSE_POINT) and verify exact file ID match
+        let jw: Vec<u16> = junction_path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let followed_raw = unsafe {
+            CreateFileW(
+                jw.as_ptr(),
+                READ_ATTR | 0x0010_0000,
+                FILE_SHARE_ALL,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                0,
+            )
+        };
+        if followed_raw == INVALID_HANDLE_VALUE || followed_raw == 0 {
+            return Err(format!(
+                "تعذر فتح المجلد عبر NTFS Junction: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let followed_file = unsafe { fs::File::from_raw_handle(followed_raw as Handle) };
+        let junc_fid = write_guard::handle_file_id(&followed_file)
+            .map_err(|e| format!("تعذر قراءة هوية ملفات الرابط: {e}"))?;
+        let dest_fid = dest_guard
+            .file_id()
+            .map_err(|e| format!("تعذر قراءة هوية ملفات الهدف: {e}"))?;
+        if junc_fid != dest_fid {
+            return Err("هوية المجلد المحلول عبر NTFS Junction لا تطابق الهدف على القرص G:".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_ntfs_junction_verified(
+        junction_path: &Path,
+        expected_target: Option<&Path>,
+    ) -> io::Result<()> {
+        let parent = junction_path.parent().ok_or_else(invalid)?;
+        let leaf = junction_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(invalid)?;
+        write_guard::validate_component(leaf)?;
+
+        let parent_handle = open_nt_dir_existing(parent)?;
+        let junc_handle = open_nt_with_root(
+            parent_handle.as_raw_handle() as Handle,
+            leaf,
+            DELETE_RIGHT | READ_ATTR,
+            OPEN,
+            DIR | FILE_OPEN_REPARSE_POINT,
+            0,
+            FILE_SHARE_ALL,
+        )?;
+
+        let subst = read_mount_point_substitute_name(junc_handle.as_raw_handle() as Handle)?;
+        if let Some(target) = expected_target {
+            let expected_subst = format!("\\??\\{}", clean_win_path(target));
+            if subst.trim_end_matches('\\').to_lowercase() != expected_subst.to_lowercase() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Junction target does not match expected G: destination",
+                ));
+            }
+        }
+        set_delete_on_close(&junc_handle)
+    }
+
+    pub(crate) fn move_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
+        if fs::symlink_metadata(dst).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Destination path already exists",
+            ));
+        }
+        let sw: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dw: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe { MoveFileExW(sw.as_ptr(), dw.as_ptr(), 0) };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn create_restore_staging_dir(staging_path: &Path) -> io::Result<fs::File> {
+        let parent = staging_path.parent().ok_or_else(invalid)?;
+        let leaf = staging_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(invalid)?;
+        write_guard::validate_component(leaf)?;
+        let parent_handle = open_nt_dir_existing(parent)?;
+        open_nt_with_root(
+            parent_handle.as_raw_handle() as Handle,
+            leaf,
+            READ_ATTR | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
+            CREATE,
+            DIR,
+            FILE_ATTRIBUTE_DIRECTORY,
+            3,
+        )
+    }
+
+    pub(crate) fn copy_tree_into_restore_handle(
+        src_g: &Path,
+        dst_handle: &fs::File,
+    ) -> io::Result<(u64, u64)> {
+        let mut bytes = 0u64;
+        let mut files = 0u64;
+        for entry in fs::read_dir(src_g)? {
+            let entry = entry?;
+            let sp = entry.path();
+            let meta = fs::symlink_metadata(&sp)?;
+            if meta.file_type().is_symlink() || is_reparse_point_path(&sp) {
+                continue;
+            }
+            let fname = entry.file_name();
+            let name = fname.to_str().ok_or_else(invalid)?;
+            write_guard::validate_component(name)?;
+            if meta.is_dir() {
+                let sub = open_nt_with_root(
+                    dst_handle.as_raw_handle() as Handle,
+                    name,
+                    READ_ATTR | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
+                    CREATE,
+                    DIR,
+                    FILE_ATTRIBUTE_DIRECTORY,
+                    3,
+                )?;
+                let (b, f) = copy_tree_into_restore_handle(&sp, &sub)?;
+                bytes = bytes.saturating_add(b);
+                files = files.saturating_add(f);
+            } else if meta.is_file() {
+                let mut sf = fs::File::open(&sp)?;
+                let mut df = open_nt_with_root(
+                    dst_handle.as_raw_handle() as Handle,
+                    name,
+                    FILE_GENERIC_WRITE_MASK,
+                    CREATE,
+                    NON_DIR,
+                    FILE_ATTRIBUTE_NORMAL,
+                    3,
+                )?;
+                let n = io::copy(&mut sf, &mut df)?;
+                bytes = bytes.saturating_add(n);
+                files = files.saturating_add(1);
+            }
+        }
+        Ok((bytes, files))
     }
 }
 
 #[cfg(windows)]
-pub fn remove_ntfs_junction(junction_path: &Path) -> io::Result<()> {
-    // On Windows, RemoveDirectoryW removes a junction mount point cleanly without touching target contents
-    fs::remove_dir(junction_path)
+pub(crate) use win_nt::{
+    copy_tree_into_restore_handle, create_ntfs_junction, create_restore_staging_dir,
+    move_no_replace, remove_ntfs_junction_verified, verify_junction_target_identity,
+};
+
+#[cfg(not(windows))]
+fn windows_only() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "AppMove requires Windows NTFS volumes",
+    )
 }
 
 #[cfg(not(windows))]
-pub fn remove_ntfs_junction(junction_path: &Path) -> io::Result<()> {
-    fs::remove_file(junction_path).or_else(|_| fs::remove_dir(junction_path))
+pub(crate) fn create_ntfs_junction(_junction_path: &Path, _target_dir: &Path) -> io::Result<()> {
+    Err(windows_only())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn verify_junction_target_identity(
+    _junction_path: &Path,
+    _dest_path: &Path,
+) -> Result<(), String> {
+    Err("التحقق من NTFS Junction متاح على نظام ويندوز فقط".into())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn remove_ntfs_junction_verified(
+    _junction_path: &Path,
+    _expected_target: Option<&Path>,
+) -> io::Result<()> {
+    Err(windows_only())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn move_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
+    let _ = (src, dst);
+    Err(windows_only())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn create_restore_staging_dir(_staging_path: &Path) -> io::Result<fs::File> {
+    Err(windows_only())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn copy_tree_into_restore_handle(
+    _src_g: &Path,
+    _dst_handle: &fs::File,
+) -> io::Result<(u64, u64)> {
+    Err(windows_only())
 }
 
 pub struct AppMover {
@@ -1224,8 +1760,20 @@ impl AppMover {
         };
         let mut out = Vec::new();
         for line in txt.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() < 11 {
+            if parts.len() != 11 {
+                continue;
+            }
+            let Ok(size_bytes) = parts[8].parse::<u64>() else {
+                continue;
+            };
+            let Ok(file_count) = parts[9].parse::<u64>() else {
+                continue;
+            };
+            if parts[0].is_empty() || parts[4].is_empty() || parts[6].is_empty() {
                 continue;
             }
             out.push(MovedAppRecord {
@@ -1237,8 +1785,8 @@ impl AppMover {
                 original_drive: parts[5].into(),
                 moved_to_path: parts[6].into(),
                 current_drive: parts[7].into(),
-                size_bytes: parts[8].parse().unwrap_or(0),
-                file_count: parts[9].parse().unwrap_or(0),
+                size_bytes,
+                file_count,
                 moved_at: parts[10].into(),
             });
         }
@@ -1246,13 +1794,38 @@ impl AppMover {
     }
 
     fn save_moved_records(&self, records: &[MovedAppRecord]) -> io::Result<()> {
+        let has_delim = |s: &str| s.chars().any(|c| matches!(c, '\t' | '\r' | '\n' | '\0'));
+        let sanitize_field = |s: &str| -> String {
+            s.chars()
+                .map(|c| {
+                    if matches!(c, '\t' | '\r' | '\n' | '\0') {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
         let mut buf = String::new();
         for r in records {
+            if has_delim(&r.id)
+                || has_delim(&r.category)
+                || has_delim(&r.original_path)
+                || has_delim(&r.original_drive)
+                || has_delim(&r.moved_to_path)
+                || has_delim(&r.current_drive)
+                || has_delim(&r.moved_at)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "TSV manifest field contains forbidden delimiter",
+                ));
+            }
             buf.push_str(&format!(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 r.id,
-                r.name.replace('\t', " "),
-                r.publisher.replace('\t', " "),
+                sanitize_field(&r.name),
+                sanitize_field(&r.publisher),
                 r.category,
                 r.original_path,
                 r.original_drive,
@@ -1263,8 +1836,7 @@ impl AppMover {
                 r.moved_at
             ));
         }
-        fs::create_dir_all(&self.storage.root)?;
-        fs::write(self.manifest_path(), buf)
+        write_guard::write_atomic_replace(&self.manifest_path(), buf.as_bytes())
     }
 
     /// Scans Windows Uninstall Registry hives, Program Files, `%LocalAppData%\Programs`,
@@ -1565,40 +2137,18 @@ impl AppMover {
         apps
     }
 
-    /// Launch the official Windows uninstaller for an installed program.
-    pub fn uninstall_app(&self, app: &DetectedApp) -> Result<String, String> {
-        let cmd = app
-            .uninstall_cmd
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                format!(
-                    "لا يوجد أمر إزالة مسجل لـ «{}» — يمكنك نقله لقرص آخر بدلاً من ذلك",
-                    app.name
-                )
-            })?;
-        let res = usage::launch_app_command(cmd, "إزالة التثبيت")?;
-        let _ = self
-            .audit
-            .record("uninstall_app", &app.name, "LAUNCHED", cmd);
-        Ok(res)
+    /// Registry-derived uninstallers do not run under the Fadda write guard.
+    pub fn uninstall_app(&self, _app: &DetectedApp) -> Result<String, String> {
+        Err("إزالة التثبيت غير مسموحة: لا يمكن تقييد كتابة برنامج الإزالة.".into())
     }
 
-    /// Launch the official Windows repair / modify wizard for an installed program.
-    pub fn repair_app(&self, app: &DetectedApp) -> Result<String, String> {
-        let cmd = app
-            .repair_cmd
-            .as_deref()
-            .or(app.uninstall_cmd.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("لا يوجد خيار إصلاح مسجل للبرنامج «{}»", app.name))?;
-        let res = usage::launch_app_command(cmd, "إصلاح البرنامج")?;
-        let _ = self.audit.record("repair_app", &app.name, "LAUNCHED", cmd);
-        Ok(res)
+    /// Registry-derived repair commands have the same unrestricted side effects.
+    pub fn repair_app(&self, _app: &DetectedApp) -> Result<String, String> {
+        Err("الإصلاح غير مسموح: لا يمكن تقييد كتابة برنامج الإصلاح.".into())
     }
 
-    /// Moves any allowed folder or installed program from its current drive to `target_drive`
-    /// and replaces the original path with a transparent NTFS Directory Junction.
+    /// Moves any allowed folder or installed program from its current drive to `G:`
+    /// and replaces the original path with a verified NTFS Directory Junction.
     pub fn move_path_to_drive(
         &self,
         source_path: &Path,
@@ -1606,85 +2156,97 @@ impl AppMover {
         target_drive_letter: &str,
         subfolder: &str,
     ) -> Result<MoveOutcome, String> {
+        let src_drive = extract_drive_letter_strict(source_path)
+            .ok_or_else(|| "المسار المصدر غير صالح".to_string())?;
         check_move_allowed(source_path)?;
         if !is_ntfs_volume(source_path) {
             return Err(
                 "القرص المصدر ليس NTFS — نقل البرامج بـ Directory Junction يتطلب NTFS".into(),
             );
         }
-        let src_drive = extract_drive_letter(source_path);
         let dst_drive = target_drive_letter
             .trim()
             .trim_end_matches(&[':', '\\', '/'][..])
             .to_ascii_uppercase();
-        if dst_drive.len() != 1 {
-            return Err("حرف الدرايف الهدف غير صالح".into());
+        if dst_drive != "G" {
+            return Err("ممنوع النقل لغير القرص G: — سياسة الحماية تسمح بالنقل إلى G: فقط.".into());
         }
         if src_drive == dst_drive {
             return Err("اختر درايف هدف مختلف عن الدرايف الحالي".into());
         }
 
         let (src_bytes, _src_files) = measure_dir(source_path);
-        let dst_root = PathBuf::from(format!("{dst_drive}:\\"));
+        let dst_root = PathBuf::from(r"G:\");
         let free_bytes = get_free_bytes_for_path(&dst_root);
         let required = src_bytes.saturating_add(512 * 1024 * 1024);
         if free_bytes > 0 && free_bytes < required {
             return Err(format!(
-                "المساحة الفارغة على {}: غير كافية (محتاج {:.2} جيجا)",
-                dst_drive,
+                "المساحة الفارغة على G: غير كافية (محتاج {:.2} جيجا)",
                 src_bytes as f64 / 1_073_741_824.0
             ));
         }
 
-        let folder_leaf = sanitize_name(if app_name.trim().is_empty() {
+        let raw_leaf = if app_name.trim().is_empty() {
             source_path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("MovedApp")
         } else {
             app_name
-        });
-        let sub = if subfolder.trim().is_empty() {
+        };
+        let folder_leaf = sanitize_name(raw_leaf);
+        write_guard::validate_component(&folder_leaf)
+            .map_err(|_| "اسم مجلد التطبيق الهدف غير صالح".to_string())?;
+
+        let raw_sub = subfolder.trim();
+        let sub = if raw_sub.is_empty() {
             "FaddaApps"
         } else {
-            subfolder.trim()
+            raw_sub
         };
+        write_guard::validate_component(sub)
+            .map_err(|_| "اسم المجلد الفرعي الهدف غير صالح".to_string())?;
+
         let dest_path = dst_root.join(sub).join(&folder_leaf);
 
-        self.move_dir_to_dest_with_verifier(
-            source_path,
-            &dest_path,
-            &folder_leaf,
-            &src_drive,
-            &dst_drive,
-            verify_junction_post_move,
-        )
+        self.move_dir_to_dest_with_verifier(source_path, &dest_path, &folder_leaf, |_| Ok(()))
     }
 
-    /// Core verified move + junction swap + post-move verification + automatic rollback.
-    /// Exposed with a verifier hook so tests can prove rollback deterministically.
-    pub fn move_dir_to_dest_with_verifier<F>(
+    /// Core verified move + junction swap + mandatory post-move verification + fail-safe rollback.
+    fn move_dir_to_dest_with_verifier<F>(
         &self,
         source_path: &Path,
         dest_path: &Path,
         folder_leaf: &str,
-        src_drive: &str,
-        dst_drive: &str,
-        post_verify: F,
+        extra_verify: F,
     ) -> Result<MoveOutcome, String>
     where
-        F: Fn(&Path, &Path, &[(PathBuf, u64)], u64, u64) -> Result<(), String>,
+        F: Fn(&Path) -> Result<(), String>,
     {
         let t0 = Instant::now();
         let mut steps = Vec::new();
 
         // Step 1: Pre-flight validation
         let t_pre = Instant::now();
+        let src_drive = extract_drive_letter_strict(source_path)
+            .ok_or_else(|| "المسار المصدر غير صالح".to_string())?;
+        let dst_drive = "G";
+        write_guard::validate_component(folder_leaf)
+            .map_err(|_| "اسم مجلد التطبيق الهدف غير صالح".to_string())?;
+        check_move_allowed(source_path)?;
         if !source_path.is_dir() {
             return Err(format!("المجلد غير موجود: {}", source_path.display()));
         }
         if is_reparse_point_path(source_path) {
             return Err("هذا المجلد منقول بالفعل عبر NTFS Junction".into());
+        }
+        if !is_ntfs_volume(source_path) {
+            return Err(
+                "القرص المصدر ليس NTFS — نقل البرامج بـ Directory Junction يتطلب NTFS".into(),
+            );
+        }
+        if dest_path.starts_with(source_path) || source_path.starts_with(dest_path) {
+            return Err("لا يمكن النقل بين مسارين متداخلين".into());
         }
         check_move_allowed_on_disk(source_path)?;
         if let Some(proc_name) = find_running_process_in_dir(source_path) {
@@ -1692,10 +2254,12 @@ impl AppMover {
                 "البرنامج قيد التشغيل حالياً ({proc_name}) — أغلقه بالكامل ثم أعد المحاولة"
             ));
         }
-        if dest_path.exists() {
+        let backup_path = sibling_with_suffix(source_path, ".fadda_moving_bak")
+            .map_err(|e| format!("تعذر تحديد مسار النسخة الاحتياطية: {e}"))?;
+        if fs::symlink_metadata(&backup_path).is_ok() {
             return Err(format!(
-                "المجلد الهدف موجود بالفعل: {}",
-                dest_path.display()
+                "مسار النسخة الاحتياطية المؤقت موجود بالفعل: {}",
+                backup_path.display()
             ));
         }
         let (src_bytes, src_files) = measure_dir(source_path);
@@ -1707,13 +2271,24 @@ impl AppMover {
             duration_ms: t_pre.elapsed().as_millis() as u64,
         });
 
-        // Step 2: Verified Recursive Copy
+        // Step 2: Exclusively acquire destination on verified G: BEFORE any copy or cleanup
         let t_copy = Instant::now();
-        let (copied_bytes, copied_files) =
-            copy_dir_recursive(source_path, dest_path).map_err(|e| {
-                let _ = fs::remove_dir_all(dest_path);
-                format!("فشل النسخ (تم التراجع تلقائياً بدون أي ضرر): {e}")
+        let copy_res = {
+            let dst_guard = write_guard::create_dir_exclusive(dest_path).map_err(|e| {
+                format!(
+                    "تعذر حجز مجلد الوجهة على القرص G: ({}): {e}",
+                    dest_path.display()
+                )
             })?;
+            copy_dir_into_guarded_dir(source_path, &dst_guard)
+        };
+        let (copied_bytes, copied_files) = match copy_res {
+            Ok(counts) => counts,
+            Err(e) => {
+                let _ = write_guard::remove_tree_guarded(dest_path);
+                return Err(format!("فشل النسخ (تم التراجع تلقائياً بدون أي ضرر): {e}"));
+            }
+        };
         steps.push(MoveStep {
             step: "copy".into(),
             label_ar: format!("نسخ {} ملف إلى {}", copied_files, dest_path.display()),
@@ -1724,7 +2299,7 @@ impl AppMover {
         // Step 3: Integrity verification
         let t_ver = Instant::now();
         if copied_bytes != src_bytes || copied_files != src_files {
-            let _ = fs::remove_dir_all(dest_path);
+            let _ = write_guard::remove_tree_guarded(dest_path);
             return Err(
                 "فشل التحقق من تطابق الملفات (قد يكون البرنامج مفتوحاً) — تم الإلغاء بأمان".into(),
             );
@@ -1736,22 +2311,36 @@ impl AppMover {
             duration_ms: t_ver.elapsed().as_millis() as u64,
         });
 
-        // Step 4: Atomic rename + NTFS Directory Junction
+        // Step 4: Non-replacing atomic rename + bound NTFS Directory Junction
         let t_junc = Instant::now();
-        let backup_path = PathBuf::from(format!("{}.fadda_moving_bak", source_path.display()));
-        if let Err(e) = fs::rename(source_path, &backup_path) {
-            let _ = fs::remove_dir_all(dest_path);
+        if let Err(e) = move_no_replace(source_path, &backup_path) {
+            let _ = write_guard::remove_tree_guarded(dest_path);
             return Err(format!(
                 "تعذر قفل المجلد الأصلي (أغلق البرنامج أولاً وجرّب تاني): {e}"
             ));
         }
 
         if let Err(e) = create_ntfs_junction(source_path, dest_path) {
-            let _ = fs::rename(&backup_path, source_path);
-            let _ = fs::remove_dir_all(dest_path);
-            return Err(format!(
-                "فشل إنشاء NTFS Junction (تم استرجاع الأصل فوراً): {e}"
-            ));
+            return match move_no_replace(&backup_path, source_path) {
+                Ok(()) => {
+                    let _ = write_guard::remove_tree_guarded(dest_path);
+                    Err(format!(
+                        "فشل إنشاء NTFS Junction (تم استرجاع الأصل فوراً): {e}"
+                    ))
+                }
+                Err(rb_err) => {
+                    let _ = self.audit.record(
+                        "move_app_rollback_failed",
+                        &source_path.to_string_lossy(),
+                        "ROLLBACK_FAILED",
+                        &format!("junction={e}; restore_rename={rb_err}"),
+                    );
+                    Err(format!(
+                        "فشل إنشاء NTFS Junction ({e}) وتعذر استعادة المجلد الأصلي ({rb_err}) — تم الإبقاء على النسخة السليمة في {}",
+                        dest_path.display()
+                    ))
+                }
+            };
         }
         steps.push(MoveStep {
             step: "junction".into(),
@@ -1760,37 +2349,56 @@ impl AppMover {
             duration_ms: t_junc.elapsed().as_millis() as u64,
         });
 
-        // Step 5: Post-move verification BEFORE deleting backup; automatic rollback on ANY failure
-        let t_post = Instant::now();
-        if let Err(reason) = post_verify(source_path, dest_path, &key_files, src_bytes, src_files) {
-            let _ = remove_ntfs_junction(source_path);
-            let _ = fs::rename(&backup_path, source_path);
-            let _ = fs::remove_dir_all(dest_path);
+        let rollback_after_junction = |reason: &str| -> String {
+            if let Err(rem_err) = remove_ntfs_junction_verified(source_path, Some(dest_path)) {
+                let _ = self.audit.record(
+                    "move_app_rollback_failed",
+                    &source_path.to_string_lossy(),
+                    "ROLLBACK_FAILED",
+                    &format!("reason={reason}; remove_junction={rem_err}"),
+                );
+                return format!(
+                    "فشل التحقق بعد النقل ({reason}) وتعذر إزالة NTFS Junction ({rem_err}) — تم الإبقاء على النسخة السليمة في {}",
+                    dest_path.display()
+                );
+            }
+            if let Err(ren_err) = move_no_replace(&backup_path, source_path) {
+                let _ = self.audit.record(
+                    "move_app_rollback_failed",
+                    &source_path.to_string_lossy(),
+                    "ROLLBACK_FAILED",
+                    &format!("reason={reason}; rename_backup={ren_err}"),
+                );
+                return format!(
+                    "فشل التحقق بعد النقل ({reason}) وتعذر استعادة النسخة الاحتياطية ({ren_err}) — تم الإبقاء على النسخة السليمة في {}",
+                    dest_path.display()
+                );
+            }
+            let _ = write_guard::remove_tree_guarded(dest_path);
             let _ = self.audit.record(
                 "move_app_rollback",
                 &source_path.to_string_lossy(),
                 "ROLLED_BACK",
-                &reason,
+                reason,
             );
-            return Err(format!(
+            format!(
                 "فشل التحقق بعد النقل ({reason}) — تم التراجع التلقائي واسترجاع البرنامج كما كان"
-            ));
+            )
+        };
+
+        // Step 5: Mandatory junction + target identity verification BEFORE deleting backup
+        let t_post = Instant::now();
+        if let Err(reason) =
+            verify_junction_post_move(source_path, dest_path, &key_files, src_bytes, src_files)
+                .and_then(|()| extra_verify(source_path))
+        {
+            return Err(rollback_after_junction(&reason));
         }
         steps.push(MoveStep {
             step: "post_verify".into(),
             label_ar: "التحقق من عمل الـ Junction والملفات التنفيذية بنجاح".into(),
             status: "verified".into(),
             duration_ms: t_post.elapsed().as_millis() as u64,
-        });
-
-        // Step 6: Remove backup to reclaim space immediately
-        let t_clean = Instant::now();
-        let _ = fs::remove_dir_all(&backup_path);
-        steps.push(MoveStep {
-            step: "cleanup".into(),
-            label_ar: format!("تحرير المساحة على {src_drive}:"),
-            status: "done".into(),
-            duration_ms: t_clean.elapsed().as_millis() as u64,
         });
 
         let now_secs = SystemTime::now()
@@ -1807,6 +2415,7 @@ impl AppMover {
             )
         );
 
+        // Persist manifest BEFORE deleting source backup; roll back cleanly if manifest save fails.
         let mut records = self.load_moved_records();
         records.retain(|r| r.id != id);
         records.push(MovedAppRecord {
@@ -1815,14 +2424,29 @@ impl AppMover {
             publisher: "Windows".into(),
             category: "utility".into(),
             original_path: source_path.to_string_lossy().into_owned(),
-            original_drive: src_drive.to_string(),
+            original_drive: src_drive.clone(),
             moved_to_path: dest_path.to_string_lossy().into_owned(),
             current_drive: dst_drive.to_string(),
             size_bytes: copied_bytes,
             file_count: copied_files,
             moved_at: format!("{now_secs}"),
         });
-        let _ = self.save_moved_records(&records);
+        if let Err(e) = self.save_moved_records(&records) {
+            return Err(rollback_after_junction(&format!(
+                "فشل حفظ سجل البرامج المنقولة على G:: {e}"
+            )));
+        }
+
+        // Step 6: Remove source backup ONLY after verification + manifest persistence succeeded
+        let t_clean = Instant::now();
+        let _ = remove_tree_no_reparse(&backup_path);
+        steps.push(MoveStep {
+            step: "cleanup".into(),
+            label_ar: format!("تحرير المساحة على {src_drive}:"),
+            status: "done".into(),
+            duration_ms: t_clean.elapsed().as_millis() as u64,
+        });
+
         let _ = self.audit.record(
             "move_app",
             &source_path.to_string_lossy(),
@@ -1840,13 +2464,12 @@ impl AppMover {
             elapsed_ms: t0.elapsed().as_millis() as u64,
             junction_created: true,
             steps,
-            message_ar: format!(
-                "تم نقل «{folder_leaf}» إلى {dst_drive}: بنجاح مع NTFS Junction نشط!"
-            ),
+            message_ar: format!("تم نقل «{folder_leaf}» إلى G: بنجاح مع NTFS Junction نشط!"),
         })
     }
 
-    /// Reverses an NTFS junction move and brings files back to their original drive.
+    /// Reverses a verified NTFS junction move: stages & verifies files in a sibling on the
+    /// original volume BEFORE removing the verified junction, and preserves G: on any failure.
     pub fn restore_moved_app(&self, app_id: &str) -> Result<MoveOutcome, String> {
         let t0 = Instant::now();
         let mut records = self.load_moved_records();
@@ -1856,39 +2479,104 @@ impl AppMover {
         let rec = records[pos].clone();
         let orig_path = PathBuf::from(&rec.original_path);
         let moved_path = PathBuf::from(&rec.moved_to_path);
-        if !moved_path.is_dir() {
-            return Err("المجلد المنقول غير موجود على الدرايف الهدف".into());
+
+        if write_guard::validate_write_path(&moved_path).is_err() || !moved_path.is_dir() {
+            return Err("المجلد المنقول غير موجود أو غير صالح على القرص G:".into());
+        }
+        check_move_allowed(&orig_path)?;
+        if !is_ntfs_volume(&orig_path) {
+            return Err("المسار الأصلي ليس على وحدة NTFS صالحة".into());
+        }
+        if let Some(proc_name) = find_running_process_in_dir(&orig_path)
+            .or_else(|| find_running_process_in_dir(&moved_path))
+        {
+            return Err(format!(
+                "البرنامج قيد التشغيل حالياً ({proc_name}) — أغلقه بالكامل ثم أعد الاستعادة"
+            ));
         }
 
+        // Verify live junction points to the exact G: target BEFORE mutating anything.
+        verify_junction_target_identity(&orig_path, &moved_path)
+            .map_err(|e| format!("فشل التحقق من رابط NTFS Junction قبل الاستعادة: {e}"))?;
+
+        let restore_staging = sibling_with_suffix(&orig_path, ".fadda_restoring_tmp")
+            .map_err(|e| format!("تعذر تحديد مسار التجهيز المؤقت للاستعادة: {e}"))?;
+        if fs::symlink_metadata(&restore_staging).is_ok() {
+            return Err(format!(
+                "مجلد التجهيز المؤقت موجود بالفعل: {}",
+                restore_staging.display()
+            ));
+        }
+
+        let (src_bytes, src_files) = measure_dir(&moved_path);
         let mut steps = Vec::new();
+
+        // Step 1: Copy into exclusive sibling staging directory while live junction remains active
         let t1 = Instant::now();
-        remove_ntfs_junction(&orig_path)
-            .map_err(|e| format!("فشل إزالة NTFS Junction (أغلق البرنامج أولاً): {e}"))?;
+        let staging_handle = create_restore_staging_dir(&restore_staging)
+            .map_err(|e| format!("تعذر إنشاء مجلد التجهيز للاستعادة: {e}"))?;
+        let copy_res = copy_tree_into_restore_handle(&moved_path, &staging_handle);
+        drop(staging_handle);
+        let (copied_bytes, copied_files) = match copy_res {
+            Ok(counts) => counts,
+            Err(e) => {
+                let _ = remove_tree_no_reparse(&restore_staging);
+                return Err(format!(
+                    "فشل تجهيز ملفات الاستعادة (الرابط ونسخة G: ما زالا سليمين): {e}"
+                ));
+            }
+        };
+        if copied_bytes != src_bytes || copied_files != src_files {
+            let _ = remove_tree_no_reparse(&restore_staging);
+            return Err(
+                "عدم تطابق الملفات المجهزة للاستعادة — تم الإلغاء والحفاظ على نسخة G:".into(),
+            );
+        }
         steps.push(MoveStep {
-            step: "remove_junction".into(),
-            label_ar: "إزالة رابط NTFS Junction".into(),
-            status: "done".into(),
+            step: "copy_back".into(),
+            label_ar: format!("تجهيز والتحقق من {} ملف قبل التبديل", copied_files),
+            status: "verified".into(),
             duration_ms: t1.elapsed().as_millis() as u64,
         });
 
+        // Step 2: Remove ONLY the verified junction and move verified staging into place
         let t2 = Instant::now();
-        let (copied_bytes, copied_files) =
-            copy_dir_recursive(&moved_path, &orig_path).map_err(|e| {
-                let _ = fs::remove_dir_all(&orig_path);
-                let _ = create_ntfs_junction(&orig_path, &moved_path);
-                format!("فشل إرجاع الملفات (تم استعادة الرابط): {e}")
-            })?;
+        if let Err(e) = remove_ntfs_junction_verified(&orig_path, Some(&moved_path)) {
+            let _ = remove_tree_no_reparse(&restore_staging);
+            return Err(format!(
+                "فشل إزالة NTFS Junction (أغلق البرنامج أولاً — نسخة G: محفوظة): {e}"
+            ));
+        }
+        if let Err(e) = move_no_replace(&restore_staging, &orig_path) {
+            let _ = create_ntfs_junction(&orig_path, &moved_path);
+            let _ = self.audit.record(
+                "restore_app_failed",
+                &rec.original_path,
+                "FAILED_PRESERVED_G",
+                &format!("{e}"),
+            );
+            return Err(format!(
+                "فشل نقل المجلد المُستعاد إلى مكانه الأصلي ({e}) — تم الحفاظ على نسخة G: سليمة في {}",
+                moved_path.display()
+            ));
+        }
         steps.push(MoveStep {
-            step: "copy_back".into(),
-            label_ar: format!("إرجاع {} ملف إلى {}", copied_files, orig_path.display()),
-            status: "verified".into(),
+            step: "remove_junction".into(),
+            label_ar: "إزالة رابط NTFS Junction وتثبيت المجلد الأصلي".into(),
+            status: "done".into(),
             duration_ms: t2.elapsed().as_millis() as u64,
         });
 
-        let t3 = Instant::now();
-        let _ = fs::remove_dir_all(&moved_path);
+        // Step 3: Persist updated manifest BEFORE removing G: copy
         records.remove(pos);
-        let _ = self.save_moved_records(&records);
+        if let Err(e) = self.save_moved_records(&records) {
+            return Err(format!(
+                "تمت استعادة الملفات لكن تعذر تحديث سجل البرامج ({e}) — تم الإبقاء على نسخة G: مؤقتاً"
+            ));
+        }
+
+        let t3 = Instant::now();
+        let _ = write_guard::remove_tree_guarded(&moved_path);
         let _ = self.audit.record(
             "restore_app",
             &rec.original_path,
@@ -1897,7 +2585,7 @@ impl AppMover {
         );
         steps.push(MoveStep {
             step: "cleanup".into(),
-            label_ar: "تنظيف النسخة المؤقتة".into(),
+            label_ar: "تنظيف النسخة المؤقتة على G:".into(),
             status: "done".into(),
             duration_ms: t3.elapsed().as_millis() as u64,
         });
@@ -1917,12 +2605,29 @@ impl AppMover {
     }
 }
 
+fn extract_drive_letter_strict(path: &Path) -> Option<String> {
+    let s = path.to_str()?;
+    let b = s.as_bytes();
+    if b.len() >= 4 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
+        Some((b[0] as char).to_ascii_uppercase().to_string())
+    } else {
+        None
+    }
+}
+
 fn sanitize_name(s: &str) -> String {
-    s.chars()
-        .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
-        .collect::<String>()
-        .trim()
-        .to_string()
+    let filtered: String = s
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let trimmed = filtered.trim().trim_end_matches([' ', '.']).to_string();
+    if trimmed == "." || trimmed == ".." {
+        String::new()
+    } else {
+        trimmed
+    }
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -1957,144 +2662,6 @@ mod tests {
     }
 
     #[test]
-    fn on_disk_denylist_blocks_uwp_and_kernel_drivers() {
-        let base = std::env::temp_dir().join(format!(
-            "fadda_mover_denylist_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let uwp_dir = base.join("UwpApp");
-        let drv_dir = base.join("DriverApp");
-        let clean_dir = base.join("CleanApp");
-        fs::create_dir_all(&uwp_dir).unwrap();
-        fs::create_dir_all(drv_dir.join("bin")).unwrap();
-        fs::create_dir_all(&clean_dir).unwrap();
-
-        fs::write(uwp_dir.join("AppxManifest.xml"), b"<Package/>").unwrap();
-        fs::write(drv_dir.join("bin").join("filter.sys"), b"MZ-driver").unwrap();
-        fs::write(clean_dir.join("app.exe"), b"MZ-app").unwrap();
-
-        assert!(check_move_allowed_on_disk(&uwp_dir).is_err());
-        assert!(check_move_allowed_on_disk(&drv_dir).is_err());
-        assert!(check_move_allowed_on_disk(&clean_dir).is_ok());
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn move_creates_working_junction_and_restore_brings_files_back() {
-        let base = std::env::temp_dir().join(format!(
-            "fadda_mover_ok_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let storage_dir = base.join("storage");
-        let src_dir = base.join("drive_c").join("SampleApp");
-        let dst_dir = base.join("drive_g").join("FaddaApps").join("SampleApp");
-        fs::create_dir_all(src_dir.join("data")).unwrap();
-        fs::create_dir_all(&storage_dir).unwrap();
-        fs::write(src_dir.join("sample.exe"), b"MZ-SAMPLE-EXECUTABLE").unwrap();
-        fs::write(src_dir.join("data").join("cfg.bin"), b"0123456789ABCDEF").unwrap();
-        let expected_bytes = 20u64 + 16u64;
-
-        let mover = AppMover::new(StorageRoot {
-            root: storage_dir.clone(),
-        });
-
-        let out = mover
-            .move_dir_to_dest_with_verifier(
-                &src_dir,
-                &dst_dir,
-                "SampleApp",
-                "C",
-                "G",
-                verify_junction_post_move,
-            )
-            .expect("move should succeed");
-
-        assert!(out.junction_created);
-        assert_eq!(out.moved_bytes, expected_bytes);
-        assert!(is_reparse_point_path(&src_dir));
-        assert_eq!(
-            fs::read(src_dir.join("sample.exe")).unwrap(),
-            b"MZ-SAMPLE-EXECUTABLE"
-        );
-        assert_eq!(
-            fs::read(src_dir.join("data").join("cfg.bin")).unwrap(),
-            b"0123456789ABCDEF"
-        );
-
-        // Restore must remove junction and move real files back to src_dir
-        let restored = mover
-            .restore_moved_app(&out.app_id)
-            .expect("restore should succeed");
-        assert!(!restored.junction_created);
-        assert_eq!(restored.moved_bytes, expected_bytes);
-        assert!(!is_reparse_point_path(&src_dir));
-        assert!(!dst_dir.exists());
-        assert_eq!(
-            fs::read(src_dir.join("sample.exe")).unwrap(),
-            b"MZ-SAMPLE-EXECUTABLE"
-        );
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn failed_post_move_verification_rolls_back_cleanly() {
-        let base = std::env::temp_dir().join(format!(
-            "fadda_mover_rollback_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let storage_dir = base.join("storage");
-        let src_dir = base.join("drive_c").join("RollbackApp");
-        let dst_dir = base.join("drive_g").join("FaddaApps").join("RollbackApp");
-        fs::create_dir_all(&src_dir).unwrap();
-        fs::create_dir_all(&storage_dir).unwrap();
-        fs::write(src_dir.join("app.exe"), b"ORIGINAL-EXE-BYTES").unwrap();
-
-        let mover = AppMover::new(StorageRoot {
-            root: storage_dir.clone(),
-        });
-
-        let err = mover
-            .move_dir_to_dest_with_verifier(
-                &src_dir,
-                &dst_dir,
-                "RollbackApp",
-                "C",
-                "G",
-                |_junc, _dst, _keys, _b, _f| Err("injected verification failure".into()),
-            )
-            .expect_err("move must fail and roll back when post-verification fails");
-
-        assert!(err.contains("injected verification failure"));
-        assert!(
-            !is_reparse_point_path(&src_dir),
-            "junction must be removed on rollback"
-        );
-        assert!(src_dir.is_dir(), "original directory must be restored");
-        assert!(
-            !dst_dir.exists(),
-            "destination copy must be cleaned up on rollback"
-        );
-        assert_eq!(
-            fs::read(src_dir.join("app.exe")).unwrap(),
-            b"ORIGINAL-EXE-BYTES"
-        );
-        assert!(mover.load_moved_records().is_empty());
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn critical_services_denylist_blocks_service_paths() {
         assert!(check_move_allowed(Path::new(r"C:\Program Files\TrustedInstaller")).is_err());
         assert!(check_move_allowed(Path::new(r"C:\Program Files\Windows Update")).is_err());
@@ -2106,31 +2673,389 @@ mod tests {
     }
 
     #[test]
-    fn post_move_verification_validates_shortcuts_and_uninstall_entries() {
-        let base = std::env::temp_dir().join(format!(
-            "fadda_mover_lnk_uninst_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let app_dir = base.join("MyApp");
-        let desktop_dir = base.join("Desktop");
-        fs::create_dir_all(&app_dir).unwrap();
-        fs::create_dir_all(&desktop_dir).unwrap();
-        fs::write(app_dir.join("myapp.exe"), b"MZ-APP").unwrap();
-        fs::write(app_dir.join("uninstall.exe"), b"MZ-UNINST").unwrap();
+    fn uninstall_and_repair_are_denied() {
+        let mover = AppMover::new(StorageRoot {
+            root: PathBuf::from(r"G:\FaddaMoverUnit"),
+        });
+        let dummy = DetectedApp {
+            id: "reg-1".into(),
+            name: "Dummy".into(),
+            publisher: "Pub".into(),
+            version: "1.0".into(),
+            category: "utility".into(),
+            drive_letter: "C".into(),
+            original_drive_letter: "C".into(),
+            install_path: PathBuf::from(r"C:\Program Files\Dummy"),
+            size_bytes: 0,
+            file_count: 0,
+            is_movable: false,
+            block_reason_ar: None,
+            is_moved: false,
+            moved_to_path: None,
+            moved_at: None,
+            junction_active: false,
+            is_running: false,
+            last_used_days: None,
+            usage_status: AppUsageStatus::Unknown,
+            usage_source: String::new(),
+            uninstall_cmd: Some(r"C:\Program Files\Dummy\uninstall.exe".into()),
+            repair_cmd: Some(r"C:\Program Files\Dummy\repair.exe".into()),
+        };
+        assert!(mover.uninstall_app(&dummy).is_err());
+        assert!(mover.repair_app(&dummy).is_err());
+        assert!(usage::launch_app_command("calc.exe", "test").is_err());
+    }
 
-        // Create a .lnk file containing an ASCII reference to app_dir\myapp.exe
+    #[test]
+    fn rejects_non_g_destination_and_traversal_names() {
+        let mover = AppMover::new(StorageRoot {
+            root: PathBuf::from(r"G:\FaddaMoverUnit"),
+        });
+        assert!(mover
+            .move_path_to_drive(Path::new(r"D:\SomeApp"), "App", "C", "FaddaApps")
+            .is_err());
+        assert!(mover
+            .move_path_to_drive(Path::new(r"D:\SomeApp"), "App", "D", "FaddaApps")
+            .is_err());
+        assert!(mover
+            .move_path_to_drive(Path::new(r"G:\SomeApp"), "App", "G", "FaddaApps")
+            .is_err());
+        assert!(mover
+            .move_path_to_drive(Path::new(r"D:\SomeApp"), "App", "G", "..")
+            .is_err());
+        assert!(mover
+            .move_path_to_drive(Path::new(r"D:\SomeApp"), "..", "G", "FaddaApps")
+            .is_err());
+        assert!(mover
+            .move_path_to_drive(Path::new(r"D:\SomeApp"), "CON", "G", "FaddaApps")
+            .is_err());
+    }
+
+    #[test]
+    fn tsv_rejects_delimiter_injection() {
+        let mover = AppMover::new(StorageRoot {
+            root: PathBuf::from(r"G:\FaddaMoverUnit"),
+        });
+        let bad = MovedAppRecord {
+            id: "id\tbad".into(),
+            name: "App".into(),
+            publisher: "Pub".into(),
+            category: "utility".into(),
+            original_path: r"D:\App".into(),
+            original_drive: "D".into(),
+            moved_to_path: r"G:\FaddaApps\App".into(),
+            current_drive: "G".into(),
+            size_bytes: 10,
+            file_count: 1,
+            moved_at: "1".into(),
+        };
+        assert!(mover.save_moved_records(&[bad]).is_err());
+    }
+
+    #[cfg(windows)]
+    fn acquire_g_test_root(prefix: &str) -> write_guard::GuardedDir {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = PathBuf::from(format!(r"G:\{prefix}_{}_{}", std::process::id(), nanos));
+        write_guard::create_dir_exclusive(&path)
+            .expect("exclusive G: test fixture dir must succeed")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_disk_denylist_blocks_uwp_and_kernel_drivers() {
+        use std::io::Write;
+        let base_guard = acquire_g_test_root("FaddaMoverDeny");
+        let base = base_guard.path().to_path_buf();
+
+        let uwp_guard = base_guard.create_subdir_exclusive("UwpApp").unwrap();
+        uwp_guard
+            .create_file_exclusive("AppxManifest.xml")
+            .unwrap()
+            .write_all(b"<Package/>")
+            .unwrap();
+
+        let drv_guard = base_guard.create_subdir_exclusive("DriverApp").unwrap();
+        let drv_bin = drv_guard.create_subdir_exclusive("bin").unwrap();
+        drv_bin
+            .create_file_exclusive("filter.sys")
+            .unwrap()
+            .write_all(b"MZ-driver")
+            .unwrap();
+
+        let clean_guard = base_guard.create_subdir_exclusive("CleanApp").unwrap();
+        clean_guard
+            .create_file_exclusive("app.exe")
+            .unwrap()
+            .write_all(b"MZ-app")
+            .unwrap();
+
+        assert!(check_move_allowed_on_disk(uwp_guard.path()).is_err());
+        assert!(check_move_allowed_on_disk(drv_guard.path()).is_err());
+        assert!(check_move_allowed_on_disk(clean_guard.path()).is_ok());
+
+        drop(clean_guard);
+        drop(drv_bin);
+        drop(drv_guard);
+        drop(uwp_guard);
+        drop(base_guard);
+        write_guard::remove_tree_guarded(&base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn move_and_restore_on_verified_g_fixture_verifies_junction_identity() {
+        use std::io::Write;
+        let base_guard = acquire_g_test_root("FaddaMoverOk");
+        let base = base_guard.path().to_path_buf();
+
+        let storage_guard = base_guard.create_subdir_exclusive("storage").unwrap();
+        let src_parent = base_guard.create_subdir_exclusive("src_vol").unwrap();
+        let app_guard = src_parent.create_subdir_exclusive("SampleApp").unwrap();
+        let data_guard = app_guard.create_subdir_exclusive("data").unwrap();
+        app_guard
+            .create_file_exclusive("sample.exe")
+            .unwrap()
+            .write_all(b"MZ-SAMPLE-EXECUTABLE")
+            .unwrap();
+        data_guard
+            .create_file_exclusive("cfg.bin")
+            .unwrap()
+            .write_all(b"0123456789ABCDEF")
+            .unwrap();
+
+        let src_dir = app_guard.path().to_path_buf();
+        let storage_dir = storage_guard.path().to_path_buf();
+        let dst_dir = base.join("dst_vol").join("FaddaApps").join("SampleApp");
+        let expected_bytes = 20u64 + 16u64;
+
+        drop(data_guard);
+        drop(app_guard);
+        drop(src_parent);
+        drop(storage_guard);
+        drop(base_guard);
+
+        let mover = AppMover::new(StorageRoot {
+            root: storage_dir.clone(),
+        });
+
+        let out = mover
+            .move_dir_to_dest_with_verifier(&src_dir, &dst_dir, "SampleApp", |_| Ok(()))
+            .expect("G: fixture move should succeed");
+
+        assert!(out.junction_created);
+        assert_eq!(out.moved_bytes, expected_bytes);
+        assert!(is_reparse_point_path(&src_dir));
+        assert!(verify_junction_target_identity(&src_dir, &dst_dir).is_ok());
+        assert_eq!(
+            fs::read(src_dir.join("sample.exe")).unwrap(),
+            b"MZ-SAMPLE-EXECUTABLE"
+        );
+        assert_eq!(
+            fs::read(src_dir.join("data").join("cfg.bin")).unwrap(),
+            b"0123456789ABCDEF"
+        );
+
+        let restored = mover
+            .restore_moved_app(&out.app_id)
+            .expect("restore should succeed");
+        assert!(!restored.junction_created);
+        assert_eq!(restored.moved_bytes, expected_bytes);
+        assert!(!is_reparse_point_path(&src_dir));
+        assert!(!dst_dir.exists());
+        assert!(mover.load_moved_records().is_empty());
+        assert_eq!(
+            fs::read(src_dir.join("sample.exe")).unwrap(),
+            b"MZ-SAMPLE-EXECUTABLE"
+        );
+
+        write_guard::remove_tree_guarded(&base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_post_move_verification_rolls_back_cleanly_on_g() {
+        use std::io::Write;
+        let base_guard = acquire_g_test_root("FaddaMoverRollback");
+        let base = base_guard.path().to_path_buf();
+
+        let storage_guard = base_guard.create_subdir_exclusive("storage").unwrap();
+        let src_parent = base_guard.create_subdir_exclusive("src_vol").unwrap();
+        let app_guard = src_parent.create_subdir_exclusive("RollbackApp").unwrap();
+        app_guard
+            .create_file_exclusive("app.exe")
+            .unwrap()
+            .write_all(b"ORIGINAL-EXE-BYTES")
+            .unwrap();
+
+        let src_dir = app_guard.path().to_path_buf();
+        let storage_dir = storage_guard.path().to_path_buf();
+        let dst_dir = base.join("dst_vol").join("FaddaApps").join("RollbackApp");
+
+        drop(app_guard);
+        drop(src_parent);
+        drop(storage_guard);
+        drop(base_guard);
+
+        let mover = AppMover::new(StorageRoot { root: storage_dir });
+
+        let err = mover
+            .move_dir_to_dest_with_verifier(&src_dir, &dst_dir, "RollbackApp", |_| {
+                Err("injected verification failure".into())
+            })
+            .expect_err("move must fail and roll back when post-verification fails");
+
+        assert!(err.contains("injected verification failure"));
+        assert!(!is_reparse_point_path(&src_dir));
+        assert!(src_dir.is_dir());
+        assert!(!dst_dir.exists());
+        assert_eq!(
+            fs::read(src_dir.join("app.exe")).unwrap(),
+            b"ORIGINAL-EXE-BYTES"
+        );
+        assert!(mover.load_moved_records().is_empty());
+
+        write_guard::remove_tree_guarded(&base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_destination_acquisition_never_deletes_preexisting_dir() {
+        use std::io::Write;
+        let base_guard = acquire_g_test_root("FaddaMoverPreexist");
+        let base = base_guard.path().to_path_buf();
+
+        let storage_guard = base_guard.create_subdir_exclusive("storage").unwrap();
+        let src_parent = base_guard.create_subdir_exclusive("src_vol").unwrap();
+        let app_guard = src_parent.create_subdir_exclusive("MyApp").unwrap();
+        app_guard
+            .create_file_exclusive("app.exe")
+            .unwrap()
+            .write_all(b"MZ-APP")
+            .unwrap();
+
+        let dst_parent = base_guard.create_subdir_exclusive("dst_vol").unwrap();
+        let existing_dst = dst_parent.create_subdir_exclusive("MyApp").unwrap();
+        existing_dst
+            .create_file_exclusive("keep.txt")
+            .unwrap()
+            .write_all(b"DO-NOT-DELETE")
+            .unwrap();
+
+        let src_dir = app_guard.path().to_path_buf();
+        let dst_dir = existing_dst.path().to_path_buf();
+        let storage_dir = storage_guard.path().to_path_buf();
+
+        drop(existing_dst);
+        drop(dst_parent);
+        drop(app_guard);
+        drop(src_parent);
+        drop(storage_guard);
+        drop(base_guard);
+
+        let mover = AppMover::new(StorageRoot { root: storage_dir });
+        assert!(mover
+            .move_dir_to_dest_with_verifier(&src_dir, &dst_dir, "MyApp", |_| Ok(()))
+            .is_err());
+        assert_eq!(
+            fs::read(dst_dir.join("keep.txt")).unwrap(),
+            b"DO-NOT-DELETE"
+        );
+
+        write_guard::remove_tree_guarded(&base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cross_volume_d_to_g_move_and_restore_when_d_available() {
+        let Ok(cwd) = std::env::current_dir() else {
+            return;
+        };
+        let cwd_s = cwd.to_string_lossy().to_ascii_uppercase();
+        if !cwd_s.starts_with("D:\\") || !is_ntfs_volume(Path::new(r"D:\")) {
+            return;
+        }
+        if !Path::new(r"G:\").exists() {
+            return;
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d_base =
+            cwd.join("target")
+                .join(format!("fadda_cross_d_{}_{}", std::process::id(), nanos));
+        let d_src = d_base.join("CrossApp");
+        if fs::create_dir_all(&d_src).is_err() {
+            return;
+        }
+        fs::write(d_src.join("cross.exe"), b"MZ-CROSS-VOL").unwrap();
+
+        let g_guard = acquire_g_test_root("FaddaCrossG");
+        let g_base = g_guard.path().to_path_buf();
+        let g_storage = g_base.join("storage");
+        drop(g_guard);
+        write_guard::create_dirs(&g_storage).unwrap();
+
+        let sub = format!("FaddaCrossTest_{}_{}", std::process::id(), nanos);
+        let mover = AppMover::new(StorageRoot {
+            root: g_storage.clone(),
+        });
+        let out = mover
+            .move_path_to_drive(&d_src, "CrossApp", "G", &sub)
+            .expect("D: -> G: cross-volume move must succeed");
+        let dst_dir = PathBuf::from(&out.destination_path);
+        assert!(out.junction_created);
+        assert!(verify_junction_target_identity(&d_src, &dst_dir).is_ok());
+        assert_eq!(fs::read(d_src.join("cross.exe")).unwrap(), b"MZ-CROSS-VOL");
+
+        let restored = mover
+            .restore_moved_app(&out.app_id)
+            .expect("D: <- G: restore must succeed");
+        assert!(!restored.junction_created);
+        assert!(!is_reparse_point_path(&d_src));
+        assert!(!dst_dir.exists());
+        assert_eq!(fs::read(d_src.join("cross.exe")).unwrap(), b"MZ-CROSS-VOL");
+
+        let _ = remove_tree_no_reparse(&d_base);
+        let _ = write_guard::remove_tree_guarded(&PathBuf::from(format!(r"G:\{sub}")));
+        let _ = write_guard::remove_tree_guarded(&g_base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn post_move_verification_validates_shortcuts_and_uninstall_entries() {
+        use std::io::Write;
+        let base_guard = acquire_g_test_root("FaddaMoverLnk");
+        let base = base_guard.path().to_path_buf();
+
+        let app_guard = base_guard.create_subdir_exclusive("MyApp").unwrap();
+        let desktop_guard = base_guard.create_subdir_exclusive("Desktop").unwrap();
+        app_guard
+            .create_file_exclusive("myapp.exe")
+            .unwrap()
+            .write_all(b"MZ-APP")
+            .unwrap();
+        app_guard
+            .create_file_exclusive("uninstall.exe")
+            .unwrap()
+            .write_all(b"MZ-UNINST")
+            .unwrap();
+
+        let app_dir = app_guard.path().to_path_buf();
+        let desktop_dir = desktop_guard.path().to_path_buf();
+
         let lnk_path = desktop_dir.join("MyApp.lnk");
         let lnk_payload = format!(
             "\x4C\x00\x00\x00LNKHEADER{}\\{}\x00",
             app_dir.to_string_lossy().replace('/', "\\"),
             "myapp.exe"
         );
-        fs::write(&lnk_path, lnk_payload.as_bytes()).unwrap();
+        write_guard::write_atomic_replace(&lnk_path, lnk_payload.as_bytes()).unwrap();
 
-        // Valid shortcut + valid Uninstall refs must pass
         assert_eq!(
             verify_shortcuts_for_junction(&app_dir, std::slice::from_ref(&desktop_dir)).unwrap(),
             1
@@ -2147,19 +3072,21 @@ mod tests {
             2
         );
 
-        // Broken Uninstall ref must fail
         let bad_uninstall = vec![format!(
             "{}\\missing_uninst.exe",
             app_dir.to_string_lossy().replace('/', "\\")
         )];
         assert!(verify_uninstall_entries_for_junction(&app_dir, &bad_uninstall).is_err());
 
-        // Broken shortcut target must fail
-        fs::remove_file(app_dir.join("myapp.exe")).unwrap();
+        drop(desktop_guard);
+        drop(app_guard);
+        drop(base_guard);
+
+        write_guard::remove_tree_guarded(&app_dir.join("myapp.exe")).unwrap();
         assert!(
             verify_shortcuts_for_junction(&app_dir, std::slice::from_ref(&desktop_dir)).is_err()
         );
 
-        let _ = fs::remove_dir_all(&base);
+        write_guard::remove_tree_guarded(&base).unwrap();
     }
 }

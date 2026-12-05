@@ -4,7 +4,7 @@
 //!   so space is actually freed immediately (Owner Decision 5).
 //! - REVIEW items always move to non-C: 30-day quarantine with manifest and byte-identical Undo.
 
-use fadda_core::{AuditLog, StorageRoot};
+use fadda_core::{storage::write_guard, AuditLog, StorageRoot};
 use fadda_guard::HardGuard;
 use fadda_proof::{ProvenSafeToken, RebuildProof};
 use std::fs;
@@ -213,7 +213,7 @@ impl SafeExecutor {
         rep
     }
 
-    /// Move an item to non-C: quarantine with a manifest for byte-identical one-click Undo.
+    /// Move an item to verified G: quarantine with a manifest for byte-identical one-click Undo.
     pub fn quarantine_move(&self, src: &Path) -> io::Result<()> {
         if !HardGuard::check(src).is_allowed() {
             return Err(io::Error::new(
@@ -222,21 +222,23 @@ impl SafeExecutor {
             ));
         }
         let qroot = self.storage.quarantine_dir();
-        fs::create_dir_all(&qroot)?;
+        write_guard::create_dirs(&qroot)?;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let slot = qroot.join(format!("q_{ts}"));
-        fs::create_dir_all(&slot)?;
+        write_guard::create_dirs(&slot)?;
         let fname = src
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No filename"))?;
         let dst = slot.join(fname);
 
-        // Copy + remove works across volumes (C: -> G:\FaddaData\quarantine)
         copy_recursive(src, &dst)?;
-        fs::write(slot.join("origin.txt"), src.to_string_lossy().as_bytes())?;
+        write_guard::write_atomic_replace(
+            &slot.join("origin.txt"),
+            src.to_string_lossy().as_bytes(),
+        )?;
         delete_tree_safe(src)?;
         Ok(())
     }
@@ -252,7 +254,7 @@ impl SafeExecutor {
             .any(|ent| ent.path().join("origin.txt").is_file())
     }
 
-    /// One-click Undo: restore all quarantined slots byte-identically back to their original paths.
+    /// One-click Undo: restore all quarantined slots byte-identically back to their verified G: paths.
     pub fn restore_latest_quarantine(&self) -> io::Result<usize> {
         let qroot = self.storage.quarantine_dir();
         if !qroot.exists() {
@@ -270,18 +272,23 @@ impl SafeExecutor {
                 if item.file_name() == "origin.txt" {
                     continue;
                 }
-                if let Some(parent) = orig.parent() {
-                    fs::create_dir_all(parent)?;
-                }
+                let parent = orig.parent().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Quarantine origin has no parent",
+                    )
+                })?;
+                write_guard::create_dirs(parent)?;
+                write_guard::validate_write_path(parent)?;
                 copy_recursive(&item.path(), &orig)?;
                 restored += 1;
             }
-            let _ = fs::remove_dir_all(&slot);
+            let _ = write_guard::remove_tree_guarded(&slot);
         }
         Ok(restored)
     }
 
-    /// Purge quarantine slots older than `max_age_days` so non-C: storage never grows unbounded.
+    /// Purge quarantine slots older than `max_age_days` so G: storage never grows unbounded.
     pub fn purge_expired_quarantine(&self, max_age_days: u32) -> io::Result<usize> {
         let qroot = self.storage.quarantine_dir();
         if !qroot.exists() {
@@ -295,7 +302,7 @@ impl SafeExecutor {
             if let Ok(meta) = fs::metadata(&slot) {
                 if let Ok(modified) = meta.modified() {
                     if let Ok(age) = now.duration_since(modified) {
-                        if age > max_age && fs::remove_dir_all(&slot).is_ok() {
+                        if age > max_age && write_guard::remove_tree_guarded(&slot).is_ok() {
                             purged += 1;
                         }
                     }
@@ -315,7 +322,7 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         ));
     }
     if meta.is_dir() {
-        fs::create_dir_all(dst)?;
+        write_guard::create_dirs(dst)?;
         for ent in fs::read_dir(src)?.flatten() {
             copy_recursive(&ent.path(), &dst.join(ent.file_name()))?;
         }
@@ -418,15 +425,49 @@ mod tests {
     }
 
     #[test]
+    fn quarantine_move_blocks_c_drive_path() {
+        let exec = SafeExecutor::new(
+            StorageRoot {
+                root: PathBuf::from(r"G:\FaddaExecUnit"),
+            },
+            512,
+        );
+        let err = exec
+            .quarantine_move(Path::new(r"C:\Users\Alice\AppData\Local\Temp\x.tmp"))
+            .expect_err("quarantine_move must block C: paths");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn quarantine_and_undo_restores_byte_identical_file() {
-        let base = std::env::temp_dir().join("fadda_exec_quarantine_test");
-        let _ = fs::remove_dir_all(&base);
-        let qroot = base.join("fadda_store");
-        let work = base.join("work_cache");
-        fs::create_dir_all(&work).unwrap();
-        let target = work.join("sample.dat");
+        use std::io::Write;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = PathBuf::from(format!(
+            r"G:\FaddaExecTest_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let base_guard = write_guard::create_dir_exclusive(&base)
+            .expect("exclusive G: test fixture dir must succeed");
+        let qroot_guard = base_guard.create_subdir_exclusive("fadda_store").unwrap();
+        let work_guard = base_guard.create_subdir_exclusive("work_cache").unwrap();
         let payload = b"Fadda byte-identical quarantine verification payload 1234567890";
-        fs::write(&target, payload).unwrap();
+        work_guard
+            .create_file_exclusive("sample.dat")
+            .unwrap()
+            .write_all(payload)
+            .unwrap();
+
+        let qroot = qroot_guard.path().to_path_buf();
+        let target = work_guard.path().join("sample.dat");
+        drop(work_guard);
+        drop(qroot_guard);
+        drop(base_guard);
 
         let exec = SafeExecutor::new(StorageRoot { root: qroot }, 512);
         assert!(!exec.has_quarantine_slots());
@@ -439,6 +480,6 @@ mod tests {
         assert!(!exec.has_quarantine_slots());
         assert_eq!(fs::read(&target).unwrap(), payload);
 
-        let _ = fs::remove_dir_all(&base);
+        write_guard::remove_tree_guarded(&base).unwrap();
     }
 }

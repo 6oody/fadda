@@ -1502,10 +1502,14 @@ mod tests {
         let rule = RebuildProof::match_rule(path).expect("temp rule");
         let ai = build_rule_ai_suggestion(rule);
         let net = build_local_rule_netref();
+        let (class_tier, class_matched) = RebuildProof::classify_path_rules(path, Some(&ai), &net);
+        assert_eq!(class_tier, VerdictTier::Safe);
+        assert!(class_matched.is_some());
+
         let (tier, tok_opt, matched) = RebuildProof::evaluate_and_mint(path, Some(&ai), &net);
-        assert_eq!(tier, VerdictTier::Safe);
-        assert!(tok_opt.is_some());
-        assert!(matched.is_some());
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_opt.is_none());
+        assert!(matched.is_none());
     }
 
     #[test]

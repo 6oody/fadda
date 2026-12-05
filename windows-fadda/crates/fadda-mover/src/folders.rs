@@ -2,10 +2,11 @@
 //! away from a full C: drive to another drive safely, with byte+count verification and rollback.
 
 use crate::{
-    create_ntfs_junction, extract_drive_letter, is_reparse_point_path, measure_dir, MoveOutcome,
-    MoveStep,
+    copy_dir_into_guarded_dir, create_ntfs_junction, extract_drive_letter, is_reparse_point_path,
+    measure_dir, move_no_replace, remove_ntfs_junction_verified, remove_tree_no_reparse,
+    sibling_with_suffix, verify_junction_target_identity, MoveOutcome, MoveStep,
 };
-use fadda_core::{drives::get_free_bytes_for_path, AuditLog, StorageRoot};
+use fadda_core::{drives::get_free_bytes_for_path, storage::write_guard, AuditLog, StorageRoot};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -75,9 +76,8 @@ pub fn discover_personal_folders(storage: &StorageRoot) -> Vec<PersonalFolderInf
     out
 }
 
-/// Safely move a personal folder (e.g. `C:\Users\Name\Downloads`) to `<Target>:\FaddaUserFolders\<Folder>`
-/// with verified copy, Windows Shell Folder registry redirection + compatibility NTFS junction,
-/// and automatic rollback on any error. NEVER allows moving onto C:.
+/// Safely move a personal folder (e.g. `C:\Users\Name\Downloads`) to `G:\FaddaUserFolders\<Folder>`
+/// with verified copy, verified NTFS junction, and automatic rollback on any error. G: only.
 pub fn move_personal_folder(
     storage: &StorageRoot,
     folder: &PersonalFolderInfo,
@@ -89,15 +89,12 @@ pub fn move_personal_folder(
         .trim()
         .trim_end_matches(&[':', '\\', '/'][..])
         .to_ascii_uppercase();
-    if drv.len() != 1 || !drv.as_bytes()[0].is_ascii_alphabetic() {
-        return Err("حرف القرص الهدف غير صالح".into());
-    }
-    if drv == "C" {
-        return Err("ممنوع نقل المجلدات الشخصية إلى القرص C: — اختر قرصاً آخر".into());
+    if drv != "G" {
+        return Err("ممنوع نقل المجلدات الشخصية لغير القرص G: — اختر القرص G:".into());
     }
     if drv.eq_ignore_ascii_case(&folder.drive_letter) {
         return Err(format!(
-            "المجلد «{}» موجود بالفعل على القرص {drv}:",
+            "المجلد «{}» موجود بالفعل على القرص G:",
             folder.name_ar
         ));
     }
@@ -111,23 +108,36 @@ pub fn move_personal_folder(
     let sub_name = folder
         .current_path
         .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| folder.id.clone());
-    let dest_root = PathBuf::from(format!("{drv}:\\FaddaUserFolders"));
-    let dest_path = dest_root.join(&sub_name);
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "اسم المجلد الشخصي غير صالح".to_string())?;
+    write_guard::validate_component(sub_name)
+        .map_err(|_| "اسم المجلد الشخصي غير صالح".to_string())?;
+    let dest_path = PathBuf::from(r"G:\FaddaUserFolders").join(sub_name);
 
-    move_personal_folder_to_dest(storage, &audit, folder, &dest_path, t0)
+    move_personal_folder_to_dest(storage, &audit, folder, &dest_path, t0, true)
 }
 
-pub fn move_personal_folder_to_dest(
+fn move_personal_folder_to_dest(
     storage: &StorageRoot,
     audit: &AuditLog,
     folder: &PersonalFolderInfo,
     dest_path: &Path,
     t0: Instant,
+    update_shell_registry: bool,
 ) -> Result<MoveOutcome, String> {
     let mut steps = Vec::new();
     let s1 = Instant::now();
+    if is_reparse_point_path(&folder.current_path) {
+        return Err("المجلد منقول بالفعل عبر NTFS Junction".into());
+    }
+    let backup_path = sibling_with_suffix(&folder.current_path, ".fadda_folder_bak")
+        .map_err(|e| format!("تعذر تحديد مسار النسخة المؤقتة: {e}"))?;
+    if fs::symlink_metadata(&backup_path).is_ok() {
+        return Err(format!(
+            "مسار النسخة الاحتياطية المؤقت موجود بالفعل: {}",
+            backup_path.display()
+        ));
+    }
     let (src_bytes, src_files) = measure_dir(&folder.current_path);
     let free = dest_path.parent().map(get_free_bytes_for_path).unwrap_or(0);
     let safety_margin = 128 * 1024 * 1024u64;
@@ -147,22 +157,24 @@ pub fn move_personal_folder_to_dest(
     });
 
     let s2 = Instant::now();
-    fs::create_dir_all(dest_path)
-        .map_err(|e| format!("تعذر إنشاء مجلد الوجهة {}: {e}", dest_path.display()))?;
-    let mut copied_bytes = 0u64;
-    let mut copied_files = 0u64;
-    copy_dir_all(
-        &folder.current_path,
-        dest_path,
-        &mut copied_bytes,
-        &mut copied_files,
-    )
-    .map_err(|e| {
-        let _ = fs::remove_dir_all(dest_path);
-        format!("فشل نسخ الملفات إلى الوجهة وتم التراجع بأمان: {e}")
-    })?;
+    let copy_res = {
+        let dst_guard = write_guard::create_dir_exclusive(dest_path).map_err(|e| {
+            format!(
+                "تعذر حجز مجلد الوجهة على القرص G: ({}): {e}",
+                dest_path.display()
+            )
+        })?;
+        copy_dir_into_guarded_dir(&folder.current_path, &dst_guard)
+    };
+    let (copied_bytes, copied_files) = match copy_res {
+        Ok(counts) => counts,
+        Err(e) => {
+            let _ = write_guard::remove_tree_guarded(dest_path);
+            return Err(format!("فشل نسخ الملفات إلى الوجهة وتم التراجع بأمان: {e}"));
+        }
+    };
     if copied_bytes != src_bytes || copied_files != src_files {
-        let _ = fs::remove_dir_all(dest_path);
+        let _ = write_guard::remove_tree_guarded(dest_path);
         return Err(format!(
             "عدم تطابق التحقق بعد النسخ (نُسخ {copied_files}/{src_files} ملف) — تم التراجع بدون فقدان أي بيانات"
         ));
@@ -174,34 +186,54 @@ pub fn move_personal_folder_to_dest(
         duration_ms: s2.elapsed().as_millis() as u64,
     });
 
-    // Update Windows User Shell Folders registry key (best-effort on Windows) + create NTFS Junction
-    // so both new apps and legacy hardcoded paths continue working seamlessly.
     let s3 = Instant::now();
-    let backup_path = folder.current_path.with_file_name(format!(
-        "{}.fadda_folder_bak",
-        folder
-            .current_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-    ));
-    let mut junction_created = false;
-    if fs::rename(&folder.current_path, &backup_path).is_ok() {
-        match create_ntfs_junction(&folder.current_path, dest_path) {
-            Ok(()) => {
-                junction_created = true;
-                let _ = fs::remove_dir_all(&backup_path);
-            }
-            Err(_) => {
-                // Roll back rename cleanly if junction creation is unavailable
-                let _ = fs::rename(&backup_path, &folder.current_path);
-            }
-        }
+    if let Err(e) = move_no_replace(&folder.current_path, &backup_path) {
+        let _ = write_guard::remove_tree_guarded(dest_path);
+        return Err(format!(
+            "تعذر قفل المجلد الأصلي للنقل (أغلق البرامج المفتوحة ثم أعد المحاولة): {e}"
+        ));
     }
+
+    if let Err(e) = create_ntfs_junction(&folder.current_path, dest_path) {
+        return match move_no_replace(&backup_path, &folder.current_path) {
+            Ok(()) => {
+                let _ = write_guard::remove_tree_guarded(dest_path);
+                Err(format!("فشل إنشاء NTFS Junction (تم استرجاع الأصل فوراً): {e}"))
+            }
+            Err(rb_err) => Err(format!(
+                "فشل إنشاء NTFS Junction ({e}) وتعذر استرجاع الأصل ({rb_err}) — النسخة السليمة محفوظة في {}",
+                dest_path.display()
+            )),
+        };
+    }
+
+    if let Err(reason) = verify_junction_target_identity(&folder.current_path, dest_path) {
+        if remove_ntfs_junction_verified(&folder.current_path, Some(dest_path)).is_ok()
+            && move_no_replace(&backup_path, &folder.current_path).is_ok()
+        {
+            let _ = write_guard::remove_tree_guarded(dest_path);
+        }
+        return Err(format!("فشل التحقق من هوية الرابط ({reason})"));
+    }
+
+    if let Err(e) = record_moved_folder_manifest(storage, folder, dest_path, copied_bytes) {
+        if remove_ntfs_junction_verified(&folder.current_path, Some(dest_path)).is_ok()
+            && move_no_replace(&backup_path, &folder.current_path).is_ok()
+        {
+            let _ = write_guard::remove_tree_guarded(dest_path);
+        }
+        return Err(format!("تعذر حفظ سجل المجلدات المنقولة على G:: {e}"));
+    }
+
+    let _ = remove_tree_no_reparse(&backup_path);
+
     #[cfg(windows)]
-    {
+    if update_shell_registry {
         let _ = win_shell_reg::set_user_shell_folder(&folder.reg_value_name, dest_path);
     }
+    #[cfg(not(windows))]
+    let _ = update_shell_registry;
+
     steps.push(MoveStep {
         step: "redirect".into(),
         label_ar: "توجيه مسار ويندوز والربط التلقائي".into(),
@@ -209,8 +241,6 @@ pub fn move_personal_folder_to_dest(
         duration_ms: s3.elapsed().as_millis() as u64,
     });
 
-    // Record move in non-C: manifest
-    let _ = record_moved_folder_manifest(storage, folder, dest_path, copied_bytes);
     let _ = audit.record(
         "move_personal_folder",
         &folder.current_path.to_string_lossy(),
@@ -226,7 +256,7 @@ pub fn move_personal_folder_to_dest(
         junction_path: folder.current_path.to_string_lossy().into_owned(),
         moved_bytes: copied_bytes,
         elapsed_ms: t0.elapsed().as_millis() as u64,
-        junction_created,
+        junction_created: true,
         steps,
         message_ar: format!(
             "تم نقل مجلد «{}» ({:.2} GB) إلى {} بأمان وتحديث مسار ويندوز.",
@@ -235,27 +265,6 @@ pub fn move_personal_folder_to_dest(
             dest_path.display()
         ),
     })
-}
-
-fn copy_dir_all(src: &Path, dst: &Path, bytes: &mut u64, files: &mut u64) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let sp = entry.path();
-        let dp = dst.join(entry.file_name());
-        let meta = fs::symlink_metadata(&sp)?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            copy_dir_all(&sp, &dp, bytes, files)?;
-        } else if meta.is_file() {
-            let n = fs::copy(&sp, &dp)?;
-            *bytes = bytes.saturating_add(n);
-            *files = files.saturating_add(1);
-        }
-    }
-    Ok(())
 }
 
 fn record_moved_folder_manifest(
@@ -274,7 +283,7 @@ fn record_moved_folder_manifest(
         bytes
     );
     existing.push_str(&line);
-    fs::write(manifest_path, existing)
+    write_guard::write_atomic_replace(&manifest_path, existing.as_bytes())
 }
 
 fn resolve_shell_folder_path(reg_val: &str, fallback: &Path) -> PathBuf {
@@ -442,15 +451,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn move_personal_folder_copies_verifies_and_blocks_c_target() {
-        let base = std::env::temp_dir().join("fadda_personal_folder_test");
-        let _ = fs::remove_dir_all(&base);
-        let src = base.join("Downloads");
-        let dst = base.join("TargetDrive/FaddaUserFolders/Downloads");
-        let data = base.join("fadda_data");
-        fs::create_dir_all(&src).unwrap();
-        fs::create_dir_all(&data).unwrap();
-        fs::write(src.join("report.pdf"), vec![42u8; 8192]).unwrap();
+    fn move_personal_folder_blocks_c_and_non_g_targets() {
+        let info = PersonalFolderInfo {
+            id: "downloads".into(),
+            name_ar: "التنزيلات (Downloads)".into(),
+            reg_value_name: "Downloads".into(),
+            current_path: PathBuf::from(r"C:\Users\Alice\Downloads"),
+            drive_letter: "C".into(),
+            size_bytes: 8192,
+            file_count: 1,
+            is_moved: false,
+        };
+        let storage = StorageRoot {
+            root: PathBuf::from(r"G:\FaddaFolderUnit"),
+        };
+        assert!(move_personal_folder(&storage, &info, "C").is_err());
+        assert!(move_personal_folder(&storage, &info, "D").is_err());
+        assert!(move_personal_folder(&storage, &info, "E").is_err());
+
+        let on_g = PersonalFolderInfo {
+            drive_letter: "G".into(),
+            current_path: PathBuf::from(r"G:\Users\Alice\Downloads"),
+            ..info
+        };
+        assert!(move_personal_folder(&storage, &on_g, "G").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn move_personal_folder_to_verified_g_fixture() {
+        use std::io::Write;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base_path = PathBuf::from(format!(
+            r"G:\FaddaFolderTest_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let base_guard = write_guard::create_dir_exclusive(&base_path)
+            .expect("exclusive G: fixture dir must succeed");
+        let src_guard = base_guard.create_subdir_exclusive("Downloads").unwrap();
+        src_guard
+            .create_file_exclusive("report.pdf")
+            .unwrap()
+            .write_all(&vec![42u8; 8192])
+            .unwrap();
+        let data_guard = base_guard.create_subdir_exclusive("fadda_data").unwrap();
+
+        let src = src_guard.path().to_path_buf();
+        let dst = base_path
+            .join("TargetG")
+            .join("FaddaUserFolders")
+            .join("Downloads");
+        let data = data_guard.path().to_path_buf();
+
+        drop(data_guard);
+        drop(src_guard);
+        drop(base_guard);
 
         let storage = StorageRoot { root: data };
         let info = PersonalFolderInfo {
@@ -464,17 +525,17 @@ mod tests {
             is_moved: false,
         };
 
-        // Must block C: as destination
-        assert!(move_personal_folder(&storage, &info, "C").is_err());
-
-        // Real move to custom dest must copy, verify, and record manifest
         let audit = AuditLog::new(storage.audit_log_path());
-        let out = move_personal_folder_to_dest(&storage, &audit, &info, &dst, Instant::now())
-            .expect("folder move should succeed");
+        let out =
+            move_personal_folder_to_dest(&storage, &audit, &info, &dst, Instant::now(), false)
+                .expect("folder move on verified G: fixture should succeed");
         assert_eq!(out.moved_bytes, 8192);
+        assert!(verify_junction_target_identity(&src, &dst).is_ok());
+        assert_eq!(fs::read(src.join("report.pdf")).unwrap(), vec![42u8; 8192]);
         assert!(dst.join("report.pdf").is_file());
         assert!(storage.moved_folders_path().is_file());
 
-        let _ = fs::remove_dir_all(&base);
+        remove_ntfs_junction_verified(&src, Some(&dst)).unwrap();
+        write_guard::remove_tree_guarded(&base_path).unwrap();
     }
 }

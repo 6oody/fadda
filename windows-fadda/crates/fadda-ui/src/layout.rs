@@ -2643,7 +2643,7 @@ fn build_unused_apps_panel(
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
 
-        // Left action buttons: Uninstall + Repair
+        // Left action buttons: Uninstall + Repair (disabled under G:-only write guard)
         let uninst_rect = Rect::new(card.x + 14.0, ry + 17.0, 74.0, 32.0);
         b.button(
             uninst_rect,
@@ -2652,7 +2652,7 @@ fn build_unused_apps_panel(
             p.ghost_hover,
             p.danger_fg,
             Some(p.danger_fg),
-            !state.apps_busy && app.uninstall_cmd.is_some(),
+            false,
             UiAction::UninstallApp(orig_idx),
         );
         let repair_rect = Rect::new(card.x + 94.0, ry + 17.0, 62.0, 32.0);
@@ -2663,7 +2663,7 @@ fn build_unused_apps_panel(
             p.ghost_hover,
             p.ink,
             Some(p.border),
-            !state.apps_busy && (app.repair_cmd.is_some() || app.uninstall_cmd.is_some()),
+            false,
             UiAction::RepairApp(orig_idx),
         );
 
