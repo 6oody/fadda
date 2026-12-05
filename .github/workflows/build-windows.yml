@@ -1,11 +1,13 @@
 name: Build Windows fadda.exe (x86_64)
 
+
 on:
   push:
     branches:
       - "agent-handoff/**"
       - main
   workflow_dispatch:
+
 
 jobs:
   build-windows:
@@ -24,7 +26,26 @@ jobs:
         run: cargo fmt --check
       - name: Verify clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Provision G: test volume (512 MB NTFS VHDX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vhdx = "C:\fadda-test-g.vhdx"
+          @"
+          create vdisk file="$vhdx" maximum=512 type=expandable
+          select vdisk file="$vhdx"
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick label="FaddaTest"
+          assign letter=G
+          "@ | Out-File -Encoding ascii "$env:TEMP\create-g.txt"
+          diskpart /s "$env:TEMP\create-g.txt"
+          if (-not (Test-Path G:\)) { throw "G: volume not mounted" }
+          New-Item -ItemType Directory -Force -Path "G:\fadda-test-temp" | Out-Null
       - name: Run unit tests (cargo test --workspace)
+        env:
+          TEMP: G:\fadda-test-temp
+          TMP: G:\fadda-test-temp
         run: cargo test --workspace
       - name: Build release fadda.exe
         run: cargo build --release --bin fadda
