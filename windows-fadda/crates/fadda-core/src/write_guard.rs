@@ -587,7 +587,7 @@ mod win {
             CREATE,
             NON_DIR,
             FILE_ATTRIBUTE_NORMAL,
-            3,
+            7,
         )?;
 
         if let Err(e) = tmp_file.write_all(data).and_then(|_| tmp_file.sync_all()) {
