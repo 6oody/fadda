@@ -362,7 +362,7 @@ mod win {
             disposition,
             options,
             0,
-            3, // FILE_SHARE_READ | FILE_SHARE_WRITE; no delete sharing
+            7, // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
         )
     }
 
