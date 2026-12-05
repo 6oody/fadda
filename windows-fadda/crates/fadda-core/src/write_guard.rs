@@ -2,25 +2,38 @@
 use std::{fs::File, io, path::Path};
 
 fn denied() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, "G: write policy denied path")
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "G: write policy denied path",
+    )
 }
 
 // Parse before normalization: do not silently discard traversal, stream or device syntax.
 fn parts(path: &Path) -> io::Result<Vec<&str>> {
     let s = path.to_str().ok_or_else(denied)?;
     let b = s.as_bytes();
-    if b.len() < 4 || !b[0].eq_ignore_ascii_case(&b'G') || b[1] != b':' ||
-        !matches!(b[2], b'\\' | b'/') {
+    if b.len() < 4
+        || !b[0].eq_ignore_ascii_case(&b'G')
+        || b[1] != b':'
+        || !matches!(b[2], b'\\' | b'/')
+    {
         return Err(denied());
     }
-    s[3..].split(['\\', '/']).map(|part| {
-        if part.is_empty() || part.ends_with([' ', '.']) ||
-            part.chars().any(|c| c.is_control() || "<>:\"|?*".contains(c)) {
-            Err(denied())
-        } else {
-            Ok(part)
-        }
-    }).collect()
+    s[3..]
+        .split(['\\', '/'])
+        .map(|part| {
+            if part.is_empty()
+                || part.ends_with([' ', '.'])
+                || part
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+            {
+                Err(denied())
+            } else {
+                Ok(part)
+            }
+        })
+        .collect()
 }
 
 #[cfg(not(windows))]
@@ -35,19 +48,19 @@ pub fn validate_write_path(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn open_append(path: &Path) -> io::Result<File> {
+pub fn open_append(path: &Path) -> io::Result<File> {
     Err(unavailable(path))
 }
 
 #[cfg(not(windows))]
-pub(super) fn create_dirs(path: &Path) -> io::Result<()> {
+pub fn create_dirs(path: &Path) -> io::Result<()> {
     Err(unavailable(path))
 }
 
 #[cfg(windows)]
 pub use win::validate_write_path;
 #[cfg(windows)]
-pub(super) use win::{create_dirs, open_append};
+pub use win::{create_dirs, open_append};
 
 #[cfg(windows)]
 mod win {
@@ -87,9 +100,17 @@ mod win {
     #[link(name = "ntdll")]
     extern "system" {
         fn NtCreateFile(
-            handle: *mut Handle, access: u32, attrs: *mut ObjectAttributes,
-            status: *mut IoStatus, allocation: *const i64, file_attrs: u32,
-            share: u32, disposition: u32, options: u32, ea: Handle, ea_len: u32,
+            handle: *mut Handle,
+            access: u32,
+            attrs: *mut ObjectAttributes,
+            status: *mut IoStatus,
+            allocation: *const i64,
+            file_attrs: u32,
+            share: u32,
+            disposition: u32,
+            options: u32,
+            ea: Handle,
+            ea_len: u32,
         ) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
     }
@@ -101,9 +122,14 @@ mod win {
         if n == 0 {
             return Err(io::Error::last_os_error());
         }
-        let end = buf[..n as usize].iter().position(|&x| x == 0).ok_or_else(denied)?;
+        let end = buf[..n as usize]
+            .iter()
+            .position(|&x| x == 0)
+            .ok_or_else(denied)?;
         let name = String::from_utf16(&buf[..end]).map_err(|_| denied())?;
-        let id = name.strip_prefix(r"\Device\HarddiskVolume").ok_or_else(denied)?;
+        let id = name
+            .strip_prefix(r"\Device\HarddiskVolume")
+            .ok_or_else(denied)?;
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(denied());
         }
@@ -112,7 +138,11 @@ mod win {
 
     fn volume() -> io::Result<String> {
         let g = device(b'G')?;
-        if g == device(b'C')? { Err(denied()) } else { Ok(g) }
+        if g == device(b'C')? {
+            Err(denied())
+        } else {
+            Ok(g)
+        }
     }
 
     const OPEN: u32 = 1;
@@ -125,7 +155,11 @@ mod win {
     fn open(name: &str, access: u32, disposition: u32, options: u32) -> io::Result<File> {
         let mut wide: Vec<u16> = name.encode_utf16().collect();
         let length = u16::try_from(wide.len() * 2).map_err(|_| denied())?;
-        let mut string = UnicodeString { length, maximum_length: length, buffer: wide.as_mut_ptr() };
+        let mut string = UnicodeString {
+            length,
+            maximum_length: length,
+            buffer: wide.as_mut_ptr(),
+        };
         let mut attrs = ObjectAttributes {
             length: size_of::<ObjectAttributes>() as u32,
             root: ptr::null_mut(),
@@ -135,14 +169,23 @@ mod win {
             qos: ptr::null_mut(),
         };
         let mut handle = ptr::null_mut();
-        let mut ios = IoStatus { status_or_pointer: 0, information: 0 };
+        let mut ios = IoStatus {
+            status_or_pointer: 0,
+            information: 0,
+        };
         let status = unsafe {
             NtCreateFile(
-                &mut handle, access | 0x0010_0000, // SYNCHRONIZE
-                &mut attrs, &mut ios, ptr::null(), 0,
+                &mut handle,
+                access | 0x0010_0000, // SYNCHRONIZE
+                &mut attrs,
+                &mut ios,
+                ptr::null(),
+                0,
                 3, // FILE_SHARE_READ | FILE_SHARE_WRITE; no delete sharing
-                disposition, options | 0x20, // FILE_SYNCHRONOUS_IO_NONALERT
-                ptr::null_mut(), 0,
+                disposition,
+                options | 0x20, // FILE_SYNCHRONOUS_IO_NONALERT
+                ptr::null_mut(),
+                0,
             )
         };
         if status != 0 {
@@ -163,25 +206,33 @@ mod win {
     pub fn validate_write_path(path: &Path) -> io::Result<()> {
         let parts = parts(path)?;
         let mut name = volume()?;
-        for p in parts { push(&mut name, p); }
+        for p in parts {
+            push(&mut name, p);
+        }
         open(&name, READ_ATTR, OPEN, 0).map(drop)
     }
 
-    pub(crate) fn open_append(path: &Path) -> io::Result<File> {
+    pub fn open_append(path: &Path) -> io::Result<File> {
         let parts = parts(path)?;
         let mut name = volume()?;
-        for p in parts { push(&mut name, p); }
+        for p in parts {
+            push(&mut name, p);
+        }
         open(&name, APPEND, OPEN_IF, NON_DIR)
     }
 
-    pub(crate) fn create_dirs(path: &Path) -> io::Result<()> {
+    pub fn create_dirs(path: &Path) -> io::Result<()> {
         let parts = parts(path)?;
         let mut name = volume()?;
         let last = parts.len() - 1;
         for (i, p) in parts.into_iter().enumerate() {
             push(&mut name, p);
             // Require add-file and add-subdirectory rights on the selected root.
-            let access = if i == last { READ_ATTR | 2 | 4 } else { READ_ATTR };
+            let access = if i == last {
+                READ_ATTR | 2 | 4
+            } else {
+                READ_ATTR
+            };
             drop(open(&name, access, OPEN_IF, DIR)?);
         }
         Ok(())
@@ -195,8 +246,17 @@ mod tests {
     #[test]
     fn rejects_other_volumes_and_ambiguous_names() {
         for p in [
-            r"C:\a", r"D:\a", r"G:a", r"\a", r"a", r"\\server\share\a",
-            r"\\?\G:\a", r"G:\", r"G:\..\a", r"G:\a:b", r"G:\x. \y",
+            r"C:\a",
+            r"D:\a",
+            r"G:a",
+            r"\a",
+            r"a",
+            r"\\server\share\a",
+            r"\\?\G:\a",
+            r"G:\",
+            r"G:\..\a",
+            r"G:\a:b",
+            r"G:\x. \y",
         ] {
             assert!(parts(Path::new(p)).is_err(), "{p}");
         }
