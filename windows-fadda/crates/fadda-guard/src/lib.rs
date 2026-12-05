@@ -12,7 +12,6 @@
 //! - Zero-allocation hot-path string matching (`check_path_rules_norm`).
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +285,11 @@ impl HardGuard {
             return fast;
         }
 
+        // This verdict is a candidate filter, not permission to unlink by DOS path.
+        if fadda_core::storage::write_guard::validate_write_path(path).is_err() {
+            return GuardVerdict::Block("Not an existing item on the permitted G: volume");
+        }
+
         // 6. Single-syscall reparse point / symlink / junction refusal (fail-closed on unreadable metadata)
         match fs::symlink_metadata(path) {
             Ok(meta) => {
@@ -296,9 +300,6 @@ impl HardGuard {
                 if meta.is_file() && is_file_locked(path) {
                     return GuardVerdict::Block("File is currently open or locked by a process");
                 }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // Path does not exist yet (e.g. unit tests or already removed)
             }
             Err(_) => return GuardVerdict::Block("Unreadable metadata (fail-closed)"),
         }
@@ -341,7 +342,7 @@ fn is_file_locked(path: &Path) -> bool {
         ) -> isize;
         fn CloseHandle(hObject: isize) -> i32;
     }
-    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
     const OPEN_EXISTING: u32 = 3;
     const INVALID_HANDLE_VALUE: isize = -1;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -349,7 +350,7 @@ fn is_file_locked(path: &Path) -> bool {
     let h = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_WRITE,
+            GENERIC_READ,
             0,
             core::ptr::null_mut(),
             OPEN_EXISTING,
@@ -448,8 +449,12 @@ mod tests {
         ];
         for p in ok_paths {
             assert!(
-                HardGuard::check(&PathBuf::from(p)).is_allowed(),
-                "Must allow documented cache path: {p}"
+                HardGuard::check_path_rules(Path::new(p)).is_allowed(),
+                "Read-only scan classifier should recognize documented cache: {p}"
+            );
+            assert!(
+                !HardGuard::check(Path::new(p)).is_allowed(),
+                "A cache classification must not authorize a C: mutation: {p}"
             );
         }
     }

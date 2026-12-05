@@ -1,10 +1,11 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[path = "write_guard.rs"]
+pub mod write_guard;
+
 /// Resolves Fadda's working/staging root.
-/// SAFETY RULE: NEVER write index.db, logs, cache, or staging files to C:.
-/// Prefers FADDA_DATA_DIR (if not C:), then G:\FaddaData, then any non-C: fixed drive.
+/// G: only. Failure means no persistent root; never substitute a temp directory.
 #[derive(Debug, Clone)]
 pub struct StorageRoot {
     pub root: PathBuf,
@@ -60,58 +61,23 @@ impl StorageRootResolver {
     }
 
     pub fn resolve() -> io::Result<StorageRoot> {
-        if let Ok(env_dir) = std::env::var("FADDA_DATA_DIR") {
-            let p = PathBuf::from(&env_dir);
-            if Self::is_c_drive(&p) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Safety violation: FADDA_DATA_DIR cannot reside on C:",
-                ));
-            }
-            fs::create_dir_all(&p)?;
-            return Ok(StorageRoot { root: p });
+        fn prepare(root: PathBuf) -> io::Result<StorageRoot> {
+            write_guard::create_dirs(&root)?;
+            Ok(StorageRoot { root })
         }
 
-        #[cfg(windows)]
-        {
-            // Portable installs must not depend on permission to create a drive-root folder.
-            // In particular, G:\FaddaTask is shared while G:\FaddaData may not be.
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(parent) = exe.parent() {
-                    if !Self::is_c_drive(parent) {
-                        let target = parent.join("data");
-                        fs::create_dir_all(&target)?;
-                        return Ok(StorageRoot { root: target });
-                    }
-                }
-            }
-            // Prefer G: (user's 1 TB HDD), then D..Z (never C:)
-            let mut candidates = vec!['G'];
-            for letter in 'D'..='Z' {
-                if letter != 'G' {
-                    candidates.push(letter);
-                }
-            }
-            for drv in candidates {
-                let root_str = format!("{}:\\", drv);
-                if Path::new(&root_str).exists() {
-                    let target = PathBuf::from(format!("{}:\\FaddaData", drv));
-                    if fs::create_dir_all(&target).is_ok() {
-                        return Ok(StorageRoot { root: target });
-                    }
-                }
-            }
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "No writable non-C: storage. Place fadda.exe on a writable non-C: drive or set FADDA_DATA_DIR.",
-            ))
+        if let Some(dir) = std::env::var_os("FADDA_DATA_DIR") {
+            // An explicitly invalid selection is an error, not a fallback request.
+            return prepare(PathBuf::from(dir));
         }
 
-        #[cfg(not(windows))]
-        {
-            let p = std::env::temp_dir().join("fadda_data_test");
-            fs::create_dir_all(&p)?;
-            Ok(StorageRoot { root: p })
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                if let Ok(root) = prepare(parent.join("FaddaData")) {
+                    return Ok(root);
+                }
+            }
         }
+        prepare(PathBuf::from(r"G:\FaddaData"))
     }
 }

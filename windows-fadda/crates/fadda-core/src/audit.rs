@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions};
+use crate::storage::write_guard;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,10 +18,7 @@ impl AuditLog {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut f: File = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
+        let mut f = write_guard::open_append(&self.path)?;
         let line = format!(
             "{{\"ts\":{},\"event\":\"{}\",\"target\":\"{}\",\"verdict\":\"{}\",\"detail\":\"{}\"}}\n",
             ts,
