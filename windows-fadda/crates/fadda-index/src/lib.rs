@@ -23,6 +23,7 @@
 //!   crc32c: u32 (hardware SSE4.2 / slicing-by-8 over entire payload before crc32c)
 
 pub mod mft;
+pub mod mft_census;
 pub mod smart;
 
 use fadda_core::{

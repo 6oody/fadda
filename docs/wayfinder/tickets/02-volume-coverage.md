@@ -15,3 +15,7 @@ A testable batch coordinator now orders volume identities, separates progress an
 ## Metadata-walk baseline
 
 `--analyze-all-local` is an opt-in Windows reference path for fixed drive-letter volumes. It checks mount identity and reports per-volume counts and status using a metadata walk, with Ctrl+C cancellation and no cleanup engine or authorization. It is not the fast MFT/USN path and is not wired into the existing GUI. Future MFT/USN batch integration must be checked against this independent inventory baseline where both paths cover the same scope.
+
+## Bounded MFT census core
+
+A separate read-only NTFS census now validates an authoritative extent map and geometry, limits each read request to 1 MiB, checks cancellation at chunk boundaries and reports partial or interrupted states without emitting cleanup tokens. Synthetic tests cover fragmented and malformed maps, corruption, short reads and cancellation. The verified Windows transport and real per-volume browse results remain separate work; the census count alone is not a file inventory or latency claim.
