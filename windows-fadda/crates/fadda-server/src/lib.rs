@@ -259,7 +259,10 @@ fn route_api(
         ("GET", "/api/drive-tree") => handle_get_drive_tree(query, state),
         ("POST", "/api/analyze") => (200, handle_analyze(body, state)),
         ("GET", "/api/analyze/latest") => (200, handle_latest_analysis(query, state)),
-        ("POST", "/api/clean/item") => handle_clean_item(body, state),
+        ("POST", "/api/clean/item") => handle_clean_item(body, state, CleanItemAction::Safe),
+        ("POST", "/api/quarantine/item") => {
+            handle_clean_item(body, state, CleanItemAction::ReviewQuarantine)
+        }
         ("POST", "/api/clean/batch") => handle_clean_batch(body, state),
         ("GET", "/api/quarantine") => (200, handle_list_quarantine(state)),
         ("POST", "/api/quarantine/restore-last") => handle_restore_last(state),
@@ -887,80 +890,168 @@ fn observed_change_json(observed: Option<i128>) -> String {
     observed.map_or_else(|| "null".into(), |change| change.to_string())
 }
 
-fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) {
-    let Some(item_id) = json_str_field(body, "itemId") else {
-        return (400, r#"{"error":"itemId مطلوب"}"#.into());
+/// The mutation API accepts only small, flat, unescaped request shapes. IDs and
+/// drive letters do not require escapes, arrays, or nested data.
+fn cleanup_fields(body: &str) -> Option<HashMap<&str, &str>> {
+    let body = body.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
+    let mut fields = HashMap::new();
+    if !body.is_empty() {
+        for field in body.split(',') {
+            let (key, value) = field.split_once(':')?;
+            if fields.insert(key.trim(), value.trim()).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(fields)
+}
+
+fn exact_cleanup_item_id(body: &str) -> Option<&str> {
+    let mut fields = cleanup_fields(body)?;
+    let quoted_id = fields.remove("\"itemId\"")?;
+    let id = quoted_id.strip_prefix('"')?.strip_suffix('"')?;
+    let (kind, suffix) = id.split_once('-')?;
+    if !matches!(kind, "cln" | "rev")
+        || suffix.is_empty()
+        || suffix.len() > 16
+        || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        || fields
+            .remove("\"bypassQuarantine\"")
+            .is_some_and(|flag| flag != "false")
+        || fields
+            .remove("\"useQuarantine\"")
+            .is_some_and(|flag| flag != "true")
+        || !fields.is_empty()
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn exact_all_safe_drive(body: &str) -> Option<String> {
+    let mut fields = cleanup_fields(body)?;
+    if fields.remove("\"allSafe\"")? != "true" {
+        return None;
+    }
+    let quoted_drive = fields.remove("\"driveLetter\"")?;
+    let drive = quoted_drive.strip_prefix('"')?.strip_suffix('"')?;
+    if !fields.is_empty() {
+        return None;
+    }
+    if drive.eq_ignore_ascii_case("ALL") || matches!(drive.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z'])
+    {
+        Some(drive.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn safe_token_for_item<'a>(
+    item: &AnalyzedItemDto,
+    tokens: &'a HashMap<String, ProvenSafeToken>,
+) -> Option<&'a ProvenSafeToken> {
+    if item.is_deleted || item.tier != "SAFE" {
+        return None;
+    }
+    tokens
+        .get(&item.id)
+        .filter(|token| token.path() == Path::new(&item.path) && token.rule_id() == item.rule_id)
+}
+
+#[derive(Clone, Copy)]
+enum CleanItemAction {
+    Safe,
+    ReviewQuarantine,
+}
+
+fn handle_clean_item(
+    body: &str,
+    state: &Arc<Mutex<AppState>>,
+    action: CleanItemAction,
+) -> (u16, String) {
+    let Some(item_id) = exact_cleanup_item_id(body) else {
+        return (
+            400,
+            r#"{"error":"يلزم معرّف عنصر واحد وطلب نقل إلى الحجر"}"#.into(),
+        );
     };
-    let use_quarantine = !body.contains("\"useQuarantine\":false");
 
     let (storage, item_opt, tok_opt) = {
         let st = state.lock().unwrap();
-        let it = st
-            .items
-            .iter()
-            .find(|i| i.id == item_id && !i.is_deleted)
+        let it = st.items.iter().find(|i| i.id == item_id && !i.is_deleted);
+        let tok = it
+            .and_then(|it| safe_token_for_item(it, &st.tokens))
             .cloned();
-        let tok = st.tokens.get(&item_id).cloned();
-        (st.storage.clone(), it, tok)
+        (st.storage.clone(), it.cloned(), tok)
     };
 
     let Some(item) = item_opt else {
         return (404, r#"{"error":"العنصر غير موجود"}"#.into());
     };
-
-    if item.tier == "PROTECTED" {
-        return (
-            409,
-            r#"{"error":"HardGuard يمنع حذف هذا العنصر المحمي"}"#.into(),
-        );
-    }
-
     let exec = SafeExecutor::new(storage, 512);
     let vol = PathBuf::from(format!("{}:\\", item.drive_letter));
-    let mut deleted = 0usize;
-    let mut observed = None;
-
-    if let Some(tok) = tok_opt {
-        let rep = exec.execute_safe(&[tok], &vol, false);
-        deleted = rep.deleted_items;
-        observed = rep.observed_free_space_change_bytes();
-    } else if use_quarantine && exec.quarantine_move(Path::new(&item.path)).is_ok() {
-        deleted = 1;
-    }
-
-    if deleted > 0 {
-        let mut st = state.lock().unwrap();
-        if let Some(it) = st.items.iter_mut().find(|i| i.id == item_id) {
-            it.is_deleted = true;
+    let report = match action {
+        CleanItemAction::Safe => {
+            let Some(token) = tok_opt else {
+                return (
+                    409,
+                    r#"{"error":"لا يوجد دليل آمن صالح لهذا العنصر؛ أعد التحليل"}"#.into(),
+                );
+            };
+            exec.execute_safe_quarantine_only(&[token], &vol)
         }
-        st.push_activity(
-            "delete",
-            format!("حذف: {}", item.name),
-            "عملية تنظيف؛ تغير المساحة يُعرض منفصلاً".into(),
-            &item.drive_letter,
-            0,
-            "success",
-        );
+        CleanItemAction::ReviewQuarantine if item.tier == "REVIEW" => {
+            exec.quarantine_selected_paths(&[PathBuf::from(&item.path)], &vol)
+        }
+        CleanItemAction::ReviewQuarantine => {
+            return (
+                409,
+                r#"{"error":"طلب الحجر هذا لعناصر المراجعة فقط"}"#.into(),
+            );
+        }
+    };
+
+    if report.deleted_items != 1 {
+        return (409, r#"{"error":"تعذّر إكمال نقل العنصر إلى الحجر"}"#.into());
     }
+
+    let observed = report.observed_free_space_change_bytes();
+    let mut st = state.lock().unwrap();
+    if let Some(it) = st
+        .items
+        .iter_mut()
+        .find(|i| i.id == item_id && i.path == item.path)
+    {
+        it.is_deleted = true;
+    }
+    st.tokens.remove(item_id);
+    st.push_activity(
+        "delete",
+        format!("نُقل إلى الحجر: {}", item.name),
+        "تغير المساحة يُعرض منفصلاً".into(),
+        &item.drive_letter,
+        0,
+        "success",
+    );
 
     (
         200,
         format!(
-            "{{\"deletedCount\":{},\"skippedCount\":{},\"freedBytes\":{},\"observedAvailableChangeBytes\":{},\"quarantined\":{},\"quarantineIds\":[],\"messageAr\":{}}}",
-            deleted,
-            if deleted > 0 { 0 } else { 1 },
+            "{{\"deletedCount\":1,\"skippedCount\":0,\"freedBytes\":{},\"observedAvailableChangeBytes\":{},\"quarantined\":true,\"quarantineIds\":[],\"messageAr\":{}}}",
             legacy_positive_observation(observed),
             observed_change_json(observed),
-            use_quarantine,
-            jstr(&format!("تم تنظيف «{}» بنجاح", item.name))
+            jstr(&format!("تم نقل «{}» إلى الحجر", item.name))
         ),
     )
 }
 
 fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) {
-    let drive_filter = json_str_field(body, "driveLetter")
-        .map(|d| normalize_letter(&d))
-        .unwrap_or_else(|| "ALL".into());
+    let Some(drive_filter) = exact_all_safe_drive(body) else {
+        return (
+            400,
+            r#"{"error":"يلزم اختيار تنظيف الآمن وتحديد النطاق صراحة"}"#.into(),
+        );
+    };
 
     let (storage, batch_tokens, batch_ids) = {
         let st = state.lock().unwrap();
@@ -971,7 +1062,7 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
                 && it.tier == "SAFE"
                 && (drive_filter == "ALL" || it.drive_letter == drive_filter)
             {
-                if let Some(t) = st.tokens.get(&it.id) {
+                if let Some(t) = safe_token_for_item(it, &st.tokens) {
                     toks.push(t.clone());
                     ids.push(it.id.clone());
                 }
@@ -996,16 +1087,25 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
             &drive_filter
         }
     ));
-    let rep = exec.execute_safe(&batch_tokens, &vol, false);
+    let rep = exec.execute_safe_quarantine_only(&batch_tokens, &vol);
     let observed = (drive_filter != "ALL")
         .then(|| rep.observed_free_space_change_bytes())
         .flatten();
 
     {
         let mut st = state.lock().unwrap();
-        for id in &batch_ids {
-            if let Some(it) = st.items.iter_mut().find(|i| &i.id == id) {
-                it.is_deleted = true;
+        // The aggregate report does not identify every successful path. Do not
+        // mark skipped rows deleted. Invalidate attempted tokens for a new scan.
+        for (id, token) in batch_ids.iter().zip(&batch_tokens) {
+            st.tokens.remove(id);
+            if rep.deleted_items == batch_ids.len() {
+                if let Some(it) = st
+                    .items
+                    .iter_mut()
+                    .find(|it| &it.id == id && token.path() == Path::new(&it.path))
+                {
+                    it.is_deleted = true;
+                }
             }
         }
         st.push_activity(
@@ -1014,7 +1114,11 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
             format!("تم نقل العناصر للحجر الآمن ({drive_filter})"),
             &drive_filter,
             0,
-            "success",
+            if rep.skipped_items > 0 || rep.deleted_items == 0 {
+                "partial"
+            } else {
+                "success"
+            },
         );
     }
 
@@ -1026,8 +1130,8 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
             rep.skipped_items,
             legacy_positive_observation(observed),
             observed_change_json(observed),
-            !rep.bypassed_quarantine_low_disk,
-            jstr(&format!("تم تنظيف {} عنصر آمن بنجاح", rep.deleted_items))
+            rep.deleted_items > 0,
+            jstr(&format!("تم نقل {} عنصر إلى الحجر", rep.deleted_items))
         ),
     )
 }
@@ -1509,6 +1613,66 @@ mod tests {
         assert!(!net.label.is_veto());
         assert_eq!(net.source, "local_rule");
         assert!(!net.from_live_query);
+    }
+
+    #[test]
+    fn developer_cleanup_requests_do_not_widen_selection_or_bypass_quarantine() {
+        assert_eq!(
+            exact_cleanup_item_id(r#"{"itemId":"cln-a","bypassQuarantine":false}"#),
+            Some("cln-a")
+        );
+        assert!(exact_cleanup_item_id(r#"{"itemId":"cln-a","bypassQuarantine":true}"#).is_none());
+        assert!(exact_cleanup_item_id(r#"{"itemId":"cln-a","itemId":"cln-b"}"#).is_none());
+        assert_eq!(
+            exact_all_safe_drive(r#"{ "driveLetter": "g", "allSafe": true }"#).as_deref(),
+            Some("G")
+        );
+        assert!(exact_all_safe_drive(r#"{"allSafe":true}"#).is_none());
+        assert!(exact_all_safe_drive(r#"{"driveLetter":"G"}"#).is_none());
+        assert!(
+            exact_all_safe_drive(r#"{"allSafe":true,"driveLetter":"G","itemIds":["cln-a"]}"#)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn developer_safe_route_never_falls_back_to_untokened_quarantine() {
+        let mut app = AppState::new(StorageRoot {
+            root: PathBuf::new(),
+        });
+        app.items.push(AnalyzedItemDto {
+            id: "cln-a".into(),
+            drive_letter: "C".into(),
+            path: r"C:\Synthetic\SAFE-without-token".into(),
+            name: "fixture".into(),
+            category: String::new(),
+            category_ar: String::new(),
+            owner_app: String::new(),
+            tier: "SAFE".into(),
+            size_bytes: 0,
+            file_count: 0,
+            reason_ar: String::new(),
+            rebuilds_auto: false,
+            rule_id: "user_temp".into(),
+            confidence: 0.0,
+            is_deleted: false,
+        });
+        let state = Arc::new(Mutex::new(app));
+        let body = r#"{"itemId":"cln-a"}"#;
+        assert_eq!(
+            route_api("POST", "/api/clean/item", "", body, &state).0,
+            409
+        );
+        assert_eq!(
+            route_api("POST", "/api/quarantine/item", "", body, &state).0,
+            409
+        );
+        state.lock().unwrap().items[0].tier = "REVIEW".into();
+        assert_eq!(
+            route_api("POST", "/api/clean/item", "", body, &state).0,
+            409
+        );
+        assert!(!state.lock().unwrap().items[0].is_deleted);
     }
 
     #[test]

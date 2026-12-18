@@ -15,3 +15,7 @@ Restrict Firefox `cache2` proof to the canonical local-profile folder shape, rat
 ## Revalidation slice
 
 The executor's rebuild proof must match the evidence that originally authorized the candidate: the same exact rule or unchanged bounded cache-tag evidence, with no fallback between the two. Age-dependent findings stay review-only when a live subtree-age check is unavailable. Regression coverage includes rule/tag substitution. This does not prove stable directory contents or file identity through the entire mutation; those remain separate release gates.
+
+## Developer API consent slice
+
+The opt-in developer API's SAFE route no longer falls through to generic quarantine without a valid same-item token. Batch input must declare its scope, and rejected items are not marked as removed. REVIEW quarantine uses a distinct explicit route. The older developer web REVIEW control is expected to fail closed until migrated. Native Cleaner and Smart interaction are unchanged. Loopback authentication and object identity across mutation remain independent release gates.
