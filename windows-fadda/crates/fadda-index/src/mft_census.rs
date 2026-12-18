@@ -5,6 +5,8 @@
 //! volume. The Windows adapter must verify volume identity before/after the scan,
 //! never pass guessed or truncated extents, and report metadata fallback explicitly.
 
+#[cfg(all(test, windows))]
+mod handle_probe;
 pub mod retrieval;
 
 use std::io;

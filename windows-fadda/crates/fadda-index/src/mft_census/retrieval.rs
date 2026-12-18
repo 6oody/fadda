@@ -61,9 +61,18 @@ pub enum RetrievalError {
 /// response here is conservatively unavailable (e.g. the mapping changed).
 pub fn collect_plan(
     geometry: Geometry,
+    query_page: impl FnMut(i64, &mut [u8]) -> io::Result<(PageStatus, usize)>,
+    cancelled: impl FnMut() -> bool,
+) -> Result<CensusPlan, RetrievalError> {
+    let extents = collect_extents(query_page, cancelled)?;
+    CensusPlan::new(geometry, extents).map_err(RetrievalError::InvalidCensusPlan)
+}
+
+/// Metadata response only. Geometry/physical coverage is not proven until CensusPlan::new.
+pub(super) fn collect_extents(
     mut query_page: impl FnMut(i64, &mut [u8]) -> io::Result<(PageStatus, usize)>,
     mut cancelled: impl FnMut() -> bool,
-) -> Result<CensusPlan, RetrievalError> {
+) -> Result<Vec<Extent>, RetrievalError> {
     if cancelled() {
         return Err(RetrievalError::Interrupted);
     }
@@ -90,7 +99,7 @@ pub fn collect_plan(
             if cancelled() {
                 return Err(RetrievalError::Interrupted);
             }
-            return CensusPlan::new(geometry, extents).map_err(RetrievalError::InvalidCensusPlan);
+            return Ok(extents);
         }
         if extents.len() >= MAX_EXTENTS {
             return Err(RetrievalError::ExtentLimit);
