@@ -1,0 +1,41 @@
+name: Measure Windows scan performance (informational)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dot/fadda-quality-overhaul
+    paths:
+      - .github/workflows/bench-windows.yml
+      - windows-fadda/scripts/bench_windows_ci.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build release fadda.exe
+        run: cargo build --locked --release --bin fadda
+      - name: Measure on disposable synthetic NTFS fixture
+        shell: pwsh
+        run: ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}'
+      - name: Upload metrics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fadda-windows-scan-metrics
+          path: ${{ runner.temp }}/fadda-perf.json
+          if-no-files-found: warn
+          retention-days: 14

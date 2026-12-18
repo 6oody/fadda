@@ -186,6 +186,62 @@ fn write_text_atomic(path: &Path, content: &str) {
     }
 }
 
+/// Opt-in process-lifetime memory peaks for fresh-process Windows benchmarks only.
+#[cfg(windows)]
+fn write_analyze_benchmark(storage: &StorageRoot, elapsed_ms: u128) {
+    if std::env::var_os("FADDA_CAPTURE_ANALYZE_METRICS").as_deref()
+        != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(
+            process: isize,
+            counters: *mut ProcessMemoryCountersEx,
+            size: u32,
+        ) -> i32;
+    }
+    let size = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
+    let mut counters = ProcessMemoryCountersEx {
+        cb: size,
+        ..Default::default()
+    };
+    // The API reads lifetime peaks synchronously from this process, before it exits.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+    let (working_set, private_commit) = if ok != 0 {
+        (
+            counters.peak_working_set_size.to_string(),
+            counters.peak_pagefile_usage.to_string(),
+        )
+    } else {
+        ("null".into(), "null".into())
+    };
+    write_text_atomic(
+        &storage.root.join("analyze_benchmark.json"),
+        &format!(
+            "{{\"analyze_elapsed_ms\":{elapsed_ms},\"peak_working_set_bytes\":{working_set},\"peak_private_commit_bytes\":{private_commit}}}\n"
+        ),
+    );
+}
+
 /// Persist completeness records atomically:
 /// - Always updates `last_scan_completeness.json` with the latest run.
 /// - Updates `last_cold_completeness.json` ONLY on full (cold MFT or walk) scans — NEVER
@@ -1689,6 +1745,8 @@ fn main() {
         Some("--bench") => run_bench(&mut engine),
         Some("--analyze") => {
             let (sum, _) = engine.analyze();
+            #[cfg(windows)]
+            write_analyze_benchmark(&engine.storage, sum.elapsed_ms);
             println!("{}", sum.headline_ar());
             if let Some(ref rep) = engine.last_completeness {
                 print!("{}", rep.format_cli_report());
