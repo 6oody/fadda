@@ -58,6 +58,51 @@ jobs:
         run: cargo test --workspace
       - name: Build release fadda.exe
         run: cargo build --release --bin fadda
+      - name: Verify packaged cleaner dry run on isolated NTFS data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'G:\FaddaCi-' + [guid]::NewGuid().ToString('N')
+          $scan = Join-Path $base 'scan'
+          $env:FADDA_DATA_DIR = Join-Path $base 'data'
+          $safe = Join-Path $scan 'AppData\Local\Temp'
+          $protected = Join-Path $scan 'Documents\AppData\Local\Temp'
+          $safeFile = Join-Path $safe 'cache.tmp'
+          $protectedFile = Join-Path $protected 'keep.tmp'
+          [void][IO.Directory]::CreateDirectory($safe)
+          [void][IO.Directory]::CreateDirectory($protected)
+          [IO.File]::WriteAllBytes($safeFile, [byte[]]::new(4096))
+          [IO.File]::WriteAllBytes($protectedFile, [byte[]]::new(8192))
+          $safeHash = (Get-FileHash -LiteralPath $safeFile).Hash
+          $protectedHash = (Get-FileHash -LiteralPath $protectedFile).Hash
+
+          $elapsed = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process 'target\release\fadda.exe' -ArgumentList @('--dry', $scan) -PassThru
+          if (-not $p.WaitForExit(60000)) {
+            Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
+            throw 'Fixture scan exceeded 60 seconds'
+          }
+          $elapsed.Stop()
+          if ($p.ExitCode -ne 0) { throw "fadda --dry exited $($p.ExitCode)" }
+
+          $reportPath = Join-Path $env:FADDA_DATA_DIR 'last_scan_completeness.json'
+          $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+          if ($report.target_root -ne $scan -or $report.scan_mode -ne 'WALK_FALLBACK' -or
+              $report.indexed_files -ne 2 -or $report.indexed_logical_bytes -ne 12288) {
+            throw 'Unexpected fixture scan scope, mode, file count or logical bytes'
+          }
+          $auditPath = Join-Path $env:FADDA_DATA_DIR 'audit.jsonl'
+          $audit = @(Get-Content -LiteralPath $auditPath | ForEach-Object { $_ | ConvertFrom-Json })
+          $verdicts = @($audit | Where-Object { $_.event -eq 'dry_run_safe' })
+          if ($verdicts.Count -ne 1 -or $verdicts[0].verdict -ne 'SAFE' -or
+              $verdicts[0].target -ne $safe -or $verdicts[0].detail -ne 'user_temp') {
+            throw 'Expected only the known rebuildable temp directory to receive SAFE'
+          }
+          if ((Get-FileHash -LiteralPath $safeFile).Hash -ne $safeHash -or
+              (Get-FileHash -LiteralPath $protectedFile).Hash -ne $protectedHash) {
+            throw 'Dry run changed fixture contents'
+          }
+          Write-Output "Fixture passed in $($elapsed.ElapsedMilliseconds) ms (walk, not full-volume MFT baseline)"
       - name: Smoke test packaged native engine
         shell: pwsh
         run: |
