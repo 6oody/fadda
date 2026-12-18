@@ -1357,14 +1357,26 @@ fn main() {
             return;
         }
         Some("--drives") => {
-            for d in fadda_core::drives::enumerate_drives() {
+            let drives = fadda_core::drives::enumerate_drives();
+            if drives.is_empty() {
+                eprintln!("No local drives were discovered");
+                std::process::exit(1);
+            }
+            for d in drives {
+                let capacity = if d.total_bytes == 0 {
+                    "capacity unavailable".to_owned()
+                } else {
+                    format!(
+                        "total={:.2} GB free={:.2} GB",
+                        d.total_bytes as f64 / 1_073_741_824.0,
+                        d.free_bytes as f64 / 1_073_741_824.0,
+                    )
+                };
                 println!(
-                    "{}: [{}] {} | total={:.2} GB free={:.2} GB{}",
+                    "{}: [{}] {} | {capacity}{}",
                     d.letter,
                     d.filesystem,
                     d.label,
-                    d.total_bytes as f64 / 1_073_741_824.0,
-                    d.free_bytes as f64 / 1_073_741_824.0,
                     if d.is_system_drive { " (SYSTEM)" } else { "" }
                 );
             }

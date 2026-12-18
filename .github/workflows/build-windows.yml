@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "agent-handoff/**"
+      - "dot/fadda-quality-overhaul"
       - main
   workflow_dispatch:
 
@@ -52,6 +53,8 @@ jobs:
       - name: Verify clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run unit tests (cargo test --workspace)
+        env:
+          FADDA_CI_EXPECT_DRIVE: "G"
         run: cargo test --workspace
       - name: Build release fadda.exe
         run: cargo build --release --bin fadda

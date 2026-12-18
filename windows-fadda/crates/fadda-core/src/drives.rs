@@ -21,6 +21,52 @@ pub fn system_drive_letter() -> char {
         .unwrap_or('C')
 }
 
+#[cfg(any(windows, test))]
+fn logical_drive_letters(mask: u32, roots: &[u16]) -> impl Iterator<Item = char> {
+    let mask = roots.split(|&ch| ch == 0).fold(mask, |mask, root| {
+        let [letter, 58, 92] = root else {
+            return mask;
+        };
+        match u8::try_from(*letter) {
+            Ok(letter) if letter.is_ascii_alphabetic() => {
+                mask | (1 << (letter.to_ascii_uppercase() - b'A'))
+            }
+            _ => mask,
+        }
+    });
+    (0..26).filter_map(move |i| (mask & (1 << i) != 0).then_some(char::from(b'A' + i)))
+}
+
+#[cfg(test)]
+mod drive_discovery_tests {
+    use super::logical_drive_letters;
+
+    #[cfg(windows)]
+    #[test]
+    fn discovers_the_provisioned_windows_ci_volume() {
+        let Ok(expected) = std::env::var("FADDA_CI_EXPECT_DRIVE") else {
+            return;
+        };
+        let drives = super::enumerate_drives();
+        assert!(
+            drives
+                .iter()
+                .any(|d| d.letter.eq_ignore_ascii_case(&expected)),
+            "Windows drive discovery missed {expected}: {drives:?}"
+        );
+    }
+
+    #[test]
+    fn combines_mask_and_root_strings_without_duplicates() {
+        let roots: Vec<u16> = "g:\\\0C:\\\0nope\0G:\\\0Z:\\\0\0".encode_utf16().collect();
+        assert_eq!(
+            logical_drive_letters((1 << 2) | (1 << 4), &roots).collect::<String>(),
+            "CEGZ"
+        );
+        assert_eq!(logical_drive_letters(0, &roots).collect::<String>(), "CGZ");
+    }
+}
+
 #[cfg(windows)]
 pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
     use std::ffi::OsString;
@@ -31,6 +77,7 @@ pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
 
     extern "system" {
         fn GetLogicalDrives() -> u32;
+        fn GetLogicalDriveStringsW(size: u32, buffer: *mut u16) -> u32;
         fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
         fn GetDiskFreeSpaceExW(
             lpDirectoryName: *const u16,
@@ -66,18 +113,17 @@ pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
 
     let sys = system_drive_letter();
     let mask = unsafe { GetLogicalDrives() };
+    let mut roots = [0u16; 26 * 4 + 1];
+    let roots_len = unsafe { GetLogicalDriveStringsW(roots.len() as u32, roots.as_mut_ptr()) };
+    let roots = roots.get(..roots_len as usize).unwrap_or_default();
     let mut out = Vec::new();
 
-    for i in 0..26u32 {
-        if (mask & (1 << i)) == 0 {
-            continue;
-        }
-        let letter_ch = (b'A' + i as u8) as char;
+    for letter_ch in logical_drive_letters(mask, roots) {
         let root_str = format!("{}:\\", letter_ch);
         let root_w = wide(&root_str);
 
         let dtype = unsafe { GetDriveTypeW(root_w.as_ptr()) };
-        if dtype != DRIVE_FIXED && dtype != DRIVE_REMOVABLE {
+        if !matches!(dtype, 0 | 1 | DRIVE_FIXED | DRIVE_REMOVABLE) {
             continue;
         }
 
@@ -86,7 +132,9 @@ pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
         let mut free = 0u64;
         let ok = unsafe { GetDiskFreeSpaceExW(root_w.as_ptr(), &mut avail, &mut total, &mut free) };
         if ok == 0 || total == 0 {
-            continue;
+            // A discovered drive remains visible even if metadata is unavailable.
+            total = 0;
+            free = 0;
         }
 
         let mut vol_name = [0u16; 260];
@@ -119,18 +167,17 @@ pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
         };
         let fs_raw = from_wide_buf(&fs_name);
         let filesystem = if fs_raw.trim().is_empty() {
-            "NTFS".to_string()
+            "Unknown".to_string()
         } else {
             fs_raw
         };
 
-        let drive_type = if dtype == DRIVE_REMOVABLE {
-            "External".to_string()
-        } else if letter_ch == sys {
-            "NVMe".to_string()
-        } else {
-            "SSD".to_string()
-        };
+        let drive_type = match dtype {
+            DRIVE_REMOVABLE => "Removable",
+            DRIVE_FIXED => "Fixed",
+            _ => "Unknown",
+        }
+        .into();
 
         let used = total.saturating_sub(free);
         out.push(NativeDriveInfo {

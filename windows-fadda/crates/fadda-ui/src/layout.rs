@@ -1145,7 +1145,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             let stats_x = row_rect.x + 12.0;
             let stats_w = 186.0;
             b.text(
-                format!("{used_pct:.0}%"),
+                if d.total_bytes == 0 {
+                    "—".into()
+                } else {
+                    format!("{used_pct:.0}%")
+                },
                 Rect::new(stats_x, ry + 9.0, 44.0, 22.0),
                 12.5,
                 TextWeight::Bold,
@@ -1156,7 +1160,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
             b.text(
-                format!("{} متاح", format_bytes_human(d.free_bytes)),
+                if d.total_bytes == 0 {
+                    "السعة غير متاحة".into()
+                } else {
+                    format!("{} متاح", format_bytes_human(d.free_bytes))
+                },
                 Rect::new(stats_x + 46.0, ry + 9.0, stats_w - 46.0, 22.0),
                 12.0,
                 TextWeight::SemiBold,
@@ -1167,7 +1175,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
             b.text(
-                format!("من إجمالي {}", format_bytes_human(d.total_bytes)),
+                if d.total_bytes == 0 {
+                    String::new()
+                } else {
+                    format!("من إجمالي {}", format_bytes_human(d.total_bytes))
+                },
                 Rect::new(stats_x, ry + 32.0, stats_w, 18.0),
                 11.0,
                 TextWeight::Regular,
@@ -2218,15 +2230,24 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         .iter()
         .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
     {
+        let (label, bg, fg) = if target_drv.total_bytes == 0 {
+            ("السعة غير متاحة".to_string(), p.warning_bg, p.warning_fg)
+        } else {
+            (
+                format!(
+                    "متاح على {}: {}",
+                    target_drv.letter,
+                    format_bytes_human(target_drv.free_bytes)
+                ),
+                p.success_bg,
+                p.success_fg,
+            )
+        };
         b.badge(
             Rect::new(bar_rect.x + 16.0, bar_rect.y + 16.0, 178.0, 28.0),
-            &format!(
-                "متاح على {}: {}",
-                target_drv.letter,
-                format_bytes_human(target_drv.free_bytes)
-            ),
-            p.success_bg,
-            p.success_fg,
+            &label,
+            bg,
+            fg,
             true,
         );
     }
