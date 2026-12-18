@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$RunnerEnvironment,
     [switch]$VerifyUsnMutations,
     [switch]$VerifyRecommendations,
+    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke',
     [ValidateSet('smoke', 'large')][string]$UsnMutationProfile = 'smoke'
 )
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,9 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 }
 if ($VerifyUsnMutations -and $VerifyRecommendations) {
     throw 'Choose one acceptance fixture per invocation'
+}
+if (-not $VerifyRecommendations -and $RecommendationProfile -ne 'smoke') {
+    throw 'The scale50k profile is for recommendation acceptance only'
 }
 if (-not $VerifyUsnMutations -and $UsnMutationProfile -ne 'smoke') {
     throw 'The large profile is for correctness acceptance, not performance benchmarking'
@@ -120,12 +124,17 @@ if ($VerifyRecommendations) {
         runner_image = $report.runner_image
         runner_image_version = $report.runner_image_version
         logical_processors = $report.logical_processors
-        source_image_mib = 256
+        profile = $RecommendationProfile
+        source_image_mib = if ($RecommendationProfile -eq 'scale50k') { 512 } else { 256 }
         passed = $false
         stage = 'provision'
         fixture = 'two synthetic NTFS profile subtrees, independently analyzed; only the separate public advisory is evaluated for observations'
         cache = 'fresh Fadda storage per Analyze source; advisory must not create storage; OS file cache not flushed or controlled'
-        timing = 'Analyze and advisory process wall are separate; each two-source wall includes its own inter-run validation; not UI paint'
+        timing = if ($RecommendationProfile -eq 'scale50k') {
+            'fresh process wall excludes fixture verification; joint envelope includes hosted ownership checks, not UI paint'
+        } else {
+            'Analyze and advisory process wall are separate; each two-source wall includes its own inter-run validation; not UI paint'
+        }
         private_commit_definition = 'peak process commit charge, not bytes paged out'
         sources = @()
         first_completed_analyze_process_wall_ms = $null
@@ -149,10 +158,10 @@ try {
             }
         }
         $data = New-DisposableNtfsVolume $dataImage 256 'FaddaPerfCache' 'G'
-        $sourceA = New-DisposableNtfsVolume $scanImage 256 'FaddaRecA' 'X'
-        $sourceB = New-DisposableNtfsVolume $recommendationImage 256 'FaddaRecB' 'Y'
+        $sourceA = New-DisposableNtfsVolume $scanImage $report.source_image_mib 'FaddaRecA' 'X'
+        $sourceB = New-DisposableNtfsVolume $recommendationImage $report.source_image_mib 'FaddaRecB' 'Y'
         . (Join-Path $PSScriptRoot 'assert_recommendations_ci.ps1')
-        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report
+        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report $RecommendationProfile
         return
     }
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.

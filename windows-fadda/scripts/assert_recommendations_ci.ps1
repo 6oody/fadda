@@ -1,5 +1,8 @@
 # Dot-sourced only by the hosted fixture harness; never accepts a caller-selected source root.
-function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourceAImage, $sourceA, $sourceBImage, $sourceB, $report) {
+function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourceAImage, $sourceA, $sourceBImage, $sourceB, $report,
+    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke') {
+    $scaled = $RecommendationProfile -eq 'scale50k'
+    if ($scaled) { . (Join-Path $PSScriptRoot 'assert_recommendations_scale_ci.ps1') }
     $nonce = [guid]::NewGuid().ToString('N')
     $owners = @(
         @{ Image = $dataImage; Letter = 'G'; Id = $data.UniqueId; Label = 'FaddaPerfCache' }
@@ -75,8 +78,14 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
                 if ((++$visited -gt 64) -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                     throw 'Fixture traversal no longer matches its bounds'
                 }
-                if ($entry.PSIsContainer) { $pending.Enqueue($entry.FullName); continue }
                 $relative = $entry.FullName.Substring($profile.Root.Length + 1).ToLowerInvariant()
+                if ($entry.PSIsContainer) {
+                    # The only skipped branch is independently verified in the scale profile.
+                    if (-not ($scaled -and $relative -ceq 'documents\fadda-scale-noise')) {
+                        $pending.Enqueue($entry.FullName)
+                    }
+                    continue
+                }
                 if (-not $expected.ContainsKey($relative) -or $entry.Length -ne $expected[$relative]) {
                     throw 'Fixture file name or size differs from its label'
                 }
@@ -90,6 +99,20 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         return $files
     }
 
+    if ($scaled) {
+        $seedClock = [Diagnostics.Stopwatch]::StartNew()
+        $report.scale50k = [ordered]@{
+            noise_files_per_source = 50000
+            noise_logical_bytes_per_source = 51200000
+            setup_and_prevalidation_ms = $null
+            postvalidation_ms = $null
+            prevalidation = @()
+            postvalidation = @()
+            labeled_payload_hashes_verified = $false
+            noise_payload_hashes_are_sampled = $true
+            advisory_process_memory = 'unavailable; no in-process peak counters'
+        }
+    }
     foreach ($profile in $profiles) {
         $report.stage = 'seed-' + $profile.Id
         Assert-OwnedVolumes -CheckNonce
@@ -111,9 +134,21 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         }
         $profile.Expected = $expected
         $profile.Before = Read-SeedTruth $profile $expected
+        if ($scaled) {
+            $report.stage = 'seed-scale-' + $profile.Id
+            New-FaddaNoiseFixture $profile
+            $report.stage = 'prevalidate-scale-' + $profile.Id
+            $noiseTruth = Assert-FaddaNoiseFixture $profile
+            $report.scale50k.prevalidation += $noiseTruth
+        }
+    }
+    if ($scaled) {
+        $seedClock.Stop()
+        $report.scale50k.setup_and_prevalidation_ms = $seedClock.ElapsedMilliseconds
     }
 
-    function Invoke-ScopedFixtureCommand($profile, [ValidateSet('--analyze','--recommend-read-only')][string]$command) {
+    function Invoke-ScopedFixtureCommand($profile, [ValidateSet('--analyze','--recommend-read-only')][string]$command,
+        [Diagnostics.Stopwatch]$SequenceClock) {
         Assert-OwnedVolumes -CheckNonce
         Assert-PlainFixtureRoot $profile
         $stdout = Join-Path $work ($profile.Id + $command + '.stdout')
@@ -126,12 +161,13 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
                 throw 'Fixture command timed out'
             }
             $clock.Stop()
+            $endFromSequence = if ($SequenceClock) { $SequenceClock.ElapsedMilliseconds } else { $null }
             if ($process.ExitCode -ne 0) { throw "Fixture command exited unsuccessfully ($($process.ExitCode))" }
         } finally {
             $process.Dispose()
         }
         Assert-OwnedVolumes -CheckNonce
-        [pscustomobject]@{ Stdout = $stdout; WallMs = $clock.ElapsedMilliseconds }
+        [pscustomobject]@{ Stdout = $stdout; WallMs = $clock.ElapsedMilliseconds; EndFromSequenceMs = $endFromSequence }
     }
 
     function Assert-ExactJsonFields($object, [string[]]$expected) {
@@ -149,18 +185,68 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         }
     }
 
-    # Inventory and public advisory are distinct commands, scopes and measured phases.
-    # Clear the CI-only capture variable and use the ordinary packaged build.
-    $env:FADDA_CAPTURE_USN_FIXTURE = $null
-    $analyzeSequence = [Diagnostics.Stopwatch]::StartNew()
-    foreach ($profile in $profiles) {
+    function Invoke-FixtureInventory($profile, [Diagnostics.Stopwatch]$SequenceClock) {
         $report.stage = 'analyze-' + $profile.Id
+        Assert-OwnedVolumes -CheckNonce
         $cache = Join-Path 'G:\' ('FaddaRecData-' + $profile.Id)
         if (Test-Path -LiteralPath $cache) { throw 'Fixture Analyze cache must be new' }
         $env:FADDA_DATA_DIR = $cache
         $env:FADDA_CAPTURE_ANALYZE_METRICS = '1'
-        $result = Invoke-ScopedFixtureCommand $profile '--analyze'
-        if ($profile.Id -eq 'b') { $analyzeSequence.Stop() }
+        $invocation = Invoke-ScopedFixtureCommand $profile '--analyze' $SequenceClock
+        [pscustomobject]@{ Cache = $cache; Invocation = $invocation }
+    }
+
+    function Invoke-FixtureAdvisory($profile, [Diagnostics.Stopwatch]$SequenceClock) {
+        $report.stage = 'advisory-' + $profile.Id
+        Assert-OwnedVolumes -CheckNonce
+        $cache = Join-Path 'G:\' ('FaddaRecMustNotCreate-' + $profile.Id)
+        if (Test-Path -LiteralPath $cache) { throw 'Fixture advisory sentinel must not exist' }
+        $env:FADDA_DATA_DIR = $cache
+        $env:FADDA_CAPTURE_ANALYZE_METRICS = $null
+        $invocation = Invoke-ScopedFixtureCommand $profile '--recommend-read-only' $SequenceClock
+        [pscustomobject]@{ Cache = $cache; Invocation = $invocation }
+    }
+
+    # The scale schedule times only fresh CLI processes and lightweight ownership checks.
+    # Heavy fixture and result verification are deliberately outside this interval.
+    $env:FADDA_CAPTURE_USN_FIXTURE = $null
+    $analyzeSequence = [Diagnostics.Stopwatch]::StartNew()
+    if ($scaled) {
+        $jointClock = $analyzeSequence
+        foreach ($profile in $profiles) {
+            $profile.InventoryRun = Invoke-FixtureInventory $profile $jointClock
+        }
+        $analyzePhaseMs = $jointClock.ElapsedMilliseconds
+        $advisorySequence = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($profile in $profiles) {
+            $profile.AdvisoryRun = Invoke-FixtureAdvisory $profile $jointClock
+        }
+        $jointClock.Stop()
+        $advisorySequence.Stop()
+        $report.scale50k.schedule = 'analyze a, analyze b, advisory a, advisory b; not GUI paint'
+        $report.scale50k.first_analyze_completion_ms = $profiles[0].InventoryRun.Invocation.EndFromSequenceMs
+        $report.scale50k.last_analyze_completion_ms = $profiles[1].InventoryRun.Invocation.EndFromSequenceMs
+        $report.scale50k.first_advisory_completion_ms = $profiles[0].AdvisoryRun.Invocation.EndFromSequenceMs
+        $report.scale50k.last_advisory_completion_ms = $profiles[1].AdvisoryRun.Invocation.EndFromSequenceMs
+        $report.scale50k.joint_sequence_wall_ms = $jointClock.ElapsedMilliseconds
+        $report.scale50k.sum_of_four_process_walls_ms = $profiles[0].InventoryRun.Invocation.WallMs +
+            $profiles[1].InventoryRun.Invocation.WallMs +
+            $profiles[0].AdvisoryRun.Invocation.WallMs +
+            $profiles[1].AdvisoryRun.Invocation.WallMs
+    }
+
+    foreach ($profile in $profiles) {
+        $run = if ($scaled) { $profile.InventoryRun } else { Invoke-FixtureInventory $profile }
+        $cache = $run.Cache
+        $result = $run.Invocation
+        if (-not $scaled -and $profile.Id -eq 'b') { $analyzeSequence.Stop() }
+
+        $expectedFiles = $profile.TotalFiles
+        $expectedBytes = $profile.TotalBytes
+        if ($scaled) {
+            $expectedFiles += $report.scale50k.noise_files_per_source
+            $expectedBytes += $report.scale50k.noise_logical_bytes_per_source
+        }
 
         $report.stage = 'verify-inventory-' + $profile.Id
         $scan = Get-Content -LiteralPath (Join-Path $cache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
@@ -169,21 +255,22 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             $scan.base_index_mode -ne 'WALK_FALLBACK' -or $scan.filesystem_type -ne 'NTFS' -or
             $scan.index_db_bytes -ne 0 -or $scan.permission_denied_dirs -ne 0 -or
             $scan.reparse_junctions_skipped -ne 0 -or $scan.cloud_placeholders_skipped -ne 0 -or
-            $scan.indexed_files -ne $profile.TotalFiles -or $scan.indexed_logical_bytes -ne $profile.TotalBytes -or
+            $scan.indexed_files -ne $expectedFiles -or $scan.indexed_logical_bytes -ne $expectedBytes -or
             $null -eq $metrics.analyze_elapsed_ms) {
             throw 'Synthetic profile inventory did not match independent file and byte counts'
         }
-        $report.stage = 'verify-unchanged-after-analyze-' + $profile.Id
+        $report.stage = if ($scaled) { 'verify-labels-after-cli-' + $profile.Id }
+            else { 'verify-unchanged-after-analyze-' + $profile.Id }
         Assert-FixtureUnchanged $profile
         $profile.Evidence = [ordered]@{
             source = $profile.Id
             inventory = [ordered]@{
                 mode = $scan.scan_mode
-                expected_files = $profile.TotalFiles
-                expected_logical_bytes = $profile.TotalBytes
+                expected_files = $expectedFiles
+                expected_logical_bytes = $expectedBytes
                 indexed_files = $scan.indexed_files
                 indexed_logical_bytes = $scan.indexed_logical_bytes
-                unchanged = $true
+                unchanged = if ($scaled) { $null } else { $true }
                 process_wall_ms = $result.WallMs
                 analyze_ms = $metrics.analyze_elapsed_ms
                 peak_working_set_bytes = $metrics.peak_working_set_bytes
@@ -194,17 +281,14 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         $report.sources += $profile.Evidence
     }
     $report.first_completed_analyze_process_wall_ms = $report.sources[0].inventory.process_wall_ms
-    $report.two_source_analyze_sequence_wall_ms = $analyzeSequence.ElapsedMilliseconds
+    $report.two_source_analyze_sequence_wall_ms = if ($scaled) { $analyzePhaseMs } else { $analyzeSequence.ElapsedMilliseconds }
 
-    $env:FADDA_CAPTURE_ANALYZE_METRICS = $null
-    $advisorySequence = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $scaled) { $advisorySequence = [Diagnostics.Stopwatch]::StartNew() }
     foreach ($profile in $profiles) {
-        $report.stage = 'advisory-' + $profile.Id
-        $advisoryCache = Join-Path 'G:\' ('FaddaRecMustNotCreate-' + $profile.Id)
-        if (Test-Path -LiteralPath $advisoryCache) { throw 'Fixture advisory sentinel must not exist' }
-        $env:FADDA_DATA_DIR = $advisoryCache
-        $result = Invoke-ScopedFixtureCommand $profile '--recommend-read-only'
-        if ($profile.Id -eq 'b') { $advisorySequence.Stop() }
+        $run = if ($scaled) { $profile.AdvisoryRun } else { Invoke-FixtureAdvisory $profile }
+        $advisoryCache = $run.Cache
+        $result = $run.Invocation
+        if (-not $scaled -and $profile.Id -eq 'b') { $advisorySequence.Stop() }
 
         $report.stage = 'verify-advisory-contract-' + $profile.Id
         if (Test-Path -LiteralPath $advisoryCache) { throw 'Public advisory created Fadda storage' }
@@ -269,7 +353,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             omitted = $advisory.omitted
             expected_omitted = $profile.ExpectedOmissions
             cache_created = $false
-            unchanged = $true
+            unchanged = if ($scaled) { $null } else { $true }
             process_wall_ms = $result.WallMs
             observation_ms = $advisory.elapsed_ms
             cases = $caseResults
@@ -354,14 +438,28 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         invalid_scope_rejected = $true
         cancelled_without_report = $true
         cache_created = $false
-        both_sources_unchanged = $true
+        both_sources_unchanged = if ($scaled) { $null } else { $true }
         interactive_picker_tested = $false
     }
 
     $report.stage = 'verify-both-sources-unchanged'
     Assert-OwnedVolumes -CheckNonce
-    foreach ($profile in $profiles) { Assert-FixtureUnchanged $profile }
-    $report.both_sources_unchanged = $true
+    if ($scaled) { $postClock = [Diagnostics.Stopwatch]::StartNew() }
+    foreach ($profile in $profiles) {
+        Assert-FixtureUnchanged $profile
+        if ($scaled) {
+            $noiseTruth = Assert-FaddaNoiseFixture $profile
+            $report.scale50k.postvalidation += $noiseTruth
+        }
+    }
+    if ($scaled) {
+        $postClock.Stop()
+        $report.scale50k.postvalidation_ms = $postClock.ElapsedMilliseconds
+        $report.scale50k.labeled_payload_hashes_verified = $true
+        $report.scale50k.source_verification = 'all labeled payload hashes and all noise paths/lengths; 1000 sampled noise hashes per source'
+    } else {
+        $report.both_sources_unchanged = $true
+    }
     $report.stage = 'passed'
     $report.passed = $true
 }
