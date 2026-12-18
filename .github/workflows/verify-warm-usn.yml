@@ -2,12 +2,21 @@ name: Verify Windows mutating USN acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Choose smoke or the 100,000-file correctness profile
+        type: choice
+        options:
+          - smoke
+          - large
+        default: smoke
   push:
     branches:
       - dot/fadda-quality-overhaul
     paths:
       - .github/workflows/verify-warm-usn.yml
       - windows-fadda/scripts/assert_warm_usn_ci.ps1
+      - windows-fadda/scripts/bench_windows_ci.ps1
 
 permissions:
   contents: read
@@ -15,7 +24,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: windows-fadda
@@ -30,7 +39,9 @@ jobs:
         run: cargo build --locked --release --bin fadda
       - name: Check synthetic warm USN against fresh truth
         shell: pwsh
-        run: ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyUsnMutations
+        env:
+          FADDA_USN_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'large') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[usn-large]'))) && 'large' || 'smoke' }}
+        run: ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyUsnMutations -UsnMutationProfile $env:FADDA_USN_PROFILE
       - name: Upload correctness result only
         if: always()
         uses: actions/upload-artifact@v4

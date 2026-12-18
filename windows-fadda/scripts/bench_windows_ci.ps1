@@ -1,11 +1,18 @@
 # Informational benchmark. Never targets an existing, caller-supplied, or host volume.
 # Only the synthetic workflow on a GitHub-hosted Windows VM is supported.
-param([Parameter(Mandatory)][string]$RunnerEnvironment, [switch]$VerifyUsnMutations)
+param(
+    [Parameter(Mandatory)][string]$RunnerEnvironment,
+    [switch]$VerifyUsnMutations,
+    [ValidateSet('smoke', 'large')][string]$UsnMutationProfile = 'smoke'
+)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
     $RunnerEnvironment -ne 'github-hosted' -or -not $env:RUNNER_TEMP) {
     throw 'This benchmark requires a disposable GitHub-hosted Windows runner'
+}
+if (-not $VerifyUsnMutations -and $UsnMutationProfile -ne 'smoke') {
+    throw 'The large profile is for correctness acceptance, not performance benchmarking'
 }
 
 $exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\fadda.exe')).Path
@@ -101,9 +108,12 @@ $oldFixtureCapture = $env:FADDA_CAPTURE_USN_FIXTURE
 try {
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.
     if (Test-Path 'G:\') { throw 'G: is already in use; benchmark did not touch it' }
-    $data = New-DisposableNtfsVolume $dataImage 256 'FaddaPerfCache' 'G'
+    $largeAcceptance = $VerifyUsnMutations -and $UsnMutationProfile -eq 'large'
+    $dataMiB = if ($largeAcceptance) { 512 } else { 256 }
+    $scanMiB = if ($largeAcceptance) { 2048 } else { 512 }
+    $data = New-DisposableNtfsVolume $dataImage $dataMiB 'FaddaPerfCache' 'G'
     if ($data.DriveLetter -ne 'G') { throw 'Benchmark cache is not on verified G:' }
-    $scan = New-DisposableNtfsVolume $scanImage 512 'FaddaPerfScan'
+    $scan = New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan'
     if ($scan.DriveLetter -eq $data.DriveLetter) { throw 'Scan and cache volumes must be distinct' }
     $scanMount = "{0}:" -f $scan.DriveLetter
     $scanRoot = "$scanMount\"
@@ -125,7 +135,7 @@ try {
             throw 'USN journal was unavailable for the acceptance fixture'
         }
         . (Join-Path $PSScriptRoot 'assert_warm_usn_ci.ps1')
-        $report = Test-FaddaWarmUsn $exe $scanImage $scan $dataImage $data $env:FADDA_DATA_DIR
+        $report = Test-FaddaWarmUsn $exe $scanImage $scan $dataImage $data $env:FADDA_DATA_DIR $UsnMutationProfile
         return
     }
 
@@ -205,6 +215,7 @@ try {
     if ($VerifyUsnMutations) {
         $report = [ordered]@{
             commit_sha = $env:GITHUB_SHA
+            profile = $UsnMutationProfile
             passed = $false
             reason = $_.Exception.Message
         }
