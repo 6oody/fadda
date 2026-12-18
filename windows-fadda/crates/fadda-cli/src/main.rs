@@ -188,6 +188,51 @@ fn write_text_atomic(path: &Path, content: &str) {
 
 /// Opt-in process-lifetime memory peaks for fresh-process Windows benchmarks only.
 #[cfg(windows)]
+fn write_usn_fixture_snapshot(engine: &Engine) -> std::io::Result<()> {
+    const NAME: &str = "fadda-usn-fixture";
+    let index = engine
+        .cached_index
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("no analyzed index for the USN fixture snapshot"))?;
+    let fixture = normalize_path_lower(&engine.target_root.join(NAME));
+    let prefix = format!("{fixture}\\");
+    let mut rows = Vec::new();
+    for node in index.nodes.values() {
+        let path = normalize_path_lower(&node.full_path);
+        let relative = if path == fixture {
+            "."
+        } else if let Some(relative) = path.strip_prefix(prefix.as_str()) {
+            relative
+        } else {
+            continue;
+        };
+        if rows.len() >= 512
+            || !relative.bytes().all(|ch| {
+                ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'.' | b'-' | b'\\')
+            })
+        {
+            return Err(std::io::Error::other(
+                "invalid or oversized USN fixture snapshot",
+            ));
+        }
+        rows.push((relative.to_owned(), node.own_files, node.own_bytes));
+    }
+    rows.sort_unstable();
+    if rows.is_empty() || rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(std::io::Error::other(
+            "missing or duplicate USN fixture paths",
+        ));
+    }
+    let mut snapshot = String::new();
+    for (relative, files, bytes) in rows {
+        use std::fmt::Write as _;
+        let _ = writeln!(snapshot, "{relative}\t{files}\t{bytes}");
+    }
+    let path = engine.storage.root.join("usn_fixture_snapshot.tsv");
+    fadda_core::storage::write_guard::write_atomic_replace(&path, snapshot.as_bytes())
+}
+
+#[cfg(windows)]
 fn write_analyze_benchmark(storage: &StorageRoot, elapsed_ms: u128) {
     if std::env::var_os("FADDA_CAPTURE_ANALYZE_METRICS").as_deref()
         != Some(std::ffi::OsStr::new("1"))
@@ -1747,6 +1792,17 @@ fn main() {
             let (sum, _) = engine.analyze();
             #[cfg(windows)]
             write_analyze_benchmark(&engine.storage, sum.elapsed_ms);
+            #[cfg(windows)]
+            if std::env::var_os("FADDA_CAPTURE_USN_FIXTURE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+                && std::env::var_os("GITHUB_ACTIONS").as_deref()
+                    == Some(std::ffi::OsStr::new("true"))
+            {
+                write_usn_fixture_snapshot(&engine).unwrap_or_else(|error| {
+                    eprintln!("USN fixture snapshot failed: {error}");
+                    std::process::exit(3);
+                });
+            }
             println!("{}", sum.headline_ar());
             if let Some(ref rep) = engine.last_completeness {
                 print!("{}", rep.format_cli_report());

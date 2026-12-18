@@ -1,6 +1,6 @@
 # Informational benchmark. Never targets an existing, caller-supplied, or host volume.
 # Only the synthetic workflow on a GitHub-hosted Windows VM is supported.
-param([Parameter(Mandatory)][string]$RunnerEnvironment)
+param([Parameter(Mandatory)][string]$RunnerEnvironment, [switch]$VerifyUsnMutations)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
@@ -10,7 +10,8 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 
 $exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\fadda.exe')).Path
 $work = Join-Path $env:RUNNER_TEMP ('fadda-perf-' + [guid]::NewGuid().ToString('N'))
-$output = Join-Path $env:RUNNER_TEMP 'fadda-perf.json'
+$outputName = if ($VerifyUsnMutations) { 'fadda-usn-acceptance.json' } else { 'fadda-perf.json' }
+$output = Join-Path $env:RUNNER_TEMP $outputName
 $scanImage = Join-Path $work 'synthetic-source.vhdx'
 $dataImage = Join-Path $work 'scan-cache.vhdx'
 [void][IO.Directory]::CreateDirectory($work)
@@ -96,6 +97,7 @@ $report = [ordered]@{
 
 $oldData = $env:FADDA_DATA_DIR
 $oldMetrics = $env:FADDA_CAPTURE_ANALYZE_METRICS
+$oldFixtureCapture = $env:FADDA_CAPTURE_USN_FIXTURE
 try {
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.
     if (Test-Path 'G:\') { throw 'G: is already in use; benchmark did not touch it' }
@@ -116,6 +118,15 @@ try {
     $report.usn_journal_available = $createExit -eq 0 -and $LASTEXITCODE -eq 0
     if (-not $report.usn_journal_available) {
         Write-Warning 'USN journal was unavailable on the disposable fixture; collecting observed modes only'
+    }
+
+    if ($VerifyUsnMutations) {
+        if (-not $report.usn_journal_available) {
+            throw 'USN journal was unavailable for the acceptance fixture'
+        }
+        . (Join-Path $PSScriptRoot 'assert_warm_usn_ci.ps1')
+        $report = Test-FaddaWarmUsn $exe $scanImage $scan $dataImage $data $env:FADDA_DATA_DIR
+        return
     }
 
     $fixture = Join-Path $scanRoot 'synthetic'
@@ -191,18 +202,27 @@ try {
         $report.warm_median_analyze_ms = $warm[1]
     }
 } catch {
+    if ($VerifyUsnMutations) {
+        $report = [ordered]@{
+            commit_sha = $env:GITHUB_SHA
+            passed = $false
+            reason = $_.Exception.Message
+        }
+        throw
+    }
     $report.reason = $_.Exception.Message
     Write-Warning ("Non-comparable benchmark: {0}" -f $report.reason)
 } finally {
     $env:FADDA_DATA_DIR = $oldData
     $env:FADDA_CAPTURE_ANALYZE_METRICS = $oldMetrics
+    $env:FADDA_CAPTURE_USN_FIXTURE = $oldFixtureCapture
     foreach ($image in @($scanImage, $dataImage)) {
         # Never detach by drive letter or disk number. These paths are unique to this invocation.
         if (Test-Path -LiteralPath $image) {
             Dismount-DiskImage -ImagePath $image -ErrorAction SilentlyContinue | Out-Null
         }
     }
-    $report.samples = $samples.ToArray()
+    if (-not $VerifyUsnMutations) { $report.samples = $samples.ToArray() }
     $json = $report | ConvertTo-Json -Depth 6
     $json | Set-Content -LiteralPath $output -Encoding utf8
     Write-Output $json
