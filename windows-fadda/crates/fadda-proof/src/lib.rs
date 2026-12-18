@@ -128,14 +128,8 @@ pub const RULES: &[RebuildRule] = &[
         reason_en: "Application crash dumps, not needed by apps",
         min_age_days: 3,
     },
-    RebuildRule {
-        id: "win_thumbcache",
-        owner: "Windows Explorer",
-        path_contains: "\\microsoft\\windows\\explorer",
-        reason_ar: "كاش الصور المصغرة، ويندوز بيبنيه تاني تلقائي",
-        reason_en: "Explorer thumbnail cache, rebuilt automatically",
-        min_age_days: 0,
-    },
+    // Explorer contains more than thumbnail caches. Keep it out of these
+    // directory rules until thumbnail-cache files can be proven individually.
     RebuildRule {
         id: "win_cryptnet_urlcache",
         owner: "Windows CryptoAPI",
@@ -1246,6 +1240,23 @@ mod tests {
             abstained,
             explanation_ar: String::new(),
             explanation_en: String::new(),
+        }
+    }
+
+    #[test]
+    fn explorer_paths_are_not_safe_from_the_directory_name() {
+        let nr = NetRefVerdict::default();
+        for path in [
+            r"c:\users\ahmed\appdata\local\microsoft\windows\explorer",
+            r"c:\users\ahmed\appdata\local\microsoft\windows\explorer\unrelated",
+            r"c:\users\ahmed\appdata\local\microsoft\windows\explorer-backup",
+            r"c:\users\ahmed\appdata\local\microsoft\windows\explorer\thumbcache_96.db",
+        ] {
+            let rule = RebuildProof::match_rule_norm(path);
+            assert!(rule.is_none(), "Unexpected cache rule for {path}");
+            let (tier, _) =
+                RebuildProof::classify_path_rules_fast(path, rule, false, 0, 0, None, &nr);
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{path}");
         }
     }
 

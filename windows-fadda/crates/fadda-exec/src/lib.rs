@@ -30,15 +30,12 @@ impl DeleteReport {
             .saturating_sub(self.volume_free_before)
     }
 
-    /// Bytes to report to the user: ALWAYS `estimated_bytes` in dry-run mode (never noisy OS
-    /// free-space churn), and `measured_freed_bytes` when > 0 in live delete mode.
+    /// Dry runs report the estimate; live runs report only the observed free-space gain.
     pub fn display_freed_bytes(&self) -> u64 {
         if self.dry_run {
             self.estimated_bytes
-        } else if self.measured_freed_bytes() > 0 {
-            self.measured_freed_bytes()
         } else {
-            self.estimated_bytes
+            self.measured_freed_bytes()
         }
     }
 }
@@ -422,6 +419,25 @@ mod tests {
             skipped_reasons: Vec::new(),
         };
         assert_eq!(rep.display_freed_bytes(), 1_438_814_044);
+    }
+
+    #[test]
+    fn live_display_bytes_never_substitutes_an_estimate_for_measured_gain() {
+        let mut rep = DeleteReport {
+            dry_run: false,
+            estimated_bytes: 8192,
+            volume_free_before: 16384,
+            volume_free_after: 16384,
+            deleted_items: 1,
+            skipped_items: 0,
+            bypassed_quarantine_low_disk: false,
+            skipped_reasons: Vec::new(),
+        };
+        assert_eq!(rep.display_freed_bytes(), 0);
+        rep.volume_free_after = 12288;
+        assert_eq!(rep.display_freed_bytes(), 0);
+        rep.volume_free_after = 20480;
+        assert_eq!(rep.display_freed_bytes(), 4096);
     }
 
     #[test]
