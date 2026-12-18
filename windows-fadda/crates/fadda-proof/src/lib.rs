@@ -11,12 +11,41 @@ use fadda_guard::{normalize_path_lower, HardGuard};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
+const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+fn cache_dir_tag_digest(bytes: &[u8]) -> Option<[u8; 32]> {
+    (bytes.len() <= CACHE_DIR_TAG_MAX_BYTES && bytes.starts_with(CACHE_DIR_TAG_SIGNATURE))
+        .then(|| fadda_core::sha256(bytes))
+}
+
+#[derive(Debug, Clone)]
+enum RebuildEvidence {
+    Rule(&'static RebuildRule),
+    CacheDirTag([u8; 32]),
+}
+
+impl RebuildEvidence {
+    fn matches_current(
+        &self,
+        current_rule: Option<&RebuildRule>,
+        current_tag: impl FnOnce() -> Option<[u8; 32]>,
+    ) -> bool {
+        match self {
+            Self::Rule(expected) => {
+                expected.min_age_days == 0
+                    && current_rule.is_some_and(|current| std::ptr::eq(*expected, current))
+            }
+            Self::CacheDirTag(expected) => current_tag().as_ref() == Some(expected),
+        }
+    }
+}
+
 /// Opaque capability token proving a path passed Guard + Rebuild Proof + Merge Table.
 #[derive(Debug, Clone)]
 pub struct ProvenSafeToken {
     path: PathBuf,
-    rule_id: String,
-    owner_app: String,
+    evidence: RebuildEvidence,
     is_temp_or_cache: bool,
 }
 
@@ -25,10 +54,16 @@ impl ProvenSafeToken {
         &self.path
     }
     pub fn rule_id(&self) -> &str {
-        &self.rule_id
+        match &self.evidence {
+            RebuildEvidence::Rule(rule) => rule.id,
+            RebuildEvidence::CacheDirTag(_) => "cachedir_tag",
+        }
     }
     pub fn owner_app(&self) -> &str {
-        &self.owner_app
+        match &self.evidence {
+            RebuildEvidence::Rule(rule) => rule.owner,
+            RebuildEvidence::CacheDirTag(_) => "CACHEDIR.TAG",
+        }
     }
     pub fn is_temp_or_cache(&self) -> bool {
         self.is_temp_or_cache
@@ -813,12 +848,16 @@ impl RebuildProof {
     }
 
     pub fn has_cachedir_tag(path: &Path) -> bool {
-        let tag = path.join("CACHEDIR.TAG");
-        if let Ok(bytes) = fs::read(tag) {
-            bytes.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55")
-        } else {
-            false
-        }
+        Self::cache_dir_tag_fingerprint(path).is_some()
+    }
+
+    fn cache_dir_tag_fingerprint(path: &Path) -> Option<[u8; 32]> {
+        let bytes = fadda_core::storage::write_guard::read_small_regular_file(
+            &path.join("CACHEDIR.TAG"),
+            CACHE_DIR_TAG_MAX_BYTES,
+        )
+        .ok()?;
+        cache_dir_tag_digest(&bytes)
     }
 
     /// Pure read-only scan classifier (HardGuard string rules + NetRef veto + AI veto + RebuildRule + age).
@@ -894,7 +933,8 @@ impl RebuildProof {
     }
 
     /// Fast scan-path evaluation using pre-normalized path, pre-matched rule, indexed `has_cache_tag`,
-    /// and `min_age_days` enforcement. Always verifies full `HardGuard::check(path)` (symlink/reparse/lock)
+    /// and guard checks. Indexed modification times are insufficient for action on age-gated trees.
+    /// Always verifies full `HardGuard::check(path)` (symlink/reparse/lock)
     /// before minting any SAFE/REVIEW/FoundByAi verdict.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_and_mint_fast(
@@ -902,8 +942,8 @@ impl RebuildProof {
         norm_lower: &str,
         prematched_rule: Option<&'static RebuildRule>,
         has_cache_tag_hint: bool,
-        newest_mtime_secs: u64,
-        now_secs: u64,
+        _newest_mtime_secs: u64,
+        _now_secs: u64,
         ai: Option<&AiSuggestion>,
         netref: &NetRefVerdict,
     ) -> (
@@ -929,23 +969,24 @@ impl RebuildProof {
         }
 
         let rule = prematched_rule;
-        let proof_passes = rule.is_some() || (has_cache_tag_hint && Self::has_cachedir_tag(path));
+        let evidence = match rule {
+            Some(rule) => Some(RebuildEvidence::Rule(rule)),
+            None if has_cache_tag_hint => {
+                Self::cache_dir_tag_fingerprint(path).map(RebuildEvidence::CacheDirTag)
+            }
+            None => None,
+        };
 
-        if proof_passes {
+        if let Some(evidence) = evidence {
             // Full filesystem Hard Guard (reparse/symlink/lock) before minting any SAFE/REVIEW verdict
             if !HardGuard::check(path).is_allowed() {
                 return (VerdictTier::ProtectedOrUnknown, None, None);
             }
 
-            // Enforce rule.min_age_days when mtime is known (demote too-fresh crash dumps/logs to Review)
-            if let Some(r) = rule {
-                if r.min_age_days > 0 && newest_mtime_secs > 0 && now_secs > 0 {
-                    let age_secs = now_secs.saturating_sub(newest_mtime_secs);
-                    let min_secs = (r.min_age_days as u64) * 86_400;
-                    if age_secs < min_secs {
-                        return (VerdictTier::Review, None, rule);
-                    }
-                }
+            // Do not mint cleanup authority for age-gated trees until their newest
+            // descendant age can be proven again at action time.
+            if rule.is_some_and(|rule| rule.min_age_days > 0) {
+                return (VerdictTier::Review, None, rule);
             }
 
             let ai_agrees_safe = match ai {
@@ -955,14 +996,9 @@ impl RebuildProof {
                 None => true,
             };
             if ai_agrees_safe {
-                let (rid, owner) = match rule {
-                    Some(r) => (r.id.to_string(), r.owner.to_string()),
-                    None => ("cachedir_tag".to_string(), "CACHEDIR.TAG".to_string()),
-                };
                 let tok = ProvenSafeToken {
                     path: path.to_path_buf(),
-                    rule_id: rid,
-                    owner_app: owner,
+                    evidence,
                     is_temp_or_cache: true,
                 };
                 return (VerdictTier::Safe, Some(tok), rule);
@@ -1024,16 +1060,19 @@ impl RebuildProof {
         if !HardGuard::check(path).is_allowed() {
             return (VerdictTier::ProtectedOrUnknown, None, None);
         }
-        let has_tag = Self::has_cachedir_tag(path);
-        Self::evaluate_and_mint_indexed(path, has_tag, ai, netref)
+        Self::evaluate_and_mint_indexed(path, true, ai, netref)
     }
 
-    /// Re-verify an existing ProvenSafeToken immediately before deletion (Rebuild Proof Run #2).
+    /// Recheck the specific proof that minted the token, without substituting another rule
+    /// or tag. This is not a guarantee of unchanged object identity or subtree freshness.
     pub fn reverify_at_delete(tok: &ProvenSafeToken) -> bool {
         if !HardGuard::check(&tok.path).is_allowed() {
             return false;
         }
-        Self::match_rule(&tok.path).is_some() || Self::has_cachedir_tag(&tok.path)
+        tok.evidence
+            .matches_current(Self::match_rule(&tok.path), || {
+                Self::cache_dir_tag_fingerprint(&tok.path)
+            })
     }
 
     /// Inspect non-auto-deletable Windows system categories and emit them strictly as
@@ -1297,6 +1336,40 @@ mod tests {
             assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{lookalike}");
             assert!(rule.is_none(), "{lookalike}");
         }
+    }
+
+    #[test]
+    fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
+        let mint = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\temp").unwrap();
+        let changed = RebuildProof::match_rule_norm(
+            r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2",
+        )
+        .unwrap();
+        let aged =
+            RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\crashdumps").unwrap();
+        assert_ne!(mint.id, changed.id);
+        assert!(aged.min_age_days > 0);
+
+        let evidence = RebuildEvidence::Rule(mint);
+        assert!(evidence.matches_current(Some(mint), || panic!("must not consult a tag")));
+        assert!(!evidence.matches_current(Some(changed), || panic!("must not substitute a tag")));
+        assert!(!evidence.matches_current(None, || panic!("must not fall back to a tag")));
+        assert!(!RebuildEvidence::Rule(aged).matches_current(Some(aged), || None));
+    }
+
+    #[test]
+    fn reverify_requires_the_same_tag_and_does_not_fall_back_to_a_rule() {
+        let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n# original";
+        let changed = b"Signature: 8a477f597d28d172789f06886806bc55\n# replaced";
+        let evidence = RebuildEvidence::CacheDirTag(cache_dir_tag_digest(tag).unwrap());
+        let competing_rule =
+            RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\temp").unwrap();
+
+        assert!(evidence.matches_current(None, || cache_dir_tag_digest(tag)));
+        assert!(!evidence.matches_current(None, || cache_dir_tag_digest(changed)));
+        assert!(!evidence.matches_current(Some(competing_rule), || None));
+        assert!(!evidence.matches_current(Some(competing_rule), || cache_dir_tag_digest(changed)));
+        assert!(cache_dir_tag_digest(b"invalid").is_none());
     }
 
     #[test]

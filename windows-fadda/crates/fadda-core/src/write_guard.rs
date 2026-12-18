@@ -135,10 +135,16 @@ pub fn rename_no_replace(src: &Path, _dst: &Path) -> io::Result<()> {
     Err(unavailable(src))
 }
 
+#[cfg(not(windows))]
+pub fn read_small_regular_file(path: &Path, _max_bytes: usize) -> io::Result<Vec<u8>> {
+    Err(unavailable(path))
+}
+
 #[cfg(windows)]
 pub use win::{
     create_dir_exclusive, create_dirs, handle_file_id, open_append, open_dir_existing,
-    remove_tree_guarded, rename_no_replace, validate_write_path, write_atomic_replace, GuardedDir,
+    read_small_regular_file, remove_tree_guarded, rename_no_replace, validate_write_path,
+    write_atomic_replace, GuardedDir,
 };
 
 #[cfg(windows)]
@@ -538,6 +544,39 @@ mod win {
             handle,
             path: path.to_path_buf(),
         })
+    }
+
+    /// Read only a small regular file on the verified G: volume without following reparse points.
+    pub fn read_small_regular_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+
+        let parts = parts(path)?;
+        let mut name = volume()?;
+        for part in parts {
+            push(&mut name, part);
+        }
+        let file = open_with_root(
+            ptr::null_mut(),
+            &name,
+            READ_ATTR | 1, // FILE_READ_DATA
+            OPEN,
+            NON_DIR | OPEN_REPARSE_POINT,
+            0,
+            1, // FILE_SHARE_READ: reject conflicting write/delete handles.
+        )?;
+        if file_info_by_handle(&file)?.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(denied());
+        }
+        let limit = u64::try_from(max_bytes)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(denied)?;
+        let mut bytes = Vec::new();
+        file.take(limit).read_to_end(&mut bytes)?;
+        if bytes.len() > max_bytes {
+            return Err(denied());
+        }
+        Ok(bytes)
     }
 
     pub fn write_atomic_replace(path: &Path, data: &[u8]) -> io::Result<()> {

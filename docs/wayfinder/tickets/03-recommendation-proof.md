@@ -11,3 +11,7 @@ Set an evidence model for versioned rebuildable categories, protected lookalikes
 ## Firefox cache proof slice
 
 Restrict Firefox `cache2` proof to the canonical local-profile folder shape, rather than finding independent substrings anywhere in a path. Synthetic regressions preserve the expected cache directory and reject cache-like backups, nested lookalikes, roaming profiles and ambiguous suffixes. See [Mozilla's cache implementation](https://searchfox.org/firefox-main/source/netwerk/cache2/CacheFileIOManager.cpp#3495-3522). A matching path shape is not by itself live ownership, complete scan evidence or blanket authorization for every descendant. Other app rules still need independent review and fixtures.
+
+## Revalidation slice
+
+The executor's rebuild proof must match the evidence that originally authorized the candidate: the same exact rule or unchanged bounded cache-tag evidence, with no fallback between the two. Age-dependent findings stay review-only when a live subtree-age check is unavailable. Regression coverage includes rule/tag substitution. This does not prove stable directory contents or file identity through the entire mutation; those remain separate release gates.
