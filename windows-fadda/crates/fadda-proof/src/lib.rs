@@ -26,6 +26,17 @@ enum RebuildEvidence {
 }
 
 impl RebuildEvidence {
+    fn matches_current_at(
+        &self,
+        norm: &str,
+        check_guard: impl FnOnce() -> bool,
+        current_tag: impl FnOnce() -> Option<[u8; 32]>,
+    ) -> bool {
+        !retired_npm_cache_scope(norm)
+            && check_guard()
+            && self.matches_current(RebuildProof::match_rule_norm(norm), current_tag)
+    }
+
     fn matches_current(
         &self,
         current_rule: Option<&RebuildRule>,
@@ -191,22 +202,6 @@ pub const RULES: &[RebuildRule] = &[
         min_age_days: 0,
     },
     RebuildRule {
-        id: "chromium_code_cache_js",
-        owner: "Chromium/Electron/WebView2",
-        path_contains: "\\code cache\\js",
-        reason_ar: "كاش جافاسكريبت المترجم، بيتبني تاني تلقائي",
-        reason_en: "Chromium V8 JS bytecode Code Cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "chromium_code_cache_wasm",
-        owner: "Chromium/Electron/WebView2",
-        path_contains: "\\code cache\\wasm",
-        reason_ar: "كاش WebAssembly المترجم، بيتبني تاني تلقائي",
-        reason_en: "Chromium V8 WASM Code Cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
         id: "chromium_component_crx_cache",
         owner: "Chromium/WebView2",
         path_contains: "\\component_crx_cache",
@@ -288,14 +283,6 @@ pub const RULES: &[RebuildRule] = &[
         min_age_days: 0,
     },
     RebuildRule {
-        id: "chrome_code_cache",
-        owner: "Google Chrome",
-        path_contains: "\\google\\chrome\\user data\\default\\code cache",
-        reason_ar: "كاش جافاسكريبت لكروم، بيتبني تاني تلقائي",
-        reason_en: "Chrome JS bytecode cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
         id: "chrome_gpu_cache",
         owner: "Google Chrome",
         path_contains: "\\google\\chrome\\user data\\default\\gpucache",
@@ -309,14 +296,6 @@ pub const RULES: &[RebuildRule] = &[
         path_contains: "\\microsoft\\edge\\user data\\default\\cache",
         reason_ar: "كاش متصفح إيدج، بيتبني تاني تلقائي",
         reason_en: "Edge HTTP cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "edge_code_cache",
-        owner: "Microsoft Edge",
-        path_contains: "\\microsoft\\edge\\user data\\default\\code cache",
-        reason_ar: "كاش جافاسكريبت لإيدج، بيتبني تاني تلقائي",
-        reason_en: "Edge JS code cache, rebuilt automatically",
         min_age_days: 0,
     },
     RebuildRule {
@@ -344,27 +323,11 @@ pub const RULES: &[RebuildRule] = &[
         min_age_days: 0,
     },
     RebuildRule {
-        id: "brave_code_cache",
-        owner: "Brave Browser",
-        path_contains: "\\bravesoftware\\brave-browser\\user data\\default\\code cache",
-        reason_ar: "كاش جافاسكريبت لبريف، بيتبني تاني تلقائي",
-        reason_en: "Brave JS code cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
         id: "vivaldi_cache",
         owner: "Vivaldi Browser",
         path_contains: "\\vivaldi\\user data\\default\\cache",
         reason_ar: "كاش متصفح فيفالدي، بيتبني تاني تلقائي",
         reason_en: "Vivaldi HTTP cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "vivaldi_code_cache",
-        owner: "Vivaldi Browser",
-        path_contains: "\\vivaldi\\user data\\default\\code cache",
-        reason_ar: "كاش جافاسكريبت لفيفالدي، بيتبني تاني تلقائي",
-        reason_en: "Vivaldi JS code cache, rebuilt automatically",
         min_age_days: 0,
     },
     RebuildRule {
@@ -381,14 +344,6 @@ pub const RULES: &[RebuildRule] = &[
         path_contains: "\\opera software\\opera gx stable\\default\\cache",
         reason_ar: "كاش متصفح أوبرا GX، بيتبني تاني تلقائي",
         reason_en: "Opera GX HTTP cache, rebuilt automatically",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "operagx_code_cache",
-        owner: "Opera GX",
-        path_contains: "\\opera software\\opera gx stable\\default\\code cache",
-        reason_ar: "كاش جافاسكريبت لأوبرا GX، بيتبني تاني تلقائي",
-        reason_en: "Opera GX JS code cache, rebuilt automatically",
         min_age_days: 0,
     },
     RebuildRule {
@@ -463,14 +418,6 @@ pub const RULES: &[RebuildRule] = &[
         path_contains: "\\appdata\\local\\pip\\cache",
         reason_ar: "كاش مكتبات بايثون pip، بيتحمل تاني لو احتجته",
         reason_en: "Python pip wheel cache, re-downloaded on install",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "npm_cache",
-        owner: "Node.js npm",
-        path_contains: "\\appdata\\local\\npm-cache",
-        reason_ar: "كاش حزم npm، بيتحمل تاني تلقائي",
-        reason_en: "npm package cache, re-downloaded on install",
         min_age_days: 0,
     },
     RebuildRule {
@@ -754,6 +701,13 @@ fn firefox_cache2_exact_path_v1(norm: &str) -> bool {
     parts.next().is_some_and(valid_name) && parts.next() == Some("cache2") && parts.next().is_none()
 }
 
+/// Negative-only fence for the retired npm rule's exact former text scope,
+/// including prefix lookalikes. A generic tag cannot show that a local-only
+/// package is recoverable or that the directory contains only npm cache data.
+fn retired_npm_cache_scope(norm: &str) -> bool {
+    norm.contains("\\appdata\\local\\npm-cache")
+}
+
 pub struct RebuildProof;
 
 impl RebuildProof {
@@ -768,6 +722,9 @@ impl RebuildProof {
             norm.contains("\\.javacpp\\cache") || norm.contains("\\.cargo\\registry\\cache");
 
         if !in_appdata_local_roaming && !in_locallow && !in_windows && !in_user_dot_cache {
+            return None;
+        }
+        if retired_npm_cache_scope(norm) {
             return None;
         }
 
@@ -813,8 +770,6 @@ impl RebuildProof {
                     }
                 }
                 "chromium_cache_data"
-                | "chromium_code_cache_js"
-                | "chromium_code_cache_wasm"
                 | "chromium_component_crx_cache"
                 | "chromium_grshadercache"
                 | "chromium_gpucache"
@@ -872,7 +827,9 @@ impl RebuildProof {
         ai: Option<&AiSuggestion>,
         netref: &NetRefVerdict,
     ) -> (VerdictTier, Option<&'static RebuildRule>) {
-        if !HardGuard::check_path_rules_norm(norm_lower).is_allowed() {
+        if !HardGuard::check_path_rules_norm(norm_lower).is_allowed()
+            || retired_npm_cache_scope(norm_lower)
+        {
             return (VerdictTier::ProtectedOrUnknown, None);
         }
         if netref.label.is_veto() {
@@ -952,7 +909,9 @@ impl RebuildProof {
         Option<&'static RebuildRule>,
     ) {
         // 1. Fast Hard Guard string rules ALWAYS first (zero syscalls)
-        if !HardGuard::check_path_rules_norm(norm_lower).is_allowed() {
+        if !HardGuard::check_path_rules_norm(norm_lower).is_allowed()
+            || retired_npm_cache_scope(norm_lower)
+        {
             return (VerdictTier::ProtectedOrUnknown, None, None);
         }
 
@@ -1066,13 +1025,12 @@ impl RebuildProof {
     /// Recheck the specific proof that minted the token, without substituting another rule
     /// or tag. This is not a guarantee of unchanged object identity or subtree freshness.
     pub fn reverify_at_delete(tok: &ProvenSafeToken) -> bool {
-        if !HardGuard::check(&tok.path).is_allowed() {
-            return false;
-        }
-        tok.evidence
-            .matches_current(Self::match_rule(&tok.path), || {
-                Self::cache_dir_tag_fingerprint(&tok.path)
-            })
+        let norm = normalize_path_lower(&tok.path);
+        tok.evidence.matches_current_at(
+            &norm,
+            || HardGuard::check(&tok.path).is_allowed(),
+            || Self::cache_dir_tag_fingerprint(&tok.path),
+        )
     }
 
     /// Inspect non-auto-deletable Windows system categories and emit them strictly as
@@ -1313,6 +1271,82 @@ mod tests {
     }
 
     #[test]
+    fn retired_npm_scope_does_not_promote_tags_or_other_evidence() {
+        let net = NetRefVerdict::default();
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        let unrelated = r"g:\users\fixture\appdata\local\other\cache";
+        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\pip\cache")
+            .expect("unrelated rule control");
+        for path in [
+            r"c:\users\fixture\appdata\local\npm-cache",
+            r"c:\users\fixture\appdata\local\npm-cache\_cacache",
+            r"c:\users\fixture\appdata\local\npm-cache\_npx",
+            r"c:\users\fixture\appdata\local\npm-cache\_tuf",
+            r"c:\users\fixture\appdata\local\npm-cache-backup\_cacache",
+            r"c:\users\fixture\appdata\local\npm-cache\project\cache\cache_data",
+        ] {
+            assert!(RebuildProof::match_rule_norm(path).is_none(), "{path}");
+            for supplied_rule in [None, Some(other_rule)] {
+                let (tier, rule) = RebuildProof::classify_path_rules_fast(
+                    path,
+                    supplied_rule,
+                    true,
+                    0,
+                    0,
+                    Some(&ai),
+                    &net,
+                );
+                assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{path}");
+                assert!(rule.is_none(), "{path}");
+
+                let (tier, token, rule) = RebuildProof::evaluate_and_mint_fast(
+                    Path::new(path),
+                    path,
+                    supplied_rule,
+                    true,
+                    0,
+                    0,
+                    Some(&ai),
+                    &net,
+                );
+                assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{path}");
+                assert!(token.is_none());
+                assert!(rule.is_none());
+            }
+        }
+
+        // The independent tag policy outside the former npm rule's scope is unchanged.
+        let (tier, _) =
+            RebuildProof::classify_path_rules_fast(unrelated, None, true, 0, 0, None, &net);
+        assert_eq!(tier, VerdictTier::Safe);
+    }
+
+    #[test]
+    fn retired_npm_scope_does_not_reverify_old_rule_or_tag_proof() {
+        static RETIRED_RULE: RebuildRule = RebuildRule {
+            id: "npm_cache",
+            owner: "Node.js npm",
+            path_contains: "\\appdata\\local\\npm-cache",
+            reason_ar: "",
+            reason_en: "",
+            min_age_days: 0,
+        };
+        for evidence in [
+            RebuildEvidence::Rule(&RETIRED_RULE),
+            RebuildEvidence::CacheDirTag([0; 32]),
+        ] {
+            let norm = normalize_path_lower(Path::new(
+                r"C:\Users\Fixture\AppData\Local\NPM-Cache\_cacache",
+            ));
+            assert!(!evidence.matches_current_at(
+                &norm,
+                || panic!("the retired scope must be rejected before opening anything"),
+                || panic!("the retired scope must not read a tag"),
+            ));
+        }
+    }
+
+    #[test]
     fn firefox_cache2_v1_proves_only_the_conventional_local_cache_root() {
         let netref = NetRefVerdict::default();
         let actual = Path::new(
@@ -1386,6 +1420,71 @@ mod tests {
             let (tier, _) =
                 RebuildProof::classify_path_rules_fast(path, rule, false, 0, 0, None, &nr);
             assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{path}");
+        }
+    }
+
+    #[test]
+    fn retired_code_cache_paths_have_no_rebuild_rule() {
+        let netref = NetRefVerdict::default();
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        let known_cache = NetRefVerdict {
+            label: NetRefLabel::KnownCache,
+            source: "test".into(),
+            from_live_query: false,
+        };
+        for path in [
+            r"C:\Users\Alice\AppData\Local\ExampleApp\Code Cache\js",
+            r"C:\Users\Alice\AppData\Roaming\Framer\Partitions\framer\Code Cache\wasm",
+            r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\Code Cache",
+            r"C:\Users\Alice\AppData\Local\Microsoft\Edge\User Data\Default\Code Cache",
+            r"C:\Users\Alice\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Code Cache",
+            r"C:\Users\Alice\AppData\Local\Vivaldi\User Data\Default\Code Cache",
+            r"C:\Users\Alice\AppData\Roaming\Opera Software\Opera GX Stable\Default\Code Cache",
+        ] {
+            let path = Path::new(path);
+            assert!(RebuildProof::match_rule(path).is_none(), "{path:?}");
+            let (tier, rule) = RebuildProof::classify_path_rules(path, None, &netref);
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{path:?}");
+            assert!(rule.is_none(), "{path:?}");
+            let (tier, rule) = RebuildProof::classify_path_rules(path, Some(&ai), &known_cache);
+            assert_ne!(tier, VerdictTier::Safe, "{path:?}");
+            assert!(rule.is_none(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn retired_code_cache_rule_evidence_does_not_reverify() {
+        static LEGACY_RULE: RebuildRule = RebuildRule {
+            id: "chromium_code_cache_js",
+            owner: "test",
+            path_contains: "\\code cache\\js",
+            reason_ar: "",
+            reason_en: "",
+            min_age_days: 0,
+        };
+        let rule = RebuildProof::match_rule(Path::new(
+            r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\Code Cache\js",
+        ));
+        assert!(rule.is_none(), "no generic or browser alias may replace it");
+        assert!(!RebuildEvidence::Rule(&LEGACY_RULE)
+            .matches_current(rule, || panic!("must not fall back to a tag")));
+    }
+
+    #[test]
+    fn browser_http_and_gpu_cache_rules_keep_their_existing_ids() {
+        let netref = NetRefVerdict::default();
+        for (directory, expected_rule) in [
+            ("Cache", "chrome_cache"),
+            (r"Cache\Cache_Data", "chromium_cache_data"),
+            ("GPUCache", "chromium_gpucache"),
+            ("DawnWebGPUCache", "chromium_dawn_webgpu"),
+        ] {
+            let path = format!(
+                r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
+            );
+            let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
+            assert_eq!(tier, VerdictTier::Safe, "{path}");
+            assert_eq!(rule.map(|rule| rule.id), Some(expected_rule), "{path}");
         }
     }
 
@@ -1531,7 +1630,6 @@ mod tests {
 
         let safe_cases = [
             "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
-            "C:\\Users\\bodyz\\AppData\\Roaming\\Framer\\Partitions\\framer\\Code Cache\\wasm",
             "C:\\Users\\bodyz\\AppData\\Roaming\\Notion\\Partitions\\notion\\Service Worker\\CacheStorage",
             "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
             "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
