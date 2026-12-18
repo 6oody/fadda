@@ -3,8 +3,12 @@
 //! All disk, MFT, USN, registry, move, and undelete work runs on a dedicated worker thread
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
+use crate::batch_scan::ScanCancel;
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
+use crate::profile_advisory::{
+    AdvisoryCompletion, AdvisoryError, AdvisoryJob, AdvisoryReport, AdvisoryState,
+};
 use crate::UiSummary;
 use fadda_core::{
     drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, TreeNodeSummary,
@@ -96,6 +100,13 @@ pub trait DesktopGuiBackend: Send {
     ) -> Result<RecoveryOutcome, String>;
 
     // Phase 1+ capabilities with safe defaults so existing mock backends keep compiling.
+    fn observe_profile_advisory(
+        &self,
+        _profile: &Path,
+        _cancel: &ScanCancel,
+    ) -> Result<AdvisoryReport, AdvisoryError> {
+        Err(AdvisoryError::Unsupported)
+    }
     fn verify_explicit_duplicates(&self, _paths: &[PathBuf]) -> Result<DuplicateReview, String> {
         Err("التحقق من التكرار غير متاح في هذا المحرك".into())
     }
@@ -427,6 +438,7 @@ pub struct CleanupSelection {
 pub enum WorkerCmd {
     Init,
     RunFastOverview(OverviewJob),
+    RunProfileAdvisory(AdvisoryJob),
     RefreshDrives,
     Analyze {
         drive: String,
@@ -501,6 +513,7 @@ pub enum WorkerCmd {
 
 pub enum WorkerEvent {
     FastOverview(OverviewEvent),
+    ProfileAdvisory(AdvisoryCompletion),
     Initialized {
         drives: Vec<NativeDriveInfo>,
         has_quarantine: bool,
@@ -616,6 +629,17 @@ where
                         }
                     });
                     None
+                }
+                WorkerCmd::RunProfileAdvisory(job) => {
+                    let result = if job.cancel.is_requested() {
+                        Err(AdvisoryError::Cancelled)
+                    } else {
+                        backend.observe_profile_advisory(&job.profile, &job.cancel)
+                    };
+                    Some(WorkerEvent::ProfileAdvisory(AdvisoryCompletion {
+                        epoch: job.epoch,
+                        result,
+                    }))
                 }
                 WorkerCmd::Analyze { drive, scan_id } => {
                     let (summary, mut items) = backend.on_analyze(&drive);
@@ -904,6 +928,7 @@ pub struct AppState {
     pub drives_loaded: bool,
     pub drives_busy: bool,
     pub fast_overview: OverviewState,
+    pub profile_advisory: AdvisoryState,
 
     // Cleaner (+ WizTree inventory & smart useless findings)
     pub cleaner_drive: String,
@@ -987,6 +1012,7 @@ impl AppState {
             drives_loaded: false,
             drives_busy: true,
             fast_overview: OverviewState::default(),
+            profile_advisory: AdvisoryState::default(),
             cleaner_drive: "C".into(),
             cleaner_subtab: CleanerSubTab::Safe,
             cleaner_busy: false,
@@ -1046,6 +1072,7 @@ impl AppState {
         self.drives_busy
             || self.cleaner_busy
             || self.fast_overview.busy()
+            || self.profile_advisory.busy()
             || self.duplicate_review.pending()
             || self.apps_busy
             || self.transfer_busy
@@ -1191,6 +1218,9 @@ impl AppState {
 
     pub fn apply_event(&mut self, ev: WorkerEvent) {
         match ev {
+            WorkerEvent::ProfileAdvisory(completion) => {
+                self.profile_advisory.finish(completion);
+            }
             WorkerEvent::FastOverview(event) => {
                 self.fast_overview.apply(event);
             }

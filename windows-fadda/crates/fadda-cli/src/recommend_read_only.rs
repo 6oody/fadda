@@ -58,11 +58,15 @@ mod windows {
     use super::{expected_rule, ordinary_component, profile_letter};
     use crate::{json_escape, EMBEDDED_MODEL_BYTES, EMBEDDED_REFPACK_BYTES};
     use fadda_ai::{extract_features_no_peek, AiJudge};
+    use fadda_core::storage::write_guard::handle_file_id;
     use fadda_core::{DirAggregate, FolderClass};
     use fadda_guard::{normalize_path_lower, HardGuard};
     use fadda_index::ext_bucket;
     use fadda_netref::SignedReferenceView;
     use fadda_proof::RebuildProof;
+    use fadda_ui::profile_advisory::{
+        AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
+    };
     use std::fs::{self, File, Metadata, OpenOptions};
     use std::io;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -79,18 +83,41 @@ mod windows {
     const MAX_FIREFOX_PROFILES: usize = 16;
     const MAX_FILES_PER_CANDIDATE: u32 = 64;
 
-    // Kept separate from AnalyzedItem and ProvenSafeToken; no executor accepts this type.
-    struct Observation {
-        relative: String,
-        rule: &'static str,
-        files: u32,
-        logical_bytes: u64,
-    }
-
     #[derive(Default)]
     struct ResultSet {
-        observations: Vec<Observation>,
+        observations: Vec<ProfileObservation>,
         omitted: usize,
+    }
+
+    #[derive(Debug)]
+    struct Cancelled;
+
+    impl std::fmt::Display for Cancelled {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("observation cancelled")
+        }
+    }
+
+    impl std::error::Error for Cancelled {}
+
+    fn checkpoint(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+        if cancelled() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn is_cancelled(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
+    }
+
+    fn report_error(error: io::Error) -> AdvisoryError {
+        if is_cancelled(&error) {
+            AdvisoryError::Cancelled
+        } else {
+            AdvisoryError::ScopeUnavailable(error.to_string())
+        }
     }
 
     fn invalid(message: &'static str) -> io::Error {
@@ -109,10 +136,43 @@ mod windows {
             length: u32,
             flags: u32,
         ) -> u32;
+        fn GetVolumePathNamesForVolumeNameW(
+            guid: *const u16,
+            mounts: *mut u16,
+            mounts_len: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+
+    fn mount_manager_binds_letter(letter: u8, guid: &str) -> bool {
+        let wide: Vec<u16> = guid.encode_utf16().chain(Some(0)).collect();
+        let mut names = vec![0u16; 32768];
+        let mut returned = 0;
+        if unsafe {
+            GetVolumePathNamesForVolumeNameW(
+                wide.as_ptr(),
+                names.as_mut_ptr(),
+                names.len() as u32,
+                &mut returned,
+            )
+        } == 0
+        {
+            return false;
+        }
+        let Some(names) = names.get(..returned as usize) else {
+            return false;
+        };
+        let upper = [u16::from(letter), 58, 92];
+        let lower = [u16::from(letter.to_ascii_lowercase()), 58, 92];
+        names.ends_with(&[0, 0])
+            && names
+                .split(|&unit| unit == 0)
+                .any(|entry| entry == upper.as_slice() || entry == lower.as_slice())
     }
 
     // The caller supplies an already validated local volume GUID and a bounded DOS path.
-    // Use the GUID for every actual I/O; the DOS path is a label for policy checks only.
+    // Candidate traversal uses only the GUID path. The chosen DOS directory is
+    // opened only for the native scope identity check, never for traversal.
     fn guid_path(path: &Path, guid: &str) -> io::Result<PathBuf> {
         let raw = path.to_str().ok_or_else(|| invalid("non-Unicode scope"))?;
         let tail = raw
@@ -124,13 +184,17 @@ mod windows {
 
     fn open_scoped(path: &Path, guid: &str, directory: bool) -> io::Result<File> {
         let expected = guid_path(path, guid)?;
+        open_verified(&expected, &expected, directory)
+    }
+
+    fn open_verified(actual: &Path, expected: &Path, directory: bool) -> io::Result<File> {
         let handle = OpenOptions::new()
             .access_mode(READ_ATTRIBUTES)
             .share_mode(SHARE_READ)
             .custom_flags(
                 OPEN_REPARSE_POINT | OPEN_NO_RECALL | if directory { BACKUP_SEMANTICS } else { 0 },
             )
-            .open(&expected)?;
+            .open(actual)?;
         let mut final_path = [0_u16; 2048];
         // VOLUME_NAME_GUID with FILE_NAME_NORMALIZED. No aliases or fallback are accepted.
         let len = unsafe {
@@ -162,22 +226,36 @@ mod windows {
         Ok(handle)
     }
 
-    fn pin_dir_chain(path: &Path, guid: &str) -> io::Result<Vec<File>> {
+    fn pin_dir_chain(
+        path: &Path,
+        guid: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<File>> {
         let mut components: Vec<_> = path.ancestors().collect();
         components.reverse();
         components
             .into_iter()
-            .map(|component| open_scoped(component, guid, true))
+            .map(|component| {
+                checkpoint(cancelled)?;
+                open_scoped(component, guid, true)
+            })
             .collect()
     }
 
-    fn candidate_names(root: &Path, guid: &str, out: &mut ResultSet) -> Vec<PathBuf> {
+    fn candidate_names(
+        root: &Path,
+        guid: &str,
+        out: &mut ResultSet,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<PathBuf>> {
+        checkpoint(cancelled)?;
         let mut candidates = vec![root.join(r"appdata\local\temp")];
         let profiles = root.join(r"appdata\local\mozilla\firefox\profiles");
         let profiles_scan = || -> io::Result<Vec<PathBuf>> {
-            let _pins = pin_dir_chain(&profiles, guid)?;
+            let _pins = pin_dir_chain(&profiles, guid, cancelled)?;
             let mut result = Vec::new();
             for (i, entry) in fs::read_dir(guid_path(&profiles, guid)?)?.enumerate() {
+                checkpoint(cancelled)?;
                 if i >= MAX_FIREFOX_PROFILES {
                     return Err(invalid("Firefox profile observation limit"));
                 }
@@ -193,9 +271,10 @@ mod windows {
         match profiles_scan() {
             Ok(result) => candidates.extend(result),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if is_cancelled(&error) => return Err(error),
             Err(_) => out.omitted += 1,
         }
-        candidates
+        Ok(candidates)
     }
 
     fn matches_payload_name(name: &str, rule: &str, under_entries: bool) -> bool {
@@ -216,8 +295,11 @@ mod windows {
         under_entries: bool,
         guid: &str,
         agg: &mut DirAggregate,
+        cancelled: &dyn Fn() -> bool,
     ) -> io::Result<()> {
+        checkpoint(cancelled)?;
         for (position, entry) in fs::read_dir(guid_path(dir, guid)?)?.enumerate() {
+            checkpoint(cancelled)?;
             if position > MAX_FILES_PER_CANDIDATE as usize {
                 return Err(invalid("candidate entry count limit"));
             }
@@ -237,7 +319,7 @@ mod windows {
                 && name.eq_ignore_ascii_case("entries")
             {
                 let _pin = open_scoped(&path, guid, true)?;
-                scan_candidate_files(&path, rule, true, guid, agg)?;
+                scan_candidate_files(&path, rule, true, guid, agg, cancelled)?;
                 continue;
             }
             if !entry_type.is_file()
@@ -273,7 +355,9 @@ mod windows {
         model: &AiJudge,
         refs: &SignedReferenceView,
         guid: &str,
-    ) -> io::Result<Option<Observation>> {
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Option<ProfileObservation>> {
+        checkpoint(cancelled)?;
         let relative = normalize_path_lower(
             path.strip_prefix(root)
                 .map_err(|_| invalid("candidate was outside the named profile"))?,
@@ -286,7 +370,7 @@ mod windows {
         {
             return Err(invalid("candidate rule did not match"));
         }
-        let _pins = pin_dir_chain(path, guid)?;
+        let _pins = pin_dir_chain(path, guid, cancelled)?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -311,7 +395,7 @@ mod windows {
             dirty: false,
             cached_ai: None,
         };
-        scan_candidate_files(path, rule, false, guid, &mut agg)?;
+        scan_candidate_files(path, rule, false, guid, &mut agg, cancelled)?;
         if agg.subtree_files == 0 || agg.subtree_bytes == 0 {
             return Ok(None);
         }
@@ -329,7 +413,12 @@ mod windows {
         if !veto.is_finite() || veto >= 0.60 || top.is_none_or(FolderClass::is_protected_veto) {
             return Err(invalid("model veto"));
         }
-        Ok(Some(Observation {
+        let rule = match rule {
+            "user_temp" => ObservationRule::UserTemp,
+            "firefox_cache2" => ObservationRule::FirefoxCache,
+            _ => return Ok(None),
+        };
+        Ok(Some(ProfileObservation {
             relative,
             rule,
             files: agg.subtree_files,
@@ -337,37 +426,118 @@ mod windows {
         }))
     }
 
-    fn collect(raw: &str) -> Result<ResultSet, String> {
-        let letter =
-            profile_letter(raw).ok_or("Expected one explicit absolute Users profile path")?;
+    fn collect(
+        root: &Path,
+        cancelled: &dyn Fn() -> bool,
+        verify_picker_binding: bool,
+    ) -> Result<AdvisoryReport, AdvisoryError> {
+        let start = Instant::now();
+        checkpoint(cancelled).map_err(report_error)?;
+        let letter = root
+            .to_str()
+            .and_then(profile_letter)
+            .ok_or(AdvisoryError::InvalidSelection)?;
         let guid = crate::analyze_all_local::fixed_guid(letter)
-            .map_err(|e| e.to_string())?
-            .ok_or("Expected an identifiable fixed local volume")?;
-        let root = Path::new(raw);
-        let _root_pins = pin_dir_chain(root, &guid).map_err(|e| e.to_string())?;
-        let model = AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true)?;
-        let refs = SignedReferenceView::new(EMBEDDED_REFPACK_BYTES)?;
+            .map_err(report_error)?
+            .ok_or_else(|| {
+                AdvisoryError::ScopeUnavailable(
+                    "Expected an identifiable fixed local volume".into(),
+                )
+            })?;
+
+        // In the native picker, bind the exact DOS directory to its actual Mount
+        // Manager GUID. Keep the DOS handle only as an identity pin, never a scan root.
+        let dos_pin = if verify_picker_binding {
+            checkpoint(cancelled).map_err(report_error)?;
+            if !mount_manager_binds_letter(letter, &guid) {
+                return Err(AdvisoryError::IdentityChanged);
+            }
+            let expected = guid_path(root, &guid).map_err(report_error)?;
+            Some(open_verified(root, &expected, true).map_err(report_error)?)
+        } else {
+            None
+        };
+        let root_pins = pin_dir_chain(root, &guid, cancelled).map_err(report_error)?;
+        if let Some(ref dos) = dos_pin {
+            let guid_root = root_pins.last().ok_or(AdvisoryError::IdentityChanged)?;
+            if handle_file_id(dos).map_err(report_error)?
+                != handle_file_id(guid_root).map_err(report_error)?
+            {
+                return Err(AdvisoryError::IdentityChanged);
+            }
+        }
+        checkpoint(cancelled).map_err(report_error)?;
+        let model = AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true)
+            .map_err(|error| AdvisoryError::ScopeUnavailable(error.to_string()))?;
+        let refs = SignedReferenceView::new(EMBEDDED_REFPACK_BYTES)
+            .map_err(|error| AdvisoryError::ScopeUnavailable(error.to_string()))?;
         let mut result = ResultSet::default();
-        for path in candidate_names(root, &guid, &mut result) {
-            match observe(root, &path, &model, &refs, &guid) {
+        for path in candidate_names(root, &guid, &mut result, cancelled).map_err(report_error)? {
+            checkpoint(cancelled).map_err(report_error)?;
+            match observe(root, &path, &model, &refs, &guid, cancelled) {
                 Ok(Some(row)) => result.observations.push(row),
                 Ok(None) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if is_cancelled(&error) => {
+                    return Err(AdvisoryError::Cancelled);
+                }
                 Err(_) => result.omitted += 1,
             }
         }
+
+        checkpoint(cancelled).map_err(report_error)?;
         if crate::analyze_all_local::fixed_guid(letter)
             .ok()
             .flatten()
             .as_ref()
             != Some(&guid)
         {
-            return Err("Profile volume identity changed during observation".into());
+            return Err(AdvisoryError::IdentityChanged);
         }
+        if let Some(ref dos) = dos_pin {
+            if !mount_manager_binds_letter(letter, &guid) {
+                return Err(AdvisoryError::IdentityChanged);
+            }
+            checkpoint(cancelled).map_err(report_error)?;
+            let expected = guid_path(root, &guid).map_err(report_error)?;
+            let current_dos = open_verified(root, &expected, true).map_err(report_error)?;
+            if handle_file_id(dos).map_err(report_error)?
+                != handle_file_id(&current_dos).map_err(report_error)?
+            {
+                return Err(AdvisoryError::IdentityChanged);
+            }
+        }
+        checkpoint(cancelled).map_err(report_error)?;
         result
             .observations
             .sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
-        Ok(result)
+        Ok(AdvisoryReport {
+            elapsed_ms: start.elapsed().as_millis(),
+            omitted: result.omitted,
+            items: result.observations,
+        })
+    }
+
+    pub(crate) fn observe_for_native(
+        root: &Path,
+        cancel: &fadda_ui::batch_scan::ScanCancel,
+    ) -> Result<AdvisoryReport, AdvisoryError> {
+        collect(root, &|| cancel.is_requested(), true)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn already_cancelled_native_advisory_terminates_before_scope_discovery() {
+        let cancel = fadda_ui::batch_scan::ScanCancel::default();
+        cancel.request();
+        assert_eq!(
+            observe_for_native(Path::new(r"X:\Users\NoDeviceAccess"), &cancel),
+            Err(AdvisoryError::Cancelled),
+        );
+        assert!(
+            !is_cancelled(&io::Error::from(io::ErrorKind::Interrupted)),
+            "OS interruption retains its original non-cancellation semantics"
+        );
     }
 
     pub(crate) fn run(args: &[String]) -> i32 {
@@ -377,8 +547,7 @@ mod windows {
             eprintln!("{}", super::USAGE);
             return 2;
         };
-        let start = Instant::now();
-        let result = match collect(root) {
+        let result = match collect(Path::new(root), &|| false, false) {
             Ok(result) => result,
             Err(err) => {
                 eprintln!("Read-only observation unavailable: {err}");
@@ -387,16 +556,16 @@ mod windows {
         };
         let mut json = format!(
             "{{\"mode\":\"bounded_profile_cache_observation_v1\",\"actionable\":false,\"target_root\":\"{}\",\"elapsed_ms\":{},\"omitted\":{},\"items\":[",
-            json_escape(root), start.elapsed().as_millis(), result.omitted
+            json_escape(root), result.elapsed_ms, result.omitted
         );
-        for (i, item) in result.observations.iter().enumerate() {
+        for (i, item) in result.items.iter().enumerate() {
             if i != 0 {
                 json.push(',');
             }
             let _ = write!(
                 json,
                 "{{\"relative\":\"{}\",\"tier\":\"OBSERVATION_ONLY\",\"rule\":\"{}\",\"files\":{},\"logical_bytes\":{}}}",
-                json_escape(&item.relative), item.rule, item.files, item.logical_bytes
+                json_escape(&item.relative), item.rule.id(), item.files, item.logical_bytes
             );
         }
         println!("{json}]}}");
@@ -405,7 +574,7 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub(crate) use windows::run;
+pub(crate) use windows::{observe_for_native, run};
 
 #[cfg(test)]
 mod tests {

@@ -11,6 +11,7 @@ use crate::duplicate_review::MAX_PICKED_FILES;
 use crate::layout::{
     build_scene, Color, DrawCmd, IconKind, Rect, Scene, TextAlign, TextWeight, UiAction, VAlign,
 };
+use crate::profile_advisory::{AdvisoryCompletion, AdvisoryError};
 use crate::state::{
     spawn_worker, ActiveTab, AppState, DesktopGuiBackend, StatusBanner, StatusTone, ThemeMode,
     WorkerCmd, WorkerEvent,
@@ -177,13 +178,21 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 }
 
 fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
+    pick_folder_dialog_impl(owner, title, false)
+}
+
+fn pick_folder_dialog_impl(owner: HWND, title: &str, private_scope: bool) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let cur_opts = dialog.GetOptions().ok()?;
-        dialog
-            .SetOptions(cur_opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
-            .ok()?;
+        let options = cur_opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM;
+        let options = if private_scope {
+            options | FOS_DONTADDTORECENT | FOS_NOCHANGEDIR | FOS_NODEREFERENCELINKS
+        } else {
+            options
+        };
+        dialog.SetOptions(options).ok()?;
         let wtitle = to_wide(title);
         let _ = dialog.SetTitle(PCWSTR(wtitle.as_ptr()));
         dialog.Show(owner).ok()?;
@@ -1067,7 +1076,7 @@ impl WindowHost {
                 }
             }
             UiAction::RunFastOverview => {
-                if self.state.tab == ActiveTab::Overview {
+                if self.state.tab == ActiveTab::Overview && !self.state.profile_advisory.busy() {
                     if let Some(job) = self.state.fast_overview.begin() {
                         self.state.set_current_scroll(0.0);
                         if self.cmd_tx.send(WorkerCmd::RunFastOverview(job)).is_err() {
@@ -1084,6 +1093,42 @@ impl WindowHost {
             UiAction::CancelFastOverview => {
                 if self.state.tab == ActiveTab::Overview {
                     self.state.fast_overview.cancel();
+                }
+            }
+            UiAction::PickAdvisoryProfile => {
+                if self.state.tab == ActiveTab::Overview && !self.state.profile_advisory.busy() {
+                    if let Some(path) =
+                        pick_folder_dialog_impl(self.hwnd, "اختار مجلّد حساب واحد داخل Users", true)
+                    {
+                        self.state.profile_advisory.select(path);
+                    }
+                }
+            }
+            UiAction::RunProfileAdvisory => {
+                if self.state.tab == ActiveTab::Overview && !self.state.fast_overview.busy() {
+                    if let Some(job) = self.state.profile_advisory.begin() {
+                        let epoch = job.epoch;
+                        if self
+                            .cmd_tx
+                            .send(WorkerCmd::RunProfileAdvisory(job))
+                            .is_err()
+                        {
+                            self.state.profile_advisory.finish(AdvisoryCompletion {
+                                epoch,
+                                result: Err(AdvisoryError::Unsupported),
+                            });
+                        } else if self.keyboard_focus.as_ref()
+                            == Some(&UiAction::RunProfileAdvisory)
+                        {
+                            let scene = self.cleaner_keyboard_scene();
+                            self.focus_cleaner_target(&scene, &UiAction::CancelProfileAdvisory);
+                        }
+                    }
+                }
+            }
+            UiAction::CancelProfileAdvisory => {
+                if self.state.tab == ActiveTab::Overview {
+                    self.state.profile_advisory.cancel();
                 }
             }
             UiAction::SelectCleanerDrive(drv) => {
@@ -1916,7 +1961,11 @@ unsafe extern "system" fn wnd_proc(
                 host.activate_cleaner_keyboard_focus(repeat);
             } else if vk == VK_ESCAPE.0 {
                 if host.state.tab == ActiveTab::Overview {
-                    host.handle_action(UiAction::CancelFastOverview);
+                    if host.state.profile_advisory.busy() {
+                        host.handle_action(UiAction::CancelProfileAdvisory);
+                    } else {
+                        host.handle_action(UiAction::CancelFastOverview);
+                    }
                 } else if host.state.pending_clean.is_some() {
                     host.handle_action(UiAction::CancelConfirmClean);
                 }
@@ -1940,6 +1989,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DESTROY => {
             host.state.fast_overview.cancel();
+            host.state.profile_advisory.cancel();
             if host.timer_running {
                 let _ = KillTimer(hwnd, ANIM_TIMER_ID);
                 host.timer_running = false;

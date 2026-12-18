@@ -1193,6 +1193,16 @@ fn attach_parent_console_if_cli() {
 }
 
 impl DesktopGuiBackend for Engine {
+    #[cfg(windows)]
+    fn observe_profile_advisory(
+        &self,
+        profile: &Path,
+        cancel: &fadda_ui::batch_scan::ScanCancel,
+    ) -> Result<fadda_ui::profile_advisory::AdvisoryReport, fadda_ui::profile_advisory::AdvisoryError>
+    {
+        recommend_read_only::observe_for_native(profile, cancel)
+    }
+
     fn verify_explicit_duplicates(
         &self,
         paths: &[PathBuf],

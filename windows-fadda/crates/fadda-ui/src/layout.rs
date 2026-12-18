@@ -5,6 +5,7 @@
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
+use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
     ThemeMode, TransferSubTab, UndeleteCategoryFilter, UndeleteSubTab,
@@ -289,6 +290,9 @@ pub enum UiAction {
     RefreshDrives,
     RunFastOverview,
     CancelFastOverview,
+    PickAdvisoryProfile,
+    RunProfileAdvisory,
+    CancelProfileAdvisory,
 
     // Cleaner (+ WizTree inventory & smart findings)
     SelectCleanerDrive(String),
@@ -443,6 +447,9 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
         action,
         UiAction::RunFastOverview
             | UiAction::CancelFastOverview
+            | UiAction::PickAdvisoryProfile
+            | UiAction::RunProfileAdvisory
+            | UiAction::CancelProfileAdvisory
             | UiAction::SelectCleanerDrive(_)
             | UiAction::SetCleanerSubTab(CleanerSubTab::Safe | CleanerSubTab::Duplicates)
             | UiAction::PickDuplicateFiles
@@ -789,7 +796,11 @@ pub fn build_scene(
         b.keyboard_targets.retain(|h| {
             matches!(
                 h.action,
-                UiAction::RunFastOverview | UiAction::CancelFastOverview
+                UiAction::RunFastOverview
+                    | UiAction::CancelFastOverview
+                    | UiAction::PickAdvisoryProfile
+                    | UiAction::RunProfileAdvisory
+                    | UiAction::CancelProfileAdvisory
             )
         });
     } else if state.tab != ActiveTab::Cleaner {
@@ -1153,7 +1164,11 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             UiAction::CancelFastOverview,
         )
     } else {
-        ("ابدأ النظرة", true, UiAction::RunFastOverview)
+        (
+            "ابدأ النظرة",
+            !state.profile_advisory.busy(),
+            UiAction::RunFastOverview,
+        )
     };
     y = build_page_header(
         b,
@@ -1274,6 +1289,199 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             true,
         );
         y += rect.h + 8.0;
+    }
+    build_profile_advisory(b, state, x, y + 10.0, w)
+}
+
+fn path_display(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                format!("\\u{{{:x}}}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn build_profile_advisory(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let view = &state.profile_advisory;
+    let card = Rect::new(
+        x,
+        y,
+        w,
+        if view.profile().is_some() {
+            170.0
+        } else {
+            126.0
+        },
+    );
+    b.card(card);
+    b.text(
+        "ملاحظات لحساب تختاره",
+        Rect::new(x + 12.0, y + 7.0, w - 24.0, 25.0),
+        14.5,
+        TextWeight::Bold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "اختر مجلّد حساب واحد تحت Users. هنراجع خصائص ملفات مؤقتة وكاش فايرفوكس فقط، من غير قراءة المحتوى أو الحذف.",
+        Rect::new(x + 12.0, y + 37.0, w - 24.0, 40.0),
+        12.0, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
+    );
+    if let Some(profile) = view.profile() {
+        b.text(
+            path_display(&profile.to_string_lossy()),
+            Rect::new(x + 12.0, y + 79.0, w - 24.0, 40.0),
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            true,
+        );
+    }
+    let button_y = card.bottom() - 44.0;
+    b.button(
+        Rect::new(card.right() - 150.0, button_y, 137.0, 34.0),
+        "اختار مجلّد الحساب",
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        !view.busy(),
+        UiAction::PickAdvisoryProfile,
+    );
+    let (label, enabled, action) = if view.busy() {
+        (
+            "إيقاف المراجعة",
+            !view.cancelling(),
+            UiAction::CancelProfileAdvisory,
+        )
+    } else {
+        (
+            "اعرض الملاحظات",
+            view.profile().is_some() && !state.fast_overview.busy(),
+            UiAction::RunProfileAdvisory,
+        )
+    };
+    b.button(
+        Rect::new(card.right() - 293.0, button_y, 135.0, 34.0),
+        label,
+        p.accent,
+        p.accent_hover,
+        Color::WHITE,
+        None,
+        enabled,
+        action,
+    );
+    y += card.h + 12.0;
+
+    if view.busy() {
+        let message = if view.cancelling() {
+            "جارٍ إيقاف مراجعة الحساب"
+        } else {
+            "جارٍ رصد خصائص الملفات في المجلّد المختار فقط"
+        };
+        b.status_banner(
+            Rect::new(x, y, w, 46.0),
+            &StatusBanner {
+                tone: StatusTone::Info,
+                text: message.into(),
+            },
+        );
+        return y + 58.0;
+    }
+    match view.outcome() {
+        Some(Err(error)) => {
+            b.status_banner(
+                Rect::new(x, y, w, 54.0),
+                &StatusBanner {
+                    tone: if matches!(error, AdvisoryError::Cancelled) {
+                        StatusTone::Info
+                    } else {
+                        StatusTone::Warning
+                    },
+                    text: error.label_ar().into(),
+                },
+            );
+            y += 66.0;
+        }
+        Some(Ok(report)) => {
+            let headline = if report.items.is_empty() {
+                "لم تُرصد ملاحظات ضمن الحدود دي".into()
+            } else {
+                format!("{} ملاحظة للعرض فقط", report.items.len())
+            };
+            b.status_banner(Rect::new(x, y, w, 68.0), &StatusBanner {
+                tone: StatusTone::Info,
+                text: format!(
+                    "{headline} • {} موضع غير مُقيّم • {:.2} ثانية\nالأحجام منطقية مرصودة، وليست مساحة قابلة للاسترجاع.",
+                    report.omitted, report.elapsed_ms as f64 / 1_000.0,
+                ),
+            });
+            y += 80.0;
+            for item in &report.items {
+                let row = Rect::new(x, y, w, 91.0);
+                b.card(row);
+                let reason = match item.rule {
+                    ObservationRule::UserTemp => "أسماء ملفات مؤقتة في مجلّد Temp المعروف",
+                    ObservationRule::FirefoxCache => "خصائص تتوافق مع كاش فايرفوكس المحلي",
+                };
+                b.text(
+                    reason,
+                    Rect::new(x + 12.0, y + 6.0, w - 24.0, 21.0),
+                    12.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    path_display(&item.relative),
+                    Rect::new(x + 12.0, y + 28.0, w - 24.0, 34.0),
+                    11.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    true,
+                );
+                b.text(
+                    format!(
+                        "{} ملف • حجم منطقي مرصود: {}",
+                        item.files,
+                        format_bytes_human(item.logical_bytes)
+                    ),
+                    Rect::new(x + 12.0, y + 65.0, w - 24.0, 20.0),
+                    11.0,
+                    TextWeight::Regular,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                y += row.h + 8.0;
+            }
+        }
+        None => {}
     }
     y
 }
@@ -5066,6 +5274,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn profile_observation_requires_a_choice_and_never_offers_cleanup() {
+        use crate::profile_advisory::{AdvisoryCompletion, AdvisoryReport, ProfileObservation};
+
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.tab = ActiveTab::Overview;
+        let scene = build_scene(&st, 820.0, 700.0, None, None);
+        assert!(scene
+            .keyboard_target(&UiAction::PickAdvisoryProfile)
+            .is_some());
+        assert!(scene
+            .keyboard_target(&UiAction::RunProfileAdvisory)
+            .is_none());
+        st.profile_advisory
+            .select(PathBuf::from(r"X:\Users\FaddaA"));
+        let chosen = build_scene(&st, 820.0, 700.0, None, None);
+        assert!(chosen
+            .keyboard_target(&UiAction::RunProfileAdvisory)
+            .is_some());
+        let job = st.profile_advisory.begin().unwrap();
+        let busy = build_scene(&st, 820.0, 700.0, None, None);
+        assert!(busy
+            .keyboard_target(&UiAction::CancelProfileAdvisory)
+            .is_some());
+        assert!(busy.keyboard_target(&UiAction::RunFastOverview).is_none());
+
+        st.profile_advisory.finish(AdvisoryCompletion {
+            epoch: job.epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 12,
+                omitted: 1,
+                items: vec![ProfileObservation {
+                    relative: r"appdata\local\temp".into(),
+                    rule: ObservationRule::UserTemp,
+                    files: 2,
+                    logical_bytes: 6144,
+                }],
+            }),
+        });
+        let ready = build_scene(&st, 820.0, 700.0, None, None);
+        assert!(ready
+            .cmds
+            .iter()
+            .any(|c| matches!(c, DrawCmd::Text { text, .. }
+                if text.contains("للعرض فقط") && text.contains("ليست مساحة قابلة للاسترجاع")
+            )));
+        assert!(!ready.hits.iter().any(|h| matches!(
+            h.action,
+            UiAction::ElevateAdmin
+                | UiAction::ConfirmClean
+                | UiAction::QuarantineSelectedSmart
+                | UiAction::QuarantineTreePath(_)
+        )));
+        assert!(
+            st.fast_overview.end().is_none(),
+            "profile does not alter volume coverage"
+        );
     }
 
     #[test]

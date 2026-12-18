@@ -7,6 +7,7 @@ pub mod batch_scan;
 pub mod duplicate_review;
 pub mod fast_overview;
 pub mod layout;
+pub mod profile_advisory;
 pub mod state;
 #[cfg(windows)]
 mod win_d2d;
