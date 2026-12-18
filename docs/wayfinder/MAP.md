@@ -14,6 +14,7 @@
 
 ## Decision frontier
 
+- [استرجاع الملفات المحذوفة من ويندوز](tickets/09-deleted-file-recovery.md): منفصل عن التراجع عن التنظيف؛ أول بوابة استرجاع ملف معروف على ويندوز.
 - [إثبات التكرار قبل عرض الملفات كنسخ متطابقة](tickets/08-duplicate-identity.md)
 - [تعريف هدف الثانية أو الثانيتين](tickets/01-performance-contract.md)
 - [تغطية كل الدرايفات والفحص القابل للإلغاء](tickets/02-volume-coverage.md)
