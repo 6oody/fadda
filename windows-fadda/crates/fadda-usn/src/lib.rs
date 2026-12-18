@@ -849,3 +849,6 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(test)]
+mod usn_enum_baseline_tests;

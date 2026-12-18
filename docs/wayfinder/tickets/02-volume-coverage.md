@@ -19,3 +19,7 @@ A testable batch coordinator now orders volume identities, separates progress an
 ## Bounded MFT census core
 
 A separate read-only NTFS census now validates an authoritative extent map and geometry, limits each read request to 1 MiB, checks cancellation at chunk boundaries and reports partial or interrupted states without emitting cleanup tokens. Synthetic tests cover fragmented and malformed maps, corruption, short reads and cancellation. The verified Windows transport and real per-volume browse results remain separate work; the census count alone is not a file inventory or latency claim.
+
+## Hosted handle outcome and next experiment
+
+The exact hosted [metadata handle probe](https://github.com/6oody/fadda/actions/runs/50295565994/job/155136326038) returned `unavailable` with Windows error 5 at `$MFT` file open, before retrieval or any read. A green probe job is not an available capability. Do not guess extent locations or broaden privileges to turn that into a pass. Evaluate documented [FSCTL_ENUM_USN_DATA](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_enum_usn_data) as a separately labeled, read-only file-identity baseline; it does not prove reclaimable bytes, raw MFT coverage, or cleanup safety. Require explicit terminal status, verified root/volume identity, complete native record parsing and disposable fixture evidence before wiring it into the fast inventory. The existing metadata walk remains the reference fallback.
