@@ -49,7 +49,21 @@ mod walk {
         pub dirs: u64,
         pub logical_bytes: u64,
         pub skipped: u64,
-        pub errors: u64,
+        pub enumeration_errors: u64,
+        pub metadata_errors: u64,
+        pub directory_open_errors: u64,
+    }
+
+    impl Counts {
+        pub fn errors(&self) -> u64 {
+            self.enumeration_errors
+                .saturating_add(self.metadata_errors)
+                .saturating_add(self.directory_open_errors)
+        }
+
+        pub fn is_partial(&self) -> bool {
+            self.errors() > 0 || self.skipped > 0
+        }
     }
 
     fn skip(metadata: &fs::Metadata) -> bool {
@@ -106,7 +120,7 @@ mod walk {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(_) => {
-                    counts.errors = counts.errors.saturating_add(1);
+                    counts.enumeration_errors = counts.enumeration_errors.saturating_add(1);
                     continue;
                 }
             };
@@ -114,7 +128,7 @@ mod walk {
             let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
                 Err(_) => {
-                    counts.errors = counts.errors.saturating_add(1);
+                    counts.metadata_errors = counts.metadata_errors.saturating_add(1);
                     continue;
                 }
             };
@@ -127,7 +141,10 @@ mod walk {
                         counts.dirs = counts.dirs.saturating_add(1);
                         stack.push(child);
                     }
-                    Err(_) => counts.errors = counts.errors.saturating_add(1),
+                    Err(_) => {
+                        counts.directory_open_errors =
+                            counts.directory_open_errors.saturating_add(1);
+                    }
                 }
             } else if metadata.is_file() {
                 counts.files = counts.files.saturating_add(1);
@@ -401,13 +418,22 @@ mod windows {
             match slot {
                 Slot::Verified(key) => match results.as_ref().and_then(|view| view.volume(&key)) {
                     Some(VolumeState::Complete(counts)) => {
-                        let partial = counts.errors > 0 || counts.skipped > 0;
+                        let errors = counts.errors();
+                        let partial = counts.is_partial();
                         failed |= partial;
                         let status = if partial { "partial" } else { "complete" };
                         println!(
                             "{drive}: status={status} files={} dirs={} logical_bytes={} skipped={} errors={}",
-                            counts.files, counts.dirs, counts.logical_bytes, counts.skipped, counts.errors,
+                            counts.files, counts.dirs, counts.logical_bytes, counts.skipped, errors,
                         );
+                        if errors > 0 {
+                            eprintln!(
+                                "{drive}: inventory_error_detail enumeration={} metadata={} directory_open={}",
+                                counts.enumeration_errors,
+                                counts.metadata_errors,
+                                counts.directory_open_errors,
+                            );
+                        }
                     }
                     Some(VolumeState::Failed(error)) => {
                         failed = true;
@@ -493,6 +519,54 @@ mod tests {
     }
 
     #[test]
+    fn each_inventory_failure_stage_prevents_a_complete_report() {
+        use walk::Counts;
+
+        let ordinary = Counts {
+            files: 2,
+            dirs: 1,
+            logical_bytes: 128,
+            ..Counts::default()
+        };
+        assert_eq!(ordinary.errors(), 0);
+        assert!(!ordinary.is_partial());
+
+        for counts in [
+            Counts {
+                enumeration_errors: 1,
+                ..Counts::default()
+            },
+            Counts {
+                metadata_errors: 1,
+                ..Counts::default()
+            },
+            Counts {
+                directory_open_errors: 1,
+                ..Counts::default()
+            },
+        ] {
+            assert_eq!(counts.errors(), 1);
+            assert!(counts.is_partial());
+        }
+
+        let intentionally_skipped = Counts {
+            skipped: 1,
+            ..Counts::default()
+        };
+        assert_eq!(intentionally_skipped.errors(), 0);
+        assert!(intentionally_skipped.is_partial());
+
+        let multiple = Counts {
+            enumeration_errors: 2,
+            metadata_errors: 3,
+            directory_open_errors: 4,
+            ..Counts::default()
+        };
+        assert_eq!(multiple.errors(), 9);
+        assert!(multiple.is_partial());
+    }
+
+    #[test]
     fn count_in_memory_and_cancel_without_a_partial_report() {
         let fixture = Fixture::create();
         let nested = fixture.0.join("nested");
@@ -501,6 +575,7 @@ mod tests {
         fs::write(&file, b"hello").unwrap();
         let counts = walk::count(&fixture.0, || false, |_| {}).unwrap();
         assert_eq!((counts.files, counts.dirs, counts.logical_bytes), (1, 2, 5));
+        assert!(!counts.is_partial());
         assert_eq!(fs::read(&file).unwrap().as_slice(), b"hello");
 
         let checks = Cell::new(0);

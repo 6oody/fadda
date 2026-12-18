@@ -1508,17 +1508,35 @@ fn build_profile_advisory(
                     VAlign::Center,
                     true,
                 );
+                // DirectWrite needs a separate LTR paragraph for the number and unit.
+                let value_w = 110.0;
+                let gap = 8.0;
+                let label_w = (w - 24.0 - value_w - gap).min(185.0);
+                let label_rect = Rect::new(row.right() - 12.0 - label_w, y + 65.0, label_w, 20.0);
+                let value_rect = Rect::new(
+                    label_rect.x - gap - value_w,
+                    label_rect.y,
+                    value_w,
+                    label_rect.h,
+                );
                 b.text(
-                    format!(
-                        "{} ملف • حجم منطقي مرصود: \u{2066}{}\u{2069}",
-                        item.files,
-                        format_bytes_human(item.logical_bytes)
-                    ),
-                    Rect::new(x + 12.0, y + 65.0, w - 24.0, 20.0),
+                    format!("{} ملف • حجم منطقي مرصود:", item.files),
+                    label_rect,
                     11.0,
                     TextWeight::Regular,
                     p.ink,
                     true,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    format_bytes_human(item.logical_bytes),
+                    value_rect,
+                    11.0,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
                     TextAlign::Right,
                     VAlign::Center,
                     false,
@@ -5440,17 +5458,48 @@ mod tests {
                 }],
             }),
         });
-        let ready = build_scene(&st, 820.0, 700.0, None, None);
+        let bottom = build_scene(&st, 820.0, 460.0, None, None).max_scroll;
+        st.set_current_scroll(bottom);
+        let ready = build_scene(&st, 820.0, 460.0, None, None);
         assert!(ready
             .cmds
             .iter()
             .any(|c| matches!(c, DrawCmd::Text { text, .. }
                 if text.contains("للعرض فقط") && text.contains("ليست مساحة قابلة للاسترجاع")
             )));
-        assert!(ready.cmds.iter().any(|cmd| matches!(
-            cmd, DrawCmd::Text { text, rtl: true, .. }
-                if text.contains("\u{2066}6.0 KB\u{2069}")
-        )));
+        let label = ready
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == "2 ملف • حجم منطقي مرصود:" => Some(*rect),
+                _ => None,
+            })
+            .expect("separate Arabic label");
+        let value = ready
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: false,
+                    ..
+                } if text == "6.0 KB" => Some(*rect),
+                _ => None,
+            })
+            .expect("separate LTR size");
+        for rect in [label, value] {
+            let vp = ready.content_viewport;
+            assert!(rect.x >= vp.x && rect.right() <= vp.right());
+            assert!(rect.y >= vp.y && rect.bottom() <= vp.bottom());
+        }
+        assert!(value.right() < label.x);
+        assert!(value.intersect(label).is_none());
         assert!(!ready.hits.iter().any(|h| matches!(
             h.action,
             UiAction::ElevateAdmin
