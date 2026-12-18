@@ -69,7 +69,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_NEXT, VK_PRIOR, VK_UP,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
@@ -81,9 +82,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HCURSOR, HMENU, IDC_ARROW, IDC_HAND, MINMAXINFO, MSG,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNORMAL, WM_APP, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 const WM_APP_WORKER_EVENT: u32 = WM_APP + 1;
@@ -775,6 +776,7 @@ struct WindowHost {
     last_scene: Option<Scene>,
     hovered: Option<UiAction>,
     pressed: Option<UiAction>,
+    keyboard_focus: Option<UiAction>,
     tracking_mouse: bool,
     dragging_scrollbar: bool,
     drag_start_y: f32,
@@ -864,13 +866,33 @@ impl WindowHost {
             let _ = BeginPaint(self.hwnd, &mut ps);
 
             if self.ensure_render_target().is_ok() {
-                let scene = build_scene(
+                let mut scene = build_scene(
                     &self.state,
                     self.width_dip,
                     self.height_dip,
                     self.hovered.as_ref(),
                     self.pressed.as_ref(),
                 );
+                if let Some(target) = self
+                    .keyboard_focus
+                    .as_ref()
+                    .and_then(|focus| scene.keyboard_target(focus))
+                {
+                    let rect = target.rect;
+                    let ring = if self.state.theme.is_dark() {
+                        Color::rgb(147, 197, 253)
+                    } else {
+                        Color::rgb(30, 64, 175)
+                    };
+                    scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
+                    scene.cmds.push(DrawCmd::StrokeRoundedRect {
+                        rect,
+                        radius: 7.0,
+                        width: 2.5,
+                        color: ring,
+                    });
+                    scene.cmds.push(DrawCmd::PopClip);
+                }
                 // Clamp scroll cleanly if window grew
                 if self.state.current_scroll() > scene.max_scroll {
                     self.state.set_current_scroll(scene.max_scroll);
@@ -920,6 +942,14 @@ impl WindowHost {
         let mut changed = false;
         while let Ok(ev) = self.evt_rx.try_recv() {
             let sync_theme = matches!(ev, WorkerEvent::Initialized { .. });
+            if matches!(
+                ev,
+                WorkerEvent::Analyzed { .. }
+                    | WorkerEvent::Drives(_)
+                    | WorkerEvent::DeletedSafe { .. }
+            ) {
+                self.keyboard_focus = None;
+            }
             self.state.apply_event(ev);
             if sync_theme {
                 sync_dwm_titlebar(self.hwnd, self.state.theme.is_dark());
@@ -936,6 +966,7 @@ impl WindowHost {
         match action {
             UiAction::SwitchTab(tab) => {
                 if self.state.tab != tab {
+                    self.keyboard_focus = None;
                     self.state.tab = tab;
                     if tab == ActiveTab::AppMove && !self.state.apps_loaded && !self.state.apps_busy
                     {
@@ -1088,6 +1119,7 @@ impl WindowHost {
             }
             UiAction::RunAnalyze => {
                 if !self.state.cleaner_busy && !self.state.drives.is_empty() {
+                    self.keyboard_focus = None;
                     let scan_id = self.state.begin_clean_scan();
                     self.state.cleaner_busy = true;
                     self.state.cleaner_status = None;
@@ -1108,17 +1140,41 @@ impl WindowHost {
                 }
             }
             UiAction::ToggleSafeItem(idx) => self.state.toggle_safe_item(idx),
-            UiAction::SafePagePrevious => {
-                self.state.safe_page = self.state.safe_page.saturating_sub(1);
+            page_action @ (UiAction::SafePagePrevious | UiAction::SafePageNext) => {
+                let forward = page_action == UiAction::SafePageNext;
+                self.state.safe_page = if forward {
+                    (self.state.safe_page + 1).min(self.state.safe_page_count() - 1)
+                } else {
+                    self.state.safe_page.saturating_sub(1)
+                };
                 self.state.expanded_item_idx = None;
+                if self.keyboard_focus.as_ref() == Some(&page_action) {
+                    let scene = self.cleaner_keyboard_scene();
+                    let neighbor = if forward {
+                        UiAction::SafePagePrevious
+                    } else {
+                        UiAction::SafePageNext
+                    };
+                    if let Some(target) = scene
+                        .keyboard_target(&page_action)
+                        .or_else(|| scene.keyboard_target(&neighbor))
+                    {
+                        self.focus_cleaner_target(&scene, &target.action);
+                    }
+                }
             }
-            UiAction::SafePageNext => {
-                self.state.safe_page =
-                    (self.state.safe_page + 1).min(self.state.safe_page_count() - 1);
-                self.state.expanded_item_idx = None;
+            UiAction::RequestConfirmClean => {
+                self.state.begin_safe_preview();
+                if self.state.pending_clean.is_some() {
+                    let scene = self.cleaner_keyboard_scene();
+                    self.focus_cleaner_target(&scene, &UiAction::CancelConfirmClean);
+                }
             }
-            UiAction::RequestConfirmClean => self.state.begin_safe_preview(),
-            UiAction::CancelConfirmClean => self.state.cancel_safe_preview(),
+            UiAction::CancelConfirmClean => {
+                self.state.cancel_safe_preview();
+                let scene = self.cleaner_keyboard_scene();
+                self.focus_cleaner_target(&scene, &UiAction::RequestConfirmClean);
+            }
             UiAction::ConfirmClean => {
                 if !self.state.cleaner_busy {
                     if let Some(selection) = self.state.pending_clean.take() {
@@ -1448,6 +1504,53 @@ impl WindowHost {
         self.invalidate();
     }
 
+    fn cleaner_keyboard_scene(&self) -> Scene {
+        // Rebuild from current state; old hit regions can outlive a page, scan or pending preview.
+        build_scene(&self.state, self.width_dip, self.height_dip, None, None)
+    }
+
+    fn focus_cleaner_target(&mut self, scene: &Scene, action: &UiAction) {
+        let Some(target) = scene.keyboard_target(action) else {
+            return;
+        };
+        self.keyboard_focus = Some(target.action.clone());
+        let vp = scene.content_viewport;
+        let delta = if target.rect.y < vp.y + 8.0 {
+            target.rect.y - (vp.y + 8.0)
+        } else if target.rect.bottom() > vp.bottom() - 8.0 {
+            target.rect.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        let next = (self.state.current_scroll() + delta).clamp(0.0, scene.max_scroll);
+        self.state.set_current_scroll(next);
+        self.invalidate();
+    }
+
+    fn move_cleaner_keyboard_focus(&mut self, backward: bool) {
+        let scene = self.cleaner_keyboard_scene();
+        if let Some(target) = scene.next_keyboard_target(self.keyboard_focus.as_ref(), backward) {
+            self.focus_cleaner_target(&scene, &target.action);
+        }
+    }
+
+    fn activate_cleaner_keyboard_focus(&mut self, repeat: bool) {
+        if repeat {
+            return;
+        }
+        let Some(focus) = self.keyboard_focus.clone() else {
+            return;
+        };
+        let scene = self.cleaner_keyboard_scene();
+        if let Some(action) = scene.keyboard_activation(&focus, repeat) {
+            self.handle_action(action);
+        } else {
+            // A manual scroll may have moved the focus off screen. First reveal it;
+            // a separate press is required to activate it.
+            self.focus_cleaner_target(&scene, &focus);
+        }
+    }
+
     fn scroll_by(&mut self, delta_dip: f32) {
         let max_scroll = self
             .last_scene
@@ -1598,6 +1701,9 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
+            if host.keyboard_focus.take().is_some() {
+                host.invalidate();
+            }
             let x = host.px_to_dip(loword_i16(lparam));
             let y = host.px_to_dip(hiword_i16(lparam));
             if let Some(ref sb) = host.last_scene.as_ref().and_then(|s| s.scrollbar.clone()) {
@@ -1668,8 +1774,18 @@ unsafe extern "system" fn wnd_proc(
                     ActiveTab::Undelete => host.handle_action(UiAction::RunUndeleteQuick),
                     ActiveTab::Settings => {}
                 }
+            } else if vk == VK_TAB.0 && host.state.tab == ActiveTab::Cleaner {
+                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                host.move_cleaner_keyboard_focus(shift);
+            } else if (vk == VK_SPACE.0 || vk == VK_RETURN.0)
+                && host.state.tab == ActiveTab::Cleaner
+            {
+                let repeat = (lparam.0 & (1 << 30)) != 0;
+                host.activate_cleaner_keyboard_focus(repeat);
             } else if vk == VK_ESCAPE.0 {
-                host.state.cancel_safe_preview();
+                if host.state.pending_clean.is_some() {
+                    host.handle_action(UiAction::CancelConfirmClean);
+                }
                 host.state.pending_move_idx = None;
                 host.invalidate();
             } else if vk == VK_DOWN.0 {
@@ -1682,6 +1798,11 @@ unsafe extern "system" fn wnd_proc(
                 host.scroll_by(-240.0);
             }
             LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            host.keyboard_focus = None;
+            host.invalidate();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DESTROY => {
             if host.timer_running {
@@ -1827,6 +1948,7 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         last_scene: None,
         hovered: None,
         pressed: None,
+        keyboard_focus: None,
         tracking_mouse: false,
         dragging_scrollbar: false,
         drag_start_y: 0.0,

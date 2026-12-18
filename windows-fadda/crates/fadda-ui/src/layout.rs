@@ -375,9 +375,53 @@ pub struct Scene {
     pub scrollbar: Option<ScrollbarGeometry>,
     pub cmds: Vec<DrawCmd>,
     pub hits: Vec<HitRegion>,
+    keyboard_targets: Vec<HitRegion>,
 }
 
 impl Scene {
+    pub fn keyboard_target(&self, action: &UiAction) -> Option<&HitRegion> {
+        self.keyboard_targets.iter().find(|h| &h.action == action)
+    }
+
+    pub fn next_keyboard_target(
+        &self,
+        current: Option<&UiAction>,
+        backward: bool,
+    ) -> Option<&HitRegion> {
+        let len = self.keyboard_targets.len();
+        if len == 0 {
+            return None;
+        }
+        let index = current.and_then(|action| {
+            self.keyboard_targets
+                .iter()
+                .position(|h| &h.action == action)
+        });
+        if index.is_none() && self.keyboard_targets[0].action == UiAction::CancelConfirmClean {
+            return self.keyboard_targets.first();
+        }
+        let next = if backward {
+            index.map_or(len - 1, |i| if i == 0 { len - 1 } else { i - 1 })
+        } else {
+            index.map_or(0, |i| (i + 1) % len)
+        };
+        self.keyboard_targets.get(next)
+    }
+
+    /// Keyboard activation requires a current, enabled target fully inside the viewport.
+    /// A repeated keydown must never activate a newly focused control.
+    pub fn keyboard_activation(&self, focus: &UiAction, repeat: bool) -> Option<UiAction> {
+        if repeat {
+            return None;
+        }
+        let r = self.keyboard_target(focus)?.rect;
+        let vp = self.content_viewport;
+        if r.x < vp.x || r.y < vp.y || r.right() > vp.right() || r.bottom() > vp.bottom() {
+            return None;
+        }
+        Some(focus.clone())
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> Option<&UiAction> {
         // Reverse order so topmost element wins.
         for h in self.hits.iter().rev() {
@@ -389,6 +433,22 @@ impl Scene {
     }
 }
 
+fn cleaner_keyboard_action(action: &UiAction) -> bool {
+    matches!(
+        action,
+        UiAction::SelectCleanerDrive(_)
+            | UiAction::SetCleanerSubTab(CleanerSubTab::Safe)
+            | UiAction::RunAnalyze
+            | UiAction::RequestConfirmClean
+            | UiAction::CancelConfirmClean
+            | UiAction::ConfirmClean
+            | UiAction::ToggleExpandItem(_)
+            | UiAction::ToggleSafeItem(_)
+            | UiAction::SafePagePrevious
+            | UiAction::SafePageNext
+    )
+}
+
 struct Builder<'a> {
     p: Palette,
     hovered: Option<&'a UiAction>,
@@ -396,6 +456,7 @@ struct Builder<'a> {
     clip_rect: Option<Rect>,
     cmds: Vec<DrawCmd>,
     hits: Vec<HitRegion>,
+    keyboard_targets: Vec<HitRegion>,
 }
 
 impl<'a> Builder<'a> {
@@ -407,6 +468,7 @@ impl<'a> Builder<'a> {
             clip_rect: None,
             cmds: Vec::with_capacity(256),
             hits: Vec::with_capacity(48),
+            keyboard_targets: Vec::new(),
         }
     }
 
@@ -419,6 +481,13 @@ impl<'a> Builder<'a> {
     }
 
     fn push_hit(&mut self, rect: Rect, action: UiAction) {
+        // The scrollable keyboard order must not omit controls below the visible window.
+        if cleaner_keyboard_action(&action) {
+            self.keyboard_targets.push(HitRegion {
+                rect,
+                action: action.clone(),
+            });
+        }
         let effective = match self.clip_rect {
             Some(clip) => match rect.intersect(clip) {
                 Some(r) => r,
@@ -706,6 +775,27 @@ pub fn build_scene(
         None
     };
 
+    if state.tab != ActiveTab::Cleaner {
+        b.keyboard_targets.clear();
+    } else if state.pending_clean.is_some() {
+        b.keyboard_targets.retain(|h| {
+            matches!(
+                h.action,
+                UiAction::CancelConfirmClean
+                    | UiAction::SafePagePrevious
+                    | UiAction::SafePageNext
+                    | UiAction::ConfirmClean
+            )
+        });
+        // Start on Cancel and put deliberate confirmation after preview page controls.
+        b.keyboard_targets.sort_by_key(|h| match h.action {
+            UiAction::CancelConfirmClean => 0,
+            UiAction::SafePageNext => 1,
+            UiAction::SafePagePrevious => 2,
+            _ => 3,
+        });
+    }
+
     Scene {
         width: w,
         height: h,
@@ -715,6 +805,7 @@ pub fn build_scene(
         scrollbar,
         cmds: b.cmds,
         hits: b.hits,
+        keyboard_targets: b.keyboard_targets,
     }
 }
 
@@ -4575,6 +4666,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cleaner_keyboard_finds_offscreen_rows_and_never_activates_hidden_or_held_keys() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        let template = st.analyzed_items[0].clone();
+        st.analyzed_items = (0..81)
+            .map(|i| fadda_core::AnalyzedItem {
+                path: PathBuf::from(format!(r"C:\cache-{i}")),
+                tier: fadda_core::VerdictTier::Safe,
+                ..template.clone()
+            })
+            .collect();
+        st.completed_clean_scan = Some(17);
+        let item = UiAction::ToggleSafeItem(39);
+        let scene = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(!scene.hits.iter().any(|h| h.action == item));
+        assert_eq!(
+            scene
+                .next_keyboard_target(Some(&UiAction::ToggleExpandItem(39)), false)
+                .map(|h| &h.action),
+            Some(&item)
+        );
+        assert_eq!(scene.keyboard_activation(&item, false), None);
+        assert!(scene.keyboard_target(&UiAction::SafePageNext).is_some());
+        assert!(scene.keyboard_target(&UiAction::SafePagePrevious).is_none());
+        assert!(scene
+            .keyboard_target(&UiAction::RequestConfirmClean)
+            .is_none());
+
+        let item_y = scene.keyboard_target(&item).unwrap().rect.y;
+        st.set_current_scroll((item_y - 100.0).min(scene.max_scroll));
+        let scene = build_scene(&st, 820.0, 460.0, None, None);
+        assert_eq!(scene.keyboard_activation(&item, false), Some(item.clone()));
+        assert_eq!(scene.keyboard_activation(&item, true), None);
+        st.toggle_safe_item(39);
+        st.begin_safe_preview();
+        assert_eq!(st.pending_clean.as_ref().unwrap().paths.len(), 1);
+
+        st.set_current_scroll(0.0);
+        let preview = build_scene(&st, 820.0, 460.0, None, None);
+        assert_eq!(
+            preview.next_keyboard_target(None, false).map(|h| &h.action),
+            Some(&UiAction::CancelConfirmClean)
+        );
+        assert_eq!(
+            preview.next_keyboard_target(None, true).map(|h| &h.action),
+            Some(&UiAction::CancelConfirmClean)
+        );
+        assert!(preview.keyboard_target(&item).is_none());
+        assert_eq!(
+            preview
+                .next_keyboard_target(Some(&UiAction::ConfirmClean), false)
+                .map(|h| &h.action),
+            Some(&UiAction::CancelConfirmClean)
+        );
+        assert_eq!(
+            preview.keyboard_activation(&UiAction::ConfirmClean, true),
+            None
+        );
     }
 
     #[test]
