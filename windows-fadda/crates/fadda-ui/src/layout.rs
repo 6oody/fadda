@@ -379,6 +379,8 @@ pub struct Scene {
     pub width: f32,
     pub height: f32,
     pub content_viewport: Rect,
+    advisory_controls: Option<Rect>,
+    advisory_status_bottom: Option<f32>,
     pub content_height: f32,
     pub max_scroll: f32,
     pub scroll_offset: f32,
@@ -386,11 +388,37 @@ pub struct Scene {
     pub cmds: Vec<DrawCmd>,
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
+    duplicate_entry: Option<Rect>,
 }
 
 impl Scene {
     pub fn keyboard_target(&self, action: &UiAction) -> Option<&HitRegion> {
         self.keyboard_targets.iter().find(|h| &h.action == action)
+    }
+
+    /// Reveals both profile actions without assigning or activating focus.
+    pub fn reveal_advisory_controls(&self) -> Option<f32> {
+        self.reveal_advisory_band(None)
+    }
+
+    /// Keeps the review action and the first status (including its eventual summary) in view.
+    pub fn reveal_advisory_status(&self) -> Option<f32> {
+        self.reveal_advisory_band(Some(self.advisory_status_bottom?))
+    }
+
+    fn reveal_advisory_band(&self, status_bottom: Option<f32>) -> Option<f32> {
+        let controls = self.advisory_controls?;
+        let lower_edge = status_bottom.unwrap_or_else(|| controls.bottom());
+        let view_top = self.content_viewport.y + 8.0;
+        let view_bottom = self.content_viewport.bottom() - 8.0;
+        let delta = if controls.y < view_top {
+            controls.y - view_top
+        } else if lower_edge > view_bottom {
+            lower_edge - view_bottom
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
     }
 
     pub fn next_keyboard_target(
@@ -447,6 +475,25 @@ impl Scene {
             .map(|target| target.action.clone())
     }
 
+    /// Reveal the Duplicate card without clipping the subtab that selected it.
+    /// A visible entry keeps its current scroll, including during verification.
+    pub fn reveal_duplicate_entry(&self) -> Option<f32> {
+        let card = self.duplicate_entry?;
+        let nav_y = self
+            .keyboard_target(&UiAction::SetCleanerSubTab(CleanerSubTab::Duplicates))
+            .map_or(card.y, |nav| nav.rect.y.min(card.y));
+        let top = self.content_viewport.y + 8.0;
+        let bottom = self.content_viewport.bottom() - 8.0;
+        let delta = if nav_y < top {
+            nav_y - top
+        } else if card.bottom() > bottom {
+            card.bottom() - bottom
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
     /// Keyboard activation requires a current, enabled target fully inside the viewport.
     /// A repeated keydown must never activate a newly focused control.
     pub fn keyboard_activation(&self, focus: &UiAction, repeat: bool) -> Option<UiAction> {
@@ -497,24 +544,30 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
 
 struct Builder<'a> {
     p: Palette,
+    advisory_controls: Option<Rect>,
+    advisory_status_bottom: Option<f32>,
     hovered: Option<&'a UiAction>,
     pressed: Option<&'a UiAction>,
     clip_rect: Option<Rect>,
     cmds: Vec<DrawCmd>,
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
+    duplicate_entry: Option<Rect>,
 }
 
 impl<'a> Builder<'a> {
     fn new(p: Palette, hovered: Option<&'a UiAction>, pressed: Option<&'a UiAction>) -> Self {
         Self {
             p,
+            advisory_controls: None,
+            advisory_status_bottom: None,
             hovered,
             pressed,
             clip_rect: None,
             cmds: Vec::with_capacity(256),
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
+            duplicate_entry: None,
         }
     }
 
@@ -872,6 +925,8 @@ fn build_scene_at_scroll(
         width: w,
         height: h,
         content_viewport,
+        advisory_controls: b.advisory_controls,
+        advisory_status_bottom: b.advisory_status_bottom,
         content_height,
         max_scroll,
         scroll_offset: raw_scroll,
@@ -879,6 +934,7 @@ fn build_scene_at_scroll(
         cmds: b.cmds,
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
+        duplicate_entry: b.duplicate_entry,
     }
 }
 
@@ -1357,6 +1413,8 @@ fn build_profile_advisory(
     mut y: f32,
     w: f32,
 ) -> f32 {
+    const SUMMARY_HEIGHT: f32 = 68.0;
+
     let p = b.p;
     let view = &state.profile_advisory;
     let card = Rect::new(
@@ -1400,6 +1458,7 @@ fn build_profile_advisory(
         );
     }
     let button_y = card.bottom() - 44.0;
+    b.advisory_controls = Some(Rect::new(x, button_y, w, 34.0));
     b.button(
         Rect::new(card.right() - 150.0, button_y, 137.0, 34.0),
         "اختار مجلّد الحساب",
@@ -1435,6 +1494,11 @@ fn build_profile_advisory(
     );
     y += card.h + 12.0;
 
+    if view.busy() || view.outcome().is_some() {
+        // Make room for the taller terminal summary when starting the job,
+        // so a worker response need not move the user's later scroll position.
+        b.advisory_status_bottom = Some(y + SUMMARY_HEIGHT);
+    }
     if view.busy() {
         let message = if view.cancelling() {
             "جارٍ إيقاف مراجعة الحساب"
@@ -1471,7 +1535,7 @@ fn build_profile_advisory(
             } else {
                 format!("{} ملاحظة للعرض فقط", report.items.len())
             };
-            b.status_banner(Rect::new(x, y, w, 68.0), &StatusBanner {
+            b.status_banner(Rect::new(x, y, w, SUMMARY_HEIGHT), &StatusBanner {
                 tone: StatusTone::Info,
                 text: format!(
                     "{headline} • {} موضع غير مُقيّم • {:.2} ثانية\nالأحجام منطقية مرصودة، وليست مساحة قابلة للاسترجاع.",
@@ -2336,6 +2400,8 @@ fn build_cleaner_duplicates_panel(
     let p = b.p;
     let review = &state.duplicate_review;
     let card = Rect::new(x, y, w, 134.0);
+    // Keep the anchor even when a running comparison disables both buttons.
+    b.duplicate_entry = Some(card);
     b.card(card);
     b.text(
         "التحقق من تطابق البيانات الأساسية",
@@ -5420,6 +5486,85 @@ mod tests {
     }
 
     #[test]
+    fn overview_user_actions_reveal_profile_controls_and_first_status() {
+        use crate::fast_overview::OverviewState;
+        use crate::profile_advisory::{AdvisoryCompletion, AdvisoryReport};
+
+        let mut st = AppState::new("عرض تجريبي".into(), false, false, false);
+        st.tab = ActiveTab::Overview;
+        st.fast_overview = OverviewState::synthetic_demo();
+        let build = |state: &AppState| build_scene(state, 800.0, 500.0, None, None);
+        let pick = UiAction::PickAdvisoryProfile;
+        let run = UiAction::RunProfileAdvisory;
+        let stop = UiAction::CancelProfileAdvisory;
+
+        let initial = build(&st);
+        assert_eq!(
+            initial.keyboard_activation(&pick, false),
+            Some(pick.clone())
+        );
+        assert!(initial.keyboard_target(&run).is_none());
+
+        assert!(st.profile_advisory.select(PathBuf::from(r"C:\Users\ليلى")));
+        let chosen = build(&st);
+        assert_eq!(chosen.keyboard_activation(&run, false), None);
+        assert!(chosen.reveal_advisory_status().is_none());
+        st.set_current_scroll(chosen.reveal_advisory_controls().expect("profile actions"));
+        let chosen = build(&st);
+        assert_eq!(chosen.keyboard_activation(&pick, false), Some(pick));
+        assert_eq!(chosen.keyboard_activation(&run, false), Some(run.clone()));
+        let button = chosen.keyboard_target(&run).unwrap().rect;
+        assert_eq!(chosen.hit_test(button.x + 1.0, button.y + 1.0), Some(&run));
+        assert!(!st.profile_advisory.busy());
+
+        let job = st.profile_advisory.begin().unwrap();
+        let busy = build(&st);
+        let scroll = busy.reveal_advisory_status().expect("review status");
+        assert!(scroll > st.current_scroll());
+        st.set_current_scroll(scroll);
+        let busy = build(&st);
+        assert_eq!(busy.keyboard_activation(&stop, false), Some(stop.clone()));
+        assert_status_visible(&busy, "جارٍ رصد خصائص الملفات");
+
+        assert!(st.profile_advisory.finish(AdvisoryCompletion {
+            epoch: job.epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 11,
+                omitted: 0,
+                items: vec![],
+            }),
+        }));
+        let done = build(&st);
+        assert_eq!(
+            done.scroll_offset, scroll,
+            "completion does not require another reveal"
+        );
+        assert_status_visible(&done, "لم تُرصد ملاحظات ضمن الحدود دي");
+
+        // If a keyboard user has since browsed elsewhere, repairing the retired
+        // target alone does not make an offscreen Run activation possible.
+        st.set_current_scroll(0.0);
+        let away = build(&st);
+        assert_eq!(away.overview_replacement_focus(&stop), Some(run.clone()));
+        assert_eq!(away.keyboard_activation(&run, false), None);
+        assert_eq!(away.scroll_offset, 0.0);
+
+        fn assert_status_visible(scene: &Scene, expected: &str) {
+            let rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text.contains(expected) => Some(*rect),
+                    _ => None,
+                })
+                .expect("advisory status banner text");
+            let viewport = scene.content_viewport;
+            assert!(viewport.contains(rect.x, rect.y));
+            assert!(viewport.contains(rect.right(), rect.bottom()));
+        }
+    }
+
+    #[test]
     fn profile_observation_requires_a_choice_and_never_offers_cleanup() {
         use crate::profile_advisory::{AdvisoryCompletion, AdvisoryReport, ProfileObservation};
 
@@ -5564,6 +5709,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn revealing_duplicate_entry_keeps_the_subtab_and_picker_visible() {
+        let mut st = AppState::demo_preview(r"X:\Synthetic".into(), false);
+        let picker = UiAction::PickDuplicateFiles;
+        let subtab = UiAction::SetCleanerSubTab(CleanerSubTab::Duplicates);
+        let build = |state: &AppState| build_scene(state, 800.0, 500.0, None, None);
+
+        assert_eq!(build(&st).reveal_duplicate_entry(), None);
+        st.cleaner_subtab = CleanerSubTab::Duplicates;
+        let top = build(&st);
+        assert_eq!(top.keyboard_activation(&picker, false), None);
+        let next = top.reveal_duplicate_entry().expect("duplicate entry");
+        assert!(next > 0.0 && next <= top.max_scroll);
+        st.set_current_scroll(next);
+        let shown = build(&st);
+        assert_eq!(shown.reveal_duplicate_entry(), Some(next));
+        assert_eq!(
+            shown.keyboard_activation(&subtab, false),
+            Some(subtab.clone())
+        );
+        assert_eq!(
+            shown.keyboard_activation(&picker, false),
+            Some(picker.clone())
+        );
+        assert_eq!(shown.keyboard_activation(&picker, true), None);
+        let rect = shown.keyboard_target(&picker).unwrap().rect;
+        assert_eq!(
+            shown.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            Some(&picker)
+        );
+
+        assert!(st.duplicate_review.select(vec![
+            PathBuf::from(r"X:\Synthetic\one.bin"),
+            PathBuf::from(r"X:\Synthetic\two.bin"),
+        ]));
+        assert!(st.duplicate_review.begin().is_some());
+        st.set_current_scroll(0.0);
+        let busy = build(&st);
+        assert!(busy.keyboard_target(&picker).is_none());
+        let busy_scroll = busy
+            .reveal_duplicate_entry()
+            .expect("busy card remains discoverable");
+        st.set_current_scroll(busy_scroll);
+        let busy = build(&st);
+        let card = busy.duplicate_entry.unwrap();
+        assert!(busy.content_viewport.contains(card.x, card.y));
+        assert!(busy.content_viewport.contains(card.right(), card.bottom()));
+        assert_eq!(busy.keyboard_activation(&subtab, false), Some(subtab));
+        assert!(busy.keyboard_target(&picker).is_none());
     }
 
     #[test]

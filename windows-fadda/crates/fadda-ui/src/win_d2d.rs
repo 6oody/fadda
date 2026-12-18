@@ -16,8 +16,8 @@ use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
 };
 use crate::state::{
-    spawn_worker, ActiveTab, AppState, DesktopGuiBackend, StatusBanner, StatusTone, ThemeMode,
-    WorkerCmd, WorkerEvent,
+    spawn_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend, StatusBanner, StatusTone,
+    ThemeMode, WorkerCmd, WorkerEvent,
 };
 use fadda_undelete::DeletedFileEntry;
 use std::collections::HashMap;
@@ -1040,7 +1040,15 @@ impl WindowHost {
                     _ => None,
                 };
                 if let Some(retired) = retired {
-                    self.restore_overview_focus(&retired);
+                    if retired == UiAction::CancelProfileAdvisory {
+                        // Repair the retired keyboard target without reclaiming the
+                        // viewport if the user scrolled elsewhere during the review.
+                        self.keyboard_focus = self
+                            .cleaner_keyboard_scene()
+                            .overview_replacement_focus(&retired);
+                    } else {
+                        self.restore_overview_focus(&retired);
+                    }
                 }
             }
             if sync_theme {
@@ -1125,13 +1133,16 @@ impl WindowHost {
                 if self.state.tab == ActiveTab::Overview && !self.state.profile_advisory.busy() {
                     let keyboard =
                         self.keyboard_focus.as_ref() == Some(&UiAction::PickAdvisoryProfile);
-                    if let Some(path) =
+                    let selected =
                         pick_folder_dialog_impl(self.hwnd, "اختار مجلّد حساب واحد داخل Users", true)
-                    {
-                        self.state.profile_advisory.select(path);
-                    }
+                            .is_some_and(|path| self.state.profile_advisory.select(path));
                     if keyboard {
                         self.restore_overview_focus(&UiAction::PickAdvisoryProfile);
+                    } else if selected {
+                        let scene = self.cleaner_keyboard_scene();
+                        if let Some(scroll) = scene.reveal_advisory_controls() {
+                            self.state.set_current_scroll(scroll);
+                        }
                     }
                 }
             }
@@ -1139,20 +1150,21 @@ impl WindowHost {
                 if self.state.tab == ActiveTab::Overview && !self.state.fast_overview.busy() {
                     if let Some(job) = self.state.profile_advisory.begin() {
                         let epoch = job.epoch;
-                        if self
-                            .cmd_tx
-                            .send(WorkerCmd::RunProfileAdvisory(job))
-                            .is_err()
-                        {
+                        let started = self.cmd_tx.send(WorkerCmd::RunProfileAdvisory(job)).is_ok();
+                        if !started {
                             self.state.profile_advisory.finish(AdvisoryCompletion {
                                 epoch,
                                 result: Err(AdvisoryError::Unsupported),
                             });
-                        } else if self.keyboard_focus.as_ref()
-                            == Some(&UiAction::RunProfileAdvisory)
+                        }
+                        let scene = self.cleaner_keyboard_scene();
+                        if started
+                            && self.keyboard_focus.as_ref() == Some(&UiAction::RunProfileAdvisory)
                         {
-                            let scene = self.cleaner_keyboard_scene();
                             self.focus_cleaner_target(&scene, &UiAction::CancelProfileAdvisory);
+                        }
+                        if let Some(scroll) = scene.reveal_advisory_status() {
+                            self.state.set_current_scroll(scroll);
                         }
                     }
                 }
@@ -1181,7 +1193,14 @@ impl WindowHost {
                 if self.state.cleaner_subtab != sub {
                     self.state.cancel_safe_preview();
                     self.state.cleaner_subtab = sub;
-                    self.state.set_current_scroll(0.0);
+                    let offset = if sub == CleanerSubTab::Duplicates {
+                        self.cleaner_keyboard_scene()
+                            .reveal_duplicate_entry()
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    self.state.set_current_scroll(offset);
                 }
             }
             UiAction::ToggleSmartFinding(id) => {

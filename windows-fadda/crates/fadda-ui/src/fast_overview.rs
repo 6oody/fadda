@@ -97,7 +97,7 @@ pub struct OverviewState {
 
 impl OverviewState {
     /// Rendering fixture only; never invokes the worker or queries a volume.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(crate) fn synthetic_demo() -> Self {
         let mut view = Self::default();
         let epoch = view.begin().expect("new demo overview").epoch;
