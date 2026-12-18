@@ -28,6 +28,9 @@ pub mod mft;
 pub mod mft_census;
 pub mod smart;
 
+#[cfg(test)]
+mod batched_dir_page_fixture;
+
 // The ordinary build expands to just the original operation, without clocks or counters.
 macro_rules! ci_measure_walk {
     ($stats:expr, $field:ident, $stride:expr, $operation:expr) => {{
