@@ -2428,20 +2428,186 @@ unsafe fn render_scene_to_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::duplicate_review::{DuplicateReview, MatchGroup};
+    use crate::state::CleanerSubTab;
+    use windows::Win32::Graphics::DirectWrite::{DWRITE_OVERHANG_METRICS, DWRITE_TEXT_METRICS};
 
     #[test]
-    fn synthetic_small_overview_renders_offscreen_without_any_native_scan() {
-        struct ComOwned;
-        impl Drop for ComOwned {
-            fn drop(&mut self) {
-                unsafe { CoUninitialize() };
+    fn synthetic_duplicate_copy_fits_at_small_client_size() {
+        // Native tracking sizes include window decorations. This is a conservative
+        // small client area, not an assertion about the exact non-client insets.
+        const WIDTH: u32 = 800;
+        const HEIGHT: u32 = 500;
+        const SCOPE: &str = "بنقارن البيانات الأساسية فقط";
+        const MATCH: &str = "مجموعة تطابقت بياناتها الأساسية وقت التحقق";
+        const EPS: f32 = 0.75;
+
+        fn text_run<'a>(scene: &'a Scene, expected: &str) -> (&'a DrawCmd, Rect) {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        wrap: true,
+                        ..
+                    } if text.contains(expected) => Some((cmd, *rect)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing wrapped Arabic text run: {expected}"))
+        }
+
+        fn measure(
+            d2d: &mut D2dResources,
+            run: &DrawCmd,
+            probe: Option<&str>,
+        ) -> (Rect, DWRITE_TEXT_METRICS, DWRITE_OVERHANG_METRICS) {
+            let DrawCmd::Text {
+                text,
+                rect,
+                size,
+                weight,
+                rtl,
+                align,
+                valign,
+                wrap,
+                ..
+            } = run
+            else {
+                unreachable!("text_run returned a non-text command")
+            };
+            // Mirror the production renderer's font key and DirectWrite layout rectangle.
+            let format = d2d
+                .text_format(TextFormatKey {
+                    size_tenths: (*size * 10.0).round() as u32,
+                    weight: *weight,
+                    rtl: *rtl,
+                    align: *align,
+                    valign: *valign,
+                    wrap: *wrap,
+                })
+                .expect("production DirectWrite format");
+            let utf16 = to_utf16(probe.unwrap_or(text));
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, rect.w.max(1.0), rect.h.max(1.0))
+                    .expect("DirectWrite layout");
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics).expect("measure text lines");
+                (
+                    *rect,
+                    metrics,
+                    layout
+                        .GetOverhangMetrics()
+                        .expect("measure visible extents"),
+                )
             }
         }
+
+        fn fits((rect, m, ink): (Rect, DWRITE_TEXT_METRICS, DWRITE_OVERHANG_METRICS)) -> bool {
+            m.lineCount > 0
+                && m.top >= -EPS
+                && m.top + m.height <= rect.h + EPS
+                && m.left >= -EPS
+                && m.left + m.width <= rect.w + EPS
+                && [ink.left, ink.top, ink.right, ink.bottom]
+                    .iter()
+                    .all(|&overhang| overhang <= EPS)
+        }
+
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        state.drives_busy = false;
+        assert!(state.duplicate_review.select(vec![
+            PathBuf::from(r"X:\synthetic\first.bin"),
+            PathBuf::from(r"X:\synthetic\second.bin"),
+        ]));
+        let request = state.duplicate_review.begin().expect("synthetic request");
+        let report = DuplicateReview {
+            groups: vec![MatchGroup {
+                input_numbers: vec![1, 2],
+                logical_bytes_per_file: 2 * 1024 * 1024,
+            }],
+            accepted_inputs: 2,
+            ..DuplicateReview::default()
+        };
+        assert!(state.duplicate_review.finish(request.id, Ok(report)));
+
+        let (width, height) = (WIDTH as f32, HEIGHT as f32);
+        let top = build_scene(&state, width, height, None, None);
+        let (_, top_scope) = text_run(&top, SCOPE);
+        // Reveal the panel, not just the first page of drive controls.
+        state.set_current_scroll((top_scope.y - 24.0).clamp(0.0, top.max_scroll));
+        let scene = build_scene(&state, width, height, None, None);
+        let (scope_run, scope) = text_run(&scene, SCOPE);
+        let (result_run, result) = text_run(&scene, MATCH);
+        let vp = scene.content_viewport;
+        for rect in [scope, result] {
+            assert!(vp.contains(rect.x, rect.y) && vp.contains(rect.right(), rect.bottom()));
+        }
+        for action in [UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles] {
+            let button = scene
+                .keyboard_target(&action)
+                .expect("duplicate panel button")
+                .rect;
+            assert!(scope.bottom() + 6.0 <= button.y);
+            assert!(button.bottom() + 6.0 <= result.y);
+        }
+
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless Direct2D + DirectWrite");
+        for (label, run) in [("scope", scope_run), ("result", result_run)] {
+            let measured = measure(&mut d2d, run, None);
+            assert!(
+                fits(measured),
+                "{label} copy clipped at {WIDTH}x{HEIGHT} DIP: {measured:?}"
+            );
+        }
+
+        // Prove the gate can see a clipped last line in the same production box.
+        let two = measure(&mut d2d, scope_run, Some("سطر عربي\nسطر عربي"));
+        let three = measure(&mut d2d, scope_run, Some("سطر عربي\nسطر عربي\nسطر عربي"));
+        assert_eq!(two.1.lineCount, 2);
+        assert!(fits(two), "two Arabic lines should fit: {two:?}");
+        assert_eq!(three.1.lineCount, 3);
+        assert!(
+            !fits(three),
+            "three Arabic lines should overflow: {three:?}"
+        );
+
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("headless WIC");
+            render_scene_to_bitmap(&mut d2d, &wic, &scene, WIDTH, HEIGHT)
+                .expect("render the same synthetic scene in memory");
+        }
+    }
+
+    struct ComOwned;
+
+    impl Drop for ComOwned {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    fn init_com() -> ComOwned {
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED)
                 .ok()
                 .expect("initialize COM");
-            let _com = ComOwned;
+        }
+        ComOwned
+    }
+
+    #[test]
+    fn synthetic_small_overview_renders_offscreen_without_any_native_scan() {
+        let _com = init_com();
+        unsafe {
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                     .expect("headless WIC");

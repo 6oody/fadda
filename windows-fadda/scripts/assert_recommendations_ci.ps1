@@ -602,6 +602,11 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     } else {
         $report.both_sources_unchanged = $true
     }
+    if (-not $scaled -and -not $WalkProfile -and -not $WalkAb -and -not $WalkRepeat -and
+        $env:GITHUB_REF -ceq 'refs/heads/dot/fadda-quality-overhaul') {
+        . (Join-Path $PSScriptRoot 'assert_duplicate_main_stream_ci.ps1')
+        Test-FaddaDuplicateMainStreamFixture $exe $work $nonce $report
+    }
     $report.stage = 'passed'
     $report.passed = $true
 }
