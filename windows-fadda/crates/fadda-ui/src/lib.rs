@@ -4,6 +4,7 @@
 //! Legacy fallback: zero-dependency Win32 RTL window (`run_native_rtl_window`).
 
 pub mod batch_scan;
+pub mod duplicate_review;
 pub mod layout;
 pub mod state;
 #[cfg(windows)]

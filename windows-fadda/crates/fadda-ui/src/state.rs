@@ -3,6 +3,7 @@
 //! All disk, MFT, USN, registry, move, and undelete work runs on a dedicated worker thread
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
+use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::UiSummary;
 use fadda_core::{
     drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, TreeNodeSummary,
@@ -94,6 +95,9 @@ pub trait DesktopGuiBackend: Send {
     ) -> Result<RecoveryOutcome, String>;
 
     // Phase 1+ capabilities with safe defaults so existing mock backends keep compiling.
+    fn verify_explicit_duplicates(&self, _paths: &[PathBuf]) -> Result<DuplicateReview, String> {
+        Err("التحقق من التكرار غير متاح في هذا المحرك".into())
+    }
     fn last_drive_inventory(&self) -> Option<DriveInventoryReport> {
         None
     }
@@ -267,16 +271,18 @@ impl TransferSubTab {
 pub enum CleanerSubTab {
     Safe,
     Smart,
+    Duplicates,
     Tree,
 }
 
 impl CleanerSubTab {
-    pub const ALL: [CleanerSubTab; 3] = [Self::Safe, Self::Smart, Self::Tree];
+    pub const ALL: [CleanerSubTab; 4] = [Self::Safe, Self::Smart, Self::Duplicates, Self::Tree];
     pub fn label_ar(self) -> &'static str {
         match self {
             Self::Safe => "آمن للتنظيف",
-            Self::Smart => "ملفات ذكية ومهملة",
-            Self::Tree => "شجرة المساحة (WizTree)",
+            Self::Smart => "ملفات للمراجعة",
+            Self::Duplicates => "التكرار",
+            Self::Tree => "شجرة المساحة",
         }
     }
 }
@@ -420,6 +426,7 @@ pub enum WorkerCmd {
         scan_id: u64,
     },
     DeleteSafe(CleanupSelection),
+    VerifyDuplicates(DuplicateRequest),
     QuarantinePaths {
         paths: Vec<PathBuf>,
         drive: String,
@@ -501,6 +508,10 @@ pub enum WorkerEvent {
         has_quarantine: bool,
     },
     TreeChildrenLoaded(Vec<TreeNodeSummary>),
+    DuplicatesVerified {
+        id: u64,
+        result: Result<DuplicateReview, String>,
+    },
     DeletedSafe {
         result: ActionResult,
         drives: Vec<NativeDriveInfo>,
@@ -606,6 +617,10 @@ where
                         has_quarantine,
                     })
                 }
+                WorkerCmd::VerifyDuplicates(request) => Some(WorkerEvent::DuplicatesVerified {
+                    id: request.id,
+                    result: backend.verify_explicit_duplicates(&request.paths),
+                }),
                 WorkerCmd::TreeChildren {
                     parent_frn,
                     total_bytes,
@@ -891,6 +906,7 @@ pub struct AppState {
     pub safe_page: usize,
     pub can_undo: bool,
     pub cleaner_status: Option<StatusBanner>,
+    pub duplicate_review: DuplicateReviewState,
 
     // AppMove + Unused Advisor + Personal Folders
     pub app_subtab: AppSubTab,
@@ -970,6 +986,7 @@ impl AppState {
             safe_page: 0,
             can_undo: false,
             cleaner_status: None,
+            duplicate_review: DuplicateReviewState::default(),
             app_subtab: AppSubTab::Move,
             apps: Vec::new(),
             all_apps: Vec::new(),
@@ -1010,6 +1027,7 @@ impl AppState {
     pub fn is_any_busy(&self) -> bool {
         self.drives_busy
             || self.cleaner_busy
+            || self.duplicate_review.pending()
             || self.apps_busy
             || self.transfer_busy
             || self.undelete_busy
@@ -1033,6 +1051,7 @@ impl AppState {
 
     pub fn begin_clean_scan(&mut self) -> u64 {
         self.reset_safe_selection();
+        self.duplicate_review.invalidate();
         self.clean_scan_id = self.clean_scan_id.wrapping_add(1);
         self.clean_scan_id
     }
@@ -1114,6 +1133,7 @@ impl AppState {
         self.drives_busy = false;
         if self.drives.is_empty() {
             self.reset_safe_selection();
+            self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
             return;
@@ -1133,6 +1153,7 @@ impl AppState {
 
         if reset_cleaner {
             self.reset_safe_selection();
+            self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
             self.cleaner_drive = sys_letter.clone();
@@ -1201,6 +1222,9 @@ impl AppState {
                     .unwrap_or_default();
                 self.inventory = inventory;
                 self.can_undo = has_quarantine;
+            }
+            WorkerEvent::DuplicatesVerified { id, result } => {
+                self.duplicate_review.finish(id, result);
             }
             WorkerEvent::TreeChildrenLoaded(nodes) => {
                 self.tree_nodes = nodes;

@@ -15,3 +15,7 @@ Confirmed groups now require a whole-file SHA-256 match within the explicit 128 
 ## Second implementation slice
 
 Initial inventory is metadata-only for duplicate work. The native result explicitly indicates that content verification was deferred. On Windows, `--verify-duplicates <ABS_FILE> <ABS_FILE> [...]` is the opt-in local-file path with bounded whole-file verification on held read-only handles, no cache or cleanup, and no paths written to output (arguments are identified by position). The native selection-and-verify action remains open. The scan must not gain hidden duplicate reads to make the provisional UI look more complete.
+
+## Native review slice
+
+An independent Windows Cleaner view now asks the user to select explicit local files and then request bounded content comparison. It shares the CLI verifier, labels coverage and rejected inputs, discards results after selection/scan changes, and grants no quarantine authorization. Unit and cross-target checks are separate from an interactive Windows picker test.

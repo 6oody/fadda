@@ -1,5 +1,14 @@
 //! Explicit duplicate confirmation for only the caller's named files. No scan, cache, or cleanup.
 
+use fadda_ui::duplicate_review::DuplicateReview;
+#[cfg(not(windows))]
+use std::path::PathBuf;
+
+#[cfg(not(windows))]
+pub(crate) fn review(_paths: &[PathBuf]) -> Result<DuplicateReview, String> {
+    Err("التحقق من التكرار متاح على ويندوز فقط".into())
+}
+
 #[cfg(not(windows))]
 pub(crate) fn run(_files: &[String]) -> i32 {
     eprintln!("--verify-duplicates is available on Windows only");
@@ -8,6 +17,7 @@ pub(crate) fn run(_files: &[String]) -> i32 {
 
 #[cfg(windows)]
 mod windows {
+    use super::DuplicateReview;
     use fadda_core::storage::write_guard::handle_file_id;
     use fadda_core::{
         FxHashMap, FxHashSet, IndexedFileEntry, SmartFileCategory, DUPLICATE_MAX_FILE_BYTES,
@@ -16,6 +26,7 @@ mod windows {
         is_duplicate_verification_protected, verify_open_duplicate_candidates,
         MIN_TRACKED_FILE_BYTES,
     };
+    use fadda_ui::duplicate_review::{MatchGroup, RejectedInput};
     use std::fs::{self, File, Metadata, OpenOptions};
     use std::io::{self, Error, ErrorKind};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -79,8 +90,7 @@ mod windows {
         Ok(())
     }
 
-    fn open_candidate(raw: &str) -> io::Result<(PathBuf, File, u64)> {
-        let requested = Path::new(raw);
+    fn open_candidate(requested: &Path) -> io::Result<(PathBuf, File, u64)> {
         if !direct_file_syntax(requested) || is_duplicate_verification_protected(requested) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -128,19 +138,17 @@ mod windows {
         Ok((canonical, file, metadata.len()))
     }
 
-    pub(crate) fn run(args: &[String]) -> i32 {
-        if !(2..=MAX_ARGUMENTS).contains(&args.len()) {
-            eprintln!("Usage: fadda --verify-duplicates <ABS_FILE> <ABS_FILE> [...]");
-            eprintln!("Name 2–{MAX_ARGUMENTS} individual files on local drives.");
-            return 2;
+    pub(crate) fn review(paths: &[PathBuf]) -> Result<DuplicateReview, String> {
+        if !(2..=MAX_ARGUMENTS).contains(&paths.len()) {
+            return Err(format!("اختار من ملفين لحد {MAX_ARGUMENTS} ملف محلي"));
         }
         let mut entries = Vec::new();
         let mut handles = FxHashMap::default();
         let mut argument_numbers = FxHashMap::default();
         let mut physical_ids = FxHashSet::default();
-        let mut rejected = 0;
-        for (i, raw) in args.iter().enumerate() {
-            match open_candidate(raw).and_then(|(path, file, size)| {
+        let mut rejected = Vec::new();
+        for (i, path) in paths.iter().enumerate() {
+            match open_candidate(path).and_then(|(path, file, size)| {
                 let id = handle_file_id(&file)?;
                 if handles.contains_key(&path) || !physical_ids.insert(id) {
                     return Err(Error::new(
@@ -162,10 +170,10 @@ mod windows {
                         category: SmartFileCategory::DuplicateCopy,
                     });
                 }
-                Err(error) => {
-                    rejected += 1;
-                    eprintln!("Argument #{} was not verified: {error}", i + 1);
-                }
+                Err(error) => rejected.push(RejectedInput {
+                    input_number: i + 1,
+                    reason: error.to_string(),
+                }),
             }
         }
         let too_small = entries
@@ -173,35 +181,76 @@ mod windows {
             .filter(|file| file.size_bytes < MIN_TRACKED_FILE_BYTES)
             .count();
         let (groups, coverage) = verify_open_duplicate_candidates(&entries, &handles);
+        let groups = groups
+            .into_iter()
+            .map(|group| {
+                let mut input_numbers: Vec<_> = group
+                    .paths
+                    .iter()
+                    .filter_map(|path| argument_numbers.get(path).copied())
+                    .collect();
+                input_numbers.sort_unstable();
+                MatchGroup {
+                    input_numbers,
+                    logical_bytes_per_file: group.file_size,
+                }
+            })
+            .collect();
+        Ok(DuplicateReview {
+            groups,
+            rejected,
+            accepted_inputs: entries.len(),
+            below_minimum: too_small,
+            above_maximum: coverage.large_candidates_skipped,
+            unverified: coverage.unverified_candidates,
+            limit_reached: coverage.limit_reached,
+        })
+    }
+
+    pub(crate) fn run(args: &[String]) -> i32 {
+        if !(2..=MAX_ARGUMENTS).contains(&args.len()) {
+            eprintln!("Usage: fadda --verify-duplicates <ABS_FILE> <ABS_FILE> [...]");
+            eprintln!("Name 2–{MAX_ARGUMENTS} individual files on local drives.");
+            return 2;
+        }
+        let paths: Vec<_> = args.iter().map(|arg| PathBuf::from(arg.as_str())).collect();
+        let result = match review(&paths) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("{error}");
+                return 2;
+            }
+        };
+        for rejected in &result.rejected {
+            eprintln!(
+                "Argument #{} was not verified: {}",
+                rejected.input_number, rejected.reason
+            );
+        }
         println!(
             "Confirmed content matches (review only): {} group(s)",
-            groups.len()
+            result.groups.len()
         );
         println!(
             "Coverage: explicit files only; {}–{} MiB per file; \
-             rejected={rejected}, below_minimum={too_small}, above_maximum={}, \
-             unverified={}, limit_reached={}.",
+             rejected={}, below_minimum={}, above_maximum={}, unverified={}, limit_reached={}.",
             MIN_TRACKED_FILE_BYTES / (1024 * 1024),
             DUPLICATE_MAX_FILE_BYTES / (1024 * 1024),
-            coverage.large_candidates_skipped,
-            coverage.unverified_candidates,
-            coverage.limit_reached,
+            result.rejected.len(),
+            result.below_minimum,
+            result.above_maximum,
+            result.unverified,
+            result.limit_reached,
         );
-        for (i, group) in groups.iter().enumerate() {
-            let mut numbers: Vec<_> = group
-                .paths
-                .iter()
-                .filter_map(|path| argument_numbers.get(path).copied())
-                .collect();
-            numbers.sort_unstable();
+        for (i, group) in result.groups.iter().enumerate() {
             println!(
                 "Group {}: argument numbers {:?}, {} logical bytes per file",
                 i + 1,
-                numbers,
-                group.file_size,
+                group.input_numbers,
+                group.logical_bytes_per_file,
             );
         }
-        if entries.len() >= 2 {
+        if result.accepted_inputs >= 2 {
             0
         } else {
             2
@@ -239,4 +288,4 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub(crate) use windows::run;
+pub(crate) use windows::{review, run};

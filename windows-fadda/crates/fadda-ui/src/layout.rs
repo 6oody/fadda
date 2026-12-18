@@ -297,6 +297,8 @@ pub enum UiAction {
     RunUndo,
     ToggleExpandItem(usize),
     ToggleSafeItem(usize),
+    PickDuplicateFiles,
+    VerifyDuplicateFiles,
     SafePagePrevious,
     SafePageNext,
     ToggleSmartFinding(String),
@@ -437,7 +439,9 @@ fn cleaner_keyboard_action(action: &UiAction) -> bool {
     matches!(
         action,
         UiAction::SelectCleanerDrive(_)
-            | UiAction::SetCleanerSubTab(CleanerSubTab::Safe)
+            | UiAction::SetCleanerSubTab(CleanerSubTab::Safe | CleanerSubTab::Duplicates)
+            | UiAction::PickDuplicateFiles
+            | UiAction::VerifyDuplicateFiles
             | UiAction::RunAnalyze
             | UiAction::RequestConfirmClean
             | UiAction::CancelConfirmClean
@@ -1573,8 +1577,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += 54.0;
     }
 
-    // 3. Cleaner sub-tab selector (Safe / Smart Useless & Duplicates / WizTree Size Tree)
-    if state.summary.is_some() {
+    // 3. Explicit duplicate verification is available without running a disk scan.
+    {
         let smart_count = state
             .inventory
             .as_ref()
@@ -1583,7 +1587,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         let subbar = Rect::new(x, y, w, 46.0);
         b.card(subbar);
         let gap = 8.0;
-        let btn_w = (w - 20.0 - gap * 2.0) / 3.0;
+        let tabs = CleanerSubTab::ALL.len() as f32;
+        let btn_w = (w - 20.0 - gap * (tabs - 1.0)) / tabs;
         for (idx, sub) in CleanerSubTab::ALL.iter().enumerate() {
             // RTL right-to-left placement
             let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
@@ -1594,7 +1599,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                     format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
                 }
                 CleanerSubTab::Smart => format!("{} ({})", sub.label_ar(), smart_count),
-                CleanerSubTab::Tree => sub.label_ar().to_string(),
+                CleanerSubTab::Duplicates | CleanerSubTab::Tree => sub.label_ar().to_string(),
             };
             b.button(
                 brect,
@@ -1612,6 +1617,10 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             );
         }
         y += 58.0;
+    }
+
+    if state.cleaner_subtab == CleanerSubTab::Duplicates {
+        return build_cleaner_duplicates_panel(b, state, x, y, w);
     }
 
     if state.summary.is_some() && state.cleaner_subtab == CleanerSubTab::Smart {
@@ -1869,6 +1878,183 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += list_rect.h + 12.0;
     }
 
+    y
+}
+
+fn build_cleaner_duplicates_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let review = &state.duplicate_review;
+    let card = Rect::new(x, y, w, 134.0);
+    b.card(card);
+    b.text(
+        "التحقق من تطابق الملفات",
+        Rect::new(x + 12.0, y + 7.0, w - 24.0, 26.0),
+        14.5,
+        TextWeight::Bold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "اختار من ملفين إلى 16 ملفًا محليًا، ثم اضغط «تحقّق». هنقرأ الاختيارات فقط، من غير حذف أو حجر.",
+        Rect::new(x + 12.0, y + 37.0, w - 24.0, 37.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    b.button(
+        Rect::new(card.right() - 145.0, y + 84.0, 131.0, 34.0),
+        "اختار الملفات",
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        !review.pending(),
+        UiAction::PickDuplicateFiles,
+    );
+    b.button(
+        Rect::new(card.right() - 285.0, y + 84.0, 131.0, 34.0),
+        "تحقّق",
+        p.accent,
+        p.accent_hover,
+        Color::WHITE,
+        None,
+        review.can_verify() && !state.cleaner_busy,
+        UiAction::VerifyDuplicateFiles,
+    );
+    y += card.h + 12.0;
+    if review.pending() {
+        let banner = StatusBanner {
+            tone: StatusTone::Info,
+            text: "جارٍ التحقق من محتوى الملفات المختارة فقط".into(),
+        };
+        b.status_banner(Rect::new(x, y, w, 42.0), &banner);
+        y += 54.0;
+    } else if let Some(result) = review.outcome() {
+        match result {
+            Err(text) => {
+                let banner = StatusBanner {
+                    tone: StatusTone::Error,
+                    text: text.clone(),
+                };
+                b.status_banner(Rect::new(x, y, w, 52.0), &banner);
+                y += 64.0;
+            }
+            Ok(result) => {
+                let lead = if !result.groups.is_empty() {
+                    format!(
+                        "{} مجموعة متطابقة وقت التحقق • للعرض فقط",
+                        result.groups.len()
+                    )
+                } else if result
+                    .accepted_inputs
+                    .saturating_sub(result.below_minimum + result.above_maximum)
+                    < 2
+                {
+                    "لم يتبق ملفان مؤهلان للمقارنة".into()
+                } else {
+                    "مفيش تطابق مؤكد بين الملفات اللي أمكن التحقق منها".into()
+                };
+                let coverage = format!(
+                    "مرفوض: {} • أقل من 1 MiB: {} • فوق الحد: {} • تعذّر فحصه: {}{}",
+                    result.rejected.len(),
+                    result.below_minimum,
+                    result.above_maximum,
+                    result.unverified,
+                    if result.limit_reached {
+                        " • الفحص غير مكتمل (وصل للحد)"
+                    } else {
+                        ""
+                    },
+                );
+                let banner = StatusBanner {
+                    tone: StatusTone::Info,
+                    text: format!("{lead}\n{coverage}"),
+                };
+                b.status_banner(Rect::new(x, y, w, 62.0), &banner);
+                y += 74.0;
+                for group in &result.groups {
+                    let numbers = group
+                        .input_numbers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("، ");
+                    b.text(
+                        format!(
+                            "الملفات رقم {numbers} • الحجم المنطقي لكل ملف: {}",
+                            format_bytes_human(group.logical_bytes_per_file)
+                        ),
+                        Rect::new(x + 12.0, y, w - 24.0, 32.0),
+                        12.0,
+                        TextWeight::Regular,
+                        p.ink,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        true,
+                    );
+                    y += 34.0;
+                }
+                for rejected in &result.rejected {
+                    b.text(
+                        format!(
+                            "لم يُفحص الملف رقم {} (غير مؤهل أو غير متاح)",
+                            rejected.input_number
+                        ),
+                        Rect::new(x + 12.0, y, w - 24.0, 27.0),
+                        11.5,
+                        TextWeight::Regular,
+                        p.warning_fg,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        true,
+                    );
+                    y += 28.0;
+                }
+            }
+        }
+    }
+    for (index, path) in review.paths().iter().enumerate() {
+        let row = Rect::new(x, y, w, 46.0);
+        b.card(row);
+        b.text(
+            format!("{}.", index + 1),
+            Rect::new(row.right() - 45.0, y + 3.0, 32.0, 34.0),
+            12.5,
+            TextWeight::Bold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            path.to_string_lossy().as_ref(),
+            Rect::new(x + 12.0, y + 3.0, w - 66.0, 40.0),
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            true,
+        );
+        y += 50.0;
+    }
     y
 }
 
@@ -4727,6 +4913,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn explicit_duplicate_tab_never_exposes_cleanup() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.cleaner_subtab = CleanerSubTab::Duplicates;
+        let p = Palette::for_theme(st.theme);
+        let mut b = Builder::new(p, None, None);
+        build_cleaner_duplicates_panel(&mut b, &st, 0.0, 0.0, 500.0);
+        assert!(b
+            .hits
+            .iter()
+            .any(|h| h.action == UiAction::PickDuplicateFiles));
+        assert!(!b
+            .hits
+            .iter()
+            .any(|h| h.action == UiAction::VerifyDuplicateFiles));
+
+        st.duplicate_review
+            .select(vec![PathBuf::from(r"C:\a.bin"), PathBuf::from(r"C:\b.bin")]);
+        let mut b = Builder::new(p, None, None);
+        build_cleaner_duplicates_panel(&mut b, &st, 0.0, 0.0, 500.0);
+        assert!(b
+            .hits
+            .iter()
+            .any(|h| h.action == UiAction::VerifyDuplicateFiles));
+        assert!(!b.hits.iter().any(|h| matches!(
+            h.action,
+            UiAction::ConfirmClean
+                | UiAction::QuarantineSelectedSmart
+                | UiAction::QuarantineTreePath(_)
+        )));
     }
 
     #[test]

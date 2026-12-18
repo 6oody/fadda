@@ -7,6 +7,7 @@
 //! - Native Windows Shell `IFileOpenDialog` (`FOS_PICKFOLDERS`) folder picker for Undelete.
 //! - Native WIC offscreen Direct2D PNG renderer (`render_preview_pngs`) for CI & QA verification.
 
+use crate::duplicate_review::MAX_PICKED_FILES;
 use crate::layout::{
     build_scene, Color, DrawCmd, IconKind, Rect, Scene, TextAlign, TextWeight, UiAction, VAlign,
 };
@@ -73,8 +74,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
-    SIGDN_FILESYSPATH,
+    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS,
+    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
@@ -195,6 +197,61 @@ fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
         let path = PathBuf::from(OsString::from_wide(slice));
         CoTaskMemFree(Some(pwstr.0.cast()));
         Some(path)
+    }
+}
+
+fn pick_duplicate_files(owner: HWND) -> Result<Option<Vec<PathBuf>>, String> {
+    let picker_error = |_| "تعذّر فتح نافذة اختيار الملفات".to_string();
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(picker_error)?;
+        let options = dialog.GetOptions().map_err(picker_error)?;
+        dialog
+            .SetOptions(
+                options
+                    | FOS_ALLOWMULTISELECT
+                    | FOS_DONTADDTORECENT
+                    | FOS_FILEMUSTEXIST
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_NOCHANGEDIR
+                    | FOS_NODEREFERENCELINKS,
+            )
+            .map_err(picker_error)?;
+        let title = to_wide("اختر الملفات اللي عايز تتحقق من تطابقها");
+        dialog
+            .SetTitle(PCWSTR(title.as_ptr()))
+            .map_err(picker_error)?;
+        if let Err(error) = dialog.Show(owner) {
+            if error.code().0 == 0x800704C7u32 as i32 {
+                // ERROR_CANCELLED
+                return Ok(None);
+            }
+            return Err(picker_error(error));
+        }
+        let items = dialog.GetResults().map_err(picker_error)?;
+        let count = items.GetCount().map_err(picker_error)? as usize;
+        if !(2..=MAX_PICKED_FILES).contains(&count) {
+            return Err(format!("اختار من ملفين لحد {MAX_PICKED_FILES} ملف"));
+        }
+        let mut paths = Vec::with_capacity(count);
+        for index in 0..count {
+            let item = items.GetItemAt(index as u32).map_err(picker_error)?;
+            let pwstr: PWSTR = item
+                .GetDisplayName(SIGDN_FILESYSPATH)
+                .map_err(picker_error)?;
+            if pwstr.0.is_null() {
+                return Err("تعذّر قراءة مسار ملف مختار".into());
+            }
+            let mut len = 0usize;
+            while *pwstr.0.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(pwstr.0, len);
+            let path = PathBuf::from(OsString::from_wide(slice));
+            CoTaskMemFree(Some(pwstr.0.cast()));
+            paths.push(path);
+        }
+        Ok(Some(paths))
     }
 }
 
@@ -1019,6 +1076,7 @@ impl WindowHost {
                     self.state.tree_nodes.clear();
                     self.state.selected_smart_ids.clear();
                     self.state.reset_safe_selection();
+                    self.state.duplicate_review.invalidate();
                     self.state.cleaner_status = None;
                 }
             }
@@ -1153,6 +1211,39 @@ impl WindowHost {
                             tone: StatusTone::Error,
                             text: "تعذّر بدء الفحص".into(),
                         });
+                    }
+                }
+            }
+            UiAction::PickDuplicateFiles => {
+                if !self.state.duplicate_review.pending() {
+                    match pick_duplicate_files(self.hwnd) {
+                        Ok(Some(paths)) => {
+                            self.state.duplicate_review.select(paths);
+                            self.state.cleaner_status = None;
+                        }
+                        Ok(None) => {}
+                        Err(text) => {
+                            self.state.cleaner_status = Some(StatusBanner {
+                                tone: StatusTone::Error,
+                                text,
+                            });
+                        }
+                    }
+                }
+            }
+            UiAction::VerifyDuplicateFiles => {
+                if !self.state.cleaner_busy {
+                    if let Some(request) = self.state.duplicate_review.begin() {
+                        let id = request.id;
+                        if self
+                            .cmd_tx
+                            .send(WorkerCmd::VerifyDuplicates(request))
+                            .is_err()
+                        {
+                            self.state
+                                .duplicate_review
+                                .finish(id, Err("تعذّر بدء التحقق من التكرار".into()));
+                        }
                     }
                 }
             }

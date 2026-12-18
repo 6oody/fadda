@@ -1183,6 +1183,13 @@ fn attach_parent_console_if_cli() {
 }
 
 impl DesktopGuiBackend for Engine {
+    fn verify_explicit_duplicates(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<fadda_ui::duplicate_review::DuplicateReview, String> {
+        verify_duplicates::review(paths)
+    }
+
     fn list_drives(&mut self) -> Vec<fadda_core::drives::NativeDriveInfo> {
         fadda_core::drives::enumerate_drives()
     }
