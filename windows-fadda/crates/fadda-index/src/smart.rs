@@ -3,12 +3,15 @@
 
 use crate::PersistentIndex;
 use fadda_core::{
-    sha256_hex, AnalyzedItem, DriveInventoryReport, DuplicateGroup, FolderClass, FxHashMap,
-    IndexedFileEntry, SmartFileCategory, SmartFinding, TreeNodeSummary, VerdictTier,
+    sha256_hex, AnalyzedItem, DriveInventoryReport, DuplicateGroup, DuplicateScanCoverage,
+    FolderClass, FxHashMap, IndexedFileEntry, SmartFileCategory, SmartFinding, TreeNodeSummary,
+    VerdictTier, DUPLICATE_MAX_FILE_BYTES,
 };
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+const DUPLICATE_WHOLE_READ_BUDGET: u64 = 256 * 1024 * 1024;
 
 /// Minimum file size (1 MB) tracked in the in-memory top/duplicate index during MFT/walk scan.
 pub const MIN_TRACKED_FILE_BYTES: u64 = 1024 * 1024;
@@ -140,11 +143,18 @@ pub fn compact_tracked_files(files: &mut Vec<IndexedFileEntry>) {
     }
 }
 
-/// Fast two-stage duplicate detector:
-/// 1. Group non-system tracked files (`>= 1 MB`) by exact `size_bytes`.
-/// 2. Compute cheap 128 KB edge signature (first 64 KB + last 64 KB) ONLY for size collisions.
-/// 3. Compute full SHA-256 ONLY when edge signatures match, ensuring zero false positives.
+/// Confirm duplicates by hashing every byte, after a cheap edge prefilter.
+/// Only tracked candidates within fixed file-size and read budgets are checked.
 pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> Vec<DuplicateGroup> {
+    verify_duplicates(files, max_groups, DUPLICATE_WHOLE_READ_BUDGET).0
+}
+
+fn verify_duplicates(
+    files: &[IndexedFileEntry],
+    max_groups: usize,
+    mut whole_read_bytes_left: u64,
+) -> (Vec<DuplicateGroup>, DuplicateScanCoverage) {
+    let mut coverage = DuplicateScanCoverage::default();
     let mut by_size: FxHashMap<u64, Vec<&IndexedFileEntry>> = FxHashMap::default();
     for f in files {
         if f.size_bytes < MIN_TRACKED_FILE_BYTES {
@@ -157,6 +167,10 @@ pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> V
             || pl.contains("\\windows\\")
             || pl.contains("\\.git\\")
         {
+            continue;
+        }
+        if f.size_bytes > DUPLICATE_MAX_FILE_BYTES {
+            coverage.large_candidates_skipped += 1;
             continue;
         }
         by_size.entry(f.size_bytes).or_default().push(f);
@@ -174,21 +188,24 @@ pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> V
     });
 
     let mut groups: Vec<DuplicateGroup> = Vec::new();
-    let mut hashed_files_budget: usize = 400; // Keep wall-clock under ~150ms even on HDD
+    let mut edge_checks_left = 400;
 
     for (size_bytes, candidates) in size_buckets {
-        if groups.len() >= max_groups || hashed_files_budget == 0 {
+        if groups.len() >= max_groups || edge_checks_left == 0 {
+            coverage.limit_reached = true;
             break;
         }
         // Stage 1: edge fingerprint (first 64 KB + last 64 KB)
         let mut by_edge: FxHashMap<String, Vec<&IndexedFileEntry>> = FxHashMap::default();
         for f in candidates {
-            if hashed_files_budget == 0 {
+            if edge_checks_left == 0 {
+                coverage.limit_reached = true;
                 break;
             }
-            if let Ok(edge) = hash_file_edges(&f.path, size_bytes) {
-                hashed_files_budget = hashed_files_budget.saturating_sub(1);
-                by_edge.entry(edge).or_default().push(f);
+            edge_checks_left -= 1;
+            match hash_file_edges(&f.path, size_bytes) {
+                Ok(edge) => by_edge.entry(edge).or_default().push(f),
+                Err(_) => coverage.unverified_candidates += 1,
             }
         }
         // Stage 2: full SHA-256 only for edge matches
@@ -198,8 +215,15 @@ pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> V
             }
             let mut by_full: FxHashMap<String, Vec<PathBuf>> = FxHashMap::default();
             for f in edge_group {
-                if let Ok(full_hash) = hash_file_full(&f.path) {
-                    by_full.entry(full_hash).or_default().push(f.path.clone());
+                if whole_read_bytes_left < size_bytes {
+                    coverage.limit_reached = true;
+                    break;
+                }
+                // Charge attempted reads too; an error is not a reason to exceed the budget.
+                whole_read_bytes_left -= size_bytes;
+                match hash_file_full(&f.path, size_bytes) {
+                    Ok(hash) => by_full.entry(hash).or_default().push(f.path.clone()),
+                    Err(_) => coverage.unverified_candidates += 1,
                 }
             }
             for (sha, mut paths) in by_full {
@@ -224,8 +248,11 @@ pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> V
     }
 
     groups.sort_unstable_by_key(|a| std::cmp::Reverse(a.wasted_bytes));
-    groups.truncate(max_groups);
-    groups
+    if groups.len() > max_groups {
+        coverage.limit_reached = true;
+        groups.truncate(max_groups);
+    }
+    (groups, coverage)
 }
 
 fn hash_file_edges(path: &Path, size_bytes: u64) -> std::io::Result<String> {
@@ -245,27 +272,36 @@ fn hash_file_edges(path: &Path, size_bytes: u64) -> std::io::Result<String> {
     Ok(sha256_hex(&buf))
 }
 
-fn hash_file_full(path: &Path) -> std::io::Result<String> {
-    let meta = std::fs::metadata(path)?;
-    // Avoid huge RAM allocations on multi-GB files by capping direct read to 128 MB,
-    // and using deterministic 4-point sampled SHA-256 + size for gigantic files.
-    if meta.len() <= 128 * 1024 * 1024 {
-        let data = std::fs::read(path)?;
-        Ok(sha256_hex(&data))
-    } else {
-        let mut f = File::open(path)?;
-        let len = meta.len();
-        let mut sample = Vec::with_capacity(4 * 256 * 1024 + 8);
-        sample.extend_from_slice(&len.to_le_bytes());
-        let offsets = [0u64, len / 3, (len * 2) / 3, len.saturating_sub(256 * 1024)];
-        let mut chunk = vec![0u8; 256 * 1024];
-        for off in offsets {
-            f.seek(SeekFrom::Start(off))?;
-            let n = f.read(&mut chunk)?;
-            sample.extend_from_slice(&chunk[..n]);
-        }
-        Ok(sha256_hex(&sample))
+fn hash_file_full(path: &Path, expected_size: u64) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+
+    if expected_size > DUPLICATE_MAX_FILE_BYTES {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "File exceeds duplicate verification size limit",
+        ));
     }
+    let mut file = File::open(path)?;
+    let before = file.metadata()?;
+    if !before.is_file() || before.len() != expected_size {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "File no longer matches the indexed candidate",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(expected_size as usize);
+    (&mut file).take(expected_size).read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    if bytes.len() as u64 != expected_size
+        || after.len() != expected_size
+        || before.modified()? != after.modified()?
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "File changed during duplicate verification",
+        ));
+    }
+    Ok(sha256_hex(&bytes))
 }
 
 impl PersistentIndex {
@@ -364,10 +400,12 @@ impl PersistentIndex {
         largest_files.truncate(120);
 
         // Two-stage exact duplicate detection
-        let duplicate_groups = if run_dup_hash {
-            find_exact_duplicates(&self.indexed_files, 40)
+        let (duplicate_groups, duplicate_coverage) = if run_dup_hash {
+            let (groups, coverage) =
+                verify_duplicates(&self.indexed_files, 40, DUPLICATE_WHOLE_READ_BUDGET);
+            (groups, Some(coverage))
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
 
         // Smart useless-file findings (combining AI/Review folders + file heuristics + duplicates)
@@ -443,7 +481,7 @@ impl PersistentIndex {
                     age_days: 0,
                     category: SmartFileCategory::DuplicateCopy,
                     reason_ar: format!(
-                        "نسخة مطابقة 100% (SHA-256) للملف الأصلي «{orig_name}» — يمكن حذفها بأمان للحجر المؤقت"
+                        "تطابق محتوى وقت الفحص مع «{orig_name}» (SHA-256) — للمراجعة فقط"
                     ),
                     is_dir: false,
                     selected: false,
@@ -527,6 +565,7 @@ impl PersistentIndex {
             largest_files,
             smart_findings: findings,
             duplicate_groups,
+            duplicate_coverage,
         }
     }
 }
@@ -545,10 +584,37 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            #[cfg(windows)]
+            let root = PathBuf::from(r"G:\");
+            #[cfg(not(windows))]
+            let root = std::env::temp_dir();
+            let path = root.join(format!("fadda_{label}_{}_{nonce}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            #[cfg(windows)]
+            let _ = fadda_core::storage::write_guard::remove_tree_guarded(&self.0);
+            #[cfg(not(windows))]
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn duplicate_detector_finds_exact_byte_duplicates_and_preserves_shortest_original() {
-        let base = std::env::temp_dir().join("fadda_smart_dup_test");
-        let _ = std::fs::remove_dir_all(&base);
+        let fixture = Fixture::new("smart_dup_test");
+        let base = &fixture.0;
         std::fs::create_dir_all(base.join("Downloads")).unwrap();
         std::fs::create_dir_all(base.join("Backup/Old")).unwrap();
 
@@ -595,14 +661,61 @@ mod tests {
         assert_eq!(dups[0].paths[0], p1);
         assert_eq!(dups[0].paths[1], p2);
         assert_eq!(dups[0].wasted_bytes, payload.len() as u64);
+        assert_eq!(dups[0].sha256_hex, sha256_hex(&payload));
+        assert!(hash_file_full(&p1, payload.len() as u64 + 1).is_err());
+        let (limited, coverage) = verify_duplicates(&files, 10, payload.len() as u64);
+        assert!(limited.is_empty());
+        assert!(coverage.limit_reached);
+    }
 
-        let _ = std::fs::remove_dir_all(&base);
+    #[test]
+    fn large_files_with_matching_legacy_samples_are_not_confirmed_duplicates() {
+        use std::io::Write;
+
+        let fixture = Fixture::new("dup_large");
+        let len = DUPLICATE_MAX_FILE_BYTES + 1024;
+        let mut entries = Vec::new();
+        let mut legacy_reads = Vec::new();
+        for byte in [1u8, 2] {
+            let name = format!("large-{byte}.bin");
+            let path = fixture.0.join(&name);
+            let mut file = File::create(&path).unwrap();
+            file.set_len(len).unwrap();
+            file.seek(SeekFrom::Start(len / 2)).unwrap();
+            file.write_all(&[byte]).unwrap();
+            drop(file);
+
+            // The old four-point "full" hash never read the middle byte.
+            let mut file = File::open(&path).unwrap();
+            let mut sample = len.to_le_bytes().to_vec();
+            for offset in [0, len / 3, len * 2 / 3, len - 256 * 1024] {
+                file.seek(SeekFrom::Start(offset)).unwrap();
+                let mut chunk = vec![0; 256 * 1024];
+                file.read_exact(&mut chunk).unwrap();
+                sample.extend_from_slice(&chunk);
+            }
+            legacy_reads.push(sha256_hex(&sample));
+            assert!(hash_file_full(&path, len).is_err());
+            entries.push(IndexedFileEntry {
+                path,
+                name,
+                size_bytes: len,
+                mtime_secs: 0,
+                parent_frn: 0,
+                category: SmartFileCategory::LargeForgotten,
+            });
+        }
+        assert_eq!(legacy_reads[0], legacy_reads[1]);
+        let (groups, coverage) = verify_duplicates(&entries, 10, DUPLICATE_WHOLE_READ_BUDGET);
+        assert!(groups.is_empty());
+        assert_eq!(coverage.large_candidates_skipped, 2);
+        assert!(!coverage.limit_reached);
     }
 
     #[test]
     fn walk_scan_builds_wiztree_inventory_and_smart_findings() {
-        let base = std::env::temp_dir().join("fadda_wiztree_walk_test");
-        let _ = std::fs::remove_dir_all(&base);
+        let fixture = Fixture::new("inventory_walk_test");
+        let base = &fixture.0;
         std::fs::create_dir_all(base.join("Downloads")).unwrap();
         std::fs::create_dir_all(base.join("Logs")).unwrap();
 
@@ -612,7 +725,7 @@ mod tests {
         std::fs::write(&dump, vec![2u8; 1_500_000]).unwrap();
 
         let (idx, _rep) =
-            PersistentIndex::build_from_walk_with_report(&base, 1, 0, 0, None).unwrap();
+            PersistentIndex::build_from_walk_with_report(base, 1, 0, 0, None).unwrap();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -631,7 +744,5 @@ mod tests {
             .smart_findings
             .iter()
             .any(|f| f.category == SmartFileCategory::LogOrDump));
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

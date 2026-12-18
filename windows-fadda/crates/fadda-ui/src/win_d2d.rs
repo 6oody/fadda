@@ -1030,19 +1030,33 @@ impl WindowHost {
                 }
             }
             UiAction::ToggleSmartFinding(id) => {
-                if !self.state.selected_smart_ids.remove(&id) {
+                let selectable = self.state.inventory.as_ref().is_some_and(|inventory| {
+                    inventory
+                        .smart_findings
+                        .iter()
+                        .any(|finding| finding.id == id && finding.offers_manual_quarantine())
+                });
+                if !self.state.selected_smart_ids.remove(&id) && selectable {
                     self.state.selected_smart_ids.insert(id);
                 }
             }
             UiAction::ToggleSmartSelectAll => {
                 if let Some(ref inv) = self.state.inventory {
-                    let all_sel = !inv.smart_findings.is_empty()
-                        && self.state.selected_smart_ids.len() >= inv.smart_findings.len();
+                    let eligible: Vec<_> = inv
+                        .smart_findings
+                        .iter()
+                        .filter(|finding| finding.offers_manual_quarantine())
+                        .collect();
+                    let all_sel = eligible
+                        .iter()
+                        .all(|finding| self.state.selected_smart_ids.contains(&finding.id));
                     if all_sel {
                         self.state.selected_smart_ids.clear();
                     } else {
-                        self.state.selected_smart_ids =
-                            inv.smart_findings.iter().map(|f| f.id.clone()).collect();
+                        self.state.selected_smart_ids = eligible
+                            .into_iter()
+                            .map(|finding| finding.id.clone())
+                            .collect();
                     }
                 }
             }
@@ -1055,7 +1069,10 @@ impl WindowHost {
                         .map(|inv| {
                             inv.smart_findings
                                 .iter()
-                                .filter(|f| self.state.selected_smart_ids.contains(&f.id))
+                                .filter(|f| {
+                                    f.offers_manual_quarantine()
+                                        && self.state.selected_smart_ids.contains(&f.id)
+                                })
                                 .map(|f| f.path.clone())
                                 .collect()
                         })

@@ -1890,20 +1890,54 @@ fn build_cleaner_smart_panel(
         .as_ref()
         .map(|i| i.duplicate_groups.iter().map(|g| g.wasted_bytes).sum())
         .unwrap_or(0);
+    let coverage_notice = match state
+        .inventory
+        .as_ref()
+        .and_then(|inventory| inventory.duplicate_coverage.as_ref())
+    {
+        Some(coverage) => {
+            let cap = fadda_core::DUPLICATE_MAX_FILE_BYTES / (1024 * 1024);
+            let mut notice = format!("فحص التكرار للملفات المرشحة فقط (حتى {cap} MiB للملف)");
+            if coverage.large_candidates_skipped > 0 {
+                notice.push_str(&format!(
+                    " • فوق الحد: {}",
+                    coverage.large_candidates_skipped
+                ));
+            }
+            if coverage.limit_reached {
+                notice.push_str(" • لم تُفحص كل المجموعات بسبب حدود الفحص");
+            }
+            if coverage.unverified_candidates > 0 {
+                notice.push_str(&format!(
+                    " • تعذّر التحقق: {}",
+                    coverage.unverified_candidates
+                ));
+            }
+            notice
+        }
+        None => "فحص التكرار لم يُجرَ".into(),
+    };
     let total_smart: u64 = findings.iter().map(|f| f.size_bytes).sum();
     let sel_bytes: u64 = findings
         .iter()
-        .filter(|f| state.selected_smart_ids.contains(&f.id))
+        .filter(|f| f.offers_manual_quarantine() && state.selected_smart_ids.contains(&f.id))
         .map(|f| f.size_bytes)
         .sum();
-    let sel_cnt = state.selected_smart_ids.len();
+    let selectable_count = findings
+        .iter()
+        .filter(|f| f.offers_manual_quarantine())
+        .count();
+    let sel_cnt = findings
+        .iter()
+        .filter(|f| f.offers_manual_quarantine() && state.selected_smart_ids.contains(&f.id))
+        .count();
 
     // Summary & quarantine action bar
-    let bar = Rect::new(x, y, w, 62.0);
+    let bar = Rect::new(x, y, w, 82.0);
     b.card(bar);
     b.text(
         format!(
-            "تحليل ذكي لكل القرص: {} عنصر ({}) • مكررات مؤكدة: {}",
+            "{} عنصر للمراجعة ({}) • الحجم المنطقي للمكررات المؤكدة: {}",
             findings.len(),
             format_bytes_human(total_smart),
             format_bytes_human(dup_wasted)
@@ -1942,7 +1976,7 @@ fn build_cleaner_smart_panel(
         sel_cnt > 0 && !state.cleaner_busy,
         UiAction::QuarantineSelectedSmart,
     );
-    let all_sel = !findings.is_empty() && sel_cnt >= findings.len();
+    let all_sel = selectable_count > 0 && sel_cnt == selectable_count;
     b.button(
         Rect::new(bar.x + 196.0, bar.y + 14.0, 76.0, 34.0),
         if all_sel { "إلغاء" } else { "الكل" },
@@ -1950,10 +1984,21 @@ fn build_cleaner_smart_panel(
         p.ghost_hover,
         p.ink,
         Some(p.border),
-        !findings.is_empty() && !state.cleaner_busy,
+        selectable_count > 0 && !state.cleaner_busy,
         UiAction::ToggleSmartSelectAll,
     );
-    y += 74.0;
+    b.text(
+        coverage_notice,
+        Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 20.0),
+        11.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    y += 94.0;
 
     let count = findings.len().min(150);
     let row_h = 62.0;
@@ -1967,7 +2012,7 @@ fn build_cleaner_smart_panel(
 
     if count == 0 {
         b.text(
-            "ممتاز! لم يُعثر على ملفات تثبيت قديمة أو مكررات أو بقايا مهملة كبيرة على هذا القرص",
+            "لا توجد نتائج مؤكدة ضمن الملفات التي أمكن فحصها",
             Rect::new(card.x + 20.0, card.y + 34.0, card.w - 40.0, 28.0),
             13.0,
             TextWeight::Regular,
@@ -1986,7 +2031,8 @@ fn build_cleaner_smart_panel(
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
-        let checked = state.selected_smart_ids.contains(&f.id);
+        let can_quarantine = f.offers_manual_quarantine();
+        let checked = can_quarantine && state.selected_smart_ids.contains(&f.id);
         let act = UiAction::ToggleSmartFinding(f.id.clone());
         if checked {
             b.fill_rounded(
@@ -1994,7 +2040,7 @@ fn build_cleaner_smart_panel(
                 8.0,
                 p.accent_soft,
             );
-        } else if b.is_hovered(&act) {
+        } else if can_quarantine && b.is_hovered(&act) {
             b.fill_rounded(
                 Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
                 8.0,
@@ -2004,8 +2050,10 @@ fn build_cleaner_smart_panel(
 
         // Checkbox on right
         let cb = Rect::new(row_rect.right() - 34.0, ry + 21.0, 20.0, 20.0);
-        b.fill_rounded(cb, 5.0, if checked { p.accent } else { p.card });
-        b.stroke_rounded(cb, 5.0, 1.5, if checked { p.accent } else { p.border });
+        if can_quarantine {
+            b.fill_rounded(cb, 5.0, if checked { p.accent } else { p.card });
+            b.stroke_rounded(cb, 5.0, 1.5, if checked { p.accent } else { p.border });
+        }
         if checked {
             b.cmds.push(DrawCmd::Icon {
                 kind: IconKind::Check,
@@ -2070,7 +2118,9 @@ fn build_cleaner_smart_panel(
             false,
         );
 
-        b.push_hit(row_rect, act);
+        if can_quarantine {
+            b.push_hit(row_rect, act);
+        }
         ry += row_h;
     }
 

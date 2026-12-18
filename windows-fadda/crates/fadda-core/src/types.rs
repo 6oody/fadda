@@ -1080,7 +1080,7 @@ pub struct IndexedFileEntry {
     pub category: SmartFileCategory,
 }
 
-/// Actionable smart-analysis finding (file or folder) surfaced for review & safe quarantine.
+/// Smart-analysis finding surfaced for review, with quarantine available only when eligible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmartFinding {
     pub id: String,
@@ -1093,6 +1093,13 @@ pub struct SmartFinding {
     pub reason_ar: String,
     pub is_dir: bool,
     pub selected: bool,
+}
+
+impl SmartFinding {
+    /// A digest match alone is not authorization or a deletion-safety proof.
+    pub fn offers_manual_quarantine(&self) -> bool {
+        self.category != SmartFileCategory::DuplicateCopy
+    }
 }
 
 /// Node in the WizTree-style instant drive size tree (folder or file).
@@ -1109,7 +1116,17 @@ pub struct TreeNodeSummary {
     pub mtime_secs: u64,
 }
 
-/// Exact duplicate file group detected via size-bucketing + two-stage SHA-256 verification.
+pub const DUPLICATE_MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Limitations of the duplicate check, which only examines tracked candidates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DuplicateScanCoverage {
+    pub large_candidates_skipped: usize,
+    pub unverified_candidates: usize,
+    pub limit_reached: bool,
+}
+
+/// File contents confirmed equal by matching whole-file SHA-256 digests at scan time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateGroup {
     pub sha256_hex: String,
@@ -1131,6 +1148,7 @@ pub struct DriveInventoryReport {
     pub largest_files: Vec<IndexedFileEntry>,
     pub smart_findings: Vec<SmartFinding>,
     pub duplicate_groups: Vec<DuplicateGroup>,
+    pub duplicate_coverage: Option<DuplicateScanCoverage>,
 }
 
 #[cfg(test)]
