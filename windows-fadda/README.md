@@ -1,8 +1,10 @@
 # Fadda (فضّي) — Smart Disk Cleaner (Windows, Pure Rust)
 
-> **اضغط «حلّل»، اضغط «امسح» — المساحة ترجع، وولا برنامج بيتأثر.**
+> For the active Windows x64 MSVC build identity and CI evidence, see the [repository overview](../README.md#هوية-البناء-وأدلة-التحقق). This branch is not a release download page.
 
-## Architecture (Zero-Dependency Rust Workspace)
+## Historical architecture notes
+
+This section describes the earlier workspace layout, not current capabilities or policy.
 - `fadda-core`: Shared types, `StorageRootResolver` (**NEVER writes to C:**; defaults to `G:\FaddaData`), pure-Rust SHA-256, CRC32C, RFC 8032 Ed25519 verifier, JSONL `AuditLog`.
 - `fadda-guard` (**P0**): Deterministic Hard Guard (NEVER list for WinSxS, Installer, DriverStore, System32, pagefile, Program Files, personal folders, game saves, browser profiles, reparse points/junctions, and open/locked files).
 - `fadda-proof` (**P1**): 28+ Rebuild Proof rules, `CACHEDIR.TAG`, v3 §4.2 Merge Table, and private `ProvenSafeToken` capability type.
@@ -14,11 +16,13 @@
 - `fadda-ui`: Native Win32 Arabic-first RTL GUI (`WS_EX_LAYOUTRTL`) with two big buttons («حلّل» & «امسح»).
 - `fadda-cli`: Main binary (`fadda.exe`) with GUI, `--analyze`, `--delete`, `--dry`, `--bench`, and `--selftest`.
 
-## Build & Verify (Linux -> Windows x86_64-pc-windows-gnu)
-```bash
-bash scripts/build_windows.sh
-```
-On Windows (`DESKTOP-SHT4V9P`):
+## Build on Windows (x64 MSVC)
+
+From `windows-fadda` on a Windows x64 MSVC toolchain:
+
 ```powershell
-.\scripts\sign_and_release.ps1
+cargo test --workspace
+cargo build --release --bin fadda
 ```
+
+Output: `target\release\fadda.exe`. For exact CI artifacts, unsigned QA packaging, and operator signing gates, see [the installer handoff](installer/RELEASE.md).

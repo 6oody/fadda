@@ -5,9 +5,13 @@ configure a signing identity, or change the application's non-`C:` data policy.
 
 ## Choose the exact build
 
-Use a green Windows x64 MSVC run from `.github/workflows/build-windows.yml`.
-Take its `fadda.exe` and `fadda.exe.sha256` together, keep the commit and run ID,
-and reject a mismatch before packaging. The checks below assume PowerShell
+Use the ordinary Windows x64 MSVC build from `.github/workflows/build-windows.yml`
+on `dot/fadda-quality-overhaul` for the exact commit being evaluated. The
+[repository overview](../../README.md#هوية-البناء-وأدلة-التحقق) identifies the
+pinned internal build. A benchmark, recommendation-acceptance or USN-result
+artifact contains evidence, not a distributable application. The legacy
+artifact label is not version metadata. Take `fadda.exe` and `fadda.exe.sha256`
+from the same build; record the commit and run ID and reject a hash mismatch. The checks below assume PowerShell
 on Windows, Inno Setup 6.3 or later, and a non-`C:` working folder.
 
 ~~~powershell
@@ -34,8 +38,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
 ~~~
 
 The default installer output is under `installer\Output`, named
-`Fadda-Setup-2.0.0-x64os-UNSIGNED.exe`. CI compiles the unsigned package to check the recipe, but does not upload
-it. Do not distribute this as a signed release or represent its hash as
+`Fadda-Setup-2.0.0-x64os-UNSIGNED.exe`. Windows CI compiles the unsigned package and checks its install, native launch,
+and uninstall on a disposable hosted fixture. It does not upload the installer. Do not distribute this as a signed release or represent its hash as
 publisher verification.
 
 ## Signed release candidate (operator only)
@@ -72,3 +76,8 @@ and [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccryp
   Test with ordinary physical-volume paths, not drive aliases or junctions.
   This destination check does not change Inno Setup's own temporary files,
   Windows shortcuts/metadata, or Fadda's runtime write guard.
+
+- Before claiming offline operation or making a network-behavior claim, test the
+  exact candidate with network access disabled. Record first launch, scoped
+  read-only analysis, settings behavior and unavailable services separately.
+  The current fixture and benchmark runs are not offline evidence.

@@ -605,22 +605,37 @@ impl ScanCompletenessReport {
         (self.accounted_bytes() as f64 / self.volume_used_bytes as f64) * 100.0
     }
 
+    // Legacy numeric reports use zero as the missing-allocation sentinel.
+    fn has_indexed_allocation(&self) -> bool {
+        self.scan_mode != ScanMode::WalkFallback && self.indexed_allocated_bytes != 0
+    }
+
     /// Honest, concise Arabic status line for the UI notice bar.
     pub fn arabic_status_line(&self) -> String {
-        let mode = self.scan_mode.arabic_label();
-        if self.volume_used_bytes > 0 {
+        let summary = format!(
+            "{} — {} ملف ({} مجلد)",
+            self.scan_mode.arabic_label(),
+            self.indexed_files,
+            self.indexed_dirs
+        );
+        if !self.has_indexed_allocation() {
+            if self.volume_used_bytes == 0 {
+                return format!("{summary} | التخصيص غير مقاس");
+            }
+            let logical_ratio =
+                100.0 * self.indexed_logical_bytes as f64 / self.volume_used_bytes as f64;
             format!(
-                "{} — {} ملف ({} مجلد) | تغطية المساحة: {:.1}%",
-                mode,
-                self.indexed_files,
-                self.indexed_dirs,
+                "{summary} | الحجم المنطقي مقابل المساحة المستخدمة: {logical_ratio:.1}% (التخصيص غير مقاس)"
+            )
+        } else if self.volume_used_bytes == 0 {
+            summary
+        } else if self.scan_mode == ScanMode::UsnIncremental {
+            format!(
+                "{summary} | تغطية المساحة تقديرية: {:.1}%",
                 self.coverage_pct()
             )
         } else {
-            format!(
-                "{} — {} ملف ({} مجلد)",
-                mode, self.indexed_files, self.indexed_dirs
-            )
+            format!("{summary} | تغطية المساحة: {:.1}%", self.coverage_pct())
         }
     }
 
@@ -736,6 +751,15 @@ impl ScanCompletenessReport {
                 "[Completeness] Incremental USN records applied: {}\n",
                 self.usn_records_applied
             ));
+        }
+        if !self.has_indexed_allocation() {
+            s.push_str(
+                "[Completeness] Allocation basis: unavailable; logical bytes are not measured allocation or physical coverage.\n",
+            );
+        } else if self.scan_mode == ScanMode::UsnIncremental {
+            s.push_str(
+                "[Completeness] Allocation basis: estimated from prior allocation and logical-size changes, not freshly measured.\n",
+            );
         }
         s
     }
@@ -1154,6 +1178,53 @@ pub struct DriveInventoryReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_size_ratio_does_not_claim_physical_coverage() {
+        let mut rep = ScanCompletenessReport {
+            scan_mode: ScanMode::WalkFallback,
+            indexed_logical_bytes: 160,
+            volume_used_bytes: 100,
+            ..Default::default()
+        };
+        let status = rep.arabic_status_line();
+        assert!(status.contains("الحجم المنطقي مقابل المساحة المستخدمة: 160.0%"));
+        assert!(status.contains("التخصيص غير مقاس"));
+        assert!(!status.contains("تغطية المساحة"));
+        assert!(rep
+            .format_cli_report()
+            .contains("Allocation basis: unavailable"));
+        assert_eq!(rep.coverage_pct(), 160.0, "legacy metric is unchanged");
+
+        rep.scan_mode = ScanMode::UsnIncremental;
+        assert!(rep.arabic_status_line().contains("التخصيص غير مقاس"));
+        rep.volume_used_bytes = 0;
+        assert!(!rep.arabic_status_line().contains('%'));
+    }
+
+    #[test]
+    fn warm_allocation_is_labeled_estimated_not_freshly_measured() {
+        let mut rep = ScanCompletenessReport {
+            scan_mode: ScanMode::MftDirect,
+            base_index_mode: ScanMode::MftDirect,
+            indexed_allocated_bytes: 80,
+            indexed_logical_bytes: 160,
+            volume_used_bytes: 100,
+            ..Default::default()
+        };
+        assert!(rep.arabic_status_line().contains("تغطية المساحة: 80.0%"));
+        assert!(!rep.format_cli_report().contains("Allocation basis:"));
+
+        rep.scan_mode = ScanMode::UsnIncremental;
+        assert!(rep
+            .arabic_status_line()
+            .contains("تغطية المساحة تقديرية: 80.0%"));
+        let cli = rep.format_cli_report();
+        assert!(cli.contains("Allocation basis: estimated"));
+        assert!(cli.contains("Volume reconciliation (unspecified)"));
+        assert!(cli.contains("allocated="));
+        assert_eq!(rep.coverage_pct(), 80.0);
+    }
 
     #[test]
     fn completeness_report_json_roundtrip_and_baseline_drift() {

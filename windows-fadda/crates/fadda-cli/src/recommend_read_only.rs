@@ -47,6 +47,31 @@ fn expected_rule(relative: &str) -> Option<&'static str> {
     }
 }
 
+// Pure policy inputs are shared by the real Windows opener and the platform-neutral
+// regression tests. These flags are not evidence of any cloud provider's behavior.
+#[cfg(any(windows, test))]
+mod metadata_policy {
+    const READ_ATTRIBUTES: u32 = 0x80;
+    const SHARE_READ: u32 = 1;
+    const OPEN_NO_RECALL: u32 = 0x0010_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const REPARSE_POINT: u32 = 0x400;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+    pub(super) fn allows_attributes(attributes: u32) -> bool {
+        attributes & (REPARSE_POINT | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) == 0
+    }
+
+    pub(super) fn scoped_open_parameters(directory: bool) -> (u32, u32, u32) {
+        let flags =
+            OPEN_REPARSE_POINT | OPEN_NO_RECALL | if directory { BACKUP_SEMANTICS } else { 0 };
+        (READ_ATTRIBUTES, SHARE_READ, flags)
+    }
+}
+
 #[cfg(not(windows))]
 pub(crate) fn run(_paths: &[String]) -> i32 {
     eprintln!("--recommend-read-only is available on Windows only");
@@ -55,7 +80,7 @@ pub(crate) fn run(_paths: &[String]) -> i32 {
 
 #[cfg(windows)]
 mod windows {
-    use super::{expected_rule, ordinary_component, profile_letter};
+    use super::{expected_rule, metadata_policy, ordinary_component, profile_letter};
     use crate::{json_escape, EMBEDDED_MODEL_BYTES, EMBEDDED_REFPACK_BYTES};
     use fadda_ai::{extract_features_no_peek, AiJudge};
     use fadda_core::storage::write_guard::handle_file_id;
@@ -74,12 +99,6 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-    const READ_ATTRIBUTES: u32 = 0x80;
-    const SHARE_READ: u32 = 1;
-    const OPEN_NO_RECALL: u32 = 0x0010_0000;
-    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const REPARSE_OFFLINE_RECALL: u32 = 0x400 | 0x1000 | 0x40000 | 0x0040_0000;
     const MAX_FIREFOX_PROFILES: usize = 16;
     const MAX_FILES_PER_CANDIDATE: u32 = 64;
 
@@ -125,7 +144,7 @@ mod windows {
     }
 
     fn plain(meta: &Metadata) -> bool {
-        meta.file_attributes() & REPARSE_OFFLINE_RECALL == 0
+        metadata_policy::allows_attributes(meta.file_attributes())
     }
 
     #[link(name = "kernel32")]
@@ -188,12 +207,11 @@ mod windows {
     }
 
     fn open_verified(actual: &Path, expected: &Path, directory: bool) -> io::Result<File> {
+        let (access, share, flags) = metadata_policy::scoped_open_parameters(directory);
         let handle = OpenOptions::new()
-            .access_mode(READ_ATTRIBUTES)
-            .share_mode(SHARE_READ)
-            .custom_flags(
-                OPEN_REPARSE_POINT | OPEN_NO_RECALL | if directory { BACKUP_SEMANTICS } else { 0 },
-            )
+            .access_mode(access)
+            .share_mode(share)
+            .custom_flags(flags)
             .open(actual)?;
         let mut final_path = [0_u16; 2048];
         // VOLUME_NAME_GUID with FILE_NAME_NORMALIZED. No aliases or fallback are accepted.
@@ -669,6 +687,34 @@ pub(crate) use windows::{observe_for_native, run};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_advisory_vetoes_each_unavailable_attribute() {
+        const ARCHIVE: u32 = 0x20;
+        assert!(metadata_policy::allows_attributes(0));
+        assert!(metadata_policy::allows_attributes(ARCHIVE | 0x10));
+        for flag in [0x400, 0x1000, 0x0004_0000, 0x0040_0000] {
+            assert!(!metadata_policy::allows_attributes(flag), "{flag:#x}");
+            assert!(
+                !metadata_policy::allows_attributes(flag | ARCHIVE),
+                "{flag:#x} must remain blocked when ordinary attributes coexist"
+            );
+        }
+    }
+
+    #[test]
+    fn advisory_file_and_directory_handles_request_metadata_only() {
+        // No generic/data-read access. OPEN_NO_RECALL and OPEN_REPARSE_POINT
+        // must be present; directories also need BACKUP_SEMANTICS.
+        assert_eq!(
+            metadata_policy::scoped_open_parameters(false),
+            (0x80, 1, 0x0030_0000)
+        );
+        assert_eq!(
+            metadata_policy::scoped_open_parameters(true),
+            (0x80, 1, 0x0230_0000)
+        );
+    }
 
     #[test]
     fn requires_one_direct_profile_and_exact_local_cache_shapes() {

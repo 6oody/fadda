@@ -959,7 +959,7 @@ impl WindowHost {
                     });
                     scene.cmds.push(DrawCmd::PopClip);
                 }
-                // Clamp scroll cleanly if window grew
+                // Commit the Overview's already-clamped geometry to the scroll state.
                 if self.state.current_scroll() > scene.max_scroll {
                     self.state.set_current_scroll(scene.max_scroll);
                 }
@@ -1008,15 +1008,38 @@ impl WindowHost {
         let mut changed = false;
         while let Ok(ev) = self.evt_rx.try_recv() {
             let sync_theme = matches!(ev, WorkerEvent::Initialized { .. });
-            if matches!(
-                ev,
-                WorkerEvent::Analyzed { .. }
-                    | WorkerEvent::Drives(_)
-                    | WorkerEvent::DeletedSafe { .. }
-            ) {
+            let overview = self.state.tab == ActiveTab::Overview;
+            let overview_busy = self.state.fast_overview.busy();
+            let advisory_busy = self.state.profile_advisory.busy();
+            if !overview
+                && matches!(
+                    ev,
+                    WorkerEvent::Analyzed { .. }
+                        | WorkerEvent::Drives(_)
+                        | WorkerEvent::DeletedSafe { .. }
+                )
+            {
                 self.keyboard_focus = None;
             }
             self.state.apply_event(ev);
+            if overview {
+                let retired = match self.keyboard_focus.as_ref() {
+                    Some(UiAction::CancelFastOverview)
+                        if overview_busy && !self.state.fast_overview.busy() =>
+                    {
+                        Some(UiAction::CancelFastOverview)
+                    }
+                    Some(UiAction::CancelProfileAdvisory)
+                        if advisory_busy && !self.state.profile_advisory.busy() =>
+                    {
+                        Some(UiAction::CancelProfileAdvisory)
+                    }
+                    _ => None,
+                };
+                if let Some(retired) = retired {
+                    self.restore_overview_focus(&retired);
+                }
+            }
             if sync_theme {
                 sync_dwm_titlebar(self.hwnd, self.state.theme.is_dark());
             }
@@ -1097,10 +1120,15 @@ impl WindowHost {
             }
             UiAction::PickAdvisoryProfile => {
                 if self.state.tab == ActiveTab::Overview && !self.state.profile_advisory.busy() {
+                    let keyboard =
+                        self.keyboard_focus.as_ref() == Some(&UiAction::PickAdvisoryProfile);
                     if let Some(path) =
                         pick_folder_dialog_impl(self.hwnd, "اختار مجلّد حساب واحد داخل Users", true)
                     {
                         self.state.profile_advisory.select(path);
+                    }
+                    if keyboard {
+                        self.restore_overview_focus(&UiAction::PickAdvisoryProfile);
                     }
                 }
             }
@@ -1683,20 +1711,21 @@ impl WindowHost {
         build_scene(&self.state, self.width_dip, self.height_dip, None, None)
     }
 
+    fn restore_overview_focus(&mut self, previous: &UiAction) {
+        if self.state.tab != ActiveTab::Overview {
+            return;
+        }
+        let scene = self.cleaner_keyboard_scene();
+        if let Some(action) = scene.overview_replacement_focus(previous) {
+            self.focus_cleaner_target(&scene, &action);
+        }
+    }
+
     fn focus_cleaner_target(&mut self, scene: &Scene, action: &UiAction) {
-        let Some(target) = scene.keyboard_target(action) else {
+        let Some(next) = scene.reveal_keyboard_target(action) else {
             return;
         };
-        self.keyboard_focus = Some(target.action.clone());
-        let vp = scene.content_viewport;
-        let delta = if target.rect.y < vp.y + 8.0 {
-            target.rect.y - (vp.y + 8.0)
-        } else if target.rect.bottom() > vp.bottom() - 8.0 {
-            target.rect.bottom() - (vp.bottom() - 8.0)
-        } else {
-            0.0
-        };
-        let next = (self.state.current_scroll() + delta).clamp(0.0, scene.max_scroll);
+        self.keyboard_focus = Some(action.clone());
         self.state.set_current_scroll(next);
         self.invalidate();
     }

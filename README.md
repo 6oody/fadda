@@ -1,8 +1,15 @@
-# فضّي — Fadda v1.8.4
+# فضّي — Fadda | فرع تطوير Windows
 
-تطبيق سطح مكتب أصلي لنظام Windows مكتوب بـ **Rust** — الإصدار المنشور حاليًا يستخدم `egui/eframe` — بدون متصفح أو موقع ويب للمستخدم العادي، ويجمع ثلاث وظائف رئيسية بأمان صارم. **المستخدم طلب إعادة تصميم الواجهة بالكامل** لأن النتيجة الحالية غير مرضية؛ راجع قسم «آخر تحقق وتسليم» و`AGENT_HANDOFF_PROMPT.md` قبل اعتبار الواجهة الحالية نهائية.
+دي صفحة فرع التطوير `dot/fadda-quality-overhaul` لتطبيق Windows الأصلي بـ Rust وWin32 وDirect2D وDirectWrite (إصدار مساحة العمل `2.0.0`). مفيش إصدار عام منشور من الفرع ده. الفروع التانية (`main` القديم وفرعا `agent-handoff/2026-11-29` و`agent-handoff/2026-11-29-rust`) سجلات مختلفة، وليست مصادر لنفس البناء.
 
-1. **التنظيف الآمن (Cleaner)**: تحليل سريع عبر NTFS `$MFT` / USN Journal، وحماية `HardGuard` + `RebuildProof` مزدوج (عند التحليل وعند الحذف)، وحجر 30 يوم (`Undo`)، مع قاعدة صارمة تمنع تخزين أي بيانات لـ Fadda على قرص `C:`.
+## هوية البناء وأدلة التحقق
+
+- **بناء Windows العادي للتحقق الداخلي:** commit `15665b086367746af1ff03dba91f182766fe83c8`، [تشغيل Windows x64 MSVC](https://github.com/6oody/fadda/actions/runs/50335126988)، [أرشيف CI المحدد](https://github.com/6oody/fadda/actions/runs/50335126988/artifacts/17244157836). اسم الأرشيف القديم `fadda-v1.8-windows-x86_64` لا يحدد إصدار الـEXE. ملف `fadda.exe` حجمه `1,942,528` بايت، وبصمته `SHA-256: 13CFF727760F6C0E1B2654D31AA73EBC291051A0FF1E205B17B57307533005EA`. نجح 146 اختبارًا، واختبار التنظيف بدون حذف على بيانات اصطناعية، وفحص المثبّت غير الموقّع داخل CI. المثبّت لم يُرفع ضمن هذا الأرشيف، والبناء ليس إصدارًا تجاريًا موقّعًا.
+- **قياس تجريبي، مش نسخة تنزيل:** [تشغيل `ci-walk-profile`](https://github.com/6oody/fadda/actions/runs/50335127023) لنفس الـcommit استخدم بناءً بأدوات قياس إضافية على مجلدين اصطناعيين في NTFS. مخرجاته نتائج الاختبار والقياسات فقط، وليست نسخة التطبيق ولا دليلًا على الأداء على أجهزة المستخدمين.
+
+## مكوّنات التطبيق قيد التطوير
+
+1. **التنظيف الآمن (Cleaner)**: مسارات جرد NTFS عبر `$MFT` وUSN حسب التغطية والصلاحيات، مع فحص بديل. اختيار التنظيف في الواجهة للحجر فقط، مع التراجع عند إتاحته وتحقيق الدليل قبل التنفيذ. سياسة الكتابة الحالية مقيّدة بدرايف `G:`؛ الملاحظات المقروءة من الأقراص الأخرى لا تمنح صلاحية تنظيف.
 2. **نقل البرامج الآمن (AppMove — بديل EaseUS)**: نقل البرامج من `C:` إلى قرص آخر (مثل `G:`) عبر `NTFS Directory Junctions` مع قائمة حماية شاملة (`Denylist`: Windows، برامج الحماية، التعريفات `.sys`، تطبيقات UWP، أنظمة Anti-Cheat، وكشف البرامج قيد التشغيل)، وتحقق بعد النقل وتراجع تلقائي (`Rollback`) عند أي فشل.
 3. **استعادة الملفات المحذوفة (Undelete — بديل Disk Drill)**: محرك `fadda-undelete` يعمل للقراءة فقط على القرص المصدر لجميع أنواع الملفات حتى بعد إفراغ سلة المحذوفات:
    - مسح سريع لـ NTFS `$MFT` مع إعادة بناء المسار وفحص `$Bitmap` لتصنيف صادق (`Recoverable` / `PartiallyOverwritten` / `Unrecoverable`).
@@ -11,7 +18,7 @@
 
 ## أجزاء المستودع
 
-- `windows-fadda/` — مساحة عمل Rust (13 crate): المحرك، `HardGuard`، `RebuildProof`، `fadda-index`، `fadda-usn`، `fadda-mover`، `fadda-undelete`، واجهة سطح المكتب الأصلية `fadda-ui` (`egui/eframe`)، وملف التطبيق `fadda-cli` (`fadda.exe`).
+- `windows-fadda/` — مساحة عمل Rust (13 crate): المحرك، `HardGuard`، `RebuildProof`، `fadda-index`، `fadda-usn`، `fadda-mover`، `fadda-undelete`، واجهة سطح المكتب الأصلية `fadda-ui` (Win32 وDirect2D وDirectWrite)، وملف التطبيق `fadda-cli` (`fadda.exe`).
 - `.github/workflows/build-windows.yml` — بناء تلقائي لملف `fadda.exe` (Windows x86_64) مع `SHA-256` على GitHub Actions.
 - `artifacts/fadda/` و`artifacts/api-server/` — الواجهة التطويرية والـ API المرفقة بالمستودع.
 
@@ -25,11 +32,11 @@ cargo build --release --bin fadda
 
 الناتج: `windows-fadda\target\release\fadda.exe` (نقرة مزدوجة تفتح واجهة سطح المكتب الأصلية مباشرة).
 
-راجع [`windows-fadda/CONTINUATION.md`](windows-fadda/CONTINUATION.md) و[`CHANGES.md`](CHANGES.md) لتفاصيل نتائج الاختبارات وقائمة التحقق الحية على Windows.
+راجع [تعليمات المثبّت والتوقيع](windows-fadda/installer/RELEASE.md) و[خريطة Wayfinder](docs/wayfinder/MAP.md).
 
-## آخر تحقق وتسليم
+## سجل التحقق التاريخي
 
-**آخر بناء موثق:** نُشر `bdd9faa` على جهاز المستخدم بعد نجاح [CI 46707255392](https://github.com/6oody/fadda/actions/runs/46707255392)، Artifact `15520530724`. حجم `fadda.exe` هو 4,770,816 بايت، SHA-256 `2E2F559DB7F96DE1CCF68E84AC8B7E0FCC31C5AA1C78E9213BAD3F3A7983EE1C`. اكتمل التقاط framebuffer للتابات الأربع، لكن الصور لم تُراجع بصريًا أو تُنقل للمستودع بسبب انقطاع Desktop، كما لم تُختبر عمليات التنظيف/النقل/الاستعادة عمليًا على هذا البناء. المستخدم غير راضٍ عن الواجهة الحالية وطلب واجهة جديدة native مبنية بـRust، سريعة وخفيفة، مع عربية سليمة. لا تستخدم WebView/Tauri دون موافقته. مرجع التسليم الحالي [AGENT_HANDOFF_PROMPT.md](AGENT_HANDOFF_PROMPT.md) و[حالة التحقق](VERIFIED-STATE.md). ما يلي سجلات تحقق تاريخية تخص commits أقدم ولا تثبت حالة الواجهة الحالية.
+[حالة `d32d560` الموثقة](VERIFIED-STATE.md) والسجل التالي يخصان بناءات سابقة، ولا ينقلان نتائج الاختبار على جهاز المستخدم إلى الفرع الحالي. راجع [`CHANGES.md`](CHANGES.md) لبقية السجل.
 
 ### التحقق الأول قبل إعادة البناء (تاريخي)
 

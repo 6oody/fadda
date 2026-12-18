@@ -381,6 +381,7 @@ pub struct Scene {
     pub content_viewport: Rect,
     pub content_height: f32,
     pub max_scroll: f32,
+    pub scroll_offset: f32,
     pub scrollbar: Option<ScrollbarGeometry>,
     pub cmds: Vec<DrawCmd>,
     pub hits: Vec<HitRegion>,
@@ -415,6 +416,35 @@ impl Scene {
             index.map_or(0, |i| (i + 1) % len)
         };
         self.keyboard_targets.get(next)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_keyboard_target(&self, action: &UiAction) -> Option<f32> {
+        let target = self.keyboard_target(action)?.rect;
+        let vp = self.content_viewport;
+        let delta = if target.y < vp.y + 8.0 {
+            target.y - (vp.y + 8.0)
+        } else if target.bottom() > vp.bottom() - 8.0 {
+            target.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn overview_replacement_focus(&self, previous: &UiAction) -> Option<UiAction> {
+        let preferred = match previous {
+            // Keep the chooser focused on return. The user must Tab to the distinct
+            // observation button rather than accidentally carrying Enter across dialogs.
+            UiAction::PickAdvisoryProfile => UiAction::PickAdvisoryProfile,
+            UiAction::CancelFastOverview => UiAction::RunFastOverview,
+            UiAction::CancelProfileAdvisory => UiAction::RunProfileAdvisory,
+            _ => return None,
+        };
+        self.keyboard_target(&preferred)
+            .or_else(|| self.keyboard_target(&UiAction::PickAdvisoryProfile))
+            .map(|target| target.action.clone())
     }
 
     /// Keyboard activation requires a current, enabled target fully inside the viewport.
@@ -700,6 +730,25 @@ pub fn build_scene(
     hovered: Option<&UiAction>,
     pressed: Option<&UiAction>,
 ) -> Scene {
+    let scroll = state.current_scroll();
+    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
+    if state.tab == ActiveTab::Overview && scroll > scene.max_scroll {
+        // A scope change or resize can shrink the page. Render and hit-test from the
+        // same clamped geometry immediately, even when the animation timer is idle.
+        build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll)
+    } else {
+        scene
+    }
+}
+
+fn build_scene_at_scroll(
+    state: &AppState,
+    width: f32,
+    height: f32,
+    hovered: Option<&UiAction>,
+    pressed: Option<&UiAction>,
+    raw_scroll: f32,
+) -> Scene {
     let w = width.max(640.0);
     let h = height.max(460.0);
     let p = Palette::for_theme(state.theme);
@@ -736,11 +785,6 @@ pub fn build_scene(
     // First compute content height and draw inside clipped, scrolled viewport.
     let col_w = (vp_w - CONTENT_PAD_X * 2.0).clamp(320.0, CONTENT_MAX_WIDTH);
     let col_x = ((vp_w - col_w) * 0.5).max(CONTENT_PAD_X);
-
-    // Measure & build content into a temporary offset, then clamp scroll cleanly.
-    // We do a fast two-step layout using the requested scroll offset (clamped on next frame
-    // or during input handling, and we clamp here against a dry-measured height if needed).
-    let raw_scroll = state.current_scroll();
 
     // Build content at y = CONTENT_PAD_Y - raw_scroll, clip to content_viewport.
     b.cmds.push(DrawCmd::PushClip(content_viewport));
@@ -830,6 +874,7 @@ pub fn build_scene(
         content_viewport,
         content_height,
         max_scroll,
+        scroll_offset: raw_scroll,
         scrollbar,
         cmds: b.cmds,
         hits: b.hits,
@@ -1890,7 +1935,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         b.stroke_rounded(conf_rect, 10.0, 1.0, p.success_fg);
         b.text(
             format!(
-                "{} عنصر من {}: (حوالي {}) للحجر فقط. المجلد يشمل محتوياته.",
+                "{} عنصر من {} للحجر فقط • الحجم المنطقي: {}\nيشمل محتويات المجلد. مش مساحة مضمونة.",
                 selection.paths.len(),
                 selection.drive,
                 format_bytes_human(selection.estimated_bytes)
@@ -5277,6 +5322,86 @@ mod tests {
     }
 
     #[test]
+    fn overview_scope_replacement_clamps_visual_and_pointer_geometry_in_one_frame() {
+        use crate::profile_advisory::{AdvisoryCompletion, AdvisoryReport, ProfileObservation};
+
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.tab = ActiveTab::Overview;
+        st.profile_advisory.select(PathBuf::from(r"X:\Users\First"));
+        let job = st.profile_advisory.begin().unwrap();
+        st.profile_advisory.finish(AdvisoryCompletion {
+            epoch: job.epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 1,
+                omitted: 0,
+                items: (0..16)
+                    .map(|i| ProfileObservation {
+                        relative: format!(
+                            "appdata\\local\\mozilla\\firefox\\profiles\\profile{i}\\cache2"
+                        ),
+                        rule: ObservationRule::FirefoxCache,
+                        files: 1,
+                        logical_bytes: 4096,
+                    })
+                    .collect(),
+            }),
+        });
+        let tall = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(tall.max_scroll > 1_000.0);
+        st.set_current_scroll(tall.max_scroll);
+        st.profile_advisory
+            .select(PathBuf::from(r"Y:\Users\Second"));
+
+        let shrunk = build_scene(&st, 820.0, 460.0, None, None);
+        assert_eq!(shrunk.scroll_offset, shrunk.max_scroll);
+        assert!(shrunk.scroll_offset < st.current_scroll());
+        let pick = UiAction::PickAdvisoryProfile;
+        let rect = shrunk.keyboard_target(&pick).unwrap().rect;
+        assert_eq!(
+            shrunk.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            Some(&pick)
+        );
+        assert_eq!(shrunk.keyboard_activation(&pick, false), Some(pick.clone()));
+        assert_eq!(
+            shrunk.reveal_keyboard_target(&pick),
+            Some(shrunk.max_scroll)
+        );
+    }
+
+    #[test]
+    fn overview_restores_chooser_or_enabled_start_without_activating_it() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.tab = ActiveTab::Overview;
+        let pick = UiAction::PickAdvisoryProfile;
+        let mut scene = build_scene(&st, 820.0, 460.0, None, None);
+        assert_eq!(scene.overview_replacement_focus(&pick), Some(pick.clone()));
+        assert_eq!(
+            scene.overview_replacement_focus(&UiAction::CancelFastOverview),
+            Some(UiAction::RunFastOverview)
+        );
+
+        st.profile_advisory.select(PathBuf::from(r"X:\Users\ليلى"));
+        scene = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: false, wrap: true, .. } if text == r"X:\Users\ليلى"
+        )));
+        assert_eq!(scene.overview_replacement_focus(&pick), Some(pick));
+        assert_eq!(
+            scene.overview_replacement_focus(&UiAction::CancelProfileAdvisory),
+            Some(UiAction::RunProfileAdvisory)
+        );
+        assert_eq!(
+            scene.keyboard_activation(&UiAction::RunProfileAdvisory, false),
+            Some(UiAction::RunProfileAdvisory)
+        );
+        assert_eq!(
+            scene.keyboard_activation(&UiAction::RunProfileAdvisory, true),
+            None
+        );
+        assert!(st.profile_advisory.outcome().is_none());
+    }
+
+    #[test]
     fn profile_observation_requires_a_choice_and_never_offers_cleanup() {
         use crate::profile_advisory::{AdvisoryCompletion, AdvisoryReport, ProfileObservation};
 
@@ -5459,6 +5584,14 @@ mod tests {
 
         st.set_current_scroll(0.0);
         let preview = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(preview
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. }
+                if text.contains("للحجر فقط")
+                    && text.contains("الحجم المنطقي")
+                    && text.contains("مش مساحة مضمونة")
+            )));
         assert_eq!(
             preview.next_keyboard_target(None, false).map(|h| &h.action),
             Some(&UiAction::CancelConfirmClean)
