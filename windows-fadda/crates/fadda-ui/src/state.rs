@@ -4,6 +4,7 @@
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
+use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
 use crate::UiSummary;
 use fadda_core::{
     drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, TreeNodeSummary,
@@ -312,15 +313,17 @@ pub enum ActiveTab {
     Transfer,
     Undelete,
     Settings,
+    Overview,
 }
 
 impl ActiveTab {
-    pub const ALL: [ActiveTab; 5] = [
+    pub const ALL: [ActiveTab; 6] = [
         ActiveTab::Cleaner,
         ActiveTab::AppMove,
         ActiveTab::Transfer,
         ActiveTab::Undelete,
         ActiveTab::Settings,
+        ActiveTab::Overview,
     ];
 
     pub fn index(self) -> usize {
@@ -330,6 +333,7 @@ impl ActiveTab {
             Self::Transfer => 2,
             Self::Undelete => 3,
             Self::Settings => 4,
+            Self::Overview => 5,
         }
     }
 
@@ -340,6 +344,7 @@ impl ActiveTab {
             Self::Transfer => "نقل ونسخ الجهاز",
             Self::Undelete => "استعادة المحذوف",
             Self::Settings => "الإعدادات",
+            Self::Overview => "نظرة على الأقراص",
         }
     }
 
@@ -350,6 +355,7 @@ impl ActiveTab {
             Self::Transfer => "transfer",
             Self::Undelete => "undelete",
             Self::Settings => "settings",
+            Self::Overview => "volume-overview",
         }
     }
 }
@@ -420,6 +426,7 @@ pub struct CleanupSelection {
 
 pub enum WorkerCmd {
     Init,
+    RunFastOverview(OverviewJob),
     RefreshDrives,
     Analyze {
         drive: String,
@@ -493,6 +500,7 @@ pub enum WorkerCmd {
 }
 
 pub enum WorkerEvent {
+    FastOverview(OverviewEvent),
     Initialized {
         drives: Vec<NativeDriveInfo>,
         has_quarantine: bool,
@@ -601,6 +609,14 @@ where
                     })
                 }
                 WorkerCmd::RefreshDrives => Some(WorkerEvent::Drives(backend.list_drives())),
+                WorkerCmd::RunFastOverview(job) => {
+                    fast_overview::run(job, |event| {
+                        if evt_tx.send(WorkerEvent::FastOverview(event)).is_ok() {
+                            notify_ui();
+                        }
+                    });
+                    None
+                }
                 WorkerCmd::Analyze { drive, scan_id } => {
                     let (summary, mut items) = backend.on_analyze(&drive);
                     let inventory = backend.last_drive_inventory();
@@ -887,6 +903,7 @@ pub struct AppState {
     pub drives: Vec<NativeDriveInfo>,
     pub drives_loaded: bool,
     pub drives_busy: bool,
+    pub fast_overview: OverviewState,
 
     // Cleaner (+ WizTree inventory & smart useless findings)
     pub cleaner_drive: String,
@@ -947,7 +964,7 @@ pub struct AppState {
 
     // Global banner / scroll / spinner animation phase
     pub global_banner: Option<StatusBanner>,
-    pub scroll_offsets: [f32; 5],
+    pub scroll_offsets: [f32; ActiveTab::ALL.len()],
     pub anim_tick: u32,
 }
 
@@ -969,6 +986,7 @@ impl AppState {
             drives: Vec::new(),
             drives_loaded: false,
             drives_busy: true,
+            fast_overview: OverviewState::default(),
             cleaner_drive: "C".into(),
             cleaner_subtab: CleanerSubTab::Safe,
             cleaner_busy: false,
@@ -1019,7 +1037,7 @@ impl AppState {
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
             global_banner: None,
-            scroll_offsets: [0.0; 5],
+            scroll_offsets: [0.0; ActiveTab::ALL.len()],
             anim_tick: 0,
         }
     }
@@ -1027,6 +1045,7 @@ impl AppState {
     pub fn is_any_busy(&self) -> bool {
         self.drives_busy
             || self.cleaner_busy
+            || self.fast_overview.busy()
             || self.duplicate_review.pending()
             || self.apps_busy
             || self.transfer_busy
@@ -1172,6 +1191,9 @@ impl AppState {
 
     pub fn apply_event(&mut self, ev: WorkerEvent) {
         match ev {
+            WorkerEvent::FastOverview(event) => {
+                self.fast_overview.apply(event);
+            }
             WorkerEvent::Initialized {
                 drives,
                 has_quarantine,

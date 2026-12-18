@@ -9,6 +9,7 @@ fadda-mover = { path = "../fadda-mover" }
 fadda-undelete = { path = "../fadda-undelete" }
 
 [target.'cfg(windows)'.dependencies]
+fadda-usn = { path = "../fadda-usn" }
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
     "Win32_Foundation",

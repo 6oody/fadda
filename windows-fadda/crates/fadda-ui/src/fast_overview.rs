@@ -1,0 +1,585 @@
+//! State and native adapter for the opt-in, read-only drive overview.
+//! Nothing here enters Cleaner, indexes paths, or issues a cleanup token.
+
+use crate::batch_scan::{ScanCancel, ScanEpoch};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone)]
+pub struct OverviewJob {
+    epoch: ScanEpoch,
+    cancel: ScanCancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnavailableReason {
+    Permission,
+    Unsupported,
+    Journal,
+    Changed,
+    Bound,
+    Incomplete,
+}
+
+impl UnavailableReason {
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::Permission => "Windows لم يسمح بالقراءة بالحساب الحالي",
+            Self::Unsupported => "غير مدعوم على وحدة التخزين دي",
+            Self::Journal => "سجل NTFS غير متاح",
+            Self::Changed => "هوية القرص اتغيّرت أثناء الفحص",
+            Self::Bound => "وصلنا لحد الفحص قبل النهاية",
+            Self::Incomplete => "لم يُثبت الوصول لنهاية الفحص",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeResult {
+    Complete {
+        identity_name_rows: usize,
+        elapsed_ms: u128,
+    },
+    Unavailable {
+        reason: UnavailableReason,
+        elapsed_ms: u128,
+    },
+    AlreadyReported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeStatus {
+    Waiting,
+    Scanning,
+    Done(VolumeResult),
+    Interrupted,
+    NotScanned,
+}
+
+#[derive(Debug, Clone)]
+pub struct VolumeRow {
+    pub letter: u8,
+    pub label: Option<String>,
+    pub status: VolumeStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverviewEnd {
+    Complete,
+    Incomplete,
+    Cancelled,
+    NoVolumes,
+    DiscoveryUnavailable,
+}
+
+#[derive(Debug, Clone)]
+pub enum OverviewUpdate {
+    Discovered(Vec<u8>),
+    Started(u8),
+    Named(u8, String),
+    VolumeDone(u8, VolumeResult),
+    End(OverviewEnd),
+}
+
+#[derive(Debug, Clone)]
+pub struct OverviewEvent {
+    pub epoch: ScanEpoch,
+    pub update: OverviewUpdate,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OverviewState {
+    epoch: u64,
+    cancel: Option<ScanCancel>,
+    discovered: bool,
+    end: Option<OverviewEnd>,
+    rows: BTreeMap<u8, VolumeRow>,
+}
+
+impl OverviewState {
+    pub fn begin(&mut self) -> Option<OverviewJob> {
+        if self.busy() {
+            return None;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        self.end = None;
+        self.discovered = false;
+        self.rows.clear();
+        let cancel = ScanCancel::default();
+        self.cancel = Some(cancel.clone());
+        Some(OverviewJob {
+            epoch: ScanEpoch(self.epoch),
+            cancel,
+        })
+    }
+
+    pub fn busy(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub fn cancelling(&self) -> bool {
+        self.cancel.as_ref().is_some_and(ScanCancel::is_requested)
+    }
+
+    pub fn end(&self) -> Option<OverviewEnd> {
+        self.end
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn start_failed(&mut self) {
+        self.apply(OverviewEvent {
+            epoch: ScanEpoch(self.epoch),
+            update: OverviewUpdate::End(OverviewEnd::DiscoveryUnavailable),
+        });
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &VolumeRow> {
+        self.rows.values()
+    }
+
+    /// Stops the worker directly; never enqueue a Cancel behind an active scan.
+    pub fn cancel(&self) {
+        if let Some(ref cancel) = self.cancel {
+            cancel.request();
+        }
+    }
+
+    pub fn apply(&mut self, event: OverviewEvent) -> bool {
+        if event.epoch != ScanEpoch(self.epoch) || !self.busy() {
+            return false;
+        }
+        if let OverviewUpdate::End(end) = event.update {
+            if self.cancelling() || end == OverviewEnd::Cancelled {
+                self.end = Some(OverviewEnd::Cancelled);
+                for row in self.rows.values_mut() {
+                    row.status = match row.status {
+                        VolumeStatus::Waiting => VolumeStatus::NotScanned,
+                        VolumeStatus::Scanning => VolumeStatus::Interrupted,
+                        status => status,
+                    };
+                }
+            } else {
+                for row in self.rows.values_mut() {
+                    if matches!(row.status, VolumeStatus::Waiting | VolumeStatus::Scanning) {
+                        row.status = VolumeStatus::NotScanned;
+                    }
+                }
+                let justified_complete = self.rows.values().any(|row| {
+                    matches!(
+                        row.status,
+                        VolumeStatus::Done(VolumeResult::Complete { .. })
+                    )
+                }) && self.rows.values().all(|row| {
+                    matches!(
+                        row.status,
+                        VolumeStatus::Done(
+                            VolumeResult::Complete { .. } | VolumeResult::AlreadyReported
+                        )
+                    )
+                });
+                self.end = Some(if end == OverviewEnd::Complete && !justified_complete {
+                    OverviewEnd::Incomplete
+                } else {
+                    end
+                });
+            }
+            self.cancel = None;
+            return true;
+        }
+        if self.cancelling() {
+            return false;
+        }
+        match event.update {
+            OverviewUpdate::Discovered(letters) if !self.discovered => {
+                self.discovered = true;
+                self.rows = letters
+                    .into_iter()
+                    .filter(|letter| letter.is_ascii_uppercase())
+                    .map(|letter| {
+                        (
+                            letter,
+                            VolumeRow {
+                                letter,
+                                label: None,
+                                status: VolumeStatus::Waiting,
+                            },
+                        )
+                    })
+                    .collect();
+                true
+            }
+            OverviewUpdate::Started(letter) => {
+                let Some(row) = self.rows.get_mut(&letter) else {
+                    return false;
+                };
+                if row.status != VolumeStatus::Waiting {
+                    return false;
+                }
+                row.status = VolumeStatus::Scanning;
+                true
+            }
+            OverviewUpdate::Named(letter, label) => {
+                let Some(row) = self.rows.get_mut(&letter) else {
+                    return false;
+                };
+                if row.status != VolumeStatus::Scanning {
+                    return false;
+                }
+                row.label = Some(label);
+                true
+            }
+            OverviewUpdate::VolumeDone(letter, result) => {
+                let Some(row) = self.rows.get_mut(&letter) else {
+                    return false;
+                };
+                if row.status != VolumeStatus::Scanning
+                    || matches!(
+                        result,
+                        VolumeResult::Complete {
+                            identity_name_rows: 0,
+                            ..
+                        }
+                    )
+                {
+                    return false;
+                }
+                if matches!(
+                    result,
+                    VolumeResult::Unavailable {
+                        reason: UnavailableReason::Changed,
+                        ..
+                    }
+                ) {
+                    row.label = None;
+                }
+                row.status = VolumeStatus::Done(result);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn run(job: OverviewJob, mut publish: impl FnMut(OverviewEvent)) {
+    publish(OverviewEvent {
+        epoch: job.epoch,
+        update: OverviewUpdate::End(if job.cancel.is_requested() {
+            OverviewEnd::Cancelled
+        } else {
+            OverviewEnd::DiscoveryUnavailable
+        }),
+    });
+}
+
+#[cfg(windows)]
+pub(crate) use windows::run;
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use fadda_usn::enum_baseline::{
+        enumerate_ntfs, Limits, NativeProblem, SelectedVolume, Unavailable,
+    };
+    use std::collections::BTreeSet;
+    use std::ptr::null_mut;
+    use std::time::Instant;
+
+    const DRIVE_FIXED: u32 = 3;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn GetVolumeNameForVolumeMountPointW(root: *const u16, guid: *mut u16, len: u32) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            label: *mut u16,
+            label_len: u32,
+            serial: *mut u32,
+            max_component_len: *mut u32,
+            flags: *mut u32,
+            filesystem: *mut u16,
+            filesystem_len: u32,
+        ) -> i32;
+    }
+
+    fn mount_units(letter: u8) -> [u16; 4] {
+        [u16::from(letter), 58, 92, 0]
+    }
+
+    fn fixed(letter: u8) -> bool {
+        unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) == DRIVE_FIXED }
+    }
+
+    fn classify(error: Unavailable) -> UnavailableReason {
+        match error {
+            Unavailable::NotLocalNtfs
+            | Unavailable::UnsupportedPlatform
+            | Unavailable::Native {
+                reason: NativeProblem::Unsupported,
+                ..
+            } => UnavailableReason::Unsupported,
+            Unavailable::IdentityChanged => UnavailableReason::Changed,
+            Unavailable::Budget
+            | Unavailable::Native {
+                reason: NativeProblem::BufferLimit,
+                ..
+            } => UnavailableReason::Bound,
+            Unavailable::Native {
+                reason: NativeProblem::PermissionDenied,
+                ..
+            } => UnavailableReason::Permission,
+            Unavailable::Native {
+                reason: NativeProblem::JournalUnavailable,
+                ..
+            } => UnavailableReason::Journal,
+            _ => UnavailableReason::Incomplete,
+        }
+    }
+
+    fn mount_failure() -> UnavailableReason {
+        if matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(5 | 1314)
+        ) {
+            UnavailableReason::Permission
+        } else {
+            UnavailableReason::Incomplete
+        }
+    }
+
+    fn selection(letter: u8) -> Result<(SelectedVolume, String), UnavailableReason> {
+        if !fixed(letter) {
+            return Err(UnavailableReason::Changed);
+        }
+        let mut guid = [0u16; 64];
+        if unsafe {
+            GetVolumeNameForVolumeMountPointW(mount_units(letter).as_ptr(), guid.as_mut_ptr(), 64)
+        } == 0
+        {
+            return Err(mount_failure());
+        }
+        let end = guid
+            .iter()
+            .position(|&unit| unit == 0)
+            .ok_or(UnavailableReason::Incomplete)?;
+        let guid_text =
+            String::from_utf16(&guid[..end]).map_err(|_| UnavailableReason::Incomplete)?;
+        let mut serial = 0;
+        let mut label = [0u16; 261];
+        if unsafe {
+            GetVolumeInformationW(
+                guid.as_ptr(),
+                label.as_mut_ptr(),
+                label.len() as u32,
+                &mut serial,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                0,
+            )
+        } == 0
+        {
+            return Err(mount_failure());
+        }
+        let mount = format!("{}:\\", char::from(letter));
+        let selection = SelectedVolume::new(&mount, &guid_text, serial).map_err(classify)?;
+        let end = label
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(label.len());
+        let label = String::from_utf16_lossy(&label[..end])
+            .chars()
+            .filter(|c| {
+                !c.is_control()
+                    && !matches!(*c,
+                        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    )
+            })
+            .take(48)
+            .collect();
+        Ok((selection, label))
+    }
+
+    pub(crate) fn run(job: OverviewJob, mut publish: impl FnMut(OverviewEvent)) {
+        let mut send = |update| {
+            publish(OverviewEvent {
+                epoch: job.epoch,
+                update,
+            })
+        };
+        let stop = || job.cancel.is_requested();
+        if stop() {
+            send(OverviewUpdate::End(OverviewEnd::Cancelled));
+            return;
+        }
+        let mask = unsafe { GetLogicalDrives() };
+        if mask == 0 {
+            send(OverviewUpdate::End(OverviewEnd::DiscoveryUnavailable));
+            return;
+        }
+        let mut fixed_letters = Vec::new();
+        for letter in (b'A'..=b'Z').filter(|&l| mask & (1 << (l - b'A')) != 0) {
+            if stop() {
+                send(OverviewUpdate::End(OverviewEnd::Cancelled));
+                return;
+            }
+            if fixed(letter) {
+                fixed_letters.push(letter);
+            }
+        }
+        if fixed_letters.is_empty() {
+            send(OverviewUpdate::End(OverviewEnd::NoVolumes));
+            return;
+        }
+        send(OverviewUpdate::Discovered(fixed_letters.clone()));
+        let mut verified_ids = BTreeSet::new();
+        let mut incomplete = false;
+        for letter in fixed_letters {
+            if stop() {
+                break;
+            }
+            send(OverviewUpdate::Started(letter));
+            let t0 = Instant::now();
+            let (selected, label) = match selection(letter) {
+                Ok(value) => value,
+                Err(reason) => {
+                    incomplete = true;
+                    send(OverviewUpdate::VolumeDone(
+                        letter,
+                        VolumeResult::Unavailable {
+                            reason,
+                            elapsed_ms: t0.elapsed().as_millis(),
+                        },
+                    ));
+                    continue;
+                }
+            };
+            if !label.trim().is_empty() {
+                send(OverviewUpdate::Named(letter, label));
+            }
+            let identity = (
+                selected.guid_root().to_ascii_lowercase(),
+                selected.expected_serial(),
+            );
+            if verified_ids.contains(&identity) {
+                send(OverviewUpdate::VolumeDone(
+                    letter,
+                    VolumeResult::AlreadyReported,
+                ));
+                continue;
+            }
+            // The library opens read-only with existing privileges, validates both
+            // mount bindings/serial, and publishes only after authoritative EOF.
+            let result = enumerate_ntfs(&selected, Limits::default(), stop)
+                .map(|inventory| inventory.records().len());
+            if stop() || matches!(result, Err(Unavailable::Cancelled)) {
+                send(OverviewUpdate::End(OverviewEnd::Cancelled));
+                return;
+            }
+            let outcome = match result {
+                Ok(identity_name_rows) => {
+                    let still_same = selection(letter).is_ok_and(|(then, _)| {
+                        then.guid_root().eq_ignore_ascii_case(selected.guid_root())
+                            && then.expected_serial() == selected.expected_serial()
+                    });
+                    if still_same {
+                        verified_ids.insert(identity);
+                        VolumeResult::Complete {
+                            identity_name_rows,
+                            elapsed_ms: t0.elapsed().as_millis(),
+                        }
+                    } else {
+                        incomplete = true;
+                        VolumeResult::Unavailable {
+                            reason: UnavailableReason::Changed,
+                            elapsed_ms: t0.elapsed().as_millis(),
+                        }
+                    }
+                }
+                Err(error) => {
+                    incomplete = true;
+                    VolumeResult::Unavailable {
+                        reason: classify(error),
+                        elapsed_ms: t0.elapsed().as_millis(),
+                    }
+                }
+            };
+            if stop() {
+                break;
+            }
+            send(OverviewUpdate::VolumeDone(letter, outcome));
+        }
+        send(OverviewUpdate::End(if stop() {
+            OverviewEnd::Cancelled
+        } else if incomplete || verified_ids.is_empty() {
+            OverviewEnd::Incomplete
+        } else {
+            OverviewEnd::Complete
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn evt(job: &OverviewJob, update: OverviewUpdate) -> OverviewEvent {
+        OverviewEvent {
+            epoch: job.epoch,
+            update,
+        }
+    }
+
+    fn ready(letter: u8) -> OverviewUpdate {
+        OverviewUpdate::VolumeDone(
+            letter,
+            VolumeResult::Complete {
+                identity_name_rows: 8,
+                elapsed_ms: 23,
+            },
+        )
+    }
+
+    #[test]
+    fn visible_completions_are_immutable_and_stop_suppresses_the_inflight_volume() {
+        let mut s = OverviewState::default();
+        let job = s.begin().unwrap();
+        assert!(s.apply(evt(
+            &job,
+            OverviewUpdate::Discovered(vec![b'C', b'D', b'F'])
+        )));
+        assert!(s.apply(evt(&job, OverviewUpdate::Started(b'C'))));
+        assert!(s.apply(evt(&job, ready(b'C'))));
+        assert!(!s.apply(evt(&job, ready(b'C'))));
+        assert!(s.apply(evt(&job, OverviewUpdate::Started(b'D'))));
+        s.cancel();
+        assert!(job.cancel.is_requested());
+        assert!(s.begin().is_none());
+        assert!(!s.apply(evt(&job, ready(b'D'))));
+        assert!(s.apply(evt(&job, OverviewUpdate::End(OverviewEnd::Cancelled))));
+        let status: Vec<_> = s.rows().map(|row| row.status).collect();
+        assert!(matches!(
+            status.as_slice(),
+            [
+                VolumeStatus::Done(_),
+                VolumeStatus::Interrupted,
+                VolumeStatus::NotScanned
+            ]
+        ));
+    }
+
+    #[test]
+    fn stale_epoch_and_incomplete_coverage_never_turn_into_a_completed_overview() {
+        let mut s = OverviewState::default();
+        let old = s.begin().unwrap();
+        assert!(s.apply(evt(&old, OverviewUpdate::End(OverviewEnd::NoVolumes))));
+        let next = s.begin().unwrap();
+        assert!(s.apply(evt(&next, OverviewUpdate::Discovered(vec![b'C', b'F']))));
+        assert!(!s.apply(evt(&old, OverviewUpdate::Started(b'C'))));
+        assert!(!s.apply(evt(&old, ready(b'C'))));
+        assert!(s.apply(evt(&next, OverviewUpdate::Started(b'C'))));
+        assert!(s.apply(evt(&next, ready(b'C'))));
+        assert!(s.apply(evt(&next, OverviewUpdate::End(OverviewEnd::Complete))));
+        assert_eq!(s.end(), Some(OverviewEnd::Incomplete));
+    }
+}

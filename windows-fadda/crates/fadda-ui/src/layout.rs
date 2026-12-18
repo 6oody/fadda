@@ -4,6 +4,7 @@
 //! vector icons, and interactive hit-test regions so layout invariants are unit-tested
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
+use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
     ThemeMode, TransferSubTab, UndeleteCategoryFilter, UndeleteSubTab,
@@ -286,6 +287,8 @@ pub enum UiAction {
     ToggleTheme,
     ElevateAdmin,
     RefreshDrives,
+    RunFastOverview,
+    CancelFastOverview,
 
     // Cleaner (+ WizTree inventory & smart findings)
     SelectCleanerDrive(String),
@@ -435,10 +438,12 @@ impl Scene {
     }
 }
 
-fn cleaner_keyboard_action(action: &UiAction) -> bool {
+fn scoped_keyboard_action(action: &UiAction) -> bool {
     matches!(
         action,
-        UiAction::SelectCleanerDrive(_)
+        UiAction::RunFastOverview
+            | UiAction::CancelFastOverview
+            | UiAction::SelectCleanerDrive(_)
             | UiAction::SetCleanerSubTab(CleanerSubTab::Safe | CleanerSubTab::Duplicates)
             | UiAction::PickDuplicateFiles
             | UiAction::VerifyDuplicateFiles
@@ -486,7 +491,7 @@ impl<'a> Builder<'a> {
 
     fn push_hit(&mut self, rect: Rect, action: UiAction) {
         // The scrollable keyboard order must not omit controls below the visible window.
-        if cleaner_keyboard_action(&action) {
+        if scoped_keyboard_action(&action) {
             self.keyboard_targets.push(HitRegion {
                 rect,
                 action: action.clone(),
@@ -748,6 +753,7 @@ pub fn build_scene(
         ActiveTab::Transfer => build_transfer_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::Undelete => build_undelete_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::Settings => build_settings_tab(&mut b, state, col_x, y, col_w),
+        ActiveTab::Overview => build_overview_tab(&mut b, state, col_x, y, col_w),
     };
 
     let content_height = (y - start_y) + CONTENT_PAD_Y * 2.0;
@@ -779,7 +785,14 @@ pub fn build_scene(
         None
     };
 
-    if state.tab != ActiveTab::Cleaner {
+    if state.tab == ActiveTab::Overview {
+        b.keyboard_targets.retain(|h| {
+            matches!(
+                h.action,
+                UiAction::RunFastOverview | UiAction::CancelFastOverview
+            )
+        });
+    } else if state.tab != ActiveTab::Cleaner {
         b.keyboard_targets.clear();
     } else if state.pending_clean.is_some() {
         b.keyboard_targets.retain(|h| {
@@ -866,17 +879,25 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
 
     // Navigation items
     let mut ny = 96.0;
+    let footer_h = 132.0;
+    let nav_step = ((sb.h - footer_h - ny - 16.0) / ActiveTab::ALL.len() as f32).clamp(33.0, 50.0);
+    let nav_height = nav_step - 6.0;
     for tab in ActiveTab::ALL {
         let act = UiAction::SwitchTab(tab);
         let active = state.tab == tab;
         let hovered = b.is_hovered(&act);
-        let item_rect = Rect::new(sb.x + 12.0, ny, sb.w - 24.0, 44.0);
+        let item_rect = Rect::new(sb.x + 12.0, ny, sb.w - 24.0, nav_height);
 
         if active {
             b.fill_rounded(item_rect, 9.0, p.nav_active);
             // Fluent right-side indicator pill
             b.fill_rounded(
-                Rect::new(item_rect.right() - 4.0, item_rect.y + 11.0, 3.5, 22.0),
+                Rect::new(
+                    item_rect.right() - 4.0,
+                    item_rect.y + (nav_height - 22.0) / 2.0,
+                    3.5,
+                    22.0,
+                ),
                 2.0,
                 p.accent,
             );
@@ -890,11 +911,17 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
             ActiveTab::Transfer => IconKind::Folder,
             ActiveTab::Undelete => IconKind::Undelete,
             ActiveTab::Settings => IconKind::Settings,
+            ActiveTab::Overview => IconKind::Folder,
         };
         let fg = if active { p.accent } else { p.ink };
         let icon_color = if active { p.accent } else { p.muted };
 
-        let icon_rect = Rect::new(item_rect.right() - 34.0, item_rect.y + 13.0, 18.0, 18.0);
+        let icon_rect = Rect::new(
+            item_rect.right() - 34.0,
+            item_rect.y + (nav_height - 18.0) / 2.0,
+            18.0,
+            18.0,
+        );
         b.cmds.push(DrawCmd::Icon {
             kind: icon_kind,
             rect: icon_rect,
@@ -923,17 +950,29 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         );
 
         b.push_hit(item_rect, act);
-        ny += 50.0;
+        ny += nav_step;
     }
 
     // Bottom utility controls pinned near bottom of sidebar
-    let footer_h = 132.0;
     let footer_y = (sb.h - footer_h).max(ny + 16.0);
     b.hairline(sb.x + pad, sb.right() - pad, footer_y);
 
     // Admin status / Elevate button
     let admin_rect = Rect::new(sb.x + 14.0, footer_y + 14.0, sb.w - 28.0, 36.0);
-    if state.is_elevated {
+    if state.tab == ActiveTab::Overview {
+        b.fill_rounded(admin_rect, 9.0, p.card_alt);
+        b.text(
+            "للقراءة فقط • بدون طلب صلاحيات",
+            admin_rect,
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+    } else if state.is_elevated {
         b.fill_rounded(admin_rect, 9.0, p.success_bg);
         b.cmds.push(DrawCmd::Icon {
             kind: IconKind::Shield,
@@ -1102,6 +1141,141 @@ fn build_page_header(
         );
     }
     y + 66.0
+}
+
+fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    let p = b.p;
+    let overview = &state.fast_overview;
+    let button = if overview.busy() {
+        (
+            "إيقاف الفحص",
+            !overview.cancelling(),
+            UiAction::CancelFastOverview,
+        )
+    } else {
+        ("ابدأ النظرة", true, UiAction::RunFastOverview)
+    };
+    y = build_page_header(
+        b,
+        x,
+        y,
+        w,
+        "نظرة على الأقراص",
+        "فحص تجريبي سريع • للقراءة فقط",
+        Some(button),
+    );
+    let info = StatusBanner {
+        tone: StatusTone::Info,
+        text: "للأقراص المحلية الثابتة: تغطية أسماء وهويات NTFS فقط. الأحجام والمساحة الفعلية وترشيحات الحذف غير متاحة.".into(),
+    };
+    b.status_banner(Rect::new(x, y, w, 60.0), &info);
+    y += 72.0;
+
+    let progress = if overview.cancelling() {
+        Some((StatusTone::Info, "جارٍ الإيقاف بعد انتهاء طلب ويندوز الجاري"))
+    } else if overview.busy() {
+        Some((
+            StatusTone::Info,
+            "جارٍ الفحص. نتيجة كل قرص تظهر بعد التحقق من نهاية الفحص.",
+        ))
+    } else {
+        overview.end().map(|end| match end {
+            OverviewEnd::Complete => (StatusTone::Info, "اكتمل التحقق من سجلات الأسماء والهويات فقط"),
+            OverviewEnd::Incomplete => (
+                StatusTone::Warning,
+                "بعض الأقراص لم يكتمل فحصها. لا يوجد إجمالي لكل الأقراص.",
+            ),
+            OverviewEnd::Cancelled => (
+                StatusTone::Info,
+                "توقف الفحص. الظاهر أدناه هو نتائج الأقراص اللي اكتملت فقط.",
+            ),
+            OverviewEnd::NoVolumes => (StatusTone::Info, "لم يُعثر على أقراص محلية ثابتة بحروف"),
+            OverviewEnd::DiscoveryUnavailable => {
+                (StatusTone::Warning, "تعذّر تشغيل خدمة حصر الأقراص")
+            }
+        })
+    };
+    if let Some((tone, message)) = progress {
+        b.status_banner(
+            Rect::new(x, y, w, 48.0),
+            &StatusBanner {
+                tone,
+                text: message.into(),
+            },
+        );
+        y += 60.0;
+    }
+
+    for row in overview.rows() {
+        let rect = Rect::new(x, y, w, 64.0);
+        b.card(rect);
+        let drive_rect = Rect::new(rect.right() - 52.0, rect.y + 14.0, 39.0, 33.0);
+        b.fill_rounded(drive_rect, 7.0, p.accent_soft);
+        b.text(
+            format!("{}:", char::from(row.letter)),
+            drive_rect,
+            13.0,
+            TextWeight::Bold,
+            p.accent,
+            false,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        let label = row.label.as_deref().unwrap_or("قرص محلي");
+        b.text(
+            label,
+            Rect::new(x + 12.0, y + 5.0, w - 76.0, 24.0),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        let (text, color) = match row.status {
+            VolumeStatus::Waiting => ("في الانتظار".into(), p.muted),
+            VolumeStatus::Scanning => ("جارٍ التحقق من سجلات القرص".into(), p.accent),
+            VolumeStatus::Interrupted => ("توقف قبل اكتمال الفحص".into(), p.muted),
+            VolumeStatus::NotScanned => ("لم يُفحص".into(), p.muted),
+            VolumeStatus::Done(VolumeResult::Complete {
+                identity_name_rows,
+                elapsed_ms,
+            }) => (
+                format!(
+                    "{} سجل اسم وهوية • {:.2} ثانية • نهاية مؤكدة",
+                    identity_name_rows,
+                    elapsed_ms as f64 / 1_000.0
+                ),
+                p.ink,
+            ),
+            VolumeStatus::Done(VolumeResult::Unavailable { reason, elapsed_ms }) => (
+                format!(
+                    "غير متاح: {} • {:.2} ثانية",
+                    reason.label_ar(),
+                    elapsed_ms as f64 / 1_000.0
+                ),
+                p.warning_fg,
+            ),
+            VolumeStatus::Done(VolumeResult::AlreadyReported) => {
+                ("نفس وحدة تخزين قرص اكتمل عرضه بالفعل".into(), p.muted)
+            }
+        };
+        b.text(
+            text,
+            Rect::new(x + 12.0, y + 30.0, w - 76.0, 27.0),
+            11.5,
+            TextWeight::Regular,
+            color,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        y += rect.h + 8.0;
+    }
+    y
 }
 
 fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
@@ -4869,7 +5043,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_four_tabs_build_clean_non_empty_scenes_at_multiple_sizes() {
+    fn all_tabs_build_nonempty_scenes_at_multiple_sizes() {
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
         for &(w, h) in &[(820.0, 560.0), (1060.0, 720.0), (1440.0, 900.0)] {
             for tab in ActiveTab::ALL {
@@ -4892,6 +5066,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn drive_overview_has_no_cleaning_or_elevation_affordance() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.tab = ActiveTab::Overview;
+        let scene = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(scene.keyboard_target(&UiAction::RunFastOverview).is_some());
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text.contains("ترشيحات الحذف غير متاحة")
+        )));
+        assert!(!scene.hits.iter().any(|h| matches!(
+            h.action,
+            UiAction::ElevateAdmin
+                | UiAction::RunAnalyze
+                | UiAction::ConfirmClean
+                | UiAction::QuarantineSelectedSmart
+                | UiAction::QuarantineTreePath(_)
+        )));
+        st.fast_overview.begin().unwrap();
+        let running = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(running
+            .keyboard_target(&UiAction::CancelFastOverview)
+            .is_some());
+        assert!(running
+            .keyboard_target(&UiAction::RunFastOverview)
+            .is_none());
+        st.fast_overview.cancel();
+        let cancelling = build_scene(&st, 820.0, 460.0, None, None);
+        assert!(cancelling
+            .keyboard_target(&UiAction::CancelFastOverview)
+            .is_none());
     }
 
     #[test]

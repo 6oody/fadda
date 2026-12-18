@@ -1048,6 +1048,7 @@ impl WindowHost {
                     quarantine_days: self.state.quarantine_days,
                 });
             }
+            UiAction::ElevateAdmin if self.state.tab == ActiveTab::Overview => {}
             UiAction::ElevateAdmin => match relaunch_as_admin() {
                 Ok(()) => unsafe {
                     PostQuitMessage(0);
@@ -1063,6 +1064,26 @@ impl WindowHost {
                 if !self.state.drives_busy {
                     self.state.drives_busy = true;
                     let _ = self.cmd_tx.send(WorkerCmd::RefreshDrives);
+                }
+            }
+            UiAction::RunFastOverview => {
+                if self.state.tab == ActiveTab::Overview {
+                    if let Some(job) = self.state.fast_overview.begin() {
+                        self.state.set_current_scroll(0.0);
+                        if self.cmd_tx.send(WorkerCmd::RunFastOverview(job)).is_err() {
+                            self.state.fast_overview.start_failed();
+                        }
+                        // Keep keyboard users on the safe stop control as the page changes state.
+                        if self.keyboard_focus.as_ref() == Some(&UiAction::RunFastOverview) {
+                            let scene = self.cleaner_keyboard_scene();
+                            self.focus_cleaner_target(&scene, &UiAction::CancelFastOverview);
+                        }
+                    }
+                }
+            }
+            UiAction::CancelFastOverview => {
+                if self.state.tab == ActiveTab::Overview {
+                    self.state.fast_overview.cancel();
                 }
             }
             UiAction::SelectCleanerDrive(drv) => {
@@ -1872,6 +1893,7 @@ unsafe extern "system" fn wnd_proc(
                     0x33 => host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer)),
                     0x34 => host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete)),
                     0x35 => host.handle_action(UiAction::SwitchTab(ActiveTab::Settings)),
+                    0x36 => host.handle_action(UiAction::SwitchTab(ActiveTab::Overview)),
                     _ => {}
                 }
             } else if vk == VK_F5.0 {
@@ -1880,18 +1902,22 @@ unsafe extern "system" fn wnd_proc(
                     ActiveTab::AppMove => host.handle_action(UiAction::RefreshApps),
                     ActiveTab::Transfer => host.handle_action(UiAction::RefreshTransferHub),
                     ActiveTab::Undelete => host.handle_action(UiAction::RunUndeleteQuick),
-                    ActiveTab::Settings => {}
+                    ActiveTab::Settings | ActiveTab::Overview => {}
                 }
-            } else if vk == VK_TAB.0 && host.state.tab == ActiveTab::Cleaner {
+            } else if vk == VK_TAB.0
+                && matches!(host.state.tab, ActiveTab::Cleaner | ActiveTab::Overview)
+            {
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 host.move_cleaner_keyboard_focus(shift);
             } else if (vk == VK_SPACE.0 || vk == VK_RETURN.0)
-                && host.state.tab == ActiveTab::Cleaner
+                && matches!(host.state.tab, ActiveTab::Cleaner | ActiveTab::Overview)
             {
                 let repeat = (lparam.0 & (1 << 30)) != 0;
                 host.activate_cleaner_keyboard_focus(repeat);
             } else if vk == VK_ESCAPE.0 {
-                if host.state.pending_clean.is_some() {
+                if host.state.tab == ActiveTab::Overview {
+                    host.handle_action(UiAction::CancelFastOverview);
+                } else if host.state.pending_clean.is_some() {
                     host.handle_action(UiAction::CancelConfirmClean);
                 }
                 host.state.pending_move_idx = None;
@@ -1913,6 +1939,7 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DESTROY => {
+            host.state.fast_overview.cancel();
             if host.timer_running {
                 let _ = KillTimer(hwnd, ANIM_TIMER_ID);
                 host.timer_running = false;

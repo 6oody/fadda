@@ -5,6 +5,7 @@
 
 pub mod batch_scan;
 pub mod duplicate_review;
+pub mod fast_overview;
 pub mod layout;
 pub mod state;
 #[cfg(windows)]
