@@ -8,10 +8,13 @@
 //! - Native WIC offscreen Direct2D PNG renderer (`render_preview_pngs`) for CI & QA verification.
 
 use crate::duplicate_review::MAX_PICKED_FILES;
+use crate::fast_overview::OverviewState;
 use crate::layout::{
     build_scene, Color, DrawCmd, IconKind, Rect, Scene, TextAlign, TextWeight, UiAction, VAlign,
 };
-use crate::profile_advisory::{AdvisoryCompletion, AdvisoryError};
+use crate::profile_advisory::{
+    AdvisoryCompletion, AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
+};
 use crate::state::{
     spawn_worker, ActiveTab, AppState, DesktopGuiBackend, StatusBanner, StatusTone, ThemeMode,
     WorkerCmd, WorkerEvent,
@@ -56,7 +59,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, UpdateWindow, PAINTSTRUCT,
 };
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA, IWICBitmap,
     IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapCacheOnDemand, WICBitmapEncoderNoCache,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -2266,19 +2269,75 @@ unsafe fn render_preview_pngs_inner(
         let dark_path = out_dir.join("demo-cleaner-dark.png");
         render_scene_to_png(&mut d2d, &wic, &dark_scene, width, height, &dark_path)?;
         written.push(dark_path);
+
+        // The Overview images are synthetic and don't use the backend or the file picker.
+        for (filename, scene) in synthetic_overview_scenes() {
+            let path = out_dir.join(filename);
+            render_scene_to_png(
+                &mut d2d,
+                &wic,
+                &scene,
+                OVERVIEW_DEMO_W,
+                OVERVIEW_DEMO_H,
+                &path,
+            )?;
+            written.push(path);
+        }
     }
 
     Ok(written)
 }
 
-unsafe fn render_scene_to_png(
+const OVERVIEW_DEMO_W: u32 = 820;
+const OVERVIEW_DEMO_H: u32 = 460;
+
+fn synthetic_overview_scenes() -> [(&'static str, Scene); 2] {
+    [
+        ("demo-overview-offered-small.png", true, ThemeMode::Light),
+        ("demo-overview-zero-small.png", false, ThemeMode::Dark),
+    ]
+    .map(|(filename, offered, theme)| {
+        let mut state = AppState::new("عرض تجريبي".into(), false, false, false);
+        state.tab = ActiveTab::Overview;
+        state.theme = theme;
+        state.fast_overview = OverviewState::synthetic_demo();
+        state
+            .profile_advisory
+            .select(PathBuf::from(r"C:\Users\ليلى"));
+        let job = state.profile_advisory.begin().expect("synthetic scope");
+        let items = if offered {
+            vec![ProfileObservation {
+                relative: r"appdata\local\mozilla\firefox\profiles\qa.default\cache2".into(),
+                rule: ObservationRule::FirefoxCache,
+                files: 2,
+                logical_bytes: 36_864,
+            }]
+        } else {
+            Vec::new()
+        };
+        state.profile_advisory.finish(AdvisoryCompletion {
+            epoch: job.epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 11,
+                omitted: if offered { 2 } else { 0 },
+                items,
+            }),
+        });
+        let (w, h) = (OVERVIEW_DEMO_W as f32, OVERVIEW_DEMO_H as f32);
+        // Scroll to show the selected scope, status and advisory rows in one small screenshot.
+        let top = build_scene(&state, w, h, None, None);
+        state.set_current_scroll(top.max_scroll);
+        (filename, build_scene(&state, w, h, None, None))
+    })
+}
+
+unsafe fn render_scene_to_bitmap(
     d2d: &mut D2dResources,
     wic: &IWICImagingFactory,
     scene: &Scene,
     width: u32,
     height: u32,
-    out_path: &Path,
-) -> Result<(), String> {
+) -> Result<IWICBitmap, String> {
     let bitmap = wic
         .CreateBitmap(
             width,
@@ -2312,7 +2371,18 @@ unsafe fn render_scene_to_png(
     d2d.render_scene(&rt, &brush, scene);
     rt.EndDraw(None, None)
         .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
+    Ok(bitmap)
+}
 
+unsafe fn render_scene_to_png(
+    d2d: &mut D2dResources,
+    wic: &IWICImagingFactory,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+) -> Result<(), String> {
+    let bitmap = render_scene_to_bitmap(d2d, wic, scene, width, height)?;
     let stream = wic
         .CreateStream()
         .map_err(|e| format!("WIC CreateStream failed: {e}"))?;
@@ -2353,4 +2423,113 @@ unsafe fn render_scene_to_png(
         .Commit()
         .map_err(|e| format!("WIC encoder Commit failed: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_small_overview_renders_offscreen_without_any_native_scan() {
+        struct ComOwned;
+        impl Drop for ComOwned {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                .ok()
+                .expect("initialize COM");
+            let _com = ComOwned;
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("headless WIC");
+            let mut d2d = D2dResources::new().expect("headless Direct2D + DirectWrite");
+            let stride = OVERVIEW_DEMO_W as usize * 4;
+            for (filename, scene) in synthetic_overview_scenes() {
+                let offered = filename == "demo-overview-offered-small.png";
+                assert!(scene.cmds.iter().any(|c| matches!(
+                    c, DrawCmd::Text { text, rtl: false, .. } if text == r"C:\Users\ليلى"
+                )));
+                let expected = if offered {
+                    "2 موضع غير مُقيّم"
+                } else {
+                    "لم تُرصد ملاحظات ضمن الحدود دي"
+                };
+                let observed_row = scene.cmds.iter().any(|cmd| {
+                    matches!(
+                        cmd, DrawCmd::Text { text, .. } if text.contains("حجم منطقي مرصود:")
+                    )
+                });
+                assert_eq!(observed_row, offered);
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text.contains("وصلنا لحد الفحص قبل النهاية")
+                )));
+                let status = scene
+                    .cmds
+                    .iter()
+                    .find_map(|c| match c {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            rtl: true,
+                            ..
+                        } if text.contains(expected) => Some(rect),
+                        _ => None,
+                    })
+                    .expect("Arabic status line");
+                assert!(
+                    status.y >= 0.0 && status.bottom() <= scene.content_viewport.bottom(),
+                    "advisory status must fit in the small visible frame"
+                );
+                assert!(!scene.hits.iter().any(|h| matches!(
+                    h.action,
+                    UiAction::ElevateAdmin
+                        | UiAction::RunAnalyze
+                        | UiAction::ConfirmClean
+                        | UiAction::QuarantineSelectedSmart
+                        | UiAction::QuarantineTreePath(_)
+                )));
+
+                let bitmap = render_scene_to_bitmap(
+                    &mut d2d,
+                    &wic,
+                    &scene,
+                    OVERVIEW_DEMO_W,
+                    OVERVIEW_DEMO_H,
+                )
+                .expect("render synthetic scene");
+                let mut pixels = vec![0u8; stride * OVERVIEW_DEMO_H as usize];
+                bitmap
+                    .CopyPixels(core::ptr::null(), stride as u32, &mut pixels)
+                    .expect("read memory bitmap");
+                assert_eq!(pixels[3], 255);
+                assert_ne!(
+                    &pixels[..4],
+                    &pixels[stride - 4..stride],
+                    "distinct canvas and navigation rail"
+                );
+
+                // Make sure the status region was not just painted as a flat rectangle.
+                // Glyph shaping is reviewed in the PNGs rather than by a brittle pixel hash.
+                let x = status.x.ceil() as usize;
+                let y = status.y.ceil() as usize;
+                let right = status.right().floor() as usize;
+                let bottom = status.bottom().floor() as usize;
+                let start = y * stride + x * 4;
+                assert!(
+                    (y..bottom).any(|row| {
+                        let line = row * stride;
+                        pixels[line + x * 4..line + right * 4]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|pixel| pixel != &pixels[start..start + 4])
+                    }),
+                    "status area includes rendered text"
+                );
+            }
+        }
+    }
 }

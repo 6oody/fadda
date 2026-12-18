@@ -147,6 +147,30 @@ pub use win::{
     write_atomic_replace, GuardedDir,
 };
 
+#[cfg(any(windows, test))]
+mod small_read_policy {
+    // NtCreateFile CreateOptions, not Win32 FILE_FLAG_* values.
+    const NON_DIRECTORY_FILE: u32 = 0x40;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const OPEN_NO_RECALL: u32 = 0x0040_0000;
+    pub(super) const NT_OPEN_OPTIONS: u32 =
+        NON_DIRECTORY_FILE | OPEN_REPARSE_POINT | OPEN_NO_RECALL;
+
+    const DIRECTORY: u32 = 0x10;
+    const DEVICE: u32 = 0x40;
+    const REPARSE_POINT: u32 = 0x400;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+    const UNAVAILABLE: u32 =
+        DIRECTORY | DEVICE | REPARSE_POINT | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS;
+
+    pub(super) fn permits(attrs: u32, links: u32) -> bool {
+        links == 1 && attrs & UNAVAILABLE == 0
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -546,7 +570,8 @@ mod win {
         })
     }
 
-    /// Read only a small regular file on the verified G: volume without following reparse points.
+    /// Read a small ordinary single-link file on verified G:, requesting no-follow/no-recall.
+    /// The handle attribute gate can only reject attributes the filesystem reports.
     pub fn read_small_regular_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
         use std::io::Read;
 
@@ -560,11 +585,14 @@ mod win {
             &name,
             READ_ATTR | 1, // FILE_READ_DATA
             OPEN,
-            NON_DIR | OPEN_REPARSE_POINT,
+            small_read_policy::NT_OPEN_OPTIONS,
             0,
             1, // FILE_SHARE_READ: reject conflicting write/delete handles.
         )?;
-        if file_info_by_handle(&file)?.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let info = file_info_by_handle(&file)?;
+        // RECALL_ON_OPEN may only appear in enumeration metadata. Neither this gate
+        // nor the open flag constitutes a provider-independent hydration guarantee.
+        if !small_read_policy::permits(info.dw_file_attributes, info.n_number_of_links) {
             return Err(denied());
         }
         let limit = u64::try_from(max_bytes)
@@ -921,6 +949,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_evidence_read_requires_known_single_link_ordinary_metadata() {
+        const ARCHIVE: u32 = 0x20;
+        assert!(small_read_policy::permits(ARCHIVE, 1));
+        assert!(!small_read_policy::permits(ARCHIVE, 0));
+        assert!(!small_read_policy::permits(ARCHIVE, 2));
+        for flag in [0x10, 0x40, 0x400, 0x1000, 0x0004_0000, 0x0040_0000] {
+            assert!(!small_read_policy::permits(ARCHIVE | flag, 1), "{flag:#x}");
+        }
+        assert_eq!(small_read_policy::NT_OPEN_OPTIONS, 0x0060_0040);
+    }
+
+    #[test]
     fn rejects_other_volumes_and_ambiguous_names() {
         for p in [
             r"C:\a",
@@ -991,6 +1031,11 @@ mod tests {
             let mut f = sub.create_file_exclusive("payload.bin").expect("file");
             f.write_all(b"hello").unwrap();
         }
+
+        // An ordinary, single-link payload remains readable within the evidence cap.
+        let read_path = root.join("sub").join("payload.bin");
+        assert_eq!(read_small_regular_file(&read_path, 5).unwrap(), b"hello");
+        assert!(read_small_regular_file(&read_path, 4).is_err());
 
         let atomic_path = root.join("sub").join("manifest.txt");
         write_atomic_replace(&atomic_path, b"first").expect("atomic create");

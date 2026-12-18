@@ -96,6 +96,38 @@ pub struct OverviewState {
 }
 
 impl OverviewState {
+    /// Rendering fixture only; never invokes the worker or queries a volume.
+    #[cfg(windows)]
+    pub(crate) fn synthetic_demo() -> Self {
+        let mut view = Self::default();
+        let epoch = view.begin().expect("new demo overview").epoch;
+        for update in [
+            OverviewUpdate::Discovered(vec![b'C', b'D']),
+            OverviewUpdate::Started(b'C'),
+            OverviewUpdate::Named(b'C', "قرص النظام".into()),
+            OverviewUpdate::VolumeDone(
+                b'C',
+                VolumeResult::Complete {
+                    identity_name_rows: 14,
+                    elapsed_ms: 18,
+                },
+            ),
+            OverviewUpdate::Started(b'D'),
+            OverviewUpdate::Named(b'D', "قرص المشاريع".into()),
+            OverviewUpdate::VolumeDone(
+                b'D',
+                VolumeResult::Unavailable {
+                    reason: UnavailableReason::Bound,
+                    elapsed_ms: 46,
+                },
+            ),
+            OverviewUpdate::End(OverviewEnd::Incomplete),
+        ] {
+            view.apply(OverviewEvent { epoch, update });
+        }
+        view
+    }
+
     pub fn begin(&mut self) -> Option<OverviewJob> {
         if self.busy() {
             return None;
