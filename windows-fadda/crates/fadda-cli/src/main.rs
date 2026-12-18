@@ -13,6 +13,7 @@
 //!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
 //!   --verify-duplicates <ABS_FILE> <ABS_FILE> [...] : Explicit read-only whole-file verification; no scan or cleanup
 //!   --analyze-all-local        : Ctrl+C-cancellable metadata walk of fixed local drive letters; no MFT or cleanup
+//!   --analyze-all-local-fast   : Experimental local NTFS identity/name coverage only; no sizes or cleanup
 //!   --delete [ROOT]             : Runs Analyze + Safe Delete (with Guard & Proof x2)
 //!   --dry [ROOT]                : Full dry-run (deletes nothing, logs audit + shadow + completeness report)
 //!   --completeness              : Prints persisted cold proof & latest scan state
@@ -20,6 +21,7 @@
 //!   --selftest                  : Verifies Guard, Proof, Model G5 hash+Ed25519, RefPack G7, StorageRoot
 
 mod analyze_all_local;
+mod analyze_all_local_fast;
 mod verify_duplicates;
 
 use fadda_ai::AiJudge;
@@ -1575,6 +1577,14 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         attach_parent_console_if_cli();
+    }
+
+    if let Some(valid) = analyze_all_local_fast::requested(&args) {
+        if !valid {
+            eprintln!("{}", analyze_all_local_fast::USAGE);
+            std::process::exit(2);
+        }
+        std::process::exit(analyze_all_local_fast::run());
     }
 
     if args.get(1).map(String::as_str) == Some("--verify-duplicates") {

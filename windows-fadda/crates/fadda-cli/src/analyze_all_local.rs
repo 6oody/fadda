@@ -143,6 +143,9 @@ mod walk {
 }
 
 #[cfg(windows)]
+pub(crate) use windows::{fixed_guid, inventory_drive_mask, inventory_stopped, ConsoleGuard};
+
+#[cfg(windows)]
 pub(crate) fn run() -> i32 {
     windows::run()
 }
@@ -183,9 +186,9 @@ mod windows {
         }
     }
 
-    struct ConsoleGuard;
+    pub(crate) struct ConsoleGuard;
     impl ConsoleGuard {
-        fn install() -> io::Result<Self> {
+        pub(crate) fn install() -> io::Result<Self> {
             STOP.store(false, Ordering::Relaxed);
             if unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) } == 0 {
                 Err(io::Error::last_os_error())
@@ -222,6 +225,34 @@ mod windows {
             return Err(invalid());
         }
         Ok(guid)
+    }
+
+    // Shared discovery/cancellation only. The experimental ENUM CLI does not
+    // enter this module's directory-walk runner.
+    pub(crate) fn inventory_stopped() -> bool {
+        STOP.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn inventory_drive_mask() -> io::Result<u32> {
+        let mask = unsafe { GetLogicalDrives() };
+        if mask == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(mask)
+        }
+    }
+
+    pub(crate) fn fixed_guid(letter: u8) -> io::Result<Option<String>> {
+        if !letter.is_ascii_uppercase() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid drive letter",
+            ));
+        }
+        if unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) } != DRIVE_FIXED {
+            return Ok(None);
+        }
+        query_guid(letter).map(Some)
     }
 
     enum Slot {

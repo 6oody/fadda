@@ -27,3 +27,7 @@ The exact hosted [metadata handle probe](https://github.com/6oody/fadda/actions/
 ## Documented enumeration API slice
 
 The [isolated Windows probe](https://github.com/6oody/fadda/actions/runs/50296903712/job/155140817597) reached explicit EOF using the documented USN enumeration API and matched both seeded file IDs, parent IDs and Unicode names. A reusable read-only library adapter now binds requests to the expected NTFS mount, GUID and serial, verifies the mount before and after enumeration, and refuses to return a partial inventory. The probe is wired to test the adapter on the exact build. Performance, bytes/allocations, GUI integration and actionable cleanup remain separate decisions; this is only a filename/identity inventory path.
+
+## Fast metadata CLI slice
+
+The explicit Windows command `--analyze-all-local-fast` requests the verified USN name/identity baseline on fixed NTFS drive-letter roots, in bounded per-volume order. It labels authoritative EOF and elapsed time per completed volume, marks rows and aggregate coverage unknown for any inaccessible/canceled/budget-limited drive, and reports byte/reclaim data as unavailable. It emits no names or paths to telemetry, opens no file contents or cleanup engine, and never silently switches to the independent walk. The native multi-volume overview and complete size/recommendation stages remain open.
