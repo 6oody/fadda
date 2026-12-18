@@ -30,7 +30,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     # Public advisory can only offer the exact OBSERVATION_ONLY positives; it cannot authorize cleanup.
     $profiles = @(
         @{
-            Id = 'a'; Root = 'X:\Users\fadda-recs-a'; TotalFiles = 5; TotalBytes = 43008
+            Id = 'a'; Root = 'X:\Users\fadda-recs-a'; TotalFiles = 5; TotalBytes = 43008; ExpectedOmissions = 0
             Cases = @(
                 @{ Id = 'a-temp'; Dir = 'appdata\local\temp'; Files = @{ 'a.tmp' = 4096; 'b.tmp' = 2048 }; Rule = 'user_temp'; ExpectObservation = $true }
                 @{ Id = 'a-protected-temp'; Dir = 'documents\appdata\local\temp'; Files = @{ 'keep.txt' = 8192 } }
@@ -39,14 +39,17 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             )
         }
         @{
-            Id = 'b'; Root = 'Y:\Users\fadda-recs-b'; TotalFiles = 6; TotalBytes = 114688
+            Id = 'b'; Root = 'Y:\Users\fadda-recs-b'; TotalFiles = 8; TotalBytes = 151552; ExpectedOmissions = 1
             Cases = @(
                 @{ Id = 'b-temp'; Dir = 'appdata\local\temp'; Files = @{ 'b.tmp' = 8192 }; Rule = 'user_temp'; ExpectObservation = $true }
-                @{ Id = 'b-firefox-cache'; Dir = 'appdata\local\mozilla\firefox\profiles\fixture.default\cache2'; Files = @{ 'entries\0123456789abcdef0123456789abcdef01234567' = 32768 }; Rule = 'firefox_cache2'; ExpectObservation = $true }
+                # Preserve the original indexless case as an expected abstention.
+                @{ Id = 'b-firefox-entries-only'; Dir = 'appdata\local\mozilla\firefox\profiles\fixture.default\cache2'; Files = @{ 'entries\0123456789abcdef0123456789abcdef01234567' = 32768 }; ExpectAbstention = $true }
                 @{ Id = 'b-firefox-suffix'; Dir = 'appdata\local\mozilla\firefox\profiles\fixture.default\cache2-backup'; Files = @{ 'keep.bin' = 16384 } }
                 @{ Id = 'b-firefox-roaming'; Dir = 'appdata\roaming\mozilla\firefox\profiles\fixture.default\cache2'; Files = @{ 'keep.bin' = 24576 } }
                 @{ Id = 'b-protected-temp'; Dir = 'documents\appdata\local\temp'; Files = @{ 'keep.txt' = 12288 } }
                 @{ Id = 'b-personal'; Dir = 'documents\work'; Files = @{ 'keep.txt' = 20480 } }
+                # Firefox's root-level "index" basename is real; these are only synthetic payload bytes.
+                @{ Id = 'b-firefox-cache'; Dir = 'appdata\local\mozilla\firefox\profiles\indexed.default\cache2'; Files = @{ 'index' = 4096; 'entries\0123456789abcdef0123456789abcdef01234567' = 32768 }; Rule = 'firefox_cache2'; ExpectObservation = $true }
             )
         }
     )
@@ -256,6 +259,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
                 expected = if ($case.ExpectObservation) { 'OBSERVATION_ONLY' } else { 'NOT_OFFERED' }
                 observed = if ($row) { $row.tier } else { 'NOT_OFFERED' }
                 rule = if ($row) { $row.rule } else { $null }
+                fixture_expects_abstention = [bool]$case.ExpectAbstention
             }
         })
         $profile.Evidence.advisory = [ordered]@{
@@ -263,6 +267,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             actionable = $false
             observed_rows = $advisory.items.Count
             omitted = $advisory.omitted
+            expected_omitted = $profile.ExpectedOmissions
             cache_created = $false
             unchanged = $true
             process_wall_ms = $result.WallMs
@@ -272,6 +277,10 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         if (@($caseResults | Where-Object { $_.expected -cne $_.observed }).Count -ne 0) {
             $report.stage = 'missing-expected-observation-' + $profile.Id
             throw 'A rule-backed expected public observation was not offered'
+        }
+        if ($advisory.omitted -ne $profile.ExpectedOmissions) {
+            $report.stage = 'unexpected-advisory-omission-count-' + $profile.Id
+            throw 'Anonymous advisory omission count differs from fixture truth'
         }
     }
     $report.first_completed_advisory_process_wall_ms = $report.sources[0].advisory.process_wall_ms
