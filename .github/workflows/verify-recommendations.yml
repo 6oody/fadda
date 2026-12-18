@@ -10,6 +10,7 @@ on:
           - smoke
           - scale50k
           - walk-profile
+          - walk-ab
         default: smoke
   push:
     branches:
@@ -29,7 +30,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     env:
-      FADDA_RECS_WALK_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'walk-profile') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-walk-profile]'))) && '1' || '0' }}
+      FADDA_RECS_WALK_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && (inputs.profile == 'walk-profile' || inputs.profile == 'walk-ab')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[recs-walk-profile]') || contains(github.event.head_commit.message, '[recs-walk-ab]')))) && '1' || '0' }}
+      FADDA_RECS_WALK_AB: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'walk-ab') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-walk-ab]'))) && '1' || '0' }}
     defaults:
       run:
         working-directory: windows-fadda
@@ -47,14 +49,18 @@ jobs:
       - name: Build hosted-only instrumented executable
         if: env.FADDA_RECS_WALK_PROFILE == '1'
         run: cargo build --locked --release --bin fadda --features ci-walk-profile
+      - name: Verify single-handle snapshot policy without fixture I/O
+        if: env.FADDA_RECS_WALK_AB == '1'
+        run: cargo test --locked --release -p fadda-index --features ci-walk-profile walk_single_handle_
       - name: Verify scoped inventory, CLI advisory, and typed native advisory on two owned NTFS fixtures
         shell: pwsh
         env:
           FADDA_RECOMMENDATION_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'scale50k') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-scale50k]'))) && 'scale50k' || 'smoke' }}
         run: |
           $walkProfile = $env:FADDA_RECS_WALK_PROFILE -eq '1'
+          $walkAb = $env:FADDA_RECS_WALK_AB -eq '1'
           $profile = if ($walkProfile) { 'scale50k' } else { $env:FADDA_RECOMMENDATION_PROFILE }
-          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations -RecommendationProfile $profile -WalkProfile:$walkProfile
+          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations -RecommendationProfile $profile -WalkProfile:$walkProfile -WalkAb:$walkAb
       - name: Upload case results and metrics only
         if: always()
         uses: actions/upload-artifact@v4

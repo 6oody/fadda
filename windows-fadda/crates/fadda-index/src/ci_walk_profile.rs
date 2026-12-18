@@ -45,8 +45,19 @@ pub(crate) fn measure<T>(counter: Option<&mut Calls>, stride: u64, f: impl FnOnc
     result
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Variant {
+    #[default]
+    Legacy,
+    SingleHandle,
+}
+
 #[derive(Default)]
 pub struct WalkTiming {
+    pub(crate) variant: Variant,
+    pub(crate) volume_serial: Option<u32>,
+    pub(crate) single_handle: Calls,
+    pub(crate) single_handle_hits: u64,
     pub(crate) walk_ns: u128,
     pub(crate) aggregate_ns: u128,
     pub(crate) read_dir_open: Calls,
@@ -61,7 +72,11 @@ pub struct WalkTiming {
 impl WalkTiming {
     /// Write only bounded, path-free timings. Measured time is never extrapolated.
     /// The clock calibration is after the measured walk and is not subtracted from it.
-    pub fn to_json(&self) -> Option<String> {
+    pub fn to_json(&self, metadata_digest: &str) -> Option<String> {
+        let variant = match self.variant {
+            Variant::Legacy => "legacy",
+            Variant::SingleHandle => "single_handle",
+        };
         let completeness_write_ns = self.completeness_write_ns?;
         let baseline = Instant::now();
         let mut clock_pair_ns = [0; 2048];
@@ -74,13 +89,18 @@ impl WalkTiming {
         let clock_pair_p50_ns = clock_pair_ns[clock_pair_ns.len() / 2];
         Some(format!(
             concat!(
-                "{{\"schema_version\":1,\"walk_ns\":{},\"aggregate_ns\":{},",
+                "{{\"schema_version\":2,\"variant\":\"{}\",\"metadata_digest\":\"{}\",",
+                "\"single_handle\":{},\"single_handle_hits\":{},\"walk_ns\":{},\"aggregate_ns\":{},",
                 "\"completeness_write_ns\":{},\"index_write_attempted\":{},",
                 "\"file_sample_stride\":{},\"clock_pair_samples\":2048,",
                 "\"clock_pair_p50_ns\":{},\"clock_calibration_total_ns\":{},",
                 "\"read_dir_open\":{},\"read_dir_next\":{},\"path_metadata\":{},",
                 "\"directory_identity\":{},\"file_hardlink_identity\":{}}}\n"
             ),
+            variant,
+            metadata_digest,
+            self.single_handle.json(),
+            self.single_handle_hits,
             self.walk_ns,
             self.aggregate_ns,
             completeness_write_ns,
@@ -99,25 +119,25 @@ impl WalkTiming {
 
 #[derive(Default)]
 struct State {
-    active: bool,
+    variant: Option<Variant>,
     report: Option<WalkTiming>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { active: false, report: None }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { variant: None, report: None }) };
 }
 
 /// Scoped to the current thread and dropped on any early return.
 pub struct Capture(PhantomData<Rc<()>>);
 
 impl Capture {
-    pub fn begin() -> Option<Self> {
+    pub fn begin(variant: Variant) -> Option<Self> {
         STATE.with(|slot| {
             let mut state = slot.borrow_mut();
-            if state.active {
+            if state.variant.is_some() {
                 return None;
             }
-            state.active = true;
+            state.variant = Some(variant);
             Some(Self(PhantomData))
         })
     }
@@ -134,13 +154,17 @@ impl Drop for Capture {
 }
 
 pub fn is_active() -> bool {
-    STATE.with(|slot| slot.borrow().active)
+    active_variant().is_some()
+}
+
+pub(crate) fn active_variant() -> Option<Variant> {
+    STATE.with(|slot| slot.borrow().variant)
 }
 
 pub(crate) fn publish(report: WalkTiming) {
     STATE.with(|slot| {
         let mut state = slot.borrow_mut();
-        if state.active {
+        if state.variant.is_some() {
             state.report = Some(report);
         }
     });
@@ -174,17 +198,17 @@ mod tests {
 
     #[test]
     fn guard_clears_capture_and_records_only_complete_reports() {
-        let guard = Capture::begin().unwrap();
-        assert!(Capture::begin().is_none());
+        let guard = Capture::begin(Variant::Legacy).unwrap();
+        assert!(Capture::begin(Variant::Legacy).is_none());
         publish(WalkTiming::default());
         record_persistence(42, false);
         assert!(guard
             .finish()
             .unwrap()
-            .to_json()
+            .to_json("fixture-digest")
             .unwrap()
             .contains("\"completeness_write_ns\":42"));
         assert!(!is_active());
-        assert!(Capture::begin().unwrap().finish().is_none());
+        assert!(Capture::begin(Variant::Legacy).unwrap().finish().is_none());
     }
 }

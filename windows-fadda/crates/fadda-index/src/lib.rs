@@ -531,7 +531,11 @@ impl PersistentIndex {
         let mut stats = WalkStats::default();
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         let mut stats = WalkStats {
-            ci_profile: ci_walk_profile::is_active().then(ci_walk_profile::WalkTiming::default),
+            ci_profile: ci_walk_profile::active_variant().map(|variant| {
+                let mut profile = ci_walk_profile::WalkTiming::default();
+                profile.variant = variant;
+                profile
+            }),
             ..WalkStats::default()
         };
         let mut visited_dirs: FxHashSet<u64> = FxHashSet::default();
@@ -540,6 +544,19 @@ impl PersistentIndex {
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         let walk_start = stats.ci_profile.as_ref().map(|_| std::time::Instant::now());
         let root_frn = ci_measure_walk!(Some(&mut stats), directory_identity, 1, path_to_frn(root));
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        if let Some(probe) = stats.ci_profile.as_mut() {
+            if probe.variant == ci_walk_profile::Variant::SingleHandle {
+                probe.volume_serial =
+                    win_query_file_info(root, WIN_BACKUP_SEMANTICS | WIN_NOFOLLOW)
+                        .filter(|info| {
+                            info.dw_volume_serial_number != 0
+                                && info.dw_file_attributes & WIN_DIRECTORY != 0
+                                && info.dw_file_attributes & WIN_SPECIAL == 0
+                        })
+                        .map(|info| info.dw_volume_serial_number);
+            }
+        }
         walk_dir_rec_tracked(
             root,
             root_frn,
@@ -1242,6 +1259,13 @@ fn hardlink_dedup_key(path: &Path, meta: &fs::Metadata) -> Option<u64> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RegularSnapshot {
+    len: u64,
+    mtime_secs: Option<u64>,
+    hardlink_key: Option<u64>,
+}
+
 fn stat_single_dir_tracked(
     dir: &Path,
     frn: u64,
@@ -1309,31 +1333,65 @@ fn stat_single_dir_tracked(
         let fname = entry.file_name();
         let canonical_child = dir.join(&fname);
         let open_child = entry.path();
-        let meta = match ci_measure_walk!(
-            stats.as_deref_mut(),
-            path_metadata,
-            ci_walk_profile::FILE_SAMPLE_STRIDE,
-            fs::symlink_metadata(&open_child)
-        ) {
-            Ok(m) => m,
-            Err(_) => continue,
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        let single = {
+            let volume = stats
+                .as_ref()
+                .and_then(|stats| stats.ci_profile.as_ref())
+                .and_then(|probe| probe.volume_serial);
+            // Enumeration metadata is only an eligibility hint. Never consume its size, kind,
+            // attributes, mtime or identity as accepted scan evidence.
+            if let Some(volume) = volume.filter(|_| ordinary_enumeration_hint(&entry)) {
+                let candidate = ci_measure_walk!(
+                    stats.as_deref_mut(),
+                    single_handle,
+                    ci_walk_profile::FILE_SAMPLE_STRIDE,
+                    win_query_file_info(&open_child, WIN_NOFOLLOW)
+                        .and_then(|info| projected_regular(info, volume))
+                );
+                if candidate.is_some() {
+                    if let Some(probe) = stats.as_deref_mut().and_then(|s| s.ci_profile.as_mut()) {
+                        probe.single_handle_hits += 1;
+                    }
+                }
+                candidate
+            } else {
+                None
+            }
         };
-        if is_cloud_placeholder_meta(&meta) {
-            if let Some(st) = stats.as_deref_mut() {
-                st.cloud_placeholders_skipped = st.cloud_placeholders_skipped.saturating_add(1);
-                st.cloud_placeholder_logical_bytes = st
-                    .cloud_placeholder_logical_bytes
-                    .saturating_add(meta.len());
+        #[cfg(not(all(windows, feature = "ci-walk-profile")))]
+        let single: Option<RegularSnapshot> = None;
+
+        let meta = if single.is_some() {
+            None
+        } else {
+            let meta = match ci_measure_walk!(
+                stats.as_deref_mut(),
+                path_metadata,
+                ci_walk_profile::FILE_SAMPLE_STRIDE,
+                fs::symlink_metadata(&open_child)
+            ) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if is_cloud_placeholder_meta(&meta) {
+                if let Some(st) = stats.as_deref_mut() {
+                    st.cloud_placeholders_skipped = st.cloud_placeholders_skipped.saturating_add(1);
+                    st.cloud_placeholder_logical_bytes = st
+                        .cloud_placeholder_logical_bytes
+                        .saturating_add(meta.len());
+                }
+                continue;
             }
-            continue;
-        }
-        if meta.file_type().is_symlink() {
-            if let Some(st) = stats.as_deref_mut() {
-                st.reparse_junctions_skipped = st.reparse_junctions_skipped.saturating_add(1);
+            if meta.file_type().is_symlink() {
+                if let Some(st) = stats.as_deref_mut() {
+                    st.reparse_junctions_skipped = st.reparse_junctions_skipped.saturating_add(1);
+                }
+                continue;
             }
-            continue;
-        }
-        if meta.is_dir() {
+            Some(meta)
+        };
+        if meta.as_ref().is_some_and(fs::Metadata::is_dir) {
             subdirs.push((
                 canonical_child.clone(),
                 ci_measure_walk!(
@@ -1343,15 +1401,21 @@ fn stat_single_dir_tracked(
                     path_to_frn(&open_child)
                 ),
             ));
-        } else if meta.is_file() {
+        } else if single.is_some() || meta.as_ref().is_some_and(fs::Metadata::is_file) {
             // Hardlink deduplication: count multi-link files ONCE across the volume.
             if let Some(seen) = seen_hardlinks.as_deref_mut() {
-                if let Some(hl_key) = ci_measure_walk!(
-                    stats.as_deref_mut(),
-                    file_hardlink_identity,
-                    ci_walk_profile::FILE_SAMPLE_STRIDE,
-                    hardlink_dedup_key(&open_child, &meta)
-                ) {
+                let hardlink = if let Some(snapshot) = single {
+                    snapshot.hardlink_key
+                } else {
+                    let meta = meta.as_ref().expect("legacy file metadata");
+                    ci_measure_walk!(
+                        stats.as_deref_mut(),
+                        file_hardlink_identity,
+                        ci_walk_profile::FILE_SAMPLE_STRIDE,
+                        hardlink_dedup_key(&open_child, meta)
+                    )
+                };
+                if let Some(hl_key) = hardlink {
                     if !seen.insert(hl_key) {
                         if let Some(st) = stats.as_deref_mut() {
                             st.hardlink_extra_names_deduped =
@@ -1362,7 +1426,10 @@ fn stat_single_dir_tracked(
                 }
             }
 
-            let sz = meta.len();
+            let sz = single.map_or_else(
+                || meta.as_ref().expect("legacy file metadata").len(),
+                |snapshot| snapshot.len,
+            );
             agg.own_bytes = agg.own_bytes.saturating_add(sz);
             agg.own_files = agg.own_files.saturating_add(1);
             if let Some(st) = stats.as_deref_mut() {
@@ -1380,17 +1447,20 @@ fn stat_single_dir_tracked(
                 }
             }
             let mut file_mtime_secs = 0u64;
-            if let Ok(mt) = meta.modified() {
-                if let Ok(dur) = mt.duration_since(UNIX_EPOCH) {
-                    let s = dur.as_secs();
-                    file_mtime_secs = s;
-                    if s > agg.newest_mtime_secs {
-                        agg.newest_mtime_secs = s;
-                    }
-                    if s < agg.oldest_mtime_secs {
-                        agg.oldest_mtime_secs = s;
-                    }
-                }
+            let mtime = if let Some(snapshot) = single {
+                snapshot.mtime_secs
+            } else {
+                meta.as_ref()
+                    .expect("legacy file metadata")
+                    .modified()
+                    .ok()
+                    .and_then(|mt| mt.duration_since(UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs())
+            };
+            if let Some(seconds) = mtime {
+                file_mtime_secs = seconds;
+                agg.newest_mtime_secs = agg.newest_mtime_secs.max(seconds);
+                agg.oldest_mtime_secs = agg.oldest_mtime_secs.min(seconds);
             }
             let fstr = fname.to_string_lossy();
             if let Some(st) = stats.as_deref_mut() {
@@ -1499,21 +1569,34 @@ pub fn path_to_frn(path: &Path) -> u64 {
 }
 
 #[cfg(windows)]
-fn win_get_frn_and_nlinks(path: &Path) -> Option<(u64, u32)> {
+const WIN_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+const WIN_NOFOLLOW: u32 = 0x0020_0000 | 0x0010_0000; // OPEN_REPARSE_POINT | OPEN_NO_RECALL
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+const WIN_DIRECTORY: u32 = 0x10;
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+const WIN_SPECIAL: u32 = 0x40 | 0x400 | 0x1000 | 0x40000 | 0x0040_0000;
+// DEVICE | REPARSE_POINT | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct ByHandleFileInfo {
+    dw_file_attributes: u32,
+    ft_creation_time: [u32; 2],
+    ft_last_access_time: [u32; 2],
+    ft_last_write_time: [u32; 2],
+    dw_volume_serial_number: u32,
+    n_file_size_high: u32,
+    n_file_size_low: u32,
+    n_number_of_links: u32,
+    n_file_index_high: u32,
+    n_file_index_low: u32,
+}
+
+#[cfg(windows)]
+fn win_query_file_info(path: &Path, flags: u32) -> Option<ByHandleFileInfo> {
     use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct ByHandleFileInfo {
-        dw_file_attributes: u32,
-        ft_creation_time: [u32; 2],
-        ft_last_access_time: [u32; 2],
-        ft_last_write_time: [u32; 2],
-        dw_volume_serial_number: u32,
-        n_file_size_high: u32,
-        n_file_size_low: u32,
-        n_number_of_links: u32,
-        n_file_index_high: u32,
-        n_file_index_low: u32,
-    }
     extern "system" {
         fn CreateFileW(
             lpFileName: *const u16,
@@ -1529,7 +1612,6 @@ fn win_get_frn_and_nlinks(path: &Path) -> Option<(u64, u32)> {
     }
     const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
     const OPEN_EXISTING: u32 = 3;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const INVALID_HANDLE_VALUE: isize = -1;
     let open_p = to_os_open_path(path);
     let wide: Vec<u16> = open_p.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -1540,24 +1622,60 @@ fn win_get_frn_and_nlinks(path: &Path) -> Option<(u64, u32)> {
             FILE_SHARE_ALL,
             core::ptr::null_mut(),
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            flags,
             core::ptr::null_mut(),
         )
     };
     if h == INVALID_HANDLE_VALUE {
         return None;
     }
-    let mut info = unsafe { core::mem::zeroed::<ByHandleFileInfo>() };
+    let mut info = ByHandleFileInfo::default();
     let ok = unsafe { GetFileInformationByHandle(h, &mut info) };
     unsafe {
         CloseHandle(h);
     }
-    if ok != 0 {
-        let frn = ((info.n_file_index_high as u64) << 32) | (info.n_file_index_low as u64);
-        Some((frn, info.n_number_of_links))
-    } else {
-        None
+    (ok != 0).then_some(info)
+}
+
+#[cfg(windows)]
+fn win_get_frn_and_nlinks(path: &Path) -> Option<(u64, u32)> {
+    let info = win_query_file_info(path, WIN_BACKUP_SEMANTICS)?;
+    let frn = ((info.n_file_index_high as u64) << 32) | (info.n_file_index_low as u64);
+    Some((frn, info.n_number_of_links))
+}
+
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+fn ordinary_enumeration_hint(entry: &fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // Cached enumeration metadata is only a reason to skip the experimental open.
+    entry.metadata().is_ok_and(|meta| {
+        meta.is_file() && meta.file_attributes() & (WIN_DIRECTORY | WIN_SPECIAL) == 0
+    })
+}
+
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+fn projected_regular(info: ByHandleFileInfo, expected_volume: u32) -> Option<RegularSnapshot> {
+    const WIN_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+    let frn = ((info.n_file_index_high as u64) << 32) | (info.n_file_index_low as u64);
+    if info.dw_file_attributes == 0
+        || info.dw_file_attributes & (WIN_DIRECTORY | WIN_SPECIAL) != 0
+        || info.dw_volume_serial_number != expected_volume
+        || info.n_number_of_links == 0
+        || frn == 0
+    {
+        return None;
     }
+    let ticks = ((info.ft_last_write_time[1] as u64) << 32) | (info.ft_last_write_time[0] as u64);
+    if ticks > i64::MAX as u64 {
+        return None;
+    }
+    Some(RegularSnapshot {
+        len: ((info.n_file_size_high as u64) << 32) | (info.n_file_size_low as u64),
+        mtime_secs: ticks
+            .checked_sub(WIN_UNIX_EPOCH_100NS)
+            .map(|ticks| ticks / 10_000_000),
+        hardlink_key: (info.n_number_of_links > 1).then_some(frn),
+    })
 }
 
 #[cfg(test)]
@@ -1652,6 +1770,44 @@ mod tests {
         assert!(PersistentIndex::load_verified(&tmp).is_err());
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    fn fixture_info(attributes: u32, volume: u32, links: u32, filetime: u64) -> ByHandleFileInfo {
+        ByHandleFileInfo {
+            dw_file_attributes: attributes,
+            dw_volume_serial_number: volume,
+            n_file_index_high: 1,
+            n_file_index_low: 20,
+            n_number_of_links: links,
+            n_file_size_high: 1,
+            n_file_size_low: 7,
+            ft_last_write_time: [filetime as u32, (filetime >> 32) as u32],
+            ..ByHandleFileInfo::default()
+        }
+    }
+
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    #[test]
+    fn walk_single_handle_projects_ordinary_file_size_time_and_dedup_key() {
+        let time = 116_444_736_023_456_789; // 2.3456789 s after UNIX_EPOCH.
+        let row = projected_regular(fixture_info(0x80, 23, 2, time), 23).unwrap();
+        assert_eq!(row.len, (1 << 32) + 7);
+        assert_eq!(row.mtime_secs, Some(2));
+        assert_eq!(row.hardlink_key, Some((1 << 32) + 20));
+        let ordinary = projected_regular(fixture_info(0x20, 23, 1, 0), 23).unwrap();
+        assert_eq!(ordinary.mtime_secs, None);
+        assert_eq!(ordinary.hardlink_key, None);
+    }
+
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    #[test]
+    fn walk_single_handle_rejects_nonordinary_or_unverified_metadata() {
+        for flags in [0x10, 0x40, 0x400, 0x1000, 0x40000, 0x0040_0000] {
+            assert!(projected_regular(fixture_info(0x80 | flags, 23, 1, 0), 23).is_none());
+        }
+        assert!(projected_regular(fixture_info(0x80, 24, 1, 0), 23).is_none());
+        assert!(projected_regular(fixture_info(0x80, 23, 0, 0), 23).is_none());
     }
 
     #[test]

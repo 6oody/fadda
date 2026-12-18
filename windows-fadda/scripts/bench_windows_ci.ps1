@@ -5,6 +5,7 @@ param(
     [switch]$VerifyUsnMutations,
     [switch]$VerifyRecommendations,
     [switch]$WalkProfile,
+    [switch]$WalkAb,
     [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke',
     [ValidateSet('smoke', 'large')][string]$UsnMutationProfile = 'smoke'
 )
@@ -16,6 +17,9 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 }
 if ($VerifyUsnMutations -and $VerifyRecommendations) {
     throw 'Choose one acceptance fixture per invocation'
+}
+if ($WalkAb -and -not $WalkProfile) {
+    throw 'Walk A/B is restricted to the optional hosted walk profiling lane'
 }
 if ($WalkProfile -and (-not $VerifyRecommendations -or $RecommendationProfile -ne 'scale50k')) {
     throw 'Walk profiling is restricted to hosted scale50k recommendation acceptance'
@@ -130,6 +134,7 @@ if ($VerifyRecommendations) {
         logical_processors = $report.logical_processors
         profile = $RecommendationProfile
         hosted_walk_profile = [bool]$WalkProfile
+        hosted_walk_ab = [bool]$WalkAb
         source_image_mib = if ($RecommendationProfile -eq 'scale50k') { 512 } else { 256 }
         passed = $false
         stage = 'provision'
@@ -156,9 +161,11 @@ $oldMetrics = $env:FADDA_CAPTURE_ANALYZE_METRICS
 $oldFixtureCapture = $env:FADDA_CAPTURE_USN_FIXTURE
 $oldWalkProfile = $env:FADDA_CI_WALK_PROFILE
 $oldWalkGuid = $env:FADDA_CI_WALK_GUID
+$oldWalkVariant = $env:FADDA_CI_WALK_VARIANT
 try {
     $env:FADDA_CI_WALK_PROFILE = $null
     $env:FADDA_CI_WALK_GUID = $null
+    $env:FADDA_CI_WALK_VARIANT = $null
     if ($VerifyRecommendations) {
         foreach ($letter in @('G', 'X', 'Y')) {
             if ((Get-PSDrive -Name $letter -ErrorAction SilentlyContinue) -or
@@ -170,7 +177,7 @@ try {
         $sourceA = New-DisposableNtfsVolume $scanImage $report.source_image_mib 'FaddaRecA' 'X'
         $sourceB = New-DisposableNtfsVolume $recommendationImage $report.source_image_mib 'FaddaRecB' 'Y'
         . (Join-Path $PSScriptRoot 'assert_recommendations_ci.ps1')
-        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report $RecommendationProfile -WalkProfile:$WalkProfile
+        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report $RecommendationProfile -WalkProfile:$WalkProfile -WalkAb:$WalkAb
         return
     }
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.
@@ -300,6 +307,7 @@ try {
     $env:FADDA_CAPTURE_USN_FIXTURE = $oldFixtureCapture
     $env:FADDA_CI_WALK_PROFILE = $oldWalkProfile
     $env:FADDA_CI_WALK_GUID = $oldWalkGuid
+    $env:FADDA_CI_WALK_VARIANT = $oldWalkVariant
     foreach ($image in @($scanImage, $recommendationImage, $dataImage)) {
         # Never detach by drive letter or disk number. These paths are unique to this invocation.
         if (Test-Path -LiteralPath $image) {

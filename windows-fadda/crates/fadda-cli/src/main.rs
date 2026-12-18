@@ -315,12 +315,20 @@ fn begin_ci_walk_profile(
     let [_, mode, target] = args else {
         return Err("Walk profiling requires one explicit fixture profile");
     };
-    let (letter, expected_storage) = match target.as_str() {
-        r"X:\Users\fadda-recs-a" => (b'X', Path::new(r"G:\FaddaRecData-a")),
-        r"Y:\Users\fadda-recs-b" => (b'Y', Path::new(r"G:\FaddaRecData-b")),
+    use fadda_index::ci_walk_profile::Variant;
+    let variant = match std::env::var("FADDA_CI_WALK_VARIANT").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("legacy") => Variant::Legacy,
+        Ok("single_handle") => Variant::SingleHandle,
+        _ => return Err("Unexpected hosted walk variant"),
+    };
+    let (letter, expected_storage) = match (target.as_str(), variant) {
+        (r"X:\Users\fadda-recs-a", Variant::Legacy) => (b'X', r"G:\FaddaRecData-a"),
+        (r"Y:\Users\fadda-recs-b", Variant::Legacy) => (b'Y', r"G:\FaddaRecData-b"),
+        (r"X:\Users\fadda-recs-a", Variant::SingleHandle) => (b'X', r"G:\FaddaRecData-a-single"),
+        (r"Y:\Users\fadda-recs-b", Variant::SingleHandle) => (b'Y', r"G:\FaddaRecData-b-single"),
         _ => return Err("Walk profiling requires an owned synthetic profile scope"),
     };
-    if mode != "--analyze" || storage.root != expected_storage {
+    if mode != "--analyze" || storage.root != Path::new(expected_storage) {
         return Err("Unexpected walk profiling mode or scratch root");
     }
     let expected_guid = std::env::var("FADDA_CI_WALK_GUID")
@@ -335,9 +343,47 @@ fn begin_ci_walk_profile(
     {
         return Err("Walk profiling fixture identity changed");
     }
-    fadda_index::ci_walk_profile::Capture::begin()
+    fadda_index::ci_walk_profile::Capture::begin(variant)
         .map(Some)
         .ok_or("Walk profiling is already active")
+}
+
+/// Both A/B arms run this after Analyze timing and its memory sample. No payload reads.
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+fn scoped_metadata_digest(engine: &Engine) -> Option<String> {
+    let index = engine.cached_index.as_ref()?;
+    if index.nodes.len() > 2048 {
+        return None;
+    }
+    let mut dir_rows: Vec<_> = index.nodes.values().collect();
+    dir_rows.sort_unstable_by(|a, b| a.full_path.cmp(&b.full_path));
+    let mut bytes = Vec::new();
+    for node in dir_rows {
+        let path = node
+            .full_path
+            .strip_prefix(&engine.target_root)
+            .ok()?
+            .to_str()?;
+        if path.len() > 512 {
+            return None;
+        }
+        bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.extend_from_slice(&node.frn.to_le_bytes());
+        bytes.extend_from_slice(&node.parent_frn.to_le_bytes());
+        bytes.extend_from_slice(&node.own_files.to_le_bytes());
+        bytes.extend_from_slice(&node.own_bytes.to_le_bytes());
+        bytes.extend_from_slice(&node.subtree_files.to_le_bytes());
+        bytes.extend_from_slice(&node.subtree_bytes.to_le_bytes());
+        bytes.extend_from_slice(&node.oldest_mtime_secs.to_le_bytes());
+        bytes.extend_from_slice(&node.newest_mtime_secs.to_le_bytes());
+        for count in node.ext_hist {
+            bytes.extend_from_slice(&count.to_le_bytes());
+        }
+        bytes.push(u8::from(node.has_cache_tag));
+        bytes.push(u8::from(node.has_executables));
+    }
+    Some(fadda_core::sha256_hex(&bytes))
 }
 
 /// Persist completeness records atomically:
@@ -1912,7 +1958,7 @@ fn main() {
             if let Some(capture) = walk_capture {
                 let json = capture
                     .finish()
-                    .and_then(|report| report.to_json())
+                    .and_then(|report| report.to_json(&scoped_metadata_digest(&engine)?))
                     .unwrap_or_else(|| {
                         eprintln!("No complete scoped walk profile recorded");
                         std::process::exit(3);

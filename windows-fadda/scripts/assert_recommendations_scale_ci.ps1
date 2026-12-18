@@ -23,6 +23,15 @@ function New-FaddaNoiseFixture($profile) {
             [IO.File]::WriteAllBytes((Join-Path $folder ('item-{0:D3}.bin' -f $file)), $payload)
         }
     }
+    if ($WalkAb) {
+        # One extra name references an existing payload in exactly the same owned directory.
+        Assert-OwnedVolumes -CheckNonce
+        $existing = Join-Path $root 'g000\item-000.bin'
+        $second = Join-Path $root 'g000\hardlink-parity.bin'
+        if (Test-Path -LiteralPath $second) { throw 'Fixture hardlink path was already occupied' }
+        $null = & fsutil.exe hardlink create $second $existing
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the owned hardlink fixture' }
+    }
 }
 
 function Assert-FaddaNoiseFixture($profile) {
@@ -41,6 +50,7 @@ function Assert-FaddaNoiseFixture($profile) {
     [long]$totalFiles = 0
     [long]$totalBytes = 0
     [long]$sampledFiles = 0
+    $extraNames = 0
     foreach ($group in [IO.DirectoryInfo]::new($root).EnumerateFileSystemInfos()) {
         $match = [regex]::Match($group.Name, '\Ag([0-9]{3})\z')
         if (-not $match.Success -or $group -isnot [IO.DirectoryInfo] -or
@@ -53,6 +63,14 @@ function Assert-FaddaNoiseFixture($profile) {
         }
         $seenFiles = [Collections.Generic.HashSet[int]]::new()
         foreach ($file in $group.EnumerateFileSystemInfos()) {
+            if ($WalkAb -and $groupId -eq 0 -and $file.Name -ceq 'hardlink-parity.bin') {
+                if ($file -isnot [IO.FileInfo] -or $file.Length -ne 1024 -or
+                    ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Unexpected type or length for fixture hardlink'
+                }
+                $extraNames++
+                continue
+            }
             $match = [regex]::Match($file.Name, '\Aitem-([0-9]{3})\.bin\z')
             if (-not $match.Success -or $file -isnot [IO.FileInfo] -or
                 ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -ne 1024) {
@@ -77,8 +95,30 @@ function Assert-FaddaNoiseFixture($profile) {
         throw 'Scale fixture did not match independent file, byte and sample totals'
     }
 
+    if ($WalkAb) {
+        $existing = Join-Path $root 'g000\item-000.bin'
+        $second = Join-Path $root 'g000\hardlink-parity.bin'
+        $listed = @(& fsutil.exe hardlink list $existing)
+        if ($LASTEXITCODE -ne 0 -or $extraNames -ne 1) {
+            throw 'Could not independently verify the owned hardlink fixture'
+        }
+        $paths = @(foreach ($line in $listed) {
+            $name = $line.Trim()
+            if ($name.Length -eq 0) { continue }
+            if ($name.StartsWith($existing.Substring(0, 2) + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                $name = $name.Substring(2)
+            }
+            $name
+        })
+        if ($paths.Count -ne 2 -or $paths -notcontains $existing.Substring(2) -or
+            $paths -notcontains $second.Substring(2)) {
+            throw 'Fixture hardlink did not point to exactly the two owned names'
+        }
+    }
+
     [ordered]@{
         source = $profile.Id
+        independently_verified_extra_hardlink_names = $extraNames
         files = $totalFiles
         logical_bytes = $totalBytes
         paths_and_lengths_verified = $true
