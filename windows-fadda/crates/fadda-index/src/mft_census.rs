@@ -5,13 +5,15 @@
 //! volume. The Windows adapter must verify volume identity before/after the scan,
 //! never pass guessed or truncated extents, and report metadata fallback explicitly.
 
+pub mod retrieval;
+
 use std::io;
 
 pub const MAX_CHUNK_BYTES: usize = 1024 * 1024;
 pub const MAX_EXTENTS: usize = 4096;
 const ROOT_RECORD: u64 = 5;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
     pub bytes_per_sector: usize,
     pub bytes_per_cluster: usize,
@@ -21,7 +23,7 @@ pub struct Geometry {
     pub valid_mft_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Extent {
     pub vcn: u64,
     /// None means a sparse or unmapped run, which this fast path does not accept.
@@ -41,6 +43,7 @@ pub enum PlanError {
 }
 
 /// Validated, bounded plan. The input vector must come from the complete kernel map.
+#[derive(Debug, PartialEq, Eq)]
 pub struct CensusPlan {
     geometry: Geometry,
     extents: Vec<Extent>,
