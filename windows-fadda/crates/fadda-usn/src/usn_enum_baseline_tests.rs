@@ -375,3 +375,6 @@ fn rejects_duplicate_identity_stalled_cursor_empty_result_and_record_budget() {
         Err(Unavailable::Budget),
     );
 }
+
+#[cfg(windows)]
+mod hosted_probe;
