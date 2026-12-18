@@ -11,3 +11,7 @@ Which fixed, removable, mounted, inaccessible and non-NTFS local volumes belong 
 ## First implementation slice
 
 A testable batch coordinator now orders volume identities, separates progress and immutable completed snapshots, accepts cancellation outside the worker queue, and rejects stale or replayed events. This seam does not yet change the production UI or scan multiple drives. Next wire a read-only transport and add Windows fixtures for different filesystems, remounts and cancellation.
+
+## Metadata-walk baseline
+
+`--analyze-all-local` is an opt-in Windows reference path for fixed drive-letter volumes. It checks mount identity and reports per-volume counts and status using a metadata walk, with Ctrl+C cancellation and no cleanup engine or authorization. It is not the fast MFT/USN path and is not wired into the existing GUI. Future MFT/USN batch integration must be checked against this independent inventory baseline where both paths cover the same scope.

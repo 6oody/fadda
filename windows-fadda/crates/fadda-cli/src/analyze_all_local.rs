@@ -1,0 +1,499 @@
+//! Opt-in metadata-only baseline for fixed, local, lettered Windows volumes.
+//! Intentionally does not use Engine, MFT/USN indexes, proof tokens, or cleanup.
+
+const FLAG: &str = "--analyze-all-local";
+pub(crate) const USAGE: &str =
+    "Usage: fadda --analyze-all-local (Windows fixed local drive letters; metadata walk only)";
+
+pub(crate) fn requested(args: &[String]) -> Option<bool> {
+    args.iter()
+        .skip(1)
+        .any(|arg| arg == FLAG)
+        .then(|| args.len() == 2 && args[1] == FLAG)
+}
+
+#[cfg(any(windows, test))]
+fn is_volume_guid_path(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let Some(middle) = lower
+        .strip_prefix(r"\\?\volume{")
+        .and_then(|s| s.strip_suffix("}\\"))
+    else {
+        return false;
+    };
+    middle.len() == 36
+        && middle.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn run() -> i32 {
+    eprintln!("{USAGE}");
+    2
+}
+
+#[cfg(any(windows, test))]
+mod walk {
+    use std::fs;
+    use std::io;
+    use std::path::Path;
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    pub struct Counts {
+        pub files: u64,
+        pub dirs: u64,
+        pub logical_bytes: u64,
+        pub skipped: u64,
+        pub errors: u64,
+    }
+
+    fn skip(metadata: &fs::Metadata) -> bool {
+        if metadata.file_type().is_symlink() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const REPARSE_POINT: u32 = 0x400;
+            const OFFLINE: u32 = 0x1000;
+            const RECALL_ON_OPEN: u32 = 0x0004_0000;
+            const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+            metadata.file_attributes()
+                & (REPARSE_POINT | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS)
+                != 0
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    fn check_cancel(cancel: &impl Fn() -> bool) -> io::Result<()> {
+        if cancel() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "scan cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn count(
+        root: &Path,
+        cancel: impl Fn() -> bool,
+        mut progress: impl FnMut(u64),
+    ) -> io::Result<Counts> {
+        check_cancel(&cancel)?;
+        let mut stack = vec![fs::read_dir(root)?];
+        let mut counts = Counts {
+            dirs: 1,
+            ..Counts::default()
+        };
+        let mut entries = 0u64;
+        while let Some(dir) = stack.last_mut() {
+            check_cancel(&cancel)?;
+            let Some(entry) = dir.next() else {
+                stack.pop();
+                continue;
+            };
+            entries = entries.saturating_add(1);
+            if entries.is_multiple_of(1024) {
+                progress(entries);
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    counts.errors = counts.errors.saturating_add(1);
+                    continue;
+                }
+            };
+            // DirEntry::metadata is no-follow. Do not open file streams.
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    counts.errors = counts.errors.saturating_add(1);
+                    continue;
+                }
+            };
+            if skip(&metadata) {
+                counts.skipped = counts.skipped.saturating_add(1);
+            } else if metadata.is_dir() {
+                check_cancel(&cancel)?;
+                match fs::read_dir(entry.path()) {
+                    Ok(child) => {
+                        counts.dirs = counts.dirs.saturating_add(1);
+                        stack.push(child);
+                    }
+                    Err(_) => counts.errors = counts.errors.saturating_add(1),
+                }
+            } else if metadata.is_file() {
+                counts.files = counts.files.saturating_add(1);
+                counts.logical_bytes = counts.logical_bytes.saturating_add(metadata.len());
+            } else {
+                counts.skipped = counts.skipped.saturating_add(1);
+            }
+        }
+        check_cancel(&cancel)?;
+        progress(entries);
+        Ok(counts)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn run() -> i32 {
+    windows::run()
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::walk;
+    use fadda_ui::batch_scan::{
+        run_batch, BatchPlan, BatchView, Progress, ScanCancel, ScanEpoch, ScanPhase, Update,
+        VolumeKey, VolumeState,
+    };
+    use std::collections::BTreeSet;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    const DRIVE_FIXED: u32 = 3;
+    static STOP: AtomicBool = AtomicBool::new(false);
+
+    type CtrlHandler = unsafe extern "system" fn(u32) -> i32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn GetVolumeNameForVolumeMountPointW(mount: *const u16, volume: *mut u16, len: u32) -> i32;
+        fn SetConsoleCtrlHandler(handler: Option<CtrlHandler>, add: i32) -> i32;
+    }
+
+    unsafe extern "system" fn on_ctrl(kind: u32) -> i32 {
+        if matches!(kind, 0 | 1) {
+            // CTRL_C_EVENT and CTRL_BREAK_EVENT
+            STOP.store(true, Ordering::Relaxed);
+            1
+        } else {
+            0
+        }
+    }
+
+    struct ConsoleGuard;
+    impl ConsoleGuard {
+        fn install() -> io::Result<Self> {
+            STOP.store(false, Ordering::Relaxed);
+            if unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self)
+            }
+        }
+    }
+    impl Drop for ConsoleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                SetConsoleCtrlHandler(Some(on_ctrl), 0);
+            }
+        }
+    }
+
+    fn mount_units(letter: u8) -> [u16; 4] {
+        [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0]
+    }
+
+    fn query_guid(letter: u8) -> io::Result<String> {
+        let mount = mount_units(letter);
+        let mut buf = [0u16; 64];
+        if unsafe {
+            GetVolumeNameForVolumeMountPointW(mount.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "unexpected volume GUID");
+        let len = buf.iter().position(|&u| u == 0).ok_or_else(invalid)?;
+        let guid = String::from_utf16(&buf[..len]).map_err(|_| invalid())?;
+        if !super::is_volume_guid_path(&guid) {
+            return Err(invalid());
+        }
+        Ok(guid)
+    }
+
+    enum Slot {
+        Verified(VolumeKey),
+        Skip(&'static str),
+        Unavailable(String),
+    }
+
+    fn discover(mask: u32) -> Vec<(u8, Slot)> {
+        let mut seen = BTreeSet::new();
+        (b'A'..=b'Z')
+            .filter(|&letter| mask & (1 << (letter - b'A')) != 0)
+            .map(|letter| {
+                let slot = if STOP.load(Ordering::Relaxed) {
+                    Slot::Skip("cancelled_before_discovery")
+                } else if unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) } != DRIVE_FIXED {
+                    Slot::Skip("not_fixed_local")
+                } else {
+                    match query_guid(letter) {
+                        Ok(guid) if seen.insert(guid.to_ascii_lowercase()) => {
+                            Slot::Verified(VolumeKey {
+                                mount: PathBuf::from(format!("{}:\\", char::from(letter))),
+                                identity: guid,
+                            })
+                        }
+                        Ok(_) => Slot::Skip("volume_alias"),
+                        Err(error) => Slot::Unavailable(error.to_string()),
+                    }
+                };
+                (letter, slot)
+            })
+            .collect()
+    }
+
+    fn scan(
+        volume: &VolumeKey,
+        cancel: &ScanCancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<walk::Counts, String> {
+        let letter = *volume
+            .mount
+            .to_str()
+            .and_then(|s| s.as_bytes().first())
+            .ok_or_else(|| "invalid drive letter".to_string())?;
+        let check = || -> Result<(), String> {
+            if unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) } != DRIVE_FIXED {
+                return Err("drive is no longer fixed and local".into());
+            }
+            let current = query_guid(letter).map_err(|e| e.to_string())?;
+            if !current.eq_ignore_ascii_case(&volume.identity) {
+                return Err("drive now points to a different volume".into());
+            }
+            Ok(())
+        };
+        let stop = || {
+            if STOP.load(Ordering::Relaxed) {
+                cancel.request();
+            }
+            cancel.is_requested()
+        };
+        if stop() {
+            return Err("scan cancelled".into());
+        }
+        check()?;
+        // Open by GUID, not the drive letter. A remapped letter cannot redirect the walk.
+        let mut last_progress = Instant::now();
+        let counts = walk::count(Path::new(&volume.identity), stop, |records_seen| {
+            if last_progress.elapsed() >= Duration::from_millis(250) {
+                last_progress = Instant::now();
+                progress(Progress {
+                    phase: ScanPhase::Enumerating,
+                    records_seen,
+                });
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        check()?; // Discard the report if the discovered mount changed during the scan.
+        Ok(counts)
+    }
+
+    pub fn run() -> i32 {
+        let _ctrl = match ConsoleGuard::install() {
+            Ok(guard) => guard,
+            Err(error) => {
+                eprintln!("Can't start interruptible scan: {error}");
+                return 2;
+            }
+        };
+        let mask = unsafe { GetLogicalDrives() };
+        if mask == 0 {
+            eprintln!(
+                "Can't enumerate drive letters: {}",
+                io::Error::last_os_error()
+            );
+            return 2;
+        }
+        let slots = discover(mask);
+        let volumes: Vec<_> = slots
+            .iter()
+            .filter_map(|(_, slot)| match slot {
+                Slot::Verified(volume) => Some(volume.clone()),
+                _ => None,
+            })
+            .collect();
+
+        println!("mode=metadata_walk scope=fixed_local_drive_letters report=read_only");
+        let mut failed = volumes.is_empty();
+        let mut was_cancelled = STOP.load(Ordering::Relaxed);
+        let mut results = None;
+        if !volumes.is_empty() {
+            let plan = match BatchPlan::new(ScanEpoch(1), volumes) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    eprintln!("Can't plan volume scan: {error:?}");
+                    return 2;
+                }
+            };
+            let mut view = BatchView::new(&plan);
+            run_batch(&plan, scan, |event| {
+                if STOP.load(Ordering::Relaxed) {
+                    view.request_cancel();
+                }
+                let message = match &event.update {
+                    Update::Started(volume) => {
+                        Some(format!("{} status=scanning", volume.mount.display()))
+                    }
+                    Update::Progressed(volume, progress) => Some(format!(
+                        "{} status=scanning entries_seen={}",
+                        volume.mount.display(),
+                        progress.records_seen,
+                    )),
+                    _ => None,
+                };
+                if view.apply(event) {
+                    if let Some(message) = message {
+                        eprintln!("{message}");
+                    }
+                }
+            });
+            was_cancelled = view.finished() == Some(true);
+            results = Some(view);
+        }
+
+        for (letter, slot) in slots {
+            let drive = char::from(letter);
+            match slot {
+                Slot::Verified(key) => match results.as_ref().and_then(|view| view.volume(&key)) {
+                    Some(VolumeState::Complete(counts)) => {
+                        let partial = counts.errors > 0 || counts.skipped > 0;
+                        failed |= partial;
+                        let status = if partial { "partial" } else { "complete" };
+                        println!(
+                            "{drive}: status={status} files={} dirs={} logical_bytes={} skipped={} errors={}",
+                            counts.files, counts.dirs, counts.logical_bytes, counts.skipped, counts.errors,
+                        );
+                    }
+                    Some(VolumeState::Failed(error)) => {
+                        failed = true;
+                        println!("{drive}: status=unavailable detail={error}");
+                    }
+                    Some(VolumeState::Interrupted) => println!("{drive}: status=interrupted"),
+                    Some(VolumeState::NotScanned) => println!("{drive}: status=not_scanned"),
+                    _ => {
+                        failed = true;
+                        println!("{drive}: status=not_scanned");
+                    }
+                },
+                Slot::Skip(reason) => println!("{drive}: status=skipped reason={reason}"),
+                Slot::Unavailable(error) => {
+                    failed = true;
+                    println!("{drive}: status=unavailable detail={error}");
+                }
+            }
+        }
+        if was_cancelled {
+            println!("batch=cancelled");
+            130
+        } else if failed {
+            println!("batch=incomplete");
+            1
+        } else {
+            println!("batch=complete");
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn create() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir()
+                .join(format!("fadda-all-local-{}-{nonce}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn guid_root_must_be_a_well_formed_volume_mount() {
+        assert!(is_volume_guid_path(
+            r"\\?\Volume{12345678-9abc-1234-9ABC-123456789abc}\"
+        ));
+        assert!(!is_volume_guid_path(
+            r"\\?\Volume{12345678-9abc-1234-9ABC-xxxxxxxxxxxx}\"
+        ));
+        assert!(!is_volume_guid_path(r"C:\"));
+        assert!(!is_volume_guid_path(r"\\server\share\"));
+        assert!(!is_volume_guid_path(
+            r"\\?\Volume{12345678-9abc-1234-9ABC-123456789abc}\folder"
+        ));
+    }
+
+    #[test]
+    fn browse_flag_rejects_mixed_modes() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(requested(&args(&["exe", FLAG])), Some(true));
+        assert_eq!(requested(&args(&["exe", FLAG, "--delete"])), Some(false));
+        assert_eq!(requested(&args(&["exe", "--selftest", FLAG])), Some(false));
+        assert_eq!(requested(&args(&["exe", "--delete"])), None);
+    }
+
+    #[test]
+    fn count_in_memory_and_cancel_without_a_partial_report() {
+        let fixture = Fixture::create();
+        let nested = fixture.0.join("nested");
+        fs::create_dir(&nested).unwrap();
+        let file = nested.join("before.txt");
+        fs::write(&file, b"hello").unwrap();
+        let counts = walk::count(&fixture.0, || false, |_| {}).unwrap();
+        assert_eq!((counts.files, counts.dirs, counts.logical_bytes), (1, 2, 5));
+        assert_eq!(fs::read(&file).unwrap().as_slice(), b"hello");
+
+        let checks = Cell::new(0);
+        let error = walk::count(
+            &fixture.0,
+            || {
+                checks.set(checks.get() + 1);
+                checks.get() >= 3
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert_eq!(fs::read(&file).unwrap().as_slice(), b"hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_follow_does_not_count_a_linked_directory() {
+        let fixture = Fixture::create();
+        let separate = Fixture::create();
+        fs::write(separate.0.join("outside.txt"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&separate.0, fixture.0.join("linked-dir")).unwrap();
+        let counts = walk::count(&fixture.0, || false, |_| {}).unwrap();
+        assert_eq!((counts.files, counts.dirs, counts.skipped), (0, 1, 1));
+    }
+}

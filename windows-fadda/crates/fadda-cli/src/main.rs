@@ -11,11 +11,14 @@
 //!   --undelete-deep <DRIVE> [MAX_CLUSTERS]   : Read-only unallocated cluster Deep Carving Scan
 //!   --undelete-recover <DRIVE> <ID> <DEST>   : Recovers a deleted file by ID to a DIFFERENT drive (refuses same drive)
 //!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
+//!   --analyze-all-local        : Ctrl+C-cancellable metadata walk of fixed local drive letters; no MFT or cleanup
 //!   --delete [ROOT]             : Runs Analyze + Safe Delete (with Guard & Proof x2)
 //!   --dry [ROOT]                : Full dry-run (deletes nothing, logs audit + shadow + completeness report)
 //!   --completeness              : Prints persisted cold proof & latest scan state
 //!   --bench [ROOT]              : P6 Gate harness — 3 warm tap-to-verdict runs
 //!   --selftest                  : Verifies Guard, Proof, Model G5 hash+Ed25519, RefPack G7, StorageRoot
+
+mod analyze_all_local;
 
 use fadda_ai::AiJudge;
 use fadda_core::{
@@ -1559,6 +1562,14 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         attach_parent_console_if_cli();
+    }
+
+    if let Some(valid) = analyze_all_local::requested(&args) {
+        if !valid {
+            eprintln!("{}", analyze_all_local::USAGE);
+            std::process::exit(2);
+        }
+        std::process::exit(analyze_all_local::run());
     }
 
     if args.iter().any(|a| a == "--selftest") {
