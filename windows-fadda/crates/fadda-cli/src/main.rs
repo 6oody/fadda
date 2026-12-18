@@ -297,6 +297,49 @@ fn write_analyze_benchmark(storage: &StorageRoot, elapsed_ms: u128) {
     );
 }
 
+/// Diagnostic only. The harness also verifies the owned VHDX image, GUID and nonce before and
+/// after every launch; this extra binding rejects other executable inputs or output directories.
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+fn begin_ci_walk_profile(
+    args: &[String],
+    storage: &StorageRoot,
+) -> Result<Option<fadda_index::ci_walk_profile::Capture>, &'static str> {
+    let Some(environment) = std::env::var_os("FADDA_CI_WALK_PROFILE") else {
+        return Ok(None);
+    };
+    if environment != "github-hosted"
+        || std::env::var("GITHUB_ACTIONS").as_deref().ok() != Some("true")
+    {
+        return Err("Walk profiling requires the hosted fixture harness");
+    }
+    let [_, mode, target] = args else {
+        return Err("Walk profiling requires one explicit fixture profile");
+    };
+    let (letter, expected_storage) = match target.as_str() {
+        r"X:\Users\fadda-recs-a" => (b'X', Path::new(r"G:\FaddaRecData-a")),
+        r"Y:\Users\fadda-recs-b" => (b'Y', Path::new(r"G:\FaddaRecData-b")),
+        _ => return Err("Walk profiling requires an owned synthetic profile scope"),
+    };
+    if mode != "--analyze" || storage.root != expected_storage {
+        return Err("Unexpected walk profiling mode or scratch root");
+    }
+    let expected_guid = std::env::var("FADDA_CI_WALK_GUID")
+        .map_err(|_| "Expected owned source fixture identity")?;
+    if !analyze_all_local::fixed_guid(letter)
+        .ok()
+        .flatten()
+        .is_some_and(|guid| {
+            guid.trim_end_matches('\\')
+                .eq_ignore_ascii_case(expected_guid.trim_end_matches('\\'))
+        })
+    {
+        return Err("Walk profiling fixture identity changed");
+    }
+    fadda_index::ci_walk_profile::Capture::begin()
+        .map(Some)
+        .ok_or("Walk profiling is already active")
+}
+
 /// Persist completeness records atomically:
 /// - Always updates `last_scan_completeness.json` with the latest run.
 /// - Updates `last_cold_completeness.json` ONLY on full (cold MFT or walk) scans — NEVER
@@ -774,6 +817,9 @@ impl Engine {
                 && index.usn_journal_id != 0
                 && (!cold_ran || CacheScope::for_root(&self.target_root) == scope)
         });
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        let ci_index_write_attempted =
+            active_scope.is_some() && should_persist && idx_path.is_some();
         let saved_index = active_scope.is_some()
             && should_persist
             && idx_path
@@ -849,7 +895,16 @@ impl Engine {
                 live_os,
             )
         };
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        let ci_report_write_start = fadda_index::ci_walk_profile::is_active().then(Instant::now);
         persist_completeness_records(&self.storage, &completeness);
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        if let Some(start) = ci_report_write_start {
+            fadda_index::ci_walk_profile::record_persistence(
+                start.elapsed().as_nanos(),
+                ci_index_write_attempted,
+            );
+        }
         let completeness_notice_ar = Some(completeness.arabic_status_line());
         self.last_completeness = Some(completeness);
 
@@ -1844,9 +1899,32 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--bench") => run_bench(&mut engine),
         Some("--analyze") => {
+            #[cfg(all(windows, feature = "ci-walk-profile"))]
+            let walk_capture =
+                begin_ci_walk_profile(&args, &engine.storage).unwrap_or_else(|error| {
+                    eprintln!("{error}");
+                    std::process::exit(3);
+                });
             let (sum, _) = engine.analyze();
             #[cfg(windows)]
             write_analyze_benchmark(&engine.storage, sum.elapsed_ms);
+            #[cfg(all(windows, feature = "ci-walk-profile"))]
+            if let Some(capture) = walk_capture {
+                let json = capture
+                    .finish()
+                    .and_then(|report| report.to_json())
+                    .unwrap_or_else(|| {
+                        eprintln!("No complete scoped walk profile recorded");
+                        std::process::exit(3);
+                    });
+                let path = engine.storage.root.join("walk_profile.json");
+                if fadda_core::storage::write_guard::write_atomic_replace(&path, json.as_bytes())
+                    .is_err()
+                {
+                    eprintln!("Could not write hosted walk profile");
+                    std::process::exit(3);
+                }
+            }
             #[cfg(windows)]
             if std::env::var_os("FADDA_CAPTURE_USN_FIXTURE").as_deref()
                 == Some(std::ffi::OsStr::new("1"))

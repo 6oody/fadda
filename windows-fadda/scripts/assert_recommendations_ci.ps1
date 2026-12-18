@@ -1,6 +1,6 @@
 # Dot-sourced only by the hosted fixture harness; never accepts a caller-selected source root.
 function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourceAImage, $sourceA, $sourceBImage, $sourceB, $report,
-    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke') {
+    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke', [switch]$WalkProfile) {
     $scaled = $RecommendationProfile -eq 'scale50k'
     if ($scaled) { . (Join-Path $PSScriptRoot 'assert_recommendations_scale_ci.ps1') }
     $nonce = [guid]::NewGuid().ToString('N')
@@ -178,6 +178,56 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         }
     }
 
+    function Read-FixtureWalkProfile($cache, $scan) {
+        $path = Join-Path $cache 'walk_profile.json'
+        $length = (Get-Item -LiteralPath $path).Length
+        if ($length -le 0 -or $length -gt 4096) { throw 'Hosted walk profile payload was not bounded' }
+        $walk = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        Assert-ExactJsonFields $walk @(
+            'schema_version', 'walk_ns', 'aggregate_ns', 'completeness_write_ns', 'index_write_attempted',
+            'file_sample_stride', 'clock_pair_samples', 'clock_pair_p50_ns', 'clock_calibration_total_ns',
+            'read_dir_open', 'read_dir_next', 'path_metadata', 'directory_identity', 'file_hardlink_identity'
+        )
+        if ($walk.schema_version -ne 1 -or $walk.file_sample_stride -ne 64 -or
+            $walk.clock_pair_samples -ne 2048 -or $walk.index_write_attempted -isnot [bool] -or
+            $walk.index_write_attempted -or $walk.walk_ns -le 0) {
+            throw 'Hosted walk profile did not match the scoped diagnostic mode'
+        }
+        foreach ($name in @('walk_ns', 'aggregate_ns', 'completeness_write_ns',
+            'clock_pair_p50_ns', 'clock_calibration_total_ns')) {
+            $number = $walk.$name
+            if (($number -isnot [int] -and $number -isnot [long]) -or $number -lt 0) {
+                throw 'Hosted walk profile phase timing was not a bounded integer'
+            }
+        }
+        foreach ($name in @('read_dir_open', 'read_dir_next', 'path_metadata', 'directory_identity', 'file_hardlink_identity')) {
+            $event = $walk.$name
+            Assert-ExactJsonFields $event @('calls', 'samples', 'measured_ns')
+            foreach ($key in @('calls', 'samples', 'measured_ns')) {
+                $number = $event.$key
+                if (($number -isnot [int] -and $number -isnot [long]) -or $number -lt 0) {
+                    throw 'Hosted walk profile event metrics were not bounded integers'
+                }
+            }
+            if ($event.samples -le 0 -or $event.samples -gt $event.calls) {
+                throw 'Hosted walk profile sample counts were inconsistent'
+            }
+        }
+        # Every fixture entry is unaliased and ordinary. Next includes one EOF call per directory.
+        if ($walk.file_hardlink_identity.calls -ne $scan.indexed_files -or
+            $walk.directory_identity.calls -ne $scan.indexed_dirs -or
+            $walk.read_dir_open.calls -ne $scan.indexed_dirs -or
+            $walk.path_metadata.calls -ne ($scan.indexed_files + $scan.indexed_dirs - 1) -or
+            $walk.read_dir_next.calls -ne ($walk.path_metadata.calls + $walk.read_dir_open.calls) -or
+            $walk.directory_identity.samples -ne $walk.directory_identity.calls -or
+            $walk.read_dir_open.samples -ne $walk.read_dir_open.calls -or
+            $walk.path_metadata.samples -ne [Math]::Ceiling($walk.path_metadata.calls / 64.0) -or
+            $walk.file_hardlink_identity.samples -ne [Math]::Ceiling($walk.file_hardlink_identity.calls / 64.0)) {
+            throw 'Hosted walk profile counters did not match verified fixture coverage'
+        }
+        $walk
+    }
+
     function Assert-FixtureUnchanged($profile) {
         $after = Read-SeedTruth $profile $profile.Expected
         foreach ($file in $profile.Before.Keys) {
@@ -192,7 +242,17 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         if (Test-Path -LiteralPath $cache) { throw 'Fixture Analyze cache must be new' }
         $env:FADDA_DATA_DIR = $cache
         $env:FADDA_CAPTURE_ANALYZE_METRICS = '1'
-        $invocation = Invoke-ScopedFixtureCommand $profile '--analyze' $SequenceClock
+        if ($WalkProfile) {
+            $env:FADDA_CI_WALK_PROFILE = $RunnerEnvironment
+            $env:FADDA_CI_WALK_GUID = if ($profile.Id -eq 'a') { $sourceA.UniqueId } else { $sourceB.UniqueId }
+            try { $invocation = Invoke-ScopedFixtureCommand $profile '--analyze' $SequenceClock }
+            finally {
+                $env:FADDA_CI_WALK_PROFILE = $null
+                $env:FADDA_CI_WALK_GUID = $null
+            }
+        } else {
+            $invocation = Invoke-ScopedFixtureCommand $profile '--analyze' $SequenceClock
+        }
         [pscustomobject]@{ Cache = $cache; Invocation = $invocation }
     }
 
@@ -279,6 +339,10 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             advisory = $null
         }
         $report.sources += $profile.Evidence
+        if ($WalkProfile) {
+            $report.stage = 'verify-walk-profile-' + $profile.Id
+            $profile.Evidence.inventory.walk_profile = Read-FixtureWalkProfile $cache $scan
+        }
     }
     $report.first_completed_analyze_process_wall_ms = $report.sources[0].inventory.process_wall_ms
     $report.two_source_analyze_sequence_wall_ms = if ($scaled) { $analyzePhaseMs } else { $analyzeSequence.ElapsedMilliseconds }

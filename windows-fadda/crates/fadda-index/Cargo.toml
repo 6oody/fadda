@@ -3,5 +3,8 @@ name = "fadda-index"
 version.workspace = true
 edition.workspace = true
 
+[features]
+ci-walk-profile = []
+
 [dependencies]
 fadda-core = { path = "../fadda-core" }

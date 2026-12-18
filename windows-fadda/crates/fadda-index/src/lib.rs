@@ -22,9 +22,31 @@
 //!     [if parent_idx == u32::MAX: path_len: u16, path_utf8]
 //!   crc32c: u32 (hardware SSE4.2 / slicing-by-8 over entire payload before crc32c)
 
+#[cfg(all(windows, feature = "ci-walk-profile"))]
+pub mod ci_walk_profile;
 pub mod mft;
 pub mod mft_census;
 pub mod smart;
+
+// The ordinary build expands to just the original operation, without clocks or counters.
+macro_rules! ci_measure_walk {
+    ($stats:expr, $field:ident, $stride:expr, $operation:expr) => {{
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        {
+            ci_walk_profile::measure(
+                ($stats)
+                    .and_then(|stats| stats.ci_profile.as_mut())
+                    .map(|probe| &mut probe.$field),
+                $stride,
+                || $operation,
+            )
+        }
+        #[cfg(not(all(windows, feature = "ci-walk-profile")))]
+        {
+            $operation
+        }
+    }};
+}
 
 use fadda_core::{
     crc32c, CachedAiVerdict, DirAggregate, FxHashMap, FxHashSet, IndexedFileEntry,
@@ -505,11 +527,19 @@ impl PersistentIndex {
         let mut idx = Self::new(volume_serial, usn_journal_id, last_usn);
         idx.base_scan_mode = ScanMode::WalkFallback;
 
+        #[cfg(not(all(windows, feature = "ci-walk-profile")))]
         let mut stats = WalkStats::default();
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        let mut stats = WalkStats {
+            ci_profile: ci_walk_profile::is_active().then(ci_walk_profile::WalkTiming::default),
+            ..WalkStats::default()
+        };
         let mut visited_dirs: FxHashSet<u64> = FxHashSet::default();
         let mut seen_hardlinks: FxHashSet<u64> = FxHashSet::default();
 
-        let root_frn = path_to_frn(root);
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        let walk_start = stats.ci_profile.as_ref().map(|_| std::time::Instant::now());
+        let root_frn = ci_measure_walk!(Some(&mut stats), directory_identity, 1, path_to_frn(root));
         walk_dir_rec_tracked(
             root,
             root_frn,
@@ -520,9 +550,21 @@ impl PersistentIndex {
             &mut seen_hardlinks,
             &mut stats,
         )?;
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        let aggregate_start = walk_start.map(|start| {
+            if let Some(probe) = stats.ci_profile.as_mut() {
+                probe.walk_ns = start.elapsed().as_nanos();
+            }
+            std::time::Instant::now()
+        });
         smart::compact_tracked_files(&mut stats.tracked_files);
         idx.indexed_files = stats.tracked_files;
         idx.recompute_subtrees();
+        #[cfg(all(windows, feature = "ci-walk-profile"))]
+        if let (Some(start), Some(mut probe)) = (aggregate_start, stats.ci_profile.take()) {
+            probe.aggregate_ns = start.elapsed().as_nanos();
+            ci_walk_profile::publish(probe);
+        }
 
         let rec_vol = get_volume_space_stats_detailed(root);
         let fs_type = get_volume_filesystem_name(root);
@@ -1150,6 +1192,8 @@ struct WalkStats {
     hiberfil_bytes: u64,
     swapfile_bytes: u64,
     tracked_files: Vec<IndexedFileEntry>,
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    ci_profile: Option<ci_walk_profile::WalkTiming>,
 }
 
 #[inline]
@@ -1229,7 +1273,12 @@ fn stat_single_dir_tracked(
     };
     let mut subdirs = Vec::new();
     let open_dir = to_os_open_path(dir);
-    let rd = match fs::read_dir(&open_dir) {
+    let rd = match ci_measure_walk!(
+        stats.as_deref_mut(),
+        read_dir_open,
+        1,
+        fs::read_dir(&open_dir)
+    ) {
         Ok(r) => r,
         Err(_) => {
             if let Some(st) = stats.as_deref_mut() {
@@ -1238,11 +1287,34 @@ fn stat_single_dir_tracked(
             return Ok((agg, subdirs));
         }
     };
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    let (mut next_timing, capture_next) = (
+        ci_walk_profile::Calls::default(),
+        stats
+            .as_ref()
+            .is_some_and(|stats| stats.ci_profile.is_some()),
+    );
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    let mut raw_read_dir = rd;
+    // Includes the final EOF call. A local counter avoids tying the iterator to WalkStats.
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    let rd = std::iter::from_fn(|| {
+        ci_walk_profile::measure(
+            capture_next.then_some(&mut next_timing),
+            ci_walk_profile::FILE_SAMPLE_STRIDE,
+            || raw_read_dir.next(),
+        )
+    });
     for entry in rd.flatten() {
         let fname = entry.file_name();
         let canonical_child = dir.join(&fname);
         let open_child = entry.path();
-        let meta = match fs::symlink_metadata(&open_child) {
+        let meta = match ci_measure_walk!(
+            stats.as_deref_mut(),
+            path_metadata,
+            ci_walk_profile::FILE_SAMPLE_STRIDE,
+            fs::symlink_metadata(&open_child)
+        ) {
             Ok(m) => m,
             Err(_) => continue,
         };
@@ -1262,11 +1334,24 @@ fn stat_single_dir_tracked(
             continue;
         }
         if meta.is_dir() {
-            subdirs.push((canonical_child.clone(), path_to_frn(&open_child)));
+            subdirs.push((
+                canonical_child.clone(),
+                ci_measure_walk!(
+                    stats.as_deref_mut(),
+                    directory_identity,
+                    1,
+                    path_to_frn(&open_child)
+                ),
+            ));
         } else if meta.is_file() {
             // Hardlink deduplication: count multi-link files ONCE across the volume.
             if let Some(seen) = seen_hardlinks.as_deref_mut() {
-                if let Some(hl_key) = hardlink_dedup_key(&open_child, &meta) {
+                if let Some(hl_key) = ci_measure_walk!(
+                    stats.as_deref_mut(),
+                    file_hardlink_identity,
+                    ci_walk_profile::FILE_SAMPLE_STRIDE,
+                    hardlink_dedup_key(&open_child, &meta)
+                ) {
                     if !seen.insert(hl_key) {
                         if let Some(st) = stats.as_deref_mut() {
                             st.hardlink_extra_names_deduped =
@@ -1334,6 +1419,10 @@ fn stat_single_dir_tracked(
                 agg.has_executables = true;
             }
         }
+    }
+    #[cfg(all(windows, feature = "ci-walk-profile"))]
+    if let Some(probe) = stats.and_then(|stats| stats.ci_profile.as_mut()) {
+        probe.read_dir_next.merge(next_timing);
     }
     if agg.oldest_mtime_secs == u64::MAX {
         agg.oldest_mtime_secs = 0;
