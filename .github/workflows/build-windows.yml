@@ -152,3 +152,29 @@ jobs:
             windows-fadda/target/release/fadda.exe.sha256
             windows-fadda/target/release/ui-previews/*.png
             fadda-v1.8-src.zip
+      - name: Compile unsigned installer for internal QA
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($compiler) {
+            $iscc = $compiler.Source
+          } else {
+            $iscc = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
+              Where-Object { $_ } |
+              ForEach-Object { Join-Path $_ 'Inno Setup 6\ISCC.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ } |
+              Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup 6 compiler is unavailable on the Windows runner' }
+          & $iscc 'installer\fadda.iss'
+          if ($LASTEXITCODE -ne 0) { throw "Inno compiler exited $LASTEXITCODE" }
+          $installer = @(Get-ChildItem 'installer\Output' -Filter 'Fadda-Setup-*-UNSIGNED.exe')
+          if ($installer.Count -ne 1) { throw 'Expected exactly one unsigned internal QA installer' }
+          Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256 | Format-List
+      - name: Upload unsigned internal QA installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: fadda-installer-unsigned-internal-qa
+          path: windows-fadda/installer/Output/Fadda-Setup-*-UNSIGNED.exe
+          if-no-files-found: error

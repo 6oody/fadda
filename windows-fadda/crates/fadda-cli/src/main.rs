@@ -53,6 +53,80 @@ const EMBEDDED_REFPACK_BYTES: &[u8] = include_bytes!("../../../assets/refpack.bi
 const WARM_COMPACT_USN_THRESHOLD: usize = 2000;
 const WARM_COMPACT_AI_THRESHOLD: usize = 500;
 
+/// A warm index is valid only for one explicit drive root and its current local volume.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CacheScope {
+    key: String,
+}
+
+impl CacheScope {
+    #[cfg(any(windows, test))]
+    fn drive_letter(root: &Path) -> Option<u8> {
+        match root.to_str()?.as_bytes() {
+            [letter, b':', b'\\' | b'/'] if letter.is_ascii_alphabetic() => {
+                Some(letter.to_ascii_uppercase())
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn new(letter: u8, volume_guid: &str) -> Self {
+        let digest = fadda_core::sha256_hex(volume_guid.to_ascii_lowercase().as_bytes());
+        Self {
+            key: format!("{}-{digest}", char::from(letter)),
+        }
+    }
+
+    fn for_root(root: &Path) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetVolumeNameForVolumeMountPointW(
+                    mount_point: *const u16,
+                    volume_name: *mut u16,
+                    length: u32,
+                ) -> i32;
+            }
+            let letter = Self::drive_letter(root)?;
+            let mount_point = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+            let mut volume_name = [0u16; 64];
+            let ok = unsafe {
+                GetVolumeNameForVolumeMountPointW(
+                    mount_point.as_ptr(),
+                    volume_name.as_mut_ptr(),
+                    volume_name.len() as u32,
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            let len = volume_name.iter().position(|&unit| unit == 0)?;
+            if len == 0 {
+                return None;
+            }
+            let volume_guid = String::from_utf16(&volume_name[..len]).ok()?;
+            Some(Self::new(letter, &volume_guid))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = root;
+            None
+        }
+    }
+
+    fn index_path(&self, storage: &StorageRoot) -> PathBuf {
+        storage.root.join(format!("index-{}.db", self.key))
+    }
+
+    fn cold_proof_path(&self, storage: &StorageRoot) -> PathBuf {
+        storage
+            .root
+            .join(format!("last_cold_completeness-{}.json", self.key))
+    }
+}
+
 struct Engine {
     storage: StorageRoot,
     settings: FaddaSettings,
@@ -61,11 +135,13 @@ struct Engine {
     target_root: PathBuf,
     /// Cached in-memory index across repeated analyze calls (GUI & --bench).
     cached_index: Option<PersistentIndex>,
+    cached_index_scope: Option<CacheScope>,
+    last_gui_cleanup_scope: Option<CacheScope>,
     last_tokens: Vec<ProvenSafeToken>,
     last_items: Vec<AnalyzedItem>,
     last_inventory: Option<fadda_core::DriveInventoryReport>,
     last_completeness: Option<ScanCompletenessReport>,
-    last_cold_completeness: Option<ScanCompletenessReport>,
+    last_cold_completeness: Option<(CacheScope, ScanCompletenessReport)>,
 }
 
 /// Properly escape a string for embedding inside a JSON double-quoted string literal.
@@ -122,24 +198,10 @@ fn persist_completeness_records(storage: &StorageRoot, report: &ScanCompleteness
     }
 }
 
-/// Load the last persisted FULL (cold) completeness proof from disk (used by fresh-process warm
-/// runs so cold MFT counters are carried forward instead of zeroed).
-fn load_persisted_cold_proof(storage: &StorageRoot) -> Option<ScanCompletenessReport> {
-    if let Ok(txt) = fs::read_to_string(storage.cold_completeness_path()) {
-        if let Some(rep) = ScanCompletenessReport::from_json(&txt) {
-            if rep.scan_mode != ScanMode::UsnIncremental {
-                return Some(rep);
-            }
-        }
-    }
-    if let Ok(txt) = fs::read_to_string(storage.scan_completeness_path()) {
-        if let Some(rep) = ScanCompletenessReport::from_json(&txt) {
-            if rep.scan_mode != ScanMode::UsnIncremental {
-                return Some(rep);
-            }
-        }
-    }
-    None
+/// Global reports are for --completeness; warm analysis reads only a matching scoped proof.
+fn load_cold_proof(path: &Path) -> Option<ScanCompletenessReport> {
+    let txt = fs::read_to_string(path).ok()?;
+    ScanCompletenessReport::from_json(&txt).filter(|rep| rep.scan_mode != ScanMode::UsnIncremental)
 }
 
 /// Fast O(1) probe (`FindFirstFileW` on Windows) of root OS paging/hibernation files so warm runs
@@ -296,7 +358,6 @@ impl Engine {
         );
         // Install or upgrade embedded signed pack (anti-rollback protected)
         let _ = netref.verify_and_install_pack(EMBEDDED_REFPACK_BYTES);
-        let last_cold_completeness = load_persisted_cold_proof(&storage);
         let settings = FaddaSettings::load_from(&storage.settings_path());
         Ok(Self {
             storage,
@@ -305,11 +366,13 @@ impl Engine {
             netref,
             target_root,
             cached_index: None,
+            cached_index_scope: None,
+            last_gui_cleanup_scope: None,
             last_tokens: Vec::new(),
             last_items: Vec::new(),
             last_inventory: None,
             last_completeness: None,
-            last_cold_completeness,
+            last_cold_completeness: None,
         })
     }
 
@@ -318,7 +381,8 @@ impl Engine {
     /// preserves the cold proof in `last_cold_completeness.json`.
     fn analyze(&mut self) -> (UiSummary, Vec<AnalyzedItem>) {
         let t0 = Instant::now();
-        let idx_path = self.storage.index_path();
+        let scope = CacheScope::for_root(&self.target_root);
+        let idx_path = scope.as_ref().map(|s| s.index_path(&self.storage));
         let scan_start_vol = get_volume_space_stats_detailed(&self.target_root);
         let mut warm_path = false;
         let mut cold_ran = false;
@@ -326,14 +390,26 @@ impl Engine {
         let mut usn_changed_records: usize = 0;
         let mut cold_completeness: Option<ScanCompletenessReport> = None;
 
-        // Reuse in-memory index if already loaded (GUI / --bench), else load from disk (mmap on Windows).
-        let loaded_opt = match self.cached_index.take() {
-            Some(mem_idx) => Ok(mem_idx),
-            None => PersistentIndex::load_verified(&idx_path),
+        // Never reuse a volume-wide journal for a different root or unverified volume.
+        // Old unscoped index.db is intentionally ignored.
+        let previous_scope = self.cached_index_scope.take();
+        let memory_index = self.cached_index.take();
+        let loaded_opt = match (scope.as_ref(), idx_path.as_deref()) {
+            (Some(scope), Some(path)) => match memory_index {
+                Some(index) if previous_scope.as_ref() == Some(scope) => Ok(index),
+                _ => PersistentIndex::load_verified(path),
+            },
+            _ => Err("No verified volume scope for this scan root".into()),
         };
 
         let mut index = match loaded_opt {
-            Ok(mut loaded) => match self.try_usn_incremental(&mut loaded) {
+            Ok(mut loaded) => match self.try_usn_incremental(&mut loaded).and_then(|records| {
+                if CacheScope::for_root(&self.target_root) == scope {
+                    Ok(records)
+                } else {
+                    Err(FallbackReason::JournalIdChanged)
+                }
+            }) {
                 Ok(changed_records) => {
                     warm_path = true;
                     usn_changed_records = changed_records;
@@ -351,8 +427,9 @@ impl Engine {
                 }
             },
             Err(e) => {
-                fallback_notice =
-                    Some(FallbackReason::IndexCorruptOrVersionMismatch(e).arabic_notice());
+                fallback_notice = scope
+                    .as_ref()
+                    .map(|_| FallbackReason::IndexCorruptOrVersionMismatch(e).arabic_notice());
                 cold_ran = true;
                 let (cold_idx, rep, mft_notice) = self.cold_scan();
                 cold_completeness = Some(rep);
@@ -579,12 +656,25 @@ impl Engine {
             || model_changed
             || usn_changed_records >= WARM_COMPACT_USN_THRESHOLD
             || fresh_judged_count >= WARM_COMPACT_AI_THRESHOLD;
-        if should_persist {
-            let _ = index.save_atomic(&idx_path);
-        }
+        // Walk/failed scans remain available to the current GUI, but are not reusable USN bases.
+        // Recheck the mount before persisting a cold index, in case its media changed mid-scan.
+        let active_scope = scope.as_ref().filter(|_| {
+            index.base_scan_mode == ScanMode::MftDirect
+                && index.usn_journal_id != 0
+                && (!cold_ran || CacheScope::for_root(&self.target_root) == scope)
+        });
+        let saved_index = active_scope.is_some()
+            && should_persist
+            && idx_path
+                .as_deref()
+                .is_some_and(|path| index.save_atomic(path).is_ok());
 
         // Finalize & persist completeness self-check record on EVERY analyze run.
-        let index_db_bytes = fs::metadata(&idx_path).map(|m| m.len()).unwrap_or(0);
+        let index_db_bytes = active_scope
+            .and(idx_path.as_deref())
+            .and_then(|path| fs::metadata(path).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
         let reconcile_vol = get_volume_space_stats_detailed(&self.target_root);
         let completeness = if let Some(mut rep) = cold_completeness {
             rep.timestamp_unix = now_secs;
@@ -607,13 +697,23 @@ impl Engine {
                     reconcile_vol.os_available_free_bytes,
                 );
             }
-            self.last_cold_completeness = Some(rep.clone());
+            if let Some(scope) = active_scope {
+                if saved_index {
+                    write_text_atomic(&scope.cold_proof_path(&self.storage), &rep.to_json());
+                }
+                self.last_cold_completeness = Some((scope.clone(), rep.clone()));
+            } else {
+                self.last_cold_completeness = None;
+            }
             rep
         } else {
-            let base_cold = self
-                .last_cold_completeness
-                .clone()
-                .or_else(|| load_persisted_cold_proof(&self.storage));
+            let base_cold = active_scope.and_then(|scope| {
+                self.last_cold_completeness
+                    .as_ref()
+                    .filter(|(previous, _)| previous == scope)
+                    .map(|(_, report)| report.clone())
+                    .or_else(|| load_cold_proof(&scope.cold_proof_path(&self.storage)))
+            });
             let fs_name = base_cold
                 .as_ref()
                 .filter(|c| !c.filesystem_type.is_empty())
@@ -655,6 +755,7 @@ impl Engine {
             index.build_inventory_report(&drv_letter, elapsed_so_far, now_secs, &items, true);
         self.last_inventory = Some(inventory);
         self.cached_index = Some(index);
+        self.cached_index_scope = active_scope.cloned();
 
         // O(S * depth) deduplication of nested SAFE items so child dirs of an already-SAFE parent
         // aren't double-counted.
@@ -713,6 +814,18 @@ impl Engine {
                 .chars()
                 .next()
                 .unwrap_or('C');
+            let root_frn = fadda_index::path_to_frn(&self.target_root);
+            if index.base_scan_mode != ScanMode::MftDirect
+                || !index.nodes.get(&root_frn).is_some_and(|node| {
+                    node.parent_frn == root_frn
+                        && CacheScope::drive_letter(&node.full_path)
+                            == CacheScope::drive_letter(&self.target_root)
+                })
+            {
+                return Err(FallbackReason::IndexCorruptOrVersionMismatch(
+                    "Index root does not match the mounted volume root".into(),
+                ));
+            }
             let state = fadda_usn::win_usn::query_journal(drv)?;
             validate_journal_cursor(index, &state)?;
             let (recs, next_cursor) =
@@ -975,9 +1088,14 @@ impl DesktopGuiBackend for Engine {
             if self.target_root != new_root {
                 self.target_root = new_root;
                 self.cached_index = None;
+                self.cached_index_scope = None;
             }
         }
-        self.analyze()
+        let initial_scope = CacheScope::for_root(&self.target_root);
+        let output = self.analyze();
+        self.last_gui_cleanup_scope = initial_scope
+            .filter(|scope| CacheScope::for_root(&self.target_root).as_ref() == Some(scope));
+        output
     }
 
     fn on_delete_safe(&mut self, selection: &CleanupSelection) -> ActionResult {
@@ -986,8 +1104,11 @@ impl DesktopGuiBackend for Engine {
         let matches_drive = drive.len() == 1
             && drive[0].is_ascii_alphabetic()
             && self.target_root == Path::new(&expected_root);
+        let current_scope = CacheScope::for_root(&self.target_root);
         let paths: HashSet<&Path> = selection.paths.iter().map(PathBuf::as_path).collect();
         if !matches_drive
+            || current_scope.is_none()
+            || current_scope != self.last_gui_cleanup_scope
             || paths.is_empty()
             || paths.len() != selection.paths.len()
             || paths.iter().any(|path| {
@@ -1598,6 +1719,38 @@ mod tests {
     use fadda_core::NtfsMetadataBreakdown;
 
     #[test]
+    fn only_explicit_full_drive_roots_are_cacheable() {
+        assert_eq!(CacheScope::drive_letter(Path::new(r"c:\")), Some(b'C'));
+        assert_eq!(CacheScope::drive_letter(Path::new("G:/")), Some(b'G'));
+        for target in ["C:", r"C:\Users", r"\\server\share", ".", r"D:\Mount\"] {
+            assert_eq!(CacheScope::drive_letter(Path::new(target)), None);
+        }
+    }
+
+    #[test]
+    fn cache_files_are_separated_by_mount_root_and_volume_guid() {
+        let storage = StorageRoot {
+            root: PathBuf::from("fadda-data"),
+        };
+        let first = CacheScope::new(b'C', "volume-A");
+        let alternate_letter = CacheScope::new(b'G', "volume-A");
+        let replacement_media = CacheScope::new(b'C', "volume-B");
+        assert_eq!(first, CacheScope::new(b'C', "VOLUME-a"));
+        for other in [alternate_letter, replacement_media] {
+            assert_ne!(first.index_path(&storage), other.index_path(&storage));
+            assert_ne!(
+                first.cold_proof_path(&storage),
+                other.cold_proof_path(&storage)
+            );
+        }
+        assert_ne!(first.index_path(&storage), storage.index_path());
+        assert_ne!(
+            first.cold_proof_path(&storage),
+            storage.cold_completeness_path()
+        );
+    }
+
+    #[test]
     fn json_escape_quotes_and_escapes_windows_paths() {
         let raw = r#"C:\Users\bodyz\AppData\Roaming\My "App"\Cache"#;
         let esc = json_escape(raw);
@@ -1776,7 +1929,8 @@ mod tests {
             os_available_free_bytes: 203_718_656,
             sampling_method: "FSCTL_GET_NTFS_VOLUME_DATA",
         };
-        let loaded_cold = load_persisted_cold_proof(&storage).expect("cold proof must load");
+        let loaded_cold =
+            load_cold_proof(&storage.cold_completeness_path()).expect("cold proof must load");
         let warm = build_warm_completeness_report(
             Some(&loaded_cold),
             ScanMode::MftDirect,
