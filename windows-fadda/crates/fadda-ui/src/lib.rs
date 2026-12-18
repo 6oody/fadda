@@ -3,6 +3,7 @@
 //! covering Cleaner, AppMove, Undelete, and Settings with real Windows Arabic shaping & RTL.
 //! Legacy fallback: zero-dependency Win32 RTL window (`run_native_rtl_window`).
 
+pub mod batch_scan;
 pub mod layout;
 pub mod state;
 #[cfg(windows)]
