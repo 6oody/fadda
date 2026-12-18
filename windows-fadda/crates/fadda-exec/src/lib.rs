@@ -1,4 +1,4 @@
-//! Safe Executor + 30-day Quarantine (non-C:) + Real Volume-Measured Freed Space.
+//! Safe Executor + 30-day Quarantine (non-C:) + Observed Volume Free-Space Change.
 //! - SAFE deletion accepts ONLY `ProvenSafeToken` and re-runs Guard + Rebuild Proof right before delete.
 //! - When C: free space < critical_free_mb (e.g. 512 MB), SAFE temp/cache items bypass quarantine
 //!   so space is actually freed immediately (Owner Decision 5).
@@ -18,25 +18,20 @@ pub struct DeleteReport {
     pub deleted_items: usize,
     pub skipped_items: usize,
     pub estimated_bytes: u64,
-    pub volume_free_before: u64,
-    pub volume_free_after: u64,
+    pub volume_free_before: Option<u64>,
+    pub volume_free_after: Option<u64>,
     pub bypassed_quarantine_low_disk: bool,
     pub skipped_reasons: Vec<(PathBuf, String)>,
 }
 
 impl DeleteReport {
-    pub fn measured_freed_bytes(&self) -> u64 {
-        self.volume_free_after
-            .saturating_sub(self.volume_free_before)
-    }
-
-    /// Dry runs report the estimate; live runs report only the observed free-space gain.
-    pub fn display_freed_bytes(&self) -> u64 {
+    /// Signed change in space available to the caller on the sampled volume.
+    /// Not uniquely attributable to this operation; absent for dry runs or failed probes.
+    pub fn observed_free_space_change_bytes(&self) -> Option<i128> {
         if self.dry_run {
-            self.estimated_bytes
-        } else {
-            self.measured_freed_bytes()
+            return None;
         }
+        Some(i128::from(self.volume_free_after?) - i128::from(self.volume_free_before?))
     }
 }
 
@@ -83,16 +78,16 @@ impl SafeExecutor {
         dry_run: bool,
         allow_quarantine_bypass: bool,
     ) -> DeleteReport {
-        let free_before = get_volume_free_bytes(target_volume);
-        let low_disk =
-            allow_quarantine_bypass && free_before > 0 && free_before < self.critical_free_bytes;
+        let free_before = probe_volume_free_bytes(target_volume);
+        let low_disk = allow_quarantine_bypass
+            && free_before.is_some_and(|free| free > 0 && free < self.critical_free_bytes);
         let mut rep = DeleteReport {
             dry_run,
             deleted_items: 0,
             skipped_items: 0,
             estimated_bytes: 0,
             volume_free_before: free_before,
-            volume_free_after: free_before,
+            volume_free_after: None,
             bypassed_quarantine_low_disk: low_disk,
             skipped_reasons: Vec::new(),
         };
@@ -159,11 +154,9 @@ impl SafeExecutor {
             }
         }
 
-        rep.volume_free_after = if dry_run {
-            free_before
-        } else {
-            get_volume_free_bytes(target_volume)
-        };
+        if !dry_run {
+            rep.volume_free_after = probe_volume_free_bytes(target_volume);
+        }
         rep
     }
 
@@ -174,14 +167,14 @@ impl SafeExecutor {
         paths: &[PathBuf],
         target_volume: &Path,
     ) -> DeleteReport {
-        let free_before = get_volume_free_bytes(target_volume);
+        let free_before = probe_volume_free_bytes(target_volume);
         let mut rep = DeleteReport {
             dry_run: false,
             deleted_items: 0,
             skipped_items: 0,
             estimated_bytes: 0,
             volume_free_before: free_before,
-            volume_free_after: free_before,
+            volume_free_after: None,
             bypassed_quarantine_low_disk: false,
             skipped_reasons: Vec::new(),
         };
@@ -227,7 +220,7 @@ impl SafeExecutor {
             }
         }
 
-        rep.volume_free_after = get_volume_free_bytes(target_volume);
+        rep.volume_free_after = probe_volume_free_bytes(target_volume);
         rep
     }
 
@@ -417,8 +410,13 @@ fn dir_or_file_size(path: &Path) -> u64 {
     0
 }
 
-#[cfg(windows)]
+/// Legacy numeric probe. Reports must use the optional probe instead.
 pub fn get_volume_free_bytes(volume: &Path) -> u64 {
+    probe_volume_free_bytes(volume).unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn probe_volume_free_bytes(volume: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     extern "system" {
         fn GetDiskFreeSpaceExW(
@@ -433,16 +431,12 @@ pub fn get_volume_free_bytes(volume: &Path) -> u64 {
     let mut total = 0u64;
     let mut free = 0u64;
     let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-    if ok != 0 {
-        avail
-    } else {
-        0
-    }
+    (ok != 0).then_some(avail)
 }
 
 #[cfg(not(windows))]
-pub fn get_volume_free_bytes(_volume: &Path) -> u64 {
-    0
+fn probe_volume_free_bytes(_volume: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]
@@ -450,37 +444,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dry_run_display_bytes_always_uses_estimated_bytes_even_with_background_churn() {
+    fn dry_run_does_not_report_an_observed_change() {
         let rep = DeleteReport {
             dry_run: true,
             deleted_items: 43,
             skipped_items: 0,
             estimated_bytes: 1_438_814_044, // ~1.34 GB
-            volume_free_before: 228_000_000,
-            volume_free_after: 228_004_096, // +4 KB background OS churn
+            volume_free_before: Some(228_000_000),
+            volume_free_after: Some(228_004_096), // +4 KiB background churn
             bypassed_quarantine_low_disk: true,
             skipped_reasons: Vec::new(),
         };
-        assert_eq!(rep.display_freed_bytes(), 1_438_814_044);
+        assert_eq!(rep.observed_free_space_change_bytes(), None);
     }
 
     #[test]
-    fn live_display_bytes_never_substitutes_an_estimate_for_measured_gain() {
+    fn live_observed_change_distinguishes_a_missing_probe_and_signed_changes() {
         let mut rep = DeleteReport {
             dry_run: false,
             estimated_bytes: 8192,
-            volume_free_before: 16384,
-            volume_free_after: 16384,
+            volume_free_before: None,
+            volume_free_after: None,
             deleted_items: 1,
             skipped_items: 0,
             bypassed_quarantine_low_disk: false,
             skipped_reasons: Vec::new(),
         };
-        assert_eq!(rep.display_freed_bytes(), 0);
-        rep.volume_free_after = 12288;
-        assert_eq!(rep.display_freed_bytes(), 0);
-        rep.volume_free_after = 20480;
-        assert_eq!(rep.display_freed_bytes(), 4096);
+        for (before, after, expected) in [
+            (None, Some(4096), None),
+            (Some(4096), None, None),
+            (Some(0), Some(0), Some(0)),
+            (Some(16_384), Some(12_288), Some(-4096)),
+            (Some(16_384), Some(20_480), Some(4096)),
+            (Some(0), Some(u64::MAX), Some(i128::from(u64::MAX))),
+        ] {
+            rep.volume_free_before = before;
+            rep.volume_free_after = after;
+            assert_eq!(rep.observed_free_space_change_bytes(), expected);
+        }
     }
 
     #[test]

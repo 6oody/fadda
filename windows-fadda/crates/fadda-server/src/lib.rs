@@ -875,6 +875,18 @@ fn serialize_analysis_report(drive_filter: &str, state: &Arc<Mutex<AppState>>) -
     )
 }
 
+/// The old numeric field cannot represent unknown or negative change. New clients
+/// use the nullable signed observation instead; never promote an estimate into it.
+fn legacy_positive_observation(observed: Option<i128>) -> u64 {
+    observed
+        .and_then(|change| u64::try_from(change).ok())
+        .unwrap_or(0)
+}
+
+fn observed_change_json(observed: Option<i128>) -> String {
+    observed.map_or_else(|| "null".into(), |change| change.to_string())
+}
+
 fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) {
     let Some(item_id) = json_str_field(body, "itemId") else {
         return (400, r#"{"error":"itemId مطلوب"}"#.into());
@@ -906,15 +918,14 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
     let exec = SafeExecutor::new(storage, 512);
     let vol = PathBuf::from(format!("{}:\\", item.drive_letter));
     let mut deleted = 0usize;
-    let mut freed = 0u64;
+    let mut observed = None;
 
     if let Some(tok) = tok_opt {
         let rep = exec.execute_safe(&[tok], &vol, false);
         deleted = rep.deleted_items;
-        freed = rep.display_freed_bytes().max(item.size_bytes);
+        observed = rep.observed_free_space_change_bytes();
     } else if use_quarantine && exec.quarantine_move(Path::new(&item.path)).is_ok() {
         deleted = 1;
-        freed = item.size_bytes;
     }
 
     if deleted > 0 {
@@ -925,9 +936,9 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
         st.push_activity(
             "delete",
             format!("حذف: {}", item.name),
-            format!("تحرير {freed} بايت"),
+            "عملية تنظيف؛ تغير المساحة يُعرض منفصلاً".into(),
             &item.drive_letter,
-            freed,
+            0,
             "success",
         );
     }
@@ -935,10 +946,11 @@ fn handle_clean_item(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String) 
     (
         200,
         format!(
-            "{{\"deletedCount\":{},\"skippedCount\":{},\"freedBytes\":{},\"quarantined\":{},\"quarantineIds\":[],\"messageAr\":{}}}",
+            "{{\"deletedCount\":{},\"skippedCount\":{},\"freedBytes\":{},\"observedAvailableChangeBytes\":{},\"quarantined\":{},\"quarantineIds\":[],\"messageAr\":{}}}",
             deleted,
             if deleted > 0 { 0 } else { 1 },
-            freed,
+            legacy_positive_observation(observed),
+            observed_change_json(observed),
             use_quarantine,
             jstr(&format!("تم تنظيف «{}» بنجاح", item.name))
         ),
@@ -971,7 +983,7 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
     if batch_tokens.is_empty() {
         return (
             200,
-            r#"{"deletedCount":0,"skippedCount":0,"freedBytes":0,"quarantined":true,"quarantineIds":[],"messageAr":"لا توجد عناصر آمنة متبقية"}"#.into(),
+            r#"{"deletedCount":0,"skippedCount":0,"freedBytes":0,"observedAvailableChangeBytes":null,"quarantined":true,"quarantineIds":[],"messageAr":"لا توجد عناصر آمنة متبقية"}"#.into(),
         );
     }
 
@@ -985,7 +997,9 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
         }
     ));
     let rep = exec.execute_safe(&batch_tokens, &vol, false);
-    let freed = rep.display_freed_bytes();
+    let observed = (drive_filter != "ALL")
+        .then(|| rep.observed_free_space_change_bytes())
+        .flatten();
 
     {
         let mut st = state.lock().unwrap();
@@ -999,7 +1013,7 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
             format!("تنظيف شامل ({} عنصر)", rep.deleted_items),
             format!("تم نقل العناصر للحجر الآمن ({drive_filter})"),
             &drive_filter,
-            freed,
+            0,
             "success",
         );
     }
@@ -1007,10 +1021,11 @@ fn handle_clean_batch(body: &str, state: &Arc<Mutex<AppState>>) -> (u16, String)
     (
         200,
         format!(
-            "{{\"deletedCount\":{},\"skippedCount\":{},\"freedBytes\":{},\"quarantined\":{},\"quarantineIds\":[],\"messageAr\":{}}}",
+            "{{\"deletedCount\":{},\"skippedCount\":{},\"freedBytes\":{},\"observedAvailableChangeBytes\":{},\"quarantined\":{},\"quarantineIds\":[],\"messageAr\":{}}}",
             rep.deleted_items,
             rep.skipped_items,
-            freed,
+            legacy_positive_observation(observed),
+            observed_change_json(observed),
             !rep.bypassed_quarantine_low_disk,
             jstr(&format!("تم تنظيف {} عنصر آمن بنجاح", rep.deleted_items))
         ),

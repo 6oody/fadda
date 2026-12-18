@@ -1010,12 +1010,11 @@ impl Engine {
             let _ = exec.purge_expired_quarantine(self.settings.quarantine_days);
         }
         let rep = exec.execute_safe(&self.last_tokens, &self.target_root, dry_run);
-        // Dry-run ALWAYS uses estimated_bytes (never noisy OS free-space churn).
-        let freed_mb = rep.display_freed_bytes() as f64 / 1_048_576.0;
         if dry_run {
+            let estimated_mib = rep.estimated_bytes as f64 / 1_048_576.0;
             ActionResult::Info(format!(
-                "تجربة آمنة (لم يُمسح شيء): {} عنصر آمن — سيوفّر {:.1} ميجا (تم تخطي {} عنصر)",
-                rep.deleted_items, freed_mb, rep.skipped_items
+                "تجربة آمنة (لم يُمسح شيء): {} عنصر آمن — حجم الملفات التقريبي {estimated_mib:.1} MiB (تم تخطي {} عنصر)",
+                rep.deleted_items, rep.skipped_items
             ))
         } else if rep.deleted_items == 0 && rep.skipped_items > 0 {
             let reason = rep
@@ -1030,9 +1029,15 @@ impl Engine {
         } else if rep.deleted_items == 0 {
             ActionResult::Info("لم يتم حذف أي عناصر — ربما تم تنظيفها مسبقاً".into())
         } else {
+            let observed = match rep.observed_free_space_change_bytes() {
+                Some(bytes) => {
+                    format!("التغيّر المرصود في المساحة المتاحة على قرص المصدر: {bytes:+} بايت")
+                }
+                None => "تعذّر قياس التغيّر في المساحة المتاحة على قرص المصدر".to_owned(),
+            };
             ActionResult::Ok(format!(
-                "تم تنظيف {} عنصر بنجاح — رجعلك {:.1} ميجا (تم تخطي {} عنصر)",
-                rep.deleted_items, freed_mb, rep.skipped_items
+                "تم تنظيف {} عنصر بنجاح — {observed} (تم تخطي {} عنصر)",
+                rep.deleted_items, rep.skipped_items
             ))
         }
     }
