@@ -7,3 +7,7 @@
 ## Question and evidence required
 
 Set an evidence model for versioned rebuildable categories, protected lookalikes, review/abstention, and independent hard protection. Build a labeled held-out corpus on disposable fixtures. Measure precision, false-safe cases and coverage separately; any protected false-safe fails the test. Compare deterministic proof ranking to a local model in shadow mode. Local AI can improve order and explanations, never loosen action safety. Keep proposal latency measured alongside corpus quality.
+
+## Firefox cache proof slice
+
+Restrict Firefox `cache2` proof to the canonical local-profile folder shape, rather than finding independent substrings anywhere in a path. Synthetic regressions preserve the expected cache directory and reject cache-like backups, nested lookalikes, roaming profiles and ambiguous suffixes. See [Mozilla's cache implementation](https://searchfox.org/firefox-main/source/netwerk/cache2/CacheFileIOManager.cpp#3495-3522). A matching path shape is not by itself live ownership, complete scan evidence or blanket authorization for every descendant. Other app rules still need independent review and fixtures.

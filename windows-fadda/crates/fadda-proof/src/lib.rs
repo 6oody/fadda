@@ -694,6 +694,31 @@ pub struct SystemDirSizes {
     pub system_volume_info: u64,
 }
 
+/// V1 matches the conventional Windows local-profile cache root only.
+/// Do not grant proof to redirected, packaged, roaming, or nested lookalikes.
+fn firefox_cache2_exact_path_v1(norm: &str) -> bool {
+    let mut parts = norm.split('\\');
+    let Some(drive) = parts.next().map(str::as_bytes) else {
+        return false;
+    };
+    if drive.len() != 2 || !drive[0].is_ascii_lowercase() || drive[1] != b':' {
+        return false;
+    }
+    let valid_name = |name: &str| {
+        !name.contains('\u{fffd}')
+            && fadda_core::storage::write_guard::validate_component(name).is_ok()
+    };
+    if parts.next() != Some("users") || !parts.next().is_some_and(valid_name) {
+        return false;
+    }
+    for expected in ["appdata", "local", "mozilla", "firefox", "profiles"] {
+        if parts.next() != Some(expected) {
+            return false;
+        }
+    }
+    parts.next().is_some_and(valid_name) && parts.next() == Some("cache2") && parts.next().is_none()
+}
+
 pub struct RebuildProof;
 
 impl RebuildProof {
@@ -713,7 +738,12 @@ impl RebuildProof {
 
         for rule in RULES {
             match rule.id {
-                "firefox_cache2" | "zen_cache2" => {
+                "firefox_cache2" => {
+                    if firefox_cache2_exact_path_v1(norm) {
+                        return Some(rule);
+                    }
+                }
+                "zen_cache2" => {
                     if in_appdata_local_roaming
                         && norm.contains(rule.path_contains)
                         && norm.contains("\\cache2")
@@ -1240,6 +1270,32 @@ mod tests {
             abstained,
             explanation_ar: String::new(),
             explanation_en: String::new(),
+        }
+    }
+
+    #[test]
+    fn firefox_cache2_v1_proves_only_the_conventional_local_cache_root() {
+        let netref = NetRefVerdict::default();
+        let actual = Path::new(
+            r"C:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2",
+        );
+        let (tier, rule) = RebuildProof::classify_path_rules(actual, None, &netref);
+        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(rule.map(|r| r.id), Some("firefox_cache2"));
+
+        for lookalike in [
+            r"G:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2-backup",
+            r"G:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\bookmarkbackups\cache2",
+            r"G:\Users\Alice\AppData\Roaming\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2",
+            r"G:\Backup\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2",
+            r"G:\Users\Alice\AppData\Local\Other\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2",
+            r"G:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2:stream",
+            r"G:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2\unknown",
+        ] {
+            let (tier, rule) =
+                RebuildProof::classify_path_rules(Path::new(lookalike), None, &netref);
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{lookalike}");
+            assert!(rule.is_none(), "{lookalike}");
         }
     }
 
