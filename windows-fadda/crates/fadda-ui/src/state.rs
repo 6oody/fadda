@@ -508,7 +508,6 @@ pub enum WorkerEvent {
     },
     QuarantinedSmart {
         result: ActionResult,
-        removed_paths: Vec<PathBuf>,
         drives: Vec<NativeDriveInfo>,
         has_quarantine: bool,
     },
@@ -638,7 +637,6 @@ where
                     let has_quarantine = backend.has_quarantine_items();
                     Some(WorkerEvent::QuarantinedSmart {
                         result,
-                        removed_paths: paths,
                         drives,
                         has_quarantine,
                     })
@@ -1226,7 +1224,6 @@ impl AppState {
             }
             WorkerEvent::QuarantinedSmart {
                 result,
-                removed_paths,
                 drives,
                 has_quarantine,
             } => {
@@ -1235,20 +1232,16 @@ impl AppState {
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 self.can_undo = has_quarantine;
                 self.apply_drives(drives, false);
-                if matches!(result, ActionResult::Ok(_)) {
-                    let removed: HashSet<String> = removed_paths
-                        .iter()
-                        .map(|p| p.to_string_lossy().to_ascii_lowercase())
-                        .collect();
-                    if let Some(ref mut inv) = self.inventory {
-                        inv.smart_findings.retain(|f| {
-                            !removed.contains(&f.path.to_string_lossy().to_ascii_lowercase())
-                        });
-                    }
-                    self.tree_nodes.retain(|n| {
-                        !removed.contains(&n.full_path.to_string_lossy().to_ascii_lowercase())
-                    });
-                    self.selected_smart_ids.clear();
+                // A partial quarantine can change disk contents without moving every
+                // requested path. Invalidate the scan rather than guessing what moved.
+                self.inventory = None;
+                self.summary = None;
+                self.analyzed_items.clear();
+                self.tree_nodes.clear();
+                self.tree_stack.clear();
+                self.selected_smart_ids.clear();
+                if let Some(status) = &mut self.cleaner_status {
+                    status.text.push_str(" — أعد الفحص لتحديث القائمة");
                 }
             }
             WorkerEvent::Undone {
@@ -1919,6 +1912,20 @@ mod tests {
         assert_eq!(st.begin_clean_scan(), 1);
         assert!(st.pending_clean.is_none() && st.selected_safe_paths.is_empty());
         assert!(st.completed_clean_scan.is_none());
+    }
+
+    #[test]
+    fn partial_smart_quarantine_invalidates_stale_inventory() {
+        let mut state = AppState::demo_preview(r"G:\Fadda".into(), false);
+        state.inventory = Some(DriveInventoryReport::default());
+        state.apply_event(WorkerEvent::QuarantinedSmart {
+            result: ActionResult::Ok("تم نقل عنصر وتخطّي آخر".into()),
+            drives: state.drives.clone(),
+            has_quarantine: true,
+        });
+        assert!(state.inventory.is_none());
+        assert!(state.analyzed_items.is_empty());
+        assert!(state.cleaner_status.unwrap().text.contains("أعد الفحص"));
     }
 
     #[test]

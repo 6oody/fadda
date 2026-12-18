@@ -172,9 +172,3 @@ jobs:
           $installer = @(Get-ChildItem 'installer\Output' -Filter 'Fadda-Setup-*-UNSIGNED.exe')
           if ($installer.Count -ne 1) { throw 'Expected exactly one unsigned internal QA installer' }
           Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256 | Format-List
-      - name: Upload unsigned internal QA installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: fadda-installer-unsigned-internal-qa
-          path: windows-fadda/installer/Output/Fadda-Setup-*-UNSIGNED.exe
-          if-no-files-found: error

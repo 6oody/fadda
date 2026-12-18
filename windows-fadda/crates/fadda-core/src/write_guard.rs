@@ -130,10 +130,15 @@ pub fn remove_tree_guarded(path: &Path) -> io::Result<()> {
     Err(unavailable(path))
 }
 
+#[cfg(not(windows))]
+pub fn rename_no_replace(src: &Path, _dst: &Path) -> io::Result<()> {
+    Err(unavailable(src))
+}
+
 #[cfg(windows)]
 pub use win::{
     create_dir_exclusive, create_dirs, handle_file_id, open_append, open_dir_existing,
-    remove_tree_guarded, validate_write_path, write_atomic_replace, GuardedDir,
+    remove_tree_guarded, rename_no_replace, validate_write_path, write_atomic_replace, GuardedDir,
 };
 
 #[cfg(windows)]
@@ -627,6 +632,106 @@ mod win {
             return Err(io::Error::from_raw_os_error(err as i32));
         }
         Ok(())
+    }
+
+    /// Atomically relocate an item on verified G: to a never-overwritten name.
+    /// This checks the moved leaf and the destination parent, not tree contents.
+    pub fn rename_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
+        const FILE_TRAVERSE: u32 = 0x20;
+        let src_parts = parts(src)?;
+        let dst_parts = parts(dst)?;
+        let device = volume()?;
+        let mut src_name = device.clone();
+        for segment in src_parts {
+            push(&mut src_name, segment);
+        }
+
+        let mut parent_name = device;
+        let (leaf, parents) = dst_parts.split_last().ok_or_else(denied)?;
+        for segment in parents {
+            push(&mut parent_name, segment);
+        }
+        if parents.is_empty() {
+            parent_name.push('\\');
+        }
+        let parent = open_with_root(
+            ptr::null_mut(),
+            &parent_name,
+            READ_ATTR | FILE_TRAVERSE,
+            OPEN,
+            DIR | OPEN_REPARSE_POINT,
+            0,
+            3, // Allow reads/writes, not delete/rename of this parent.
+        )?;
+        let source = open_with_root(
+            ptr::null_mut(),
+            &src_name,
+            DELETE_RIGHT | READ_ATTR,
+            OPEN,
+            OPEN_REPARSE_POINT,
+            0,
+            1, // No concurrent write/delete handles to the moved leaf.
+        )?;
+        let parent_info = file_info_by_handle(&parent)?;
+        let source_info = file_info_by_handle(&source)?;
+        if (parent_info.dw_file_attributes | source_info.dw_file_attributes)
+            & FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+            || parent_info.dw_volume_serial_number != source_info.dw_volume_serial_number
+        {
+            return Err(denied());
+        }
+
+        #[repr(C)]
+        struct FileRenameInformation {
+            replace_or_flags: u32,
+            root_directory: Handle,
+            file_name_length: u32,
+            file_name: [u16; 1],
+        }
+        const ROOT: usize = std::mem::offset_of!(FileRenameInformation, root_directory);
+        const LENGTH: usize = std::mem::offset_of!(FileRenameInformation, file_name_length);
+        const NAME: usize = std::mem::offset_of!(FileRenameInformation, file_name);
+        let wide: Vec<u16> = leaf.encode_utf16().collect();
+        let name_len = u32::try_from(wide.len() * 2).map_err(|_| denied())?;
+        let total = size_of::<FileRenameInformation>() + (wide.len() + 1) * 2;
+        let total_u32 = u32::try_from(total).map_err(|_| denied())?;
+        let mut aligned = vec![0usize; total.div_ceil(size_of::<usize>())];
+        // SAFETY: the vector owns the aligned initialized buffer for the whole call.
+        let buf = unsafe {
+            core::slice::from_raw_parts_mut(
+                aligned.as_mut_ptr().cast::<u8>(),
+                aligned.len() * size_of::<usize>(),
+            )
+        };
+        // The first field is zero (ReplaceIfExists = FALSE).
+        buf[ROOT..ROOT + size_of::<usize>()]
+            .copy_from_slice(&(parent.as_raw_handle() as usize).to_ne_bytes());
+        buf[LENGTH..LENGTH + size_of::<u32>()].copy_from_slice(&name_len.to_ne_bytes());
+        for (index, unit) in wide.into_iter().enumerate() {
+            let offset = NAME + index * 2;
+            buf[offset..offset + 2].copy_from_slice(&unit.to_ne_bytes());
+        }
+        let mut ios = IoStatus {
+            status_or_pointer: 0,
+            information: 0,
+        };
+        let status = unsafe {
+            NtSetInformationFile(
+                source.as_raw_handle() as Handle,
+                &mut ios,
+                buf.as_ptr().cast::<c_void>(),
+                total_u32,
+                FILE_RENAME_INFORMATION_CLASS,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(
+                unsafe { RtlNtStatusToDosError(status) } as i32,
+            ))
+        }
     }
 
     fn clear_readonly_if_needed(handle: &File, attrs: u32) -> io::Result<()> {

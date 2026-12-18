@@ -967,22 +967,34 @@ impl UiCallbacks for Engine {
 }
 
 fn run_bench(engine: &mut Engine) {
-    // Warm up once (builds index.db + populates AI verdict cache on non-C:)
-    let _ = engine.analyze();
-    let mut times = Vec::new();
-    for run in 1..=3 {
+    // The first observation may be cold or warm depending on the on-disk cache.
+    let (initial, _) = engine.analyze();
+    println!(
+        "--bench initial scan: {} ms (warm={})",
+        initial.elapsed_ms, initial.warm_path
+    );
+    let mut times = [0; 3];
+    let mut all_warm = true;
+    for (i, elapsed) in times.iter_mut().enumerate() {
         let (sum, _) = engine.analyze();
         println!(
             "--bench run {}/3: {} ms (warm={})",
-            run, sum.elapsed_ms, sum.warm_path
+            i + 1,
+            sum.elapsed_ms,
+            sum.warm_path
         );
-        times.push(sum.elapsed_ms);
+        *elapsed = sum.elapsed_ms;
+        all_warm &= sum.warm_path;
     }
-    times.sort();
+    if !all_warm {
+        eprintln!("--bench NOT COMPARABLE: one or more timed scans fell back from the warm path");
+        std::process::exit(3);
+    }
+    times.sort_unstable();
     let median = times[1];
     let pass = median <= 1000;
     println!(
-        "--bench MEDIAN: {} ms | P6 Gate (<= 1000 ms): {}",
+        "--bench WARM MEDIAN: {} ms | historical local target (<= 1000 ms): {}",
         median,
         if pass { "PASS" } else { "FAIL" }
     );
@@ -1221,12 +1233,12 @@ impl DesktopGuiBackend for Engine {
             let mb = batch.estimated_bytes as f64 / (1024.0 * 1024.0);
             if batch.skipped_items == 0 {
                 ActionResult::Ok(format!(
-                    "تم نقل {} عنصر ({mb:.1} MB) إلى الحجر الآمن خارج C: — يمكنك التراجع بضغطة واحدة",
+                    "تم نقل {} عنصر (حجم الملفات التقريبي: {mb:.1} MiB) إلى الحجر الآمن خارج C: — يمكنك التراجع بضغطة واحدة",
                     batch.deleted_items
                 ))
             } else {
                 ActionResult::Ok(format!(
-                    "تم نقل {} عنصر ({mb:.1} MB) للحجر الآمن وتخطي {} عنصر قيد الاستخدام أو محمي",
+                    "تم نقل {} عنصر (حجم الملفات التقريبي: {mb:.1} MiB) للحجر الآمن وتخطي {} عنصر قيد الاستخدام أو محمي",
                     batch.deleted_items, batch.skipped_items
                 ))
             }

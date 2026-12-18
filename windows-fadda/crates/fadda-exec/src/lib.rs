@@ -261,7 +261,7 @@ impl SafeExecutor {
         Ok(())
     }
 
-    /// Returns true if at least one restorable quarantine slot (with `origin.txt`) exists.
+    /// Returns true if at least one quarantine slot contains a restorable payload.
     pub fn has_quarantine_slots(&self) -> bool {
         let qroot = self.storage.quarantine_dir();
         let Ok(entries) = fs::read_dir(&qroot) else {
@@ -269,39 +269,40 @@ impl SafeExecutor {
         };
         entries
             .flatten()
-            .any(|ent| ent.path().join("origin.txt").is_file())
+            .any(|ent| matches!(quarantine_payload(&ent.path()), Ok(Some(_))))
     }
 
-    /// One-click Undo: restore all quarantined slots byte-identically back to their verified G: paths.
+    /// Restore quarantined payloads without replacing an existing file or directory.
+    /// Conflicts and missing parents leave the payload in quarantine.
     pub fn restore_latest_quarantine(&self) -> io::Result<usize> {
         let qroot = self.storage.quarantine_dir();
         if !qroot.exists() {
             return Ok(0);
         }
         let mut restored = 0usize;
-        for ent in fs::read_dir(&qroot)?.flatten() {
-            let slot = ent.path();
-            let origin_file = slot.join("origin.txt");
-            if !origin_file.exists() {
+        for entry in fs::read_dir(&qroot)? {
+            let slot = entry?.path();
+            let Some(payload) = quarantine_payload(&slot)? else {
                 continue;
+            };
+            let orig = PathBuf::from(fs::read_to_string(slot.join("origin.txt"))?);
+            if payload.file_name() != orig.file_name()
+                || !HardGuard::check_path_rules(&orig).is_allowed()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Undo origin is invalid or protected; payload retained",
+                ));
             }
-            let orig = PathBuf::from(fs::read_to_string(&origin_file)?);
-            for item in fs::read_dir(&slot)?.flatten() {
-                if item.file_name() == "origin.txt" {
-                    continue;
-                }
-                let parent = orig.parent().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Quarantine origin has no parent",
-                    )
-                })?;
-                write_guard::create_dirs(parent)?;
-                write_guard::validate_write_path(parent)?;
-                copy_recursive(&item.path(), &orig)?;
-                restored += 1;
-            }
-            let _ = write_guard::remove_tree_guarded(&slot);
+            write_guard::rename_no_replace(&payload, &orig).map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("Cannot restore to original path; payload retained: {err}"),
+                )
+            })?;
+            restored += 1;
+            // Leave the manifest-only slot to normal retention. Do not recursively
+            // remove a path where another entry could have appeared meanwhile.
         }
         Ok(restored)
     }
@@ -329,6 +330,27 @@ impl SafeExecutor {
         }
         Ok(purged)
     }
+}
+
+/// A legacy committed slot has a manifest plus exactly one payload.
+fn quarantine_payload(slot: &Path) -> io::Result<Option<PathBuf>> {
+    if !slot.join("origin.txt").is_file() {
+        return Ok(None);
+    }
+    let mut payload = None;
+    for entry in fs::read_dir(slot)? {
+        let entry = entry?;
+        if entry.file_name() == "origin.txt" {
+            continue;
+        }
+        if payload.replace(entry.path()).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Quarantine slot has more than one payload; retained",
+            ));
+        }
+    }
+    Ok(payload)
 }
 
 fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
@@ -512,6 +534,12 @@ mod tests {
         assert!(!target.exists(), "Target must be moved out on quarantine");
         assert!(exec.has_quarantine_slots());
 
+        write_guard::write_atomic_replace(&target, b"recreated").unwrap();
+        assert!(exec.restore_latest_quarantine().is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"recreated");
+        assert!(exec.has_quarantine_slots());
+
+        write_guard::remove_tree_guarded(&target).unwrap();
         let restored = exec.restore_latest_quarantine().unwrap();
         assert_eq!(restored, 1);
         assert!(!exec.has_quarantine_slots());

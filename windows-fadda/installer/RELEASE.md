@@ -34,8 +34,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
 ~~~
 
 The default installer output is under `installer\Output`, named
-`Fadda-Setup-2.0.0-x64os-UNSIGNED.exe`. Do not distribute this as a signed
-release or represent its hash as publisher verification.
+`Fadda-Setup-2.0.0-x64os-UNSIGNED.exe`. CI compiles the unsigned package to check the recipe, but does not upload
+it. Do not distribute this as a signed release or represent its hash as
+publisher verification.
 
 ## Signed release candidate (operator only)
 
