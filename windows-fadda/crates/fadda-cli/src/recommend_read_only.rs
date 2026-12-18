@@ -540,6 +540,96 @@ mod windows {
         );
     }
 
+    #[cfg(test)]
+    #[test]
+    #[ignore = "requires the verified GitHub-hosted X/Y NTFS fixture"]
+    fn hosted_native_scope_fixture() {
+        use fadda_ui::batch_scan::ScanCancel;
+
+        assert_eq!(
+            std::env::var("GITHUB_ACTIONS").as_deref().ok(),
+            Some("true")
+        );
+        let nonce = std::env::var("FADDA_NATIVE_SCOPE_FIXTURE_NONCE")
+            .expect("the guarded hosted fixture must supply its nonce");
+        assert!(nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+        // The harness independently checks each attached image, its volume ID and
+        // the nonce. Never accept source paths from this test's environment.
+        for marker in [r"X:\fadda-owner.txt", r"Y:\fadda-owner.txt"] {
+            assert_eq!(
+                fs::read_to_string(marker).as_deref().ok(),
+                Some(nonce.as_str()),
+                "fixture ownership marker did not match"
+            );
+        }
+
+        let a = Path::new(r"X:\Users\fadda-recs-a");
+        let b = Path::new(r"Y:\Users\fadda-recs-b");
+        let cancel = ScanCancel::default();
+        let a_report = observe_for_native(a, &cancel)
+            .unwrap_or_else(|_| panic!("native report A unavailable"));
+        assert_eq!(a_report.omitted, 0);
+        assert_eq!(
+            a_report.items,
+            [ProfileObservation {
+                relative: r"appdata\local\temp".into(),
+                rule: ObservationRule::UserTemp,
+                files: 2,
+                logical_bytes: 6144,
+            }]
+        );
+
+        let b_report = observe_for_native(b, &cancel)
+            .unwrap_or_else(|_| panic!("native report B unavailable"));
+        assert_eq!(b_report.omitted, 1);
+        assert_eq!(
+            b_report.items,
+            [
+                ProfileObservation {
+                    relative: r"appdata\local\mozilla\firefox\profiles\indexed.default\cache2"
+                        .into(),
+                    rule: ObservationRule::FirefoxCache,
+                    files: 2,
+                    logical_bytes: 36864,
+                },
+                ProfileObservation {
+                    relative: r"appdata\local\temp".into(),
+                    rule: ObservationRule::UserTemp,
+                    files: 1,
+                    logical_bytes: 8192,
+                },
+            ]
+        );
+
+        let exact_guid = |letter| {
+            crate::analyze_all_local::fixed_guid(letter)
+                .ok()
+                .flatten()
+                .expect("verified fixture GUID unavailable")
+        };
+        let guid_a = exact_guid(b'X');
+        let guid_b = exact_guid(b'Y');
+        assert!(guid_a != guid_b, "fixture volumes were not distinct");
+        assert!(mount_manager_binds_letter(b'X', &guid_a));
+        assert!(mount_manager_binds_letter(b'Y', &guid_b));
+        // Supply the other owned fixture's GUID to the production binding
+        // predicate; no remapping, alias creation, or device enumeration.
+        assert!(!mount_manager_binds_letter(b'X', &guid_b));
+        assert!(!mount_manager_binds_letter(b'Y', &guid_a));
+        assert_eq!(
+            observe_for_native(Path::new(r"X:\Users\fadda-recs-a\."), &cancel),
+            Err(AdvisoryError::InvalidSelection)
+        );
+        cancel.request();
+        assert_eq!(
+            observe_for_native(a, &cancel),
+            Err(AdvisoryError::Cancelled)
+        );
+
+        // Fixed case counts only; never include fixture paths or GUIDs in the log.
+        println!("NATIVE_SCOPE_FIXTURE_PASS a_rows=1 a_omitted=0 b_rows=2 b_omitted=1 cross_binding=rejected invalid_scope=rejected cancelled=discarded");
+    }
+
     pub(crate) fn run(args: &[String]) -> i32 {
         use std::fmt::Write as _;
 

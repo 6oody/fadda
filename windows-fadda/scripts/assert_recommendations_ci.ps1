@@ -286,6 +286,78 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     $report.first_completed_advisory_process_wall_ms = $report.sources[0].advisory.process_wall_ms
     $report.two_source_advisory_sequence_wall_ms = $advisorySequence.ElapsedMilliseconds
 
+    # Native proof is separate from the release CLI output. Execute the ignored
+    # Rust test only while these exact owned X: and Y: fixtures remain attached.
+    $report.stage = 'native-advisory-ownership'
+    Assert-OwnedVolumes -CheckNonce
+    foreach ($profile in $profiles) {
+        Assert-PlainFixtureRoot $profile
+        Assert-FixtureUnchanged $profile
+    }
+    $nativeCache = 'G:\FaddaNativeAdvisoryMustNotCreate'
+    if (Test-Path -LiteralPath $nativeCache) { throw 'Native advisory cache sentinel already exists' }
+    $nativeStdout = Join-Path $work 'native-advisory.stdout'
+    $nativeStderr = Join-Path $work 'native-advisory.stderr'
+    $nativeArgs = @(
+        'test', '--locked', '--release', '--bin', 'fadda',
+        'recommend_read_only::windows::hosted_native_scope_fixture',
+        '--', '--exact', '--ignored', '--nocapture'
+    )
+    $nativeOldNonce = $env:FADDA_NATIVE_SCOPE_FIXTURE_NONCE
+    $nativeOldData = $env:FADDA_DATA_DIR
+    $report.stage = 'native-advisory-entrypoint'
+    try {
+        $env:FADDA_NATIVE_SCOPE_FIXTURE_NONCE = $nonce
+        $env:FADDA_DATA_DIR = $nativeCache
+        $startOptions = @{
+            FilePath = (Get-Command cargo -CommandType Application).Source
+            ArgumentList = $nativeArgs
+            WorkingDirectory = (Split-Path -Parent $PSScriptRoot)
+            RedirectStandardOutput = $nativeStdout
+            RedirectStandardError = $nativeStderr
+            PassThru = $true
+        }
+        $nativeProcess = Start-Process @startOptions
+        try {
+            if (-not $nativeProcess.WaitForExit(90000)) {
+                try { $nativeProcess.Kill($true) } catch { }
+                throw 'Native advisory test timed out'
+            }
+            $nativeExitCode = $nativeProcess.ExitCode
+        } finally {
+            $nativeProcess.Dispose()
+        }
+    } finally {
+        $env:FADDA_NATIVE_SCOPE_FIXTURE_NONCE = $nativeOldNonce
+        $env:FADDA_DATA_DIR = $nativeOldData
+    }
+    Assert-OwnedVolumes -CheckNonce
+    foreach ($profile in $profiles) { Assert-FixtureUnchanged $profile }
+    if (Test-Path -LiteralPath $nativeCache) { throw 'Native advisory created Fadda storage' }
+    $nativeMarker = 'NATIVE_SCOPE_FIXTURE_PASS a_rows=1 a_omitted=0 b_rows=2 b_omitted=1 cross_binding=rejected invalid_scope=rejected cancelled=discarded'
+    if ($nativeExitCode -ne 0 -or (Get-Item -LiteralPath $nativeStdout).Length -gt 16384) {
+        throw 'Ignored native contract test did not verify the fixture cases'
+    }
+    $matchingMarkers = @(Get-Content -LiteralPath $nativeStdout | Where-Object {
+        $_.EndsWith($nativeMarker, [StringComparison]::Ordinal)
+    })
+    if ($matchingMarkers.Count -ne 1) {
+        throw 'Native contract test did not produce the expected verification marker'
+    }
+    $report.native_advisory = [ordered]@{
+        mode = 'typed_native_profile_observation'
+        source_a_rows = 1
+        source_a_omissions = 0
+        source_b_rows = 2
+        source_b_omissions = 1
+        cross_binding_rejected = $true
+        invalid_scope_rejected = $true
+        cancelled_without_report = $true
+        cache_created = $false
+        both_sources_unchanged = $true
+        interactive_picker_tested = $false
+    }
+
     $report.stage = 'verify-both-sources-unchanged'
     Assert-OwnedVolumes -CheckNonce
     foreach ($profile in $profiles) { Assert-FixtureUnchanged $profile }

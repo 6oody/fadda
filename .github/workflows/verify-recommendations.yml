@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/verify-recommendations.yml
       - windows-fadda/scripts/assert_recommendations_ci.ps1
+      - windows-fadda/scripts/bench_windows_ci.ps1
+      - windows-fadda/crates/fadda-cli/src/recommend_read_only.rs
 
 permissions:
   contents: read
@@ -28,7 +30,9 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Build ordinary release fadda.exe
         run: cargo build --locked --release --bin fadda
-      - name: Verify scoped inventory and public advisory on two owned NTFS fixtures
+      - name: Build ignored native advisory contract test (do not run it yet)
+        run: cargo test --locked --release --bin fadda --no-run
+      - name: Verify scoped inventory, CLI advisory, and typed native advisory on two owned NTFS fixtures
         shell: pwsh
         run: ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations
       - name: Upload case results and metrics only

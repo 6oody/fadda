@@ -132,6 +132,7 @@ if ($VerifyRecommendations) {
         two_source_analyze_sequence_wall_ms = $null
         first_completed_advisory_process_wall_ms = $null
         two_source_advisory_sequence_wall_ms = $null
+        native_advisory = $null
         both_sources_unchanged = $null
     }
 }
