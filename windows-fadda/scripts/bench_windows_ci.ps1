@@ -113,7 +113,7 @@ $report = [ordered]@{
 
 if ($VerifyRecommendations) {
     $report = [ordered]@{
-        schema_version = 1
+        schema_version = 2
         commit_sha = $report.commit_sha
         executable_sha256 = $report.executable_sha256
         rustc = $report.rustc
@@ -123,20 +123,22 @@ if ($VerifyRecommendations) {
         source_image_mib = 256
         passed = $false
         stage = 'provision'
-        fixture = 'two synthetic NTFS profile subtrees, analyzed sequentially without executing cleanup'
-        cache = 'fresh Fadda storage per source; OS file cache not flushed or controlled'
-        timing = 'process wall includes startup/export; two-source wall includes inter-run validation; not UI paint'
+        fixture = 'two synthetic NTFS profile subtrees, independently analyzed; only the separate public advisory is evaluated for observations'
+        cache = 'fresh Fadda storage per Analyze source; advisory must not create storage; OS file cache not flushed or controlled'
+        timing = 'Analyze and advisory process wall are separate; each two-source wall includes its own inter-run validation; not UI paint'
         private_commit_definition = 'peak process commit charge, not bytes paged out'
         sources = @()
         first_completed_analyze_process_wall_ms = $null
-        two_source_sequence_wall_ms = $null
+        two_source_analyze_sequence_wall_ms = $null
+        first_completed_advisory_process_wall_ms = $null
+        two_source_advisory_sequence_wall_ms = $null
+        both_sources_unchanged = $null
     }
 }
 
 $oldData = $env:FADDA_DATA_DIR
 $oldMetrics = $env:FADDA_CAPTURE_ANALYZE_METRICS
 $oldFixtureCapture = $env:FADDA_CAPTURE_USN_FIXTURE
-$oldRecommendationCapture = $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE
 try {
     if ($VerifyRecommendations) {
         foreach ($letter in @('G', 'X', 'Y')) {
@@ -152,7 +154,6 @@ try {
         Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report
         return
     }
-    $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE = $null
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.
     if (Test-Path 'G:\') { throw 'G: is already in use; benchmark did not touch it' }
     $largeAcceptance = $VerifyUsnMutations -and $UsnMutationProfile -eq 'large'
@@ -278,7 +279,6 @@ try {
     $env:FADDA_DATA_DIR = $oldData
     $env:FADDA_CAPTURE_ANALYZE_METRICS = $oldMetrics
     $env:FADDA_CAPTURE_USN_FIXTURE = $oldFixtureCapture
-    $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE = $oldRecommendationCapture
     foreach ($image in @($scanImage, $recommendationImage, $dataImage)) {
         # Never detach by drive letter or disk number. These paths are unique to this invocation.
         if (Test-Path -LiteralPath $image) {

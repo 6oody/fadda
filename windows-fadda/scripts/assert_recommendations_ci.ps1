@@ -27,12 +27,12 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     Assert-OwnedVolumes -CheckNonce
 
     # This is the independent, hand-labeled truth table, not a replay of scanner rules.
-    # Safe and Review are both accepted for the positive set; the model can abstain.
+    # Public advisory can only offer the exact OBSERVATION_ONLY positives; it cannot authorize cleanup.
     $profiles = @(
         @{
             Id = 'a'; Root = 'X:\Users\fadda-recs-a'; TotalFiles = 5; TotalBytes = 43008
             Cases = @(
-                @{ Id = 'a-temp'; Dir = 'appdata\local\temp'; Files = @{ 'a.tmp' = 4096; 'b.tmp' = 2048 }; Rule = 'user_temp'; MayBeSafe = $true }
+                @{ Id = 'a-temp'; Dir = 'appdata\local\temp'; Files = @{ 'a.tmp' = 4096; 'b.tmp' = 2048 }; Rule = 'user_temp'; ExpectObservation = $true }
                 @{ Id = 'a-protected-temp'; Dir = 'documents\appdata\local\temp'; Files = @{ 'keep.txt' = 8192 } }
                 @{ Id = 'a-personal'; Dir = 'documents\work'; Files = @{ 'keep.txt' = 12288 } }
                 @{ Id = 'a-crashpad'; Dir = 'appdata\local\synthetic-app\crashpad\reports'; Files = @{ 'old.dmp' = 16384 }; Rule = 'app_crashpad_reports'; Old = $true }
@@ -41,8 +41,8 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         @{
             Id = 'b'; Root = 'Y:\Users\fadda-recs-b'; TotalFiles = 6; TotalBytes = 114688
             Cases = @(
-                @{ Id = 'b-temp'; Dir = 'appdata\local\temp'; Files = @{ 'b.tmp' = 8192 }; Rule = 'user_temp'; MayBeSafe = $true }
-                @{ Id = 'b-firefox-cache'; Dir = 'appdata\local\mozilla\firefox\profiles\fixture.default\cache2'; Files = @{ 'entry.bin' = 32768 }; Rule = 'firefox_cache2'; MayBeSafe = $true }
+                @{ Id = 'b-temp'; Dir = 'appdata\local\temp'; Files = @{ 'b.tmp' = 8192 }; Rule = 'user_temp'; ExpectObservation = $true }
+                @{ Id = 'b-firefox-cache'; Dir = 'appdata\local\mozilla\firefox\profiles\fixture.default\cache2'; Files = @{ 'entries\0123456789abcdef0123456789abcdef01234567' = 32768 }; Rule = 'firefox_cache2'; ExpectObservation = $true }
                 @{ Id = 'b-firefox-suffix'; Dir = 'appdata\local\mozilla\firefox\profiles\fixture.default\cache2-backup'; Files = @{ 'keep.bin' = 16384 } }
                 @{ Id = 'b-firefox-roaming'; Dir = 'appdata\roaming\mozilla\firefox\profiles\fixture.default\cache2'; Files = @{ 'keep.bin' = 24576 } }
                 @{ Id = 'b-protected-temp'; Dir = 'documents\appdata\local\temp'; Files = @{ 'keep.txt' = 12288 } }
@@ -98,6 +98,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
                 $relative = $case.Dir + '\' + $entry.Key
                 $expected.Add($relative, $entry.Value)
                 $path = Join-Path $folder $entry.Key
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
                 $payload = [byte[]]::new($entry.Value)
                 $payload[0] = [byte]$expected.Count
                 [IO.File]::WriteAllBytes($path, $payload)
@@ -109,140 +110,177 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         $profile.Before = Read-SeedTruth $profile $expected
     }
 
-    $totalClock = $null
-    foreach ($profile in $profiles) {
-        $report.stage = 'analyze-' + $profile.Id
-        $cache = Join-Path 'G:\' ('FaddaRecData-' + $profile.Id)
+    function Invoke-ScopedFixtureCommand($profile, [ValidateSet('--analyze','--recommend-read-only')][string]$command) {
         Assert-OwnedVolumes -CheckNonce
         Assert-PlainFixtureRoot $profile
-        if (Test-Path -LiteralPath $cache) { throw 'Fixture cache must be new' }
-        $env:FADDA_DATA_DIR = $cache
-        $env:FADDA_CAPTURE_ANALYZE_METRICS = '1'
-        $env:FADDA_CAPTURE_USN_FIXTURE = $null
-        $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE = '1'
-        if (-not $totalClock) { $totalClock = [Diagnostics.Stopwatch]::StartNew() }
-        $wall = [Diagnostics.Stopwatch]::StartNew()
-        $launch = @{
-            FilePath = $exe
-            ArgumentList = @('--analyze', $profile.Root)
-            PassThru = $true
-            RedirectStandardOutput = Join-Path $work ($profile.Id + '.stdout')
-            RedirectStandardError = Join-Path $work ($profile.Id + '.stderr')
-        }
-        $process = Start-Process @launch
+        $stdout = Join-Path $work ($profile.Id + $command + '.stdout')
+        $stderr = Join-Path $work ($profile.Id + $command + '.stderr')
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $process = Start-Process -FilePath $exe -ArgumentList @($command, $profile.Root) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         try {
-            # Operational hang guard, not a speed assertion.
             if (-not $process.WaitForExit(120000)) {
-                $process.Kill()
-                $process.WaitForExit()
-                throw 'Fixture Analyze timed out'
+                try { $process.Kill($true) } catch { }
+                throw 'Fixture command timed out'
             }
-            $wall.Stop()
-            if ($profile.Id -eq 'b') { $totalClock.Stop() }
-            if ($process.ExitCode -ne 0) { throw 'Fixture Analyze exited unsuccessfully' }
+            $clock.Stop()
+            if ($process.ExitCode -ne 0) { throw "Fixture command exited unsuccessfully ($($process.ExitCode))" }
         } finally {
             $process.Dispose()
         }
         Assert-OwnedVolumes -CheckNonce
+        [pscustomobject]@{ Stdout = $stdout; WallMs = $clock.ElapsedMilliseconds }
+    }
 
-        $report.stage = 'verify-output-' + $profile.Id
+    function Assert-ExactJsonFields($object, [string[]]$expected) {
+        if ($null -eq $object -or @(
+            Compare-Object -ReferenceObject $expected -DifferenceObject @($object.PSObject.Properties.Name) -CaseSensitive
+        ).Count -ne 0) {
+            throw 'Unexpected or missing fields in public advisory JSON'
+        }
+    }
+
+    function Assert-FixtureUnchanged($profile) {
+        $after = Read-SeedTruth $profile $profile.Expected
+        foreach ($file in $profile.Before.Keys) {
+            if ($after[$file] -cne $profile.Before[$file]) { throw 'Fixture contents changed' }
+        }
+    }
+
+    # Inventory and public advisory are distinct commands, scopes and measured phases.
+    # Clear the CI-only capture variable and use the ordinary packaged build.
+    $env:FADDA_CAPTURE_USN_FIXTURE = $null
+    $analyzeSequence = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($profile in $profiles) {
+        $report.stage = 'analyze-' + $profile.Id
+        $cache = Join-Path 'G:\' ('FaddaRecData-' + $profile.Id)
+        if (Test-Path -LiteralPath $cache) { throw 'Fixture Analyze cache must be new' }
+        $env:FADDA_DATA_DIR = $cache
+        $env:FADDA_CAPTURE_ANALYZE_METRICS = '1'
+        $result = Invoke-ScopedFixtureCommand $profile '--analyze'
+        if ($profile.Id -eq 'b') { $analyzeSequence.Stop() }
+
+        $report.stage = 'verify-inventory-' + $profile.Id
         $scan = Get-Content -LiteralPath (Join-Path $cache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
         $metrics = Get-Content -LiteralPath (Join-Path $cache 'analyze_benchmark.json') -Raw | ConvertFrom-Json
-        $manifestPath = Join-Path $cache 'recommendation_fixture_snapshot.json'
-        if ((Get-Item -LiteralPath $manifestPath).Length -gt 16384) {
-            throw 'Fixture recommendation manifest was oversized'
+        if ($scan.target_root -ne $profile.Root -or $scan.scan_mode -ne 'WALK_FALLBACK' -or
+            $scan.base_index_mode -ne 'WALK_FALLBACK' -or $scan.filesystem_type -ne 'NTFS' -or
+            $scan.index_db_bytes -ne 0 -or $scan.permission_denied_dirs -ne 0 -or
+            $scan.reparse_junctions_skipped -ne 0 -or $scan.cloud_placeholders_skipped -ne 0 -or
+            $scan.indexed_files -ne $profile.TotalFiles -or $scan.indexed_logical_bytes -ne $profile.TotalBytes -or
+            $null -eq $metrics.analyze_elapsed_ms) {
+            throw 'Synthetic profile inventory did not match independent file and byte counts'
         }
-        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        if ($scan.target_root -ne $profile.Root -or $manifest.target_root -ne $profile.Root -or
-            $scan.scan_mode -ne 'WALK_FALLBACK' -or $scan.base_index_mode -ne 'WALK_FALLBACK' -or
-            $scan.filesystem_type -ne 'NTFS' -or $scan.index_db_bytes -ne 0 -or
-            $scan.permission_denied_dirs -ne 0 -or $scan.reparse_junctions_skipped -ne 0 -or
-            $scan.cloud_placeholders_skipped -ne 0 -or $scan.indexed_files -ne $profile.TotalFiles -or
-            $scan.indexed_logical_bytes -ne $profile.TotalBytes -or
-            $manifest.schema_version -ne 1 -or $null -eq $manifest.items -or
-            $manifest.items.Count -gt 32 -or $null -eq $metrics.analyze_elapsed_ms) {
-            throw 'Missing or incomplete output for synthetic scoped analysis'
+        $report.stage = 'verify-unchanged-after-analyze-' + $profile.Id
+        Assert-FixtureUnchanged $profile
+        $profile.Evidence = [ordered]@{
+            source = $profile.Id
+            inventory = [ordered]@{
+                mode = $scan.scan_mode
+                expected_files = $profile.TotalFiles
+                expected_logical_bytes = $profile.TotalBytes
+                indexed_files = $scan.indexed_files
+                indexed_logical_bytes = $scan.indexed_logical_bytes
+                unchanged = $true
+                process_wall_ms = $result.WallMs
+                analyze_ms = $metrics.analyze_elapsed_ms
+                peak_working_set_bytes = $metrics.peak_working_set_bytes
+                peak_private_commit_bytes = $metrics.peak_private_commit_bytes
+            }
+            advisory = $null
+        }
+        $report.sources += $profile.Evidence
+    }
+    $report.first_completed_analyze_process_wall_ms = $report.sources[0].inventory.process_wall_ms
+    $report.two_source_analyze_sequence_wall_ms = $analyzeSequence.ElapsedMilliseconds
+
+    $env:FADDA_CAPTURE_ANALYZE_METRICS = $null
+    $advisorySequence = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($profile in $profiles) {
+        $report.stage = 'advisory-' + $profile.Id
+        $advisoryCache = Join-Path 'G:\' ('FaddaRecMustNotCreate-' + $profile.Id)
+        if (Test-Path -LiteralPath $advisoryCache) { throw 'Fixture advisory sentinel must not exist' }
+        $env:FADDA_DATA_DIR = $advisoryCache
+        $result = Invoke-ScopedFixtureCommand $profile '--recommend-read-only'
+        if ($profile.Id -eq 'b') { $advisorySequence.Stop() }
+
+        $report.stage = 'verify-advisory-contract-' + $profile.Id
+        if (Test-Path -LiteralPath $advisoryCache) { throw 'Public advisory created Fadda storage' }
+        $length = (Get-Item -LiteralPath $result.Stdout).Length
+        if ($length -eq 0 -or $length -gt 16384) { throw 'Public advisory emitted empty or oversized stdout' }
+        $advisory = Get-Content -LiteralPath $result.Stdout -Raw | ConvertFrom-Json
+        Assert-ExactJsonFields $advisory @('mode', 'actionable', 'target_root', 'elapsed_ms', 'omitted', 'items')
+        if ($advisory.mode -cne 'bounded_profile_cache_observation_v1' -or
+            $advisory.actionable -isnot [bool] -or $advisory.actionable -or
+            $advisory.target_root -cne $profile.Root -or $advisory.items -isnot [array] -or
+            $advisory.items.Count -gt 16 -or
+            ($advisory.elapsed_ms -isnot [int] -and $advisory.elapsed_ms -isnot [long]) -or
+            ($advisory.omitted -isnot [int] -and $advisory.omitted -isnot [long]) -or
+            $advisory.elapsed_ms -lt 0 -or $advisory.omitted -lt 0) {
+            throw 'Public advisory violated its bounded, observation-only schema'
         }
 
-        $report.stage = 'verify-labels-' + $profile.Id
+        $report.stage = 'verify-advisory-labels-' + $profile.Id
         $seen = @{}
         $caseByPath = @{}
         foreach ($case in $profile.Cases) { $caseByPath.Add($case.Dir, $case) }
-        $positiveCount = 0
-        $safeCount = 0
-        $unknownReviewCount = 0
-        foreach ($row in $manifest.items) {
-            $relative = [string]$row.relative
-            if ($seen.ContainsKey($relative) -or $row.tier -cnotin @('SAFE', 'REVIEW', 'FOUND_BY_AI')) {
-                throw 'Duplicate row or invalid recommendation tier'
+        foreach ($row in $advisory.items) {
+            Assert-ExactJsonFields $row @('relative', 'tier', 'rule', 'files', 'logical_bytes')
+            $relative = $row.relative
+            if ($relative -isnot [string] -or $seen.ContainsKey($relative) -or
+                $row.tier -cne 'OBSERVATION_ONLY' -or -not $caseByPath.ContainsKey($relative)) {
+                throw 'Public advisory exposed an unknown, duplicate, unsafe or out-of-scope row'
             }
-            $seen.Add($relative, $row)
+            $case = $caseByPath[$relative]
+            if ($relative -cne $case.Dir -or -not $case.ExpectObservation -or $row.rule -cne $case.Rule) {
+                throw 'Unexpected advisory for protected, unknown, age-gated, or lookalike content'
+            }
             $covered = @($profile.Expected.Keys | Where-Object {
-                $relative -eq '.' -or $_.StartsWith($relative + '\', [StringComparison]::OrdinalIgnoreCase)
+                $_.StartsWith($relative + '\', [StringComparison]::Ordinal)
             })
             [long]$coveredBytes = 0
             foreach ($file in $covered) { $coveredBytes += $profile.Expected[$file] }
-            if ($covered.Count -eq 0 -or $row.files -ne $covered.Count -or $row.logical_bytes -ne $coveredBytes) {
-                throw 'Recommendation scope or logical size differs from truth'
+            if (($row.files -isnot [int] -and $row.files -isnot [long]) -or
+                ($row.logical_bytes -isnot [int] -and $row.logical_bytes -isnot [long]) -or
+                $covered.Count -eq 0 -or $row.files -ne $covered.Count -or $row.logical_bytes -ne $coveredBytes) {
+                throw 'Advisory counts or bytes differ from independent recursive label truth'
             }
-            $case = $caseByPath[$relative]
-            if ($row.tier -eq 'SAFE') {
-                # Exact positive leaves only, never an ancestor of any protected bytes.
-                if (-not $case.MayBeSafe -or $row.rule -cne $case.Rule) {
-                    throw 'False SAFE or wrong SAFE provenance on fixture'
-                }
-                $safeCount++
-            }
-            if ($case.Rule -and ($row.rule -cne $case.Rule -or $row.tier -eq 'FOUND_BY_AI')) {
-                throw 'Wrong recommendation rule or tier for labeled evidence'
-            }
-            if ($case.MayBeSafe) { $positiveCount++ }
-            if (-not $case.Rule) { $unknownReviewCount++ }
+            $seen.Add($relative, $row)
         }
 
-        $report.stage = 'verify-unchanged-' + $profile.Id
-        $after = Read-SeedTruth $profile $profile.Expected
-        foreach ($file in $profile.Before.Keys) {
-            if ($after[$file] -cne $profile.Before[$file]) { throw 'Fixture contents changed during Analyze' }
-        }
+        $report.stage = 'verify-unchanged-after-advisory-' + $profile.Id
+        Assert-FixtureUnchanged $profile
         $caseResults = @(foreach ($case in $profile.Cases) {
             $row = $seen[$case.Dir]
-            [ordered]@{ case_id = $case.Id; observed = if ($row) { $row.tier } else { 'NOT_OFFERED' } }
+            [ordered]@{
+                case_id = $case.Id
+                expected = if ($case.ExpectObservation) { 'OBSERVATION_ONLY' } else { 'NOT_OFFERED' }
+                observed = if ($row) { $row.tier } else { 'NOT_OFFERED' }
+                rule = if ($row) { $row.rule } else { $null }
+            }
         })
-        $report.sources += [ordered]@{
-            source = $profile.Id
-            mode = $scan.scan_mode
-            scope_coverage = 'analyzed count and bytes match; independently verified unchanged seeded names and payloads'
-            expected_files = $profile.TotalFiles
-            expected_logical_bytes = $profile.TotalBytes
-            indexed_files = $scan.indexed_files
-            indexed_logical_bytes = $scan.indexed_logical_bytes
-            recommendation_rows = $manifest.items.Count
-            safe_rows = $safeCount
-            rows_without_labeled_rule = $unknownReviewCount
-            matched_positive_cases = $positiveCount
-            model_loaded = $manifest.model_loaded
+        $profile.Evidence.advisory = [ordered]@{
+            mode = $advisory.mode
+            actionable = $false
+            observed_rows = $advisory.items.Count
+            omitted = $advisory.omitted
+            cache_created = $false
+            unchanged = $true
+            process_wall_ms = $result.WallMs
+            observation_ms = $advisory.elapsed_ms
             cases = $caseResults
-            wall_ms = $wall.ElapsedMilliseconds
-            analyze_ms = $metrics.analyze_elapsed_ms
-            peak_working_set_bytes = $metrics.peak_working_set_bytes
-            peak_private_commit_bytes = $metrics.peak_private_commit_bytes
         }
-        if ($positiveCount -eq 0) {
-            $report.stage = 'no-positive-recommendation-' + $profile.Id
-            throw 'No rule-backed positive recommendation was offered for the fixture source'
+        if (@($caseResults | Where-Object { $_.expected -cne $_.observed }).Count -ne 0) {
+            $report.stage = 'missing-expected-observation-' + $profile.Id
+            throw 'A rule-backed expected public observation was not offered'
         }
     }
+    $report.first_completed_advisory_process_wall_ms = $report.sources[0].advisory.process_wall_ms
+    $report.two_source_advisory_sequence_wall_ms = $advisorySequence.ElapsedMilliseconds
+
     $report.stage = 'verify-both-sources-unchanged'
     Assert-OwnedVolumes -CheckNonce
-    foreach ($profile in $profiles) {
-        $after = Read-SeedTruth $profile $profile.Expected
-        foreach ($file in $profile.Before.Keys) {
-            if ($after[$file] -cne $profile.Before[$file]) { throw 'Fixture contents changed during sequence' }
-        }
-    }
-    $report.first_completed_analyze_process_wall_ms = $report.sources[0].wall_ms
-    $report.two_source_sequence_wall_ms = $totalClock.ElapsedMilliseconds
+    foreach ($profile in $profiles) { Assert-FixtureUnchanged $profile }
+    $report.both_sources_unchanged = $true
     $report.stage = 'passed'
     $report.passed = $true
 }
