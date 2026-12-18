@@ -2338,7 +2338,7 @@ fn build_cleaner_duplicates_panel(
     let card = Rect::new(x, y, w, 134.0);
     b.card(card);
     b.text(
-        "التحقق من تطابق الملفات",
+        "التحقق من تطابق البيانات الأساسية",
         Rect::new(x + 12.0, y + 7.0, w - 24.0, 26.0),
         14.5,
         TextWeight::Bold,
@@ -2349,7 +2349,7 @@ fn build_cleaner_duplicates_panel(
         false,
     );
     b.text(
-        "اختار من ملفين إلى 16 ملفًا محليًا، ثم اضغط «تحقّق». هنقرأ الاختيارات فقط، من غير حذف أو حجر.",
+        "اختار من ٢ لـ١٦ ملف محلي. بنقارن البيانات الأساسية فقط، من غير بيانات NTFS الإضافية أو خصائص الملف. مفيش حذف أو حجر.",
         Rect::new(x + 12.0, y + 37.0, w - 24.0, 37.0),
         12.0,
         TextWeight::Regular,
@@ -2383,7 +2383,7 @@ fn build_cleaner_duplicates_panel(
     if review.pending() {
         let banner = StatusBanner {
             tone: StatusTone::Info,
-            text: "جارٍ التحقق من محتوى الملفات المختارة فقط".into(),
+            text: "جارٍ التحقق من البيانات الأساسية للملفات المختارة فقط".into(),
         };
         b.status_banner(Rect::new(x, y, w, 42.0), &banner);
         y += 54.0;
@@ -2400,7 +2400,7 @@ fn build_cleaner_duplicates_panel(
             Ok(result) => {
                 let lead = if !result.groups.is_empty() {
                     format!(
-                        "{} مجموعة متطابقة وقت التحقق • للعرض فقط",
+                        "{} مجموعة تطابقت بياناتها الأساسية وقت التحقق • للعرض فقط",
                         result.groups.len()
                     )
                 } else if result
@@ -2410,7 +2410,7 @@ fn build_cleaner_duplicates_panel(
                 {
                     "لم يتبق ملفان مؤهلان للمقارنة".into()
                 } else {
-                    "مفيش تطابق مؤكد بين الملفات اللي أمكن التحقق منها".into()
+                    "مفيش تطابق مؤكد في البيانات الأساسية للملفات اللي أمكن فحصها.".into()
                 };
                 let coverage = format!(
                     "مرفوض: {} • أقل من 1 MiB: {} • فوق الحد: {} • تعذّر فحصه: {}{}",
@@ -2439,7 +2439,7 @@ fn build_cleaner_duplicates_panel(
                         .join("، ");
                     b.text(
                         format!(
-                            "الملفات رقم {numbers} • الحجم المنطقي لكل ملف: {}",
+                            "الملفات رقم {numbers} • حجم البيانات الأساسية لكل ملف: {}",
                             format_bytes_human(group.logical_bytes_per_file)
                         ),
                         Rect::new(x + 12.0, y, w - 24.0, 32.0),
@@ -5567,7 +5567,9 @@ mod tests {
     }
 
     #[test]
-    fn explicit_duplicate_tab_never_exposes_cleanup() {
+    fn explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup};
+
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
         st.cleaner_subtab = CleanerSubTab::Duplicates;
         let p = Palette::for_theme(st.theme);
@@ -5581,6 +5583,13 @@ mod tests {
             .hits
             .iter()
             .any(|h| h.action == UiAction::VerifyDuplicateFiles));
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text.contains("البيانات الأساسية فقط")
+                    && text.contains("من غير بيانات NTFS الإضافية أو خصائص الملف")
+                    && text.contains("مفيش حذف أو حجر")
+        )));
 
         st.duplicate_review
             .select(vec![PathBuf::from(r"C:\a.bin"), PathBuf::from(r"C:\b.bin")]);
@@ -5590,11 +5599,40 @@ mod tests {
             .hits
             .iter()
             .any(|h| h.action == UiAction::VerifyDuplicateFiles));
-        assert!(!b.hits.iter().any(|h| matches!(
+
+        let request = st.duplicate_review.begin().unwrap();
+        let mut b = Builder::new(p, None, None);
+        build_cleaner_duplicates_panel(&mut b, &st, 0.0, 0.0, 500.0);
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text == "جارٍ التحقق من البيانات الأساسية للملفات المختارة فقط"
+        )));
+
+        let report = DuplicateReview {
+            groups: vec![MatchGroup {
+                input_numbers: vec![1, 2],
+                logical_bytes_per_file: 2 * 1024 * 1024,
+            }],
+            accepted_inputs: 2,
+            ..DuplicateReview::default()
+        };
+        assert!(st.duplicate_review.finish(request.id, Ok(report)));
+        let mut b = Builder::new(p, None, None);
+        build_cleaner_duplicates_panel(&mut b, &st, 0.0, 0.0, 500.0);
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text.starts_with("1 مجموعة تطابقت بياناتها الأساسية وقت التحقق • للعرض فقط\n")
+        )));
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, .. } if text.contains("حجم البيانات الأساسية لكل ملف:")
+        )));
+        assert_eq!(b.hits.len(), 2);
+        assert!(b.hits.iter().all(|h| matches!(
             h.action,
-            UiAction::ConfirmClean
-                | UiAction::QuarantineSelectedSmart
-                | UiAction::QuarantineTreePath(_)
+            UiAction::PickDuplicateFiles | UiAction::VerifyDuplicateFiles
         )));
     }
 

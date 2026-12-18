@@ -208,9 +208,12 @@ mod windows {
     }
 
     pub(crate) fn run(args: &[String]) -> i32 {
+        const SCOPE: &str =
+            "Main file data stream only; alternate NTFS streams and file metadata are not compared.";
         if !(2..=MAX_ARGUMENTS).contains(&args.len()) {
             eprintln!("Usage: fadda --verify-duplicates <ABS_FILE> <ABS_FILE> [...]");
             eprintln!("Name 2–{MAX_ARGUMENTS} individual files on local drives.");
+            eprintln!("{SCOPE}");
             return 2;
         }
         let paths: Vec<_> = args.iter().map(|arg| PathBuf::from(arg.as_str())).collect();
@@ -228,9 +231,10 @@ mod windows {
             );
         }
         println!(
-            "Confirmed content matches (review only): {} group(s)",
+            "Confirmed main file data matches (review only): {} group(s)",
             result.groups.len()
         );
+        println!("Scope: {SCOPE}");
         println!(
             "Coverage: explicit files only; {}–{} MiB per file; \
              rejected={}, below_minimum={}, above_maximum={}, unverified={}, limit_reached={}.",
@@ -244,7 +248,7 @@ mod windows {
         );
         for (i, group) in result.groups.iter().enumerate() {
             println!(
-                "Group {}: argument numbers {:?}, {} logical bytes per file",
+                "Group {}: argument numbers {:?}, {} main-stream bytes per file",
                 i + 1,
                 group.input_numbers,
                 group.logical_bytes_per_file,

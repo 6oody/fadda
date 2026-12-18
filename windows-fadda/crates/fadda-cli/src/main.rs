@@ -12,7 +12,7 @@
 //!   --undelete-recover <DRIVE> <ID> <DEST>   : Recovers a deleted file by ID to a DIFFERENT drive (refuses same drive)
 //!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
 //!   --recommend-read-only <PROFILE_ROOT> : Bounded cache observations only; no cleanup or storage
-//!   --verify-duplicates <ABS_FILE> <ABS_FILE> [...] : Explicit read-only whole-file verification; no scan or cleanup
+//!   --verify-duplicates <ABS_FILE> <ABS_FILE> [...] : Compare main file data read-only; no scan or cleanup
 //!   --analyze-all-local        : Ctrl+C-cancellable metadata walk of fixed local drive letters; no MFT or cleanup
 //!   --analyze-all-local-fast   : Experimental local NTFS identity/name coverage only; no sizes or cleanup
 //!   --delete [ROOT]             : Runs Analyze + Safe Delete (with Guard & Proof x2)
