@@ -1510,7 +1510,7 @@ fn build_profile_advisory(
                 );
                 b.text(
                     format!(
-                        "{} ملف • حجم منطقي مرصود: {}",
+                        "{} ملف • حجم منطقي مرصود: \u{2066}{}\u{2069}",
                         item.files,
                         format_bytes_human(item.logical_bytes)
                     ),
@@ -5447,6 +5447,10 @@ mod tests {
             .any(|c| matches!(c, DrawCmd::Text { text, .. }
                 if text.contains("للعرض فقط") && text.contains("ليست مساحة قابلة للاسترجاع")
             )));
+        assert!(ready.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: true, .. }
+                if text.contains("\u{2066}6.0 KB\u{2069}")
+        )));
         assert!(!ready.hits.iter().any(|h| matches!(
             h.action,
             UiAction::ElevateAdmin

@@ -11,6 +11,7 @@ on:
           - scale50k
           - walk-profile
           - walk-ab
+          - walk-repeat
         default: smoke
   push:
     branches:
@@ -19,6 +20,7 @@ on:
       - .github/workflows/verify-recommendations.yml
       - windows-fadda/scripts/assert_recommendations_ci.ps1
       - windows-fadda/scripts/assert_recommendations_scale_ci.ps1
+      - windows-fadda/scripts/assert_walk_repeat_ci.ps1
       - windows-fadda/scripts/bench_windows_ci.ps1
       - windows-fadda/crates/fadda-cli/src/recommend_read_only.rs
 
@@ -30,8 +32,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     env:
-      FADDA_RECS_WALK_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && (inputs.profile == 'walk-profile' || inputs.profile == 'walk-ab')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[recs-walk-profile]') || contains(github.event.head_commit.message, '[recs-walk-ab]')))) && '1' || '0' }}
-      FADDA_RECS_WALK_AB: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'walk-ab') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-walk-ab]'))) && '1' || '0' }}
+      FADDA_RECS_WALK_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && (inputs.profile == 'walk-profile' || inputs.profile == 'walk-ab' || inputs.profile == 'walk-repeat')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[recs-walk-profile]') || contains(github.event.head_commit.message, '[recs-walk-ab]') || contains(github.event.head_commit.message, '[recs-walk-repeat]')))) && '1' || '0' }}
+      FADDA_RECS_WALK_AB: ${{ ((github.event_name == 'workflow_dispatch' && (inputs.profile == 'walk-ab' || inputs.profile == 'walk-repeat')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[recs-walk-ab]') || contains(github.event.head_commit.message, '[recs-walk-repeat]')))) && '1' || '0' }}
+      FADDA_RECS_WALK_REPEAT: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'walk-repeat') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-walk-repeat]'))) && '1' || '0' }}
     defaults:
       run:
         working-directory: windows-fadda
@@ -44,6 +47,13 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Build ordinary release fadda.exe
         run: cargo build --locked --release --bin fadda
+      - name: Preserve feature-off release executable as the local repeat control
+        if: env.FADDA_RECS_WALK_REPEAT == '1' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $control = Join-Path $env:RUNNER_TEMP 'fadda-walk-repeat-control.exe'
+          if (Test-Path -LiteralPath $control) { throw 'Repeat control path already exists' }
+          Copy-Item -LiteralPath '.\target\release\fadda.exe' -Destination $control
       - name: Build ignored native advisory contract test (do not run it yet)
         run: cargo test --locked --release --bin fadda --no-run
       - name: Build hosted-only instrumented executable
@@ -52,6 +62,9 @@ jobs:
       - name: Verify single-handle snapshot policy without fixture I/O
         if: env.FADDA_RECS_WALK_AB == '1'
         run: cargo test --locked --release -p fadda-index --features ci-walk-profile walk_single_handle_
+      - name: Verify untimed hits-only receipt without fixture I/O
+        if: env.FADDA_RECS_WALK_REPEAT == '1'
+        run: cargo test --locked --release -p fadda-index --features ci-walk-profile hit_receipts_do_not_emit_sampled_metrics
       - name: Verify scoped inventory, CLI advisory, and typed native advisory on two owned NTFS fixtures
         shell: pwsh
         env:
@@ -59,8 +72,9 @@ jobs:
         run: |
           $walkProfile = $env:FADDA_RECS_WALK_PROFILE -eq '1'
           $walkAb = $env:FADDA_RECS_WALK_AB -eq '1'
+          $walkRepeat = $env:FADDA_RECS_WALK_REPEAT -eq '1'
           $profile = if ($walkProfile) { 'scale50k' } else { $env:FADDA_RECOMMENDATION_PROFILE }
-          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations -RecommendationProfile $profile -WalkProfile:$walkProfile -WalkAb:$walkAb
+          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations -RecommendationProfile $profile -WalkProfile:$walkProfile -WalkAb:$walkAb -WalkRepeat:$walkRepeat
       - name: Upload case results and metrics only
         if: always()
         uses: actions/upload-artifact@v4

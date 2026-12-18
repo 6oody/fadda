@@ -1,6 +1,6 @@
 # Dot-sourced only by the hosted fixture harness; never accepts a caller-selected source root.
 function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourceAImage, $sourceA, $sourceBImage, $sourceB, $report,
-    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke', [switch]$WalkProfile, [switch]$WalkAb) {
+    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke', [switch]$WalkProfile, [switch]$WalkAb, [switch]$WalkRepeat) {
     $scaled = $RecommendationProfile -eq 'scale50k'
     if ($scaled) { . (Join-Path $PSScriptRoot 'assert_recommendations_scale_ci.ps1') }
     $nonce = [guid]::NewGuid().ToString('N')
@@ -148,14 +148,16 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     }
 
     function Invoke-ScopedFixtureCommand($profile, [ValidateSet('--analyze','--recommend-read-only')][string]$command,
-        [Diagnostics.Stopwatch]$SequenceClock, [ValidateSet('legacy', 'single_handle')][string]$Variant = 'legacy') {
+        [Diagnostics.Stopwatch]$SequenceClock, [ValidateSet('legacy', 'single_handle')][string]$Variant = 'legacy',
+        [string]$RepeatSlot = '', [string]$Executable = '') {
         Assert-OwnedVolumes -CheckNonce
         Assert-PlainFixtureRoot $profile
-        $logName = $profile.Id + $command + '-' + $Variant
+        $logName = $profile.Id + $command + '-' + $Variant + $RepeatSlot
+        $binary = if ($Executable) { $Executable } else { $exe }
         $stdout = Join-Path $work ($logName + '.stdout')
         $stderr = Join-Path $work ($logName + '.stderr')
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        $process = Start-Process -FilePath $exe -ArgumentList @($command, $profile.Root) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $process = Start-Process -FilePath $binary -ArgumentList @($command, $profile.Root) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         try {
             if (-not $process.WaitForExit(120000)) {
                 try { $process.Kill($true) } catch { }
@@ -505,6 +507,10 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     }
     $report.first_completed_advisory_process_wall_ms = $report.sources[0].advisory.process_wall_ms
     $report.two_source_advisory_sequence_wall_ms = $advisorySequence.ElapsedMilliseconds
+    if ($WalkRepeat) {
+        . (Join-Path $PSScriptRoot 'assert_walk_repeat_ci.ps1')
+        Test-FaddaWalkRepeat $profiles $exe $sourceA $sourceB $report
+    }
 
     # Native proof is separate from the release CLI output. Execute the ignored
     # Rust test only while these exact owned X: and Y: fixtures remain attached.

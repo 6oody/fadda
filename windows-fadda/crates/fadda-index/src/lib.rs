@@ -36,6 +36,7 @@ macro_rules! ci_measure_walk {
             ci_walk_profile::measure(
                 ($stats)
                     .and_then(|stats| stats.ci_profile.as_mut())
+                    .filter(|probe| probe.sampling == ci_walk_profile::Sampling::Detailed)
                     .map(|probe| &mut probe.$field),
                 $stride,
                 || $operation,
@@ -531,9 +532,10 @@ impl PersistentIndex {
         let mut stats = WalkStats::default();
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         let mut stats = WalkStats {
-            ci_profile: ci_walk_profile::active_variant().map(|variant| {
+            ci_profile: ci_walk_profile::active_config().map(|(variant, sampling)| {
                 let mut profile = ci_walk_profile::WalkTiming::default();
                 profile.variant = variant;
+                profile.sampling = sampling;
                 profile
             }),
             ..WalkStats::default()
@@ -542,7 +544,11 @@ impl PersistentIndex {
         let mut seen_hardlinks: FxHashSet<u64> = FxHashSet::default();
 
         #[cfg(all(windows, feature = "ci-walk-profile"))]
-        let walk_start = stats.ci_profile.as_ref().map(|_| std::time::Instant::now());
+        let walk_start = stats
+            .ci_profile
+            .as_ref()
+            .filter(|probe| probe.sampling == ci_walk_profile::Sampling::Detailed)
+            .map(|_| std::time::Instant::now());
         let root_frn = ci_measure_walk!(Some(&mut stats), directory_identity, 1, path_to_frn(root));
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         if let Some(probe) = stats.ci_profile.as_mut() {
@@ -578,8 +584,10 @@ impl PersistentIndex {
         idx.indexed_files = stats.tracked_files;
         idx.recompute_subtrees();
         #[cfg(all(windows, feature = "ci-walk-profile"))]
-        if let (Some(start), Some(mut probe)) = (aggregate_start, stats.ci_profile.take()) {
-            probe.aggregate_ns = start.elapsed().as_nanos();
+        if let Some(mut probe) = stats.ci_profile.take() {
+            if let Some(start) = aggregate_start {
+                probe.aggregate_ns = start.elapsed().as_nanos();
+            }
             ci_walk_profile::publish(probe);
         }
 
@@ -1316,18 +1324,23 @@ fn stat_single_dir_tracked(
         ci_walk_profile::Calls::default(),
         stats
             .as_ref()
-            .is_some_and(|stats| stats.ci_profile.is_some()),
+            .and_then(|stats| stats.ci_profile.as_ref())
+            .is_some_and(|probe| probe.sampling == ci_walk_profile::Sampling::Detailed),
     );
     #[cfg(all(windows, feature = "ci-walk-profile"))]
     let mut raw_read_dir = rd;
     // Includes the final EOF call. A local counter avoids tying the iterator to WalkStats.
     #[cfg(all(windows, feature = "ci-walk-profile"))]
     let rd = std::iter::from_fn(|| {
-        ci_walk_profile::measure(
-            capture_next.then_some(&mut next_timing),
-            ci_walk_profile::FILE_SAMPLE_STRIDE,
-            || raw_read_dir.next(),
-        )
+        if capture_next {
+            ci_walk_profile::measure(
+                Some(&mut next_timing),
+                ci_walk_profile::FILE_SAMPLE_STRIDE,
+                || raw_read_dir.next(),
+            )
+        } else {
+            raw_read_dir.next()
+        }
     });
     for entry in rd.flatten() {
         let fname = entry.file_name();
@@ -1491,8 +1504,10 @@ fn stat_single_dir_tracked(
         }
     }
     #[cfg(all(windows, feature = "ci-walk-profile"))]
-    if let Some(probe) = stats.and_then(|stats| stats.ci_profile.as_mut()) {
-        probe.read_dir_next.merge(next_timing);
+    if capture_next {
+        if let Some(probe) = stats.and_then(|stats| stats.ci_profile.as_mut()) {
+            probe.read_dir_next.merge(next_timing);
+        }
     }
     if agg.oldest_mtime_secs == u64::MAX {
         agg.oldest_mtime_secs = 0;

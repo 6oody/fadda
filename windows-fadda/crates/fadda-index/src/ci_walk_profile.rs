@@ -52,8 +52,16 @@ pub enum Variant {
     SingleHandle,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sampling {
+    #[default]
+    Detailed,
+    HitsOnly,
+}
+
 #[derive(Default)]
 pub struct WalkTiming {
+    pub(crate) sampling: Sampling,
     pub(crate) variant: Variant,
     pub(crate) volume_serial: Option<u32>,
     pub(crate) single_handle: Calls,
@@ -70,6 +78,15 @@ pub struct WalkTiming {
 }
 
 impl WalkTiming {
+    pub fn hits_receipt(&self) -> Option<String> {
+        (self.sampling == Sampling::HitsOnly).then(|| {
+            format!(
+                "{{\"schema_version\":1,\"variant\":\"single_handle\",\"single_handle_hits\":{}}}\n",
+                self.single_handle_hits
+            )
+        })
+    }
+
     /// Write only bounded, path-free timings. Measured time is never extrapolated.
     /// The clock calibration is after the measured walk and is not subtracted from it.
     pub fn to_json(&self, metadata_digest: &str) -> Option<String> {
@@ -119,25 +136,27 @@ impl WalkTiming {
 
 #[derive(Default)]
 struct State {
-    variant: Option<Variant>,
+    config: Option<(Variant, Sampling)>,
     report: Option<WalkTiming>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { variant: None, report: None }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { config: None, report: None }) };
 }
 
 /// Scoped to the current thread and dropped on any early return.
 pub struct Capture(PhantomData<Rc<()>>);
 
 impl Capture {
-    pub fn begin(variant: Variant) -> Option<Self> {
+    pub fn begin(variant: Variant, sampling: Sampling) -> Option<Self> {
         STATE.with(|slot| {
             let mut state = slot.borrow_mut();
-            if state.variant.is_some() {
+            if state.config.is_some()
+                || (sampling == Sampling::HitsOnly && variant != Variant::SingleHandle)
+            {
                 return None;
             }
-            state.variant = Some(variant);
+            state.config = Some((variant, sampling));
             Some(Self(PhantomData))
         })
     }
@@ -154,17 +173,17 @@ impl Drop for Capture {
 }
 
 pub fn is_active() -> bool {
-    active_variant().is_some()
+    active_config().is_some_and(|(_, sampling)| sampling == Sampling::Detailed)
 }
 
-pub(crate) fn active_variant() -> Option<Variant> {
-    STATE.with(|slot| slot.borrow().variant)
+pub(crate) fn active_config() -> Option<(Variant, Sampling)> {
+    STATE.with(|slot| slot.borrow().config)
 }
 
 pub(crate) fn publish(report: WalkTiming) {
     STATE.with(|slot| {
         let mut state = slot.borrow_mut();
-        if state.variant.is_some() {
+        if state.config.is_some() {
             state.report = Some(report);
         }
     });
@@ -198,8 +217,8 @@ mod tests {
 
     #[test]
     fn guard_clears_capture_and_records_only_complete_reports() {
-        let guard = Capture::begin(Variant::Legacy).unwrap();
-        assert!(Capture::begin(Variant::Legacy).is_none());
+        let guard = Capture::begin(Variant::Legacy, Sampling::Detailed).unwrap();
+        assert!(Capture::begin(Variant::Legacy, Sampling::Detailed).is_none());
         publish(WalkTiming::default());
         record_persistence(42, false);
         assert!(guard
@@ -209,6 +228,29 @@ mod tests {
             .unwrap()
             .contains("\"completeness_write_ns\":42"));
         assert!(!is_active());
-        assert!(Capture::begin(Variant::Legacy).unwrap().finish().is_none());
+        assert!(Capture::begin(Variant::Legacy, Sampling::Detailed)
+            .unwrap()
+            .finish()
+            .is_none());
+    }
+
+    #[test]
+    fn hit_receipts_do_not_emit_sampled_metrics_and_reject_legacy() {
+        assert!(Capture::begin(Variant::Legacy, Sampling::HitsOnly).is_none());
+        let guard = Capture::begin(Variant::SingleHandle, Sampling::HitsOnly).unwrap();
+        assert!(!is_active());
+        let report = WalkTiming {
+            sampling: Sampling::HitsOnly,
+            variant: Variant::SingleHandle,
+            single_handle_hits: 10,
+            ..WalkTiming::default()
+        };
+        publish(report);
+        let receipt = guard.finish().unwrap();
+        assert!(receipt.to_json("unused").is_none());
+        assert!(receipt
+            .hits_receipt()
+            .unwrap()
+            .contains("\"single_handle_hits\":10"));
     }
 }
