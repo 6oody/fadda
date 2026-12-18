@@ -37,36 +37,6 @@ fn logical_drive_letters(mask: u32, roots: &[u16]) -> impl Iterator<Item = char>
     (0..26).filter_map(move |i| (mask & (1 << i) != 0).then_some(char::from(b'A' + i)))
 }
 
-#[cfg(test)]
-mod drive_discovery_tests {
-    use super::logical_drive_letters;
-
-    #[cfg(windows)]
-    #[test]
-    fn discovers_the_provisioned_windows_ci_volume() {
-        let Ok(expected) = std::env::var("FADDA_CI_EXPECT_DRIVE") else {
-            return;
-        };
-        let drives = super::enumerate_drives();
-        assert!(
-            drives
-                .iter()
-                .any(|d| d.letter.eq_ignore_ascii_case(&expected)),
-            "Windows drive discovery missed {expected}: {drives:?}"
-        );
-    }
-
-    #[test]
-    fn combines_mask_and_root_strings_without_duplicates() {
-        let roots: Vec<u16> = "g:\\\0C:\\\0nope\0G:\\\0Z:\\\0\0".encode_utf16().collect();
-        assert_eq!(
-            logical_drive_letters((1 << 2) | (1 << 4), &roots).collect::<String>(),
-            "CEGZ"
-        );
-        assert_eq!(logical_drive_letters(0, &roots).collect::<String>(), "CGZ");
-    }
-}
-
 #[cfg(windows)]
 pub fn enumerate_drives() -> Vec<NativeDriveInfo> {
     use std::ffi::OsString;
@@ -246,5 +216,35 @@ pub fn get_free_bytes_for_path(path: &Path) -> u64 {
     {
         let _ = path;
         500 * 1024 * 1024 * 1024
+    }
+}
+
+#[cfg(test)]
+mod drive_discovery_tests {
+    use super::logical_drive_letters;
+
+    #[cfg(windows)]
+    #[test]
+    fn discovers_the_provisioned_windows_ci_volume() {
+        let Ok(expected) = std::env::var("FADDA_CI_EXPECT_DRIVE") else {
+            return;
+        };
+        let drives = super::enumerate_drives();
+        assert!(
+            drives
+                .iter()
+                .any(|d| d.letter.eq_ignore_ascii_case(&expected)),
+            "Windows drive discovery missed {expected}: {drives:?}"
+        );
+    }
+
+    #[test]
+    fn combines_mask_and_root_strings_without_duplicates() {
+        let roots: Vec<u16> = "g:\\\0C:\\\0nope\0G:\\\0Z:\\\0\0".encode_utf16().collect();
+        assert_eq!(
+            logical_drive_letters((1 << 2) | (1 << 4), &roots).collect::<String>(),
+            "CEGZ"
+        );
+        assert_eq!(logical_drive_letters(0, &roots).collect::<String>(), "CGZ");
     }
 }

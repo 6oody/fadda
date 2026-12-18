@@ -74,7 +74,7 @@ pub trait DesktopGuiBackend: Send {
     fn storage_root_display(&self) -> String;
     fn has_quarantine_items(&self) -> bool;
     fn on_analyze(&mut self, drive_letter: &str) -> (UiSummary, Vec<AnalyzedItem>);
-    fn on_delete_safe(&mut self) -> ActionResult;
+    fn on_delete_safe(&mut self, selection: &CleanupSelection) -> ActionResult;
     fn on_undo(&mut self) -> ActionResult;
     fn settings(&mut self) -> &mut FaddaSettings;
     fn discover_apps(&mut self, drive_filter: Option<&str>) -> Vec<DetectedApp>;
@@ -401,11 +401,25 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
     }
 }
 
+pub const SAFE_PAGE_SIZE: usize = 40;
+
+/// A frozen, explicit selection from one completed GUI scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupSelection {
+    pub scan_id: u64,
+    pub drive: String,
+    pub paths: Vec<PathBuf>,
+    pub estimated_bytes: u64,
+}
+
 pub enum WorkerCmd {
     Init,
     RefreshDrives,
-    Analyze(String),
-    DeleteSafe,
+    Analyze {
+        drive: String,
+        scan_id: u64,
+    },
+    DeleteSafe(CleanupSelection),
     QuarantinePaths {
         paths: Vec<PathBuf>,
         drive: String,
@@ -479,6 +493,8 @@ pub enum WorkerEvent {
     },
     Drives(Vec<NativeDriveInfo>),
     Analyzed {
+        drive: String,
+        scan_id: u64,
         summary: UiSummary,
         items: Vec<AnalyzedItem>,
         inventory: Option<DriveInventoryReport>,
@@ -561,6 +577,7 @@ where
     let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
 
     std::thread::spawn(move || {
+        let mut last_scan: Option<(u64, String)> = None;
         while let Ok(cmd) = cmd_rx.recv() {
             let evt = match cmd {
                 WorkerCmd::Init => {
@@ -574,13 +591,16 @@ where
                     })
                 }
                 WorkerCmd::RefreshDrives => Some(WorkerEvent::Drives(backend.list_drives())),
-                WorkerCmd::Analyze(drive) => {
+                WorkerCmd::Analyze { drive, scan_id } => {
                     let (summary, mut items) = backend.on_analyze(&drive);
                     let inventory = backend.last_drive_inventory();
                     items.retain(|i| matches!(i.tier, VerdictTier::Safe));
                     items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
                     let has_quarantine = backend.has_quarantine_items();
+                    last_scan = Some((scan_id, drive.clone()));
                     Some(WorkerEvent::Analyzed {
+                        drive,
+                        scan_id,
                         summary,
                         items,
                         inventory,
@@ -593,8 +613,16 @@ where
                 } => Some(WorkerEvent::TreeChildrenLoaded(
                     backend.tree_children(parent_frn, total_bytes),
                 )),
-                WorkerCmd::DeleteSafe => {
-                    let result = backend.on_delete_safe();
+                WorkerCmd::DeleteSafe(selection) => {
+                    let matches_scan = last_scan.as_ref().is_some_and(|(id, drive)| {
+                        *id == selection.scan_id && drive.eq_ignore_ascii_case(&selection.drive)
+                    });
+                    let result = if matches_scan && !selection.paths.is_empty() {
+                        last_scan = None;
+                        backend.on_delete_safe(&selection)
+                    } else {
+                        ActionResult::Err("انتهت صلاحية الاختيار — حلّل القرص مرة أخرى".into())
+                    };
                     let drives = backend.list_drives();
                     let has_quarantine = backend.has_quarantine_items();
                     Some(WorkerEvent::DeletedSafe {
@@ -604,6 +632,7 @@ where
                     })
                 }
                 WorkerCmd::QuarantinePaths { paths, drive } => {
+                    last_scan = None;
                     let result = backend.quarantine_selected_paths(&paths, &drive);
                     let drives = backend.list_drives();
                     let has_quarantine = backend.has_quarantine_items();
@@ -615,6 +644,7 @@ where
                     })
                 }
                 WorkerCmd::Undo => {
+                    last_scan = None;
                     let result = backend.on_undo();
                     let drives = backend.list_drives();
                     let has_quarantine = backend.has_quarantine_items();
@@ -856,7 +886,11 @@ pub struct AppState {
     pub tree_nodes: Vec<TreeNodeSummary>,
     pub selected_smart_ids: HashSet<String>,
     pub expanded_item_idx: Option<usize>,
-    pub confirm_clean: bool,
+    pub clean_scan_id: u64,
+    pub completed_clean_scan: Option<u64>,
+    pub selected_safe_paths: HashSet<PathBuf>,
+    pub pending_clean: Option<CleanupSelection>,
+    pub safe_page: usize,
     pub can_undo: bool,
     pub cleaner_status: Option<StatusBanner>,
 
@@ -931,7 +965,11 @@ impl AppState {
             tree_nodes: Vec::new(),
             selected_smart_ids: HashSet::new(),
             expanded_item_idx: None,
-            confirm_clean: false,
+            clean_scan_id: 0,
+            completed_clean_scan: None,
+            selected_safe_paths: HashSet::new(),
+            pending_clean: None,
+            safe_page: 0,
             can_undo: false,
             cleaner_status: None,
             app_subtab: AppSubTab::Move,
@@ -987,11 +1025,99 @@ impl AppState {
         self.scroll_offsets[self.tab.index()] = offset.max(0.0);
     }
 
+    pub fn reset_safe_selection(&mut self) {
+        self.completed_clean_scan = None;
+        self.selected_safe_paths.clear();
+        self.pending_clean = None;
+        self.expanded_item_idx = None;
+        self.safe_page = 0;
+    }
+
+    pub fn begin_clean_scan(&mut self) -> u64 {
+        self.reset_safe_selection();
+        self.clean_scan_id = self.clean_scan_id.wrapping_add(1);
+        self.clean_scan_id
+    }
+
+    pub fn safe_page_count(&self) -> usize {
+        self.pending_clean
+            .as_ref()
+            .map_or(self.analyzed_items.len(), |s| s.paths.len())
+            .div_ceil(SAFE_PAGE_SIZE)
+            .max(1)
+    }
+
+    pub fn safe_page_rows(&self) -> impl Iterator<Item = (usize, &AnalyzedItem)> {
+        let page = self.safe_page.min(self.safe_page_count() - 1);
+        self.analyzed_items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                self.pending_clean.is_none() || self.selected_safe_paths.contains(&item.path)
+            })
+            .skip(page * SAFE_PAGE_SIZE)
+            .take(SAFE_PAGE_SIZE)
+    }
+
+    pub fn toggle_safe_item(&mut self, idx: usize) {
+        if self.cleaner_busy
+            || self.pending_clean.is_some()
+            || self.completed_clean_scan.is_none()
+            || !self.safe_page_rows().any(|(row, _)| row == idx)
+        {
+            return;
+        }
+        let item = &self.analyzed_items[idx];
+        if item.tier == VerdictTier::Safe && !self.selected_safe_paths.remove(&item.path) {
+            self.selected_safe_paths.insert(item.path.clone());
+        }
+    }
+
+    pub fn begin_safe_preview(&mut self) {
+        if self.cleaner_busy
+            || self.pending_clean.is_some()
+            || self.cleaner_subtab != CleanerSubTab::Safe
+        {
+            return;
+        }
+        let Some(scan_id) = self.completed_clean_scan else {
+            return;
+        };
+        let mut paths = Vec::with_capacity(self.selected_safe_paths.len());
+        let mut estimated_bytes = 0u64;
+        for item in &self.analyzed_items {
+            if item.tier == VerdictTier::Safe && self.selected_safe_paths.contains(&item.path) {
+                paths.push(item.path.clone());
+                estimated_bytes = estimated_bytes.saturating_add(item.size_bytes);
+            }
+        }
+        if !paths.is_empty() && paths.len() == self.selected_safe_paths.len() {
+            self.pending_clean = Some(CleanupSelection {
+                scan_id,
+                drive: self.cleaner_drive.clone(),
+                paths,
+                estimated_bytes,
+            });
+            self.safe_page = 0;
+            self.expanded_item_idx = None;
+        }
+    }
+
+    pub fn cancel_safe_preview(&mut self) {
+        if self.pending_clean.take().is_some() {
+            self.safe_page = 0;
+            self.expanded_item_idx = None;
+        }
+    }
+
     pub fn apply_drives(&mut self, drives: Vec<NativeDriveInfo>, is_initial: bool) {
         self.drives = drives;
         self.drives_loaded = true;
         self.drives_busy = false;
         if self.drives.is_empty() {
+            self.reset_safe_selection();
+            self.summary = None;
+            self.analyzed_items.clear();
             return;
         }
         let has_letter = |l: &str| self.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(l));
@@ -1003,13 +1129,20 @@ impl AppState {
             .map(|d| d.letter.clone())
             .unwrap_or_else(|| "C".into());
 
-        if is_initial || !has_letter(&self.cleaner_drive) {
+        let reset_cleaner = is_initial || !has_letter(&self.cleaner_drive);
+        let reset_undelete = is_initial || !has_letter(&self.undelete_source_drive);
+        let reset_appmove = is_initial || !has_letter(&self.appmove_target_drive);
+
+        if reset_cleaner {
+            self.reset_safe_selection();
+            self.summary = None;
+            self.analyzed_items.clear();
             self.cleaner_drive = sys_letter.clone();
         }
-        if is_initial || !has_letter(&self.undelete_source_drive) {
+        if reset_undelete {
             self.undelete_source_drive = sys_letter;
         }
-        if is_initial || !has_letter(&self.appmove_target_drive) {
+        if reset_appmove {
             self.appmove_target_drive = default_non_c_drive(&self.drives, &self.cleaner_drive);
         }
         if is_initial {
@@ -1040,14 +1173,25 @@ impl AppState {
                 self.apply_drives(drives, false);
             }
             WorkerEvent::Analyzed {
+                drive,
+                scan_id,
                 summary,
                 items,
                 inventory,
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
-                self.confirm_clean = false;
-                self.expanded_item_idx = None;
+                if scan_id != self.clean_scan_id
+                    || !drive.eq_ignore_ascii_case(&self.cleaner_drive)
+                    || !self
+                        .drives
+                        .iter()
+                        .any(|d| d.letter.eq_ignore_ascii_case(&drive))
+                {
+                    return;
+                }
+                self.reset_safe_selection();
+                self.completed_clean_scan = Some(scan_id);
                 self.cleaner_status = None;
                 self.summary = Some(summary);
                 self.analyzed_items = items;
@@ -1069,7 +1213,7 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
-                self.confirm_clean = false;
+                self.reset_safe_selection();
                 let was_ok = matches!(result, ActionResult::Ok(_));
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 if was_ok {
@@ -1087,6 +1231,7 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
+                self.reset_safe_selection();
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 self.can_undo = has_quarantine;
                 self.apply_drives(drives, false);
@@ -1112,6 +1257,7 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
+                self.reset_safe_selection();
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 self.can_undo = has_quarantine;
                 self.apply_drives(drives, false);
@@ -1726,6 +1872,53 @@ mod tests {
             },
         ];
         assert_eq!(default_non_c_drive(&drives, "C"), "G");
+    }
+
+    #[test]
+    fn safe_preview_only_contains_explicit_rows_across_pages() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        let template = st.analyzed_items[0].clone();
+        st.analyzed_items = (0..81)
+            .map(|i| AnalyzedItem {
+                path: PathBuf::from(format!(r"C:\cache-{i}")),
+                size_bytes: 10 + i,
+                tier: VerdictTier::Safe,
+                selected: true, // Classifier flag is never the user's consent.
+                ..template.clone()
+            })
+            .collect();
+        st.cleaner_subtab = CleanerSubTab::Safe;
+        st.cleaner_drive = "C".into();
+        st.completed_clean_scan = Some(11);
+        st.begin_safe_preview();
+        assert!(st.pending_clean.is_none());
+        assert_eq!(st.safe_page_count(), 3);
+        st.toggle_safe_item(80);
+        assert!(
+            st.selected_safe_paths.is_empty(),
+            "Cannot select outside this page"
+        );
+        st.toggle_safe_item(0);
+        st.safe_page = 2;
+        st.toggle_safe_item(80);
+        st.begin_safe_preview();
+        let snapshot = st.pending_clean.clone().unwrap();
+        assert_eq!(snapshot.scan_id, 11);
+        assert_eq!(snapshot.drive, "C");
+        assert_eq!(
+            snapshot.paths,
+            [PathBuf::from(r"C:\cache-0"), PathBuf::from(r"C:\cache-80")]
+        );
+        assert_eq!(snapshot.estimated_bytes, 100);
+        assert_eq!(
+            st.safe_page_rows().map(|(i, _)| i).collect::<Vec<_>>(),
+            [0, 80]
+        );
+        st.toggle_safe_item(0);
+        assert_eq!(st.pending_clean, Some(snapshot));
+        assert_eq!(st.begin_clean_scan(), 1);
+        assert!(st.pending_clean.is_none() && st.selected_safe_paths.is_empty());
+        assert!(st.completed_clean_scan.is_none());
     }
 
     #[test]

@@ -30,11 +30,13 @@ use fadda_index::{
 };
 use fadda_netref::ReferenceStore;
 use fadda_proof::{ProvenSafeToken, RebuildProof, RebuildRule, SystemDirSizes};
+use fadda_ui::state::CleanupSelection;
 use fadda_ui::{
     render_preview_pngs, run_desktop_gui, run_native_rtl_window, ActionResult, DesktopGuiBackend,
     UiCallbacks, UiSummary,
 };
 use fadda_usn::{apply_usn_delta, validate_journal_cursor, FallbackReason};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -978,8 +980,47 @@ impl DesktopGuiBackend for Engine {
         self.analyze()
     }
 
-    fn on_delete_safe(&mut self) -> ActionResult {
-        self.delete_safe_outcome(false)
+    fn on_delete_safe(&mut self, selection: &CleanupSelection) -> ActionResult {
+        let drive = selection.drive.as_bytes();
+        let expected_root = format!(r"{}:\", selection.drive.to_ascii_uppercase());
+        let matches_drive = drive.len() == 1
+            && drive[0].is_ascii_alphabetic()
+            && self.target_root == Path::new(&expected_root);
+        let paths: HashSet<&Path> = selection.paths.iter().map(PathBuf::as_path).collect();
+        if !matches_drive
+            || paths.is_empty()
+            || paths.len() != selection.paths.len()
+            || paths.iter().any(|path| {
+                *path == self.target_root.as_path() || !path.starts_with(&self.target_root)
+            })
+        {
+            return ActionResult::Err("الاختيار لا يطابق القرص المفحوص — أعد الفحص".into());
+        }
+        let tokens: Vec<_> = self
+            .last_tokens
+            .iter()
+            .filter(|token| paths.contains(token.path()))
+            .cloned()
+            .collect();
+        let matched: HashSet<&Path> = tokens.iter().map(ProvenSafeToken::path).collect();
+        if matched != paths || tokens.len() != matched.len() {
+            return ActionResult::Err("تغيّرت العناصر الآمنة — أعد الفحص قبل الحجر".into());
+        }
+
+        let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
+        let report = exec.execute_safe_quarantine_only(&tokens, &self.target_root);
+        if report.deleted_items > 0 {
+            ActionResult::Ok(format!(
+                "تم نقل {} من {} عنصر مختار للحجر؛ لم يتم نقل {}",
+                report.deleted_items,
+                paths.len(),
+                paths.len().saturating_sub(report.deleted_items),
+            ))
+        } else if let Some((_, reason)) = report.skipped_reasons.first() {
+            ActionResult::Err(format!("لم يتم نقل أي عنصر للحجر: {reason}"))
+        } else {
+            ActionResult::Info("لم يتم نقل أي عنصر للحجر؛ أعد الفحص لتحديث الاختيارات".into())
+        }
     }
 
     fn on_undo(&mut self) -> ActionResult {

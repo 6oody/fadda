@@ -978,7 +978,8 @@ impl WindowHost {
                 }
             }
             UiAction::SelectCleanerDrive(drv) => {
-                if !self.state.cleaner_drive.eq_ignore_ascii_case(&drv) {
+                if !self.state.cleaner_busy && !self.state.cleaner_drive.eq_ignore_ascii_case(&drv)
+                {
                     self.state.cleaner_drive = drv;
                     self.state.summary = None;
                     self.state.analyzed_items.clear();
@@ -986,14 +987,16 @@ impl WindowHost {
                     self.state.tree_stack.clear();
                     self.state.tree_nodes.clear();
                     self.state.selected_smart_ids.clear();
-                    self.state.confirm_clean = false;
-                    self.state.expanded_item_idx = None;
+                    self.state.reset_safe_selection();
                     self.state.cleaner_status = None;
                 }
             }
             UiAction::SetCleanerSubTab(sub) => {
-                self.state.cleaner_subtab = sub;
-                self.state.set_current_scroll(0.0);
+                if self.state.cleaner_subtab != sub {
+                    self.state.cancel_safe_preview();
+                    self.state.cleaner_subtab = sub;
+                    self.state.set_current_scroll(0.0);
+                }
             }
             UiAction::ToggleSmartFinding(id) => {
                 if !self.state.selected_smart_ids.remove(&id) {
@@ -1085,27 +1088,56 @@ impl WindowHost {
             }
             UiAction::RunAnalyze => {
                 if !self.state.cleaner_busy && !self.state.drives.is_empty() {
+                    let scan_id = self.state.begin_clean_scan();
                     self.state.cleaner_busy = true;
-                    self.state.confirm_clean = false;
                     self.state.cleaner_status = None;
-                    let _ = self
+                    if self
                         .cmd_tx
-                        .send(WorkerCmd::Analyze(self.state.cleaner_drive.clone()));
+                        .send(WorkerCmd::Analyze {
+                            drive: self.state.cleaner_drive.clone(),
+                            scan_id,
+                        })
+                        .is_err()
+                    {
+                        self.state.cleaner_busy = false;
+                        self.state.cleaner_status = Some(StatusBanner {
+                            tone: StatusTone::Error,
+                            text: "تعذّر بدء الفحص".into(),
+                        });
+                    }
                 }
             }
-            UiAction::RequestConfirmClean => {
-                if !self.state.analyzed_items.is_empty() && !self.state.cleaner_busy {
-                    self.state.confirm_clean = true;
-                }
+            UiAction::ToggleSafeItem(idx) => self.state.toggle_safe_item(idx),
+            UiAction::SafePagePrevious => {
+                self.state.safe_page = self.state.safe_page.saturating_sub(1);
+                self.state.expanded_item_idx = None;
             }
-            UiAction::CancelConfirmClean => {
-                self.state.confirm_clean = false;
+            UiAction::SafePageNext => {
+                self.state.safe_page =
+                    (self.state.safe_page + 1).min(self.state.safe_page_count() - 1);
+                self.state.expanded_item_idx = None;
             }
+            UiAction::RequestConfirmClean => self.state.begin_safe_preview(),
+            UiAction::CancelConfirmClean => self.state.cancel_safe_preview(),
             UiAction::ConfirmClean => {
                 if !self.state.cleaner_busy {
-                    self.state.confirm_clean = false;
-                    self.state.cleaner_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::DeleteSafe);
+                    if let Some(selection) = self.state.pending_clean.take() {
+                        if self.state.completed_clean_scan == Some(selection.scan_id)
+                            && self
+                                .state
+                                .cleaner_drive
+                                .eq_ignore_ascii_case(&selection.drive)
+                        {
+                            self.state.cleaner_busy = true;
+                            if self.cmd_tx.send(WorkerCmd::DeleteSafe(selection)).is_err() {
+                                self.state.cleaner_busy = false;
+                                self.state.cleaner_status = Some(StatusBanner {
+                                    tone: StatusTone::Error,
+                                    text: "تعذّر بدء نقل العناصر المختارة إلى الحجر".into(),
+                                });
+                            }
+                        }
+                    }
                 }
             }
             UiAction::RunUndo => {
@@ -1637,7 +1669,7 @@ unsafe extern "system" fn wnd_proc(
                     ActiveTab::Settings => {}
                 }
             } else if vk == VK_ESCAPE.0 {
-                host.state.confirm_clean = false;
+                host.state.cancel_safe_preview();
                 host.state.pending_move_idx = None;
                 host.invalidate();
             } else if vk == VK_DOWN.0 {

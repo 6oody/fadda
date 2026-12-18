@@ -296,6 +296,9 @@ pub enum UiAction {
     ConfirmClean,
     RunUndo,
     ToggleExpandItem(usize),
+    ToggleSafeItem(usize),
+    SafePagePrevious,
+    SafePageNext,
     ToggleSmartFinding(String),
     ToggleSmartSelectAll,
     QuarantineSelectedSmart,
@@ -1216,8 +1219,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     // 2. Hero action card
     let mut extra_notices: Vec<(StatusTone, String)> = Vec::new();
     if let Some(ref sum) = state.summary {
-        if let Some(ref low) = sum.low_disk_notice_ar {
-            extra_notices.push((StatusTone::Warning, low.clone()));
+        if sum.low_disk_notice_ar.is_some() {
+            extra_notices.push((
+                StatusTone::Warning,
+                "المساحة منخفضة. العناصر المختارة هتتنقل للحجر فقط، من غير مسح نهائي.".into(),
+            ));
         }
         if let Some(ref fb) = sum.fallback_notice_ar {
             extra_notices.push((StatusTone::Info, fb.clone()));
@@ -1227,7 +1233,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         }
     }
 
-    let confirm_h = if state.confirm_clean { 62.0 } else { 0.0 };
+    let confirm_h = if state.pending_clean.is_some() {
+        62.0
+    } else {
+        0.0
+    };
     let notices_h = extra_notices.len() as f32 * 38.0;
     let hero_h = 152.0 + confirm_h + notices_h;
     let hero_rect = Rect::new(x, y, w, hero_h);
@@ -1358,13 +1368,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         UiAction::RunAnalyze,
     );
 
-    if !state.analyzed_items.is_empty() && !state.confirm_clean {
-        let safe_bytes = state
-            .summary
-            .as_ref()
-            .map(|s| s.safe_bytes)
-            .unwrap_or_else(|| state.analyzed_items.iter().map(|i| i.size_bytes).sum());
-        let clean_lbl = format!("تنظيف آمن ({})", format_bytes_human(safe_bytes));
+    if !state.analyzed_items.is_empty()
+        && state.pending_clean.is_none()
+        && state.cleaner_subtab == CleanerSubTab::Safe
+    {
+        let clean_lbl = format!("مراجعة المختار ({})", state.selected_safe_paths.len());
         let clean_w = 186.0;
         bx -= 10.0 + clean_w;
         b.button(
@@ -1374,7 +1382,9 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             Color::rgb(12, 102, 52),
             Color::WHITE,
             None,
-            !state.cleaner_busy,
+            !state.cleaner_busy
+                && state.completed_clean_scan.is_some()
+                && !state.selected_safe_paths.is_empty(),
             UiAction::RequestConfirmClean,
         );
     }
@@ -1397,16 +1407,16 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     hy += 50.0;
 
     // Inline confirmation bar
-    if state.confirm_clean {
+    if let Some(ref selection) = state.pending_clean {
         let conf_rect = Rect::new(inner_x, hy, inner_w, 50.0);
         b.fill_rounded(conf_rect, 10.0, p.success_bg);
         b.stroke_rounded(conf_rect, 10.0, 1.0, p.success_fg);
-        let safe_bytes: u64 = state.analyzed_items.iter().map(|i| i.size_bytes).sum();
         b.text(
             format!(
-                "تأكيد تنظيف {} عنصر آمن ({})؟ لا تتأثر أي ملفات شخصية.",
-                state.analyzed_items.len(),
-                format_bytes_human(safe_bytes)
+                "{} عنصر من {}: (حوالي {}) للحجر فقط. المجلد يشمل محتوياته.",
+                selection.paths.len(),
+                selection.drive,
+                format_bytes_human(selection.estimated_bytes)
             ),
             Rect::new(
                 conf_rect.x + 210.0,
@@ -1424,7 +1434,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         );
         b.button(
             Rect::new(conf_rect.x + 10.0, conf_rect.y + 8.0, 96.0, 34.0),
-            "تأكيد التنظيف",
+            "تأكيد الحجر",
             p.success_btn,
             Color::rgb(12, 102, 52),
             Color::WHITE,
@@ -1525,34 +1535,41 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     // 3a. Safe items list card
     if state.summary.is_some() {
-        let header_h = 46.0;
-        let items_count = state.analyzed_items.len().min(300);
-        let body_h = if items_count == 0 {
+        let header_h = 84.0;
+        let rows: Vec<_> = state.safe_page_rows().collect();
+        let preview = state.pending_clean.is_some();
+        let body_h = if rows.is_empty() {
             106.0
         } else {
-            let mut sum_h = 0.0;
-            for idx in 0..items_count {
-                sum_h += if state.expanded_item_idx == Some(idx) {
-                    82.0
-                } else {
-                    54.0
-                };
-            }
-            sum_h
+            rows.iter()
+                .map(|(idx, _)| {
+                    if preview || state.expanded_item_idx == Some(*idx) {
+                        82.0
+                    } else {
+                        54.0
+                    }
+                })
+                .sum()
         };
         let list_rect = Rect::new(x, y, w, header_h + body_h);
         b.card(list_rect);
 
         // Card header
-        let total_safe: u64 = state.analyzed_items.iter().map(|i| i.size_bytes).sum();
+        let total_safe = state.pending_clean.as_ref().map_or_else(
+            || state.summary.as_ref().map_or(0, |s| s.safe_bytes),
+            |s| s.estimated_bytes,
+        );
+        let title = if let Some(ref selection) = state.pending_clean {
+            format!("معاينة العناصر المختارة للحجر ({})", selection.paths.len())
+        } else {
+            format!(
+                "العناصر الآمنة ({}) — اختر ما تريد مراجعته",
+                state.analyzed_items.len()
+            )
+        };
         b.text(
-            format!("العناصر الآمنة للتنظيف ({})", state.analyzed_items.len()),
-            Rect::new(
-                list_rect.x + 140.0,
-                list_rect.y,
-                list_rect.w - 158.0,
-                header_h,
-            ),
+            title,
+            Rect::new(list_rect.x + 140.0, list_rect.y, list_rect.w - 158.0, 42.0),
             13.5,
             TextWeight::SemiBold,
             p.ink,
@@ -1563,7 +1580,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         );
         b.text(
             format_bytes_human(total_safe),
-            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, header_h),
+            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, 42.0),
             13.0,
             TextWeight::Bold,
             p.accent,
@@ -1572,10 +1589,46 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             VAlign::Center,
             false,
         );
+        let pages = state.safe_page_count();
+        let page = state.safe_page.min(pages - 1);
+        if pages > 1 {
+            let nav_y = list_rect.y + 42.0;
+            b.button(
+                Rect::new(list_rect.x + 18.0, nav_y, 72.0, 30.0),
+                "السابق",
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                page > 0,
+                UiAction::SafePagePrevious,
+            );
+            b.button(
+                Rect::new(list_rect.x + 102.0, nav_y, 72.0, 30.0),
+                "التالي",
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                page + 1 < pages,
+                UiAction::SafePageNext,
+            );
+            b.text(
+                format!("الصفحة {} من {}", page + 1, pages),
+                Rect::new(list_rect.x + 192.0, nav_y, 170.0, 30.0),
+                12.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        }
         b.hairline(list_rect.x, list_rect.right(), list_rect.y + header_h);
 
         let mut ry = list_rect.y + header_h;
-        if items_count == 0 {
+        if rows.is_empty() {
             b.cmds.push(DrawCmd::Icon {
                 kind: IconKind::Check,
                 rect: Rect::new(
@@ -1598,11 +1651,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
         } else {
-            for (idx, item) in state.analyzed_items.iter().take(items_count).enumerate() {
-                if idx > 0 {
+            for (row, (idx, item)) in rows.into_iter().enumerate() {
+                if row > 0 {
                     b.hairline(list_rect.x + 16.0, list_rect.right() - 16.0, ry);
                 }
-                let expanded = state.expanded_item_idx == Some(idx);
+                let expanded = preview || state.expanded_item_idx == Some(idx);
                 let row_h = if expanded { 82.0 } else { 54.0 };
                 let row_rect = Rect::new(list_rect.x + 2.0, ry, list_rect.w - 4.0, row_h);
                 let act = UiAction::ToggleExpandItem(idx);
@@ -1665,7 +1718,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                     _ => folder_name.to_string(),
                 };
                 let text_x = row_rect.x + 118.0;
-                let text_w = (row_rect.right() - 42.0 - text_x).max(100.0);
+                let text_w = (row_rect.right() - 83.0 - text_x).max(100.0);
                 b.text(
                     primary,
                     Rect::new(text_x, ry + 7.0, text_w, 22.0),
@@ -1705,7 +1758,20 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                     );
                 }
 
-                b.push_hit(row_rect, act);
+                if !preview {
+                    b.push_hit(row_rect, act);
+                    let selected = state.selected_safe_paths.contains(&item.path);
+                    b.button(
+                        Rect::new(row_rect.right() - 70.0, ry + 10.0, 28.0, 28.0),
+                        if selected { "✓" } else { "□" },
+                        if selected { p.accent_soft } else { p.ghost_bg },
+                        p.ghost_hover,
+                        p.ink,
+                        Some(p.border),
+                        !state.cleaner_busy && state.completed_clean_scan.is_some(),
+                        UiAction::ToggleSafeItem(idx),
+                    );
+                }
                 ry += row_h;
             }
         }

@@ -63,8 +63,29 @@ impl SafeExecutor {
         target_volume: &Path,
         dry_run: bool,
     ) -> DeleteReport {
+        self.execute_safe_with_policy(tokens, target_volume, dry_run, true)
+    }
+
+    /// Quarantine only the supplied, proven SAFE items. Never bypass quarantine
+    /// for low free space. This preserves the normal Guard/Proof recheck.
+    pub fn execute_safe_quarantine_only(
+        &self,
+        tokens: &[ProvenSafeToken],
+        target_volume: &Path,
+    ) -> DeleteReport {
+        self.execute_safe_with_policy(tokens, target_volume, false, false)
+    }
+
+    fn execute_safe_with_policy(
+        &self,
+        tokens: &[ProvenSafeToken],
+        target_volume: &Path,
+        dry_run: bool,
+        allow_quarantine_bypass: bool,
+    ) -> DeleteReport {
         let free_before = get_volume_free_bytes(target_volume);
-        let low_disk = free_before > 0 && free_before < self.critical_free_bytes;
+        let low_disk =
+            allow_quarantine_bypass && free_before > 0 && free_before < self.critical_free_bytes;
         let mut rep = DeleteReport {
             dry_run,
             deleted_items: 0,
@@ -320,7 +341,8 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     }
     if meta.is_dir() {
         write_guard::create_dirs(dst)?;
-        for ent in fs::read_dir(src)?.flatten() {
+        for ent in fs::read_dir(src)? {
+            let ent = ent?;
             copy_recursive(&ent.path(), &dst.join(ent.file_name()))?;
         }
     } else {
@@ -344,11 +366,10 @@ fn delete_tree_safe(path: &Path) -> io::Result<()> {
         ));
     }
     if meta.is_dir() {
-        for ent in fs::read_dir(path)?.flatten() {
-            let _ = delete_tree_safe(&ent.path());
+        for ent in fs::read_dir(path)? {
+            delete_tree_safe(&ent?.path())?;
         }
-        let _ = fs::remove_dir(path);
-        Ok(())
+        fs::remove_dir(path)
     } else {
         fs::remove_file(path)
     }

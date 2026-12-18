@@ -641,9 +641,11 @@ impl MftIndexBuilder {
     /// Pre-size internal maps/vectors from `expected_records` (e.g. `mft_valid_bytes / rec_size`)
     /// so cold MFT scans avoid mid-scan 60+ MB vector reallocations and HashMap rehashes.
     pub fn with_capacity_hint(root_prefix: &Path, expected_records: usize) -> Self {
+        // These are reservation hints, not fixed limits. Small volumes must not
+        // pay the same initial allocation cost as large system drives.
         let dir_cap = (expected_records / 6).clamp(131_072, 2_000_000);
-        let file_cap = (expected_records * 3 / 5).clamp(524_288, 8_000_000);
-        let ext_cap = (expected_records / 40).clamp(8_192, 256_000);
+        let file_cap = (expected_records.saturating_mul(3) / 5).min(8_000_000);
+        let ext_cap = (expected_records / 40).min(256_000);
         Self {
             root_prefix: root_prefix.to_path_buf(),
             dirs: FxHashMap::with_capacity_and_hasher(dir_cap, Default::default()),
@@ -1635,7 +1637,9 @@ pub fn build_from_mft_with_report(
                 let s_ok =
                     unsafe { SetFilePointerEx(h, disk_off as i64, &mut new_pos, FILE_BEGIN) };
                 if s_ok == 0 {
-                    break 'extents;
+                    let err = io::Error::last_os_error();
+                    unsafe { CloseHandle(h) };
+                    return Err(err);
                 }
                 cur_file_pos = disk_off;
             }
@@ -1649,8 +1653,17 @@ pub fn build_from_mft_with_report(
                     core::ptr::null_mut(),
                 )
             };
-            if r_ok == 0 || (nread as usize) < rec_size {
-                break 'extents;
+            if r_ok == 0 {
+                let err = io::Error::last_os_error();
+                unsafe { CloseHandle(h) };
+                return Err(err);
+            }
+            if (nread as usize) < rec_size {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Short MFT read",
+                ));
             }
             cur_file_pos = cur_file_pos.saturating_add(nread as u64);
 
@@ -1678,6 +1691,14 @@ pub fn build_from_mft_with_report(
 
             offset_in_extent += (num_recs * rec_size) as u64;
         }
+    }
+
+    if max_records != u64::MAX && global_record_idx != max_records {
+        unsafe { CloseHandle(h) };
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("MFT scan ended after {global_record_idx} of {max_records} records"),
+        ));
     }
 
     // Sample volume capacity a second time at reconciliation time to detect mid-run baseline drift.
@@ -1771,6 +1792,13 @@ pub fn build_from_mft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_mft_hint_avoids_large_file_and_extension_allocations() {
+        let builder = MftIndexBuilder::with_capacity_hint(Path::new("C:\\"), 128);
+        assert!((76..=128).contains(&builder.files.capacity()));
+        assert!(builder.extensions.capacity() <= 128);
+    }
 
     fn make_synthetic_mft_record(
         seq: u16,
@@ -1888,7 +1916,7 @@ mod tests {
         let mut r_tag =
             make_synthetic_mft_record(4, false, cache_frn, "CACHEDIR.TAG", 43, 1_700_000_200);
 
-        let mut builder = MftIndexBuilder::new(Path::new("C:\\"));
+        let mut builder = MftIndexBuilder::with_capacity_hint(Path::new("C:\\"), 1);
         for (idx, rec) in [
             (5u64, &mut r_root),
             (40, &mut r_users),
