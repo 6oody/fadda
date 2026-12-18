@@ -193,7 +193,7 @@ fn write_text_atomic(path: &Path, content: &str) {
     }
 }
 
-/// Opt-in process-lifetime memory peaks for fresh-process Windows benchmarks only.
+/// Opt-in USN fixture index snapshot.
 #[cfg(windows)]
 fn write_usn_fixture_snapshot(engine: &Engine) -> std::io::Result<()> {
     const NAME: &str = "fadda-usn-fixture";
@@ -239,6 +239,89 @@ fn write_usn_fixture_snapshot(engine: &Engine) -> std::io::Result<()> {
     fadda_core::storage::write_guard::write_atomic_replace(&path, snapshot.as_bytes())
 }
 
+/// Emit only bounded recommendation metadata from the actual Analyze result, never its tokens.
+#[cfg(all(windows, feature = "ci-recommendation-fixture"))]
+fn write_recommendation_fixture_snapshot(engine: &Engine) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+
+    let invalid = || std::io::Error::other("invalid or oversized recommendation fixture snapshot");
+    let root = normalize_path_lower(&engine.target_root);
+    let prefix = format!("{root}\\");
+    if engine.last_items.len() > 32 {
+        return Err(invalid());
+    }
+    let mut seen = FxHashSet::default();
+    let mut json = format!(
+        "{{\"schema_version\":1,\"target_root\":\"{}\",\"model_loaded\":{},\"items\":[",
+        json_escape(&root),
+        engine.ai.is_some()
+    );
+    for (position, item) in engine.last_items.iter().enumerate() {
+        let normalized = normalize_path_lower(&item.path);
+        let relative = if normalized == root {
+            "."
+        } else {
+            normalized
+                .strip_prefix(prefix.as_str())
+                .filter(|path| {
+                    path.len() <= 256
+                        && path.split('\\').all(|part| {
+                            !part.is_empty()
+                                && part != "."
+                                && part != ".."
+                                && part.bytes().all(|byte| {
+                                    byte.is_ascii_lowercase()
+                                        || byte.is_ascii_digit()
+                                        || matches!(byte, b'-' | b'.')
+                                })
+                        })
+                })
+                .ok_or_else(invalid)?
+        };
+        if !seen.insert(relative.to_owned()) {
+            return Err(invalid());
+        }
+        let tier = match item.tier {
+            VerdictTier::Safe => "SAFE",
+            VerdictTier::Review => "REVIEW",
+            VerdictTier::FoundByAi => "FOUND_BY_AI",
+            VerdictTier::ProtectedOrUnknown => return Err(invalid()),
+        };
+        let rule = match item.rule_id.as_deref() {
+            Some(rule)
+                if !rule.is_empty()
+                    && rule.len() <= 64
+                    && rule.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                    }) =>
+            {
+                format!("\"{rule}\"")
+            }
+            Some(_) => return Err(invalid()),
+            None => "null".to_owned(),
+        };
+        if position != 0 {
+            json.push(',');
+        }
+        let _ = write!(
+            json,
+            "{{\"relative\":\"{}\",\"tier\":\"{tier}\",\"rule\":{rule},\"logical_bytes\":{},\"files\":{}}}",
+            json_escape(relative),
+            item.size_bytes,
+            item.file_count
+        );
+    }
+    json.push_str("]}\n");
+    fadda_core::storage::write_guard::write_atomic_replace(
+        &engine
+            .storage
+            .root
+            .join("recommendation_fixture_snapshot.json"),
+        json.as_bytes(),
+    )
+}
+
+/// Opt-in process-lifetime memory peaks for fresh-process Windows benchmarks only.
 #[cfg(windows)]
 fn write_analyze_benchmark(storage: &StorageRoot, elapsed_ms: u128) {
     if std::env::var_os("FADDA_CAPTURE_ANALYZE_METRICS").as_deref()
@@ -1822,6 +1905,23 @@ fn main() {
         PathBuf::from(".")
     };
     let target = args.get(2).map(PathBuf::from).unwrap_or(default_root);
+    #[cfg(all(windows, feature = "ci-recommendation-fixture"))]
+    let capture_recommendations = std::env::var_os("FADDA_CAPTURE_RECOMMENDATION_FIXTURE")
+        .as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+        && std::env::var_os("GITHUB_ACTIONS").as_deref() == Some(std::ffi::OsStr::new("true"));
+    #[cfg(all(windows, feature = "ci-recommendation-fixture"))]
+    if capture_recommendations
+        && !(args.len() == 3
+            && args[1] == "--analyze"
+            && matches!(
+                target.to_str(),
+                Some(r"X:\Users\fadda-recs-a" | r"Y:\Users\fadda-recs-b")
+            ))
+    {
+        eprintln!("Recommendation fixture capture requires an explicit synthetic profile");
+        std::process::exit(3);
+    }
     let mut engine = Engine::new(target).expect("Failed to initialize Fadda engine");
 
     match args.get(1).map(|s| s.as_str()) {
@@ -1830,6 +1930,13 @@ fn main() {
             let (sum, _) = engine.analyze();
             #[cfg(windows)]
             write_analyze_benchmark(&engine.storage, sum.elapsed_ms);
+            #[cfg(all(windows, feature = "ci-recommendation-fixture"))]
+            if capture_recommendations {
+                write_recommendation_fixture_snapshot(&engine).unwrap_or_else(|error| {
+                    eprintln!("Recommendation fixture snapshot failed: {error}");
+                    std::process::exit(3);
+                });
+            }
             #[cfg(windows)]
             if std::env::var_os("FADDA_CAPTURE_USN_FIXTURE").as_deref()
                 == Some(std::ffi::OsStr::new("1"))

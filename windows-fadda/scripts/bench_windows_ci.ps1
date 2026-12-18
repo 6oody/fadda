@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$RunnerEnvironment,
     [switch]$VerifyUsnMutations,
+    [switch]$VerifyRecommendations,
     [ValidateSet('smoke', 'large')][string]$UsnMutationProfile = 'smoke'
 )
 $ErrorActionPreference = 'Stop'
@@ -11,16 +12,22 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
     $RunnerEnvironment -ne 'github-hosted' -or -not $env:RUNNER_TEMP) {
     throw 'This benchmark requires a disposable GitHub-hosted Windows runner'
 }
+if ($VerifyUsnMutations -and $VerifyRecommendations) {
+    throw 'Choose one acceptance fixture per invocation'
+}
 if (-not $VerifyUsnMutations -and $UsnMutationProfile -ne 'smoke') {
     throw 'The large profile is for correctness acceptance, not performance benchmarking'
 }
 
 $exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\fadda.exe')).Path
 $work = Join-Path $env:RUNNER_TEMP ('fadda-perf-' + [guid]::NewGuid().ToString('N'))
-$outputName = if ($VerifyUsnMutations) { 'fadda-usn-acceptance.json' } else { 'fadda-perf.json' }
+$outputName = if ($VerifyRecommendations) { 'fadda-recommendation-acceptance.json' }
+elseif ($VerifyUsnMutations) { 'fadda-usn-acceptance.json' }
+else { 'fadda-perf.json' }
 $output = Join-Path $env:RUNNER_TEMP $outputName
 $scanImage = Join-Path $work 'synthetic-source.vhdx'
 $dataImage = Join-Path $work 'scan-cache.vhdx'
+$recommendationImage = Join-Path $work 'recommendation-source-b.vhdx'
 [void][IO.Directory]::CreateDirectory($work)
 
 function Get-VerifiedFixtureVolume([string]$imagePath, [string]$label) {
@@ -50,8 +57,10 @@ function New-DisposableNtfsVolume([string]$imagePath, [int]$sizeMiB, [string]$la
         ('select vdisk file="{0}"' -f $imagePath)
         'attach vdisk'
     ) | Set-Content -LiteralPath $dp -Encoding ascii
-    & diskpart.exe /s $dp | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "DiskPart could not attach $label" }
+    $diskpartOutput = & diskpart.exe /s $dp
+    $diskpartExit = $LASTEXITCODE
+    if (-not $VerifyRecommendations) { $diskpartOutput | Out-Host }
+    if ($diskpartExit -ne 0) { throw "DiskPart could not attach $label" }
 
     $image = Get-DiskImage -ImagePath $imagePath
     $disks = @($image | Get-Disk)
@@ -102,10 +111,48 @@ $report = [ordered]@{
     samples = @()
 }
 
+if ($VerifyRecommendations) {
+    $report = [ordered]@{
+        schema_version = 1
+        commit_sha = $report.commit_sha
+        executable_sha256 = $report.executable_sha256
+        rustc = $report.rustc
+        runner_image = $report.runner_image
+        runner_image_version = $report.runner_image_version
+        logical_processors = $report.logical_processors
+        source_image_mib = 256
+        passed = $false
+        stage = 'provision'
+        fixture = 'two synthetic NTFS profile subtrees, analyzed sequentially without executing cleanup'
+        cache = 'fresh Fadda storage per source; OS file cache not flushed or controlled'
+        timing = 'process wall includes startup/export; two-source wall includes inter-run validation; not UI paint'
+        private_commit_definition = 'peak process commit charge, not bytes paged out'
+        sources = @()
+        first_completed_analyze_process_wall_ms = $null
+        two_source_sequence_wall_ms = $null
+    }
+}
+
 $oldData = $env:FADDA_DATA_DIR
 $oldMetrics = $env:FADDA_CAPTURE_ANALYZE_METRICS
 $oldFixtureCapture = $env:FADDA_CAPTURE_USN_FIXTURE
+$oldRecommendationCapture = $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE
 try {
+    if ($VerifyRecommendations) {
+        foreach ($letter in @('G', 'X', 'Y')) {
+            if ((Get-PSDrive -Name $letter -ErrorAction SilentlyContinue) -or
+                (Test-Path -LiteralPath ('{0}:\' -f $letter))) {
+                throw 'Required fixture drive letter is already occupied'
+            }
+        }
+        $data = New-DisposableNtfsVolume $dataImage 256 'FaddaPerfCache' 'G'
+        $sourceA = New-DisposableNtfsVolume $scanImage 256 'FaddaRecA' 'X'
+        $sourceB = New-DisposableNtfsVolume $recommendationImage 256 'FaddaRecB' 'Y'
+        . (Join-Path $PSScriptRoot 'assert_recommendations_ci.ps1')
+        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report
+        return
+    }
+    $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE = $null
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.
     if (Test-Path 'G:\') { throw 'G: is already in use; benchmark did not touch it' }
     $largeAcceptance = $VerifyUsnMutations -and $UsnMutationProfile -eq 'large'
@@ -212,6 +259,10 @@ try {
         $report.warm_median_analyze_ms = $warm[1]
     }
 } catch {
+    if ($VerifyRecommendations) {
+        # Public CI reports carry case IDs and phase names, not paths or raw process errors.
+        throw ('Synthetic recommendation acceptance failed during ' + $report.stage)
+    }
     if ($VerifyUsnMutations) {
         $report = [ordered]@{
             commit_sha = $env:GITHUB_SHA
@@ -227,13 +278,14 @@ try {
     $env:FADDA_DATA_DIR = $oldData
     $env:FADDA_CAPTURE_ANALYZE_METRICS = $oldMetrics
     $env:FADDA_CAPTURE_USN_FIXTURE = $oldFixtureCapture
-    foreach ($image in @($scanImage, $dataImage)) {
+    $env:FADDA_CAPTURE_RECOMMENDATION_FIXTURE = $oldRecommendationCapture
+    foreach ($image in @($scanImage, $recommendationImage, $dataImage)) {
         # Never detach by drive letter or disk number. These paths are unique to this invocation.
         if (Test-Path -LiteralPath $image) {
             Dismount-DiskImage -ImagePath $image -ErrorAction SilentlyContinue | Out-Null
         }
     }
-    if (-not $VerifyUsnMutations) { $report.samples = $samples.ToArray() }
+    if (-not $VerifyUsnMutations -and -not $VerifyRecommendations) { $report.samples = $samples.ToArray() }
     $json = $report | ConvertTo-Json -Depth 6
     $json | Set-Content -LiteralPath $output -Encoding utf8
     Write-Output $json

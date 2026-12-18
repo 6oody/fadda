@@ -7,6 +7,9 @@ edition.workspace = true
 name = "fadda"
 path = "src/main.rs"
 
+[features]
+ci-recommendation-fixture = []
+
 [dependencies]
 fadda-core = { path = "../fadda-core" }
 fadda-guard = { path = "../fadda-guard" }

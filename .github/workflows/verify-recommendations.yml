@@ -1,0 +1,41 @@
+name: Verify two-volume Windows recommendations (synthetic)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dot/fadda-quality-overhaul
+    paths:
+      - .github/workflows/verify-recommendations.yml
+      - windows-fadda/scripts/assert_recommendations_ci.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build fixture-enabled release fadda.exe
+        run: cargo build --locked --release --bin fadda --features ci-recommendation-fixture
+      - name: Verify recommendations on two owned NTFS fixtures
+        shell: pwsh
+        run: ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations
+      - name: Upload case results and metrics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fadda-windows-recommendation-acceptance
+          path: ${{ runner.temp }}/fadda-recommendation-acceptance.json
+          if-no-files-found: warn
+          retention-days: 14
