@@ -11,3 +11,7 @@ How can Fadda stop labeling files as exact duplicates based only on matching sam
 ## First implementation slice
 
 Confirmed groups now require a whole-file SHA-256 match within the explicit 128 MiB-per-file and 256 MiB cumulative full-read budgets. Large, unreadable and budget-excluded candidates are disclosed instead of implied to be unique. Matches are review-only. Synthetic Linux tests cover identical files, indexed size mismatch, budget exhaustion and two legacy sample collisions with different middle bytes. Windows runtime validation follows on the exact commit. A scalable opt-in lane for whole-file verification of larger candidates remains open.
+
+## Second implementation slice
+
+Initial inventory is metadata-only for duplicate work. The native result explicitly indicates that content verification was deferred. On Windows, `--verify-duplicates <ABS_FILE> <ABS_FILE> [...]` is the opt-in local-file path with bounded whole-file verification on held read-only handles, no cache or cleanup, and no paths written to output (arguments are identified by position). The native selection-and-verify action remains open. The scan must not gain hidden duplicate reads to make the provisional UI look more complete.

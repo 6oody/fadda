@@ -1,5 +1,5 @@
 //! WizTree-speed full-drive inventory, instant tree drill-down, smart useless-file detection,
-//! and two-stage SHA-256 duplicate finder operating over `PersistentIndex` + MFT file candidates.
+//! plus opt-in whole-file duplicate verification for explicitly selected candidates.
 
 use crate::PersistentIndex;
 use fadda_core::{
@@ -12,6 +12,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const DUPLICATE_WHOLE_READ_BUDGET: u64 = 256 * 1024 * 1024;
+
+#[cfg(test)]
+std::thread_local! {
+    static DUPLICATE_READ_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Minimum file size (1 MB) tracked in the in-memory top/duplicate index during MFT/walk scan.
 pub const MIN_TRACKED_FILE_BYTES: u64 = 1024 * 1024;
@@ -149,10 +154,46 @@ pub fn find_exact_duplicates(files: &[IndexedFileEntry], max_groups: usize) -> V
     verify_duplicates(files, max_groups, DUPLICATE_WHOLE_READ_BUDGET).0
 }
 
+/// Explicit second-phase verification. Never called by inventory construction.
+pub fn verify_open_duplicate_candidates(
+    files: &[IndexedFileEntry],
+    handles: &FxHashMap<PathBuf, File>,
+) -> (Vec<DuplicateGroup>, DuplicateScanCoverage) {
+    verify_duplicates_with(files, 40, DUPLICATE_WHOLE_READ_BUDGET, |path| {
+        handles
+            .get(path)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?
+            .try_clone()
+    })
+}
+
+pub fn is_duplicate_verification_protected(path: &Path) -> bool {
+    let norm = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    is_system_protected_path_lower(&norm)
+        || norm.contains("\\program files\\")
+        || norm.contains("\\program files (x86)\\")
+        || norm.contains("\\windows\\")
+        || norm.contains("\\.git\\")
+}
+
 fn verify_duplicates(
     files: &[IndexedFileEntry],
     max_groups: usize,
+    whole_read_bytes_left: u64,
+) -> (Vec<DuplicateGroup>, DuplicateScanCoverage) {
+    verify_duplicates_with(files, max_groups, whole_read_bytes_left, |path| {
+        File::open(path)
+    })
+}
+
+fn verify_duplicates_with(
+    files: &[IndexedFileEntry],
+    max_groups: usize,
     mut whole_read_bytes_left: u64,
+    open: impl Fn(&Path) -> std::io::Result<File>,
 ) -> (Vec<DuplicateGroup>, DuplicateScanCoverage) {
     let mut coverage = DuplicateScanCoverage::default();
     let mut by_size: FxHashMap<u64, Vec<&IndexedFileEntry>> = FxHashMap::default();
@@ -160,13 +201,7 @@ fn verify_duplicates(
         if f.size_bytes < MIN_TRACKED_FILE_BYTES {
             continue;
         }
-        let pl = f.path.to_string_lossy().to_ascii_lowercase();
-        if is_system_protected_path_lower(&pl)
-            || pl.contains("\\program files\\")
-            || pl.contains("\\program files (x86)\\")
-            || pl.contains("\\windows\\")
-            || pl.contains("\\.git\\")
-        {
+        if is_duplicate_verification_protected(&f.path) {
             continue;
         }
         if f.size_bytes > DUPLICATE_MAX_FILE_BYTES {
@@ -203,7 +238,7 @@ fn verify_duplicates(
                 break;
             }
             edge_checks_left -= 1;
-            match hash_file_edges(&f.path, size_bytes) {
+            match open(&f.path).and_then(|file| hash_file_edges(file, size_bytes)) {
                 Ok(edge) => by_edge.entry(edge).or_default().push(f),
                 Err(_) => coverage.unverified_candidates += 1,
             }
@@ -221,7 +256,7 @@ fn verify_duplicates(
                 }
                 // Charge attempted reads too; an error is not a reason to exceed the budget.
                 whole_read_bytes_left -= size_bytes;
-                match hash_file_full(&f.path, size_bytes) {
+                match open(&f.path).and_then(|file| hash_file_full(file, size_bytes)) {
                     Ok(hash) => by_full.entry(hash).or_default().push(f.path.clone()),
                     Err(_) => coverage.unverified_candidates += 1,
                 }
@@ -255,9 +290,11 @@ fn verify_duplicates(
     (groups, coverage)
 }
 
-fn hash_file_edges(path: &Path, size_bytes: u64) -> std::io::Result<String> {
+fn hash_file_edges(mut f: File, size_bytes: u64) -> std::io::Result<String> {
+    #[cfg(test)]
+    DUPLICATE_READ_ATTEMPTS.with(|attempts| attempts.set(attempts.get() + 1));
     const EDGE: usize = 64 * 1024;
-    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(0))?;
     let mut buf = Vec::with_capacity((EDGE * 2).min(size_bytes as usize));
     let head_len = (size_bytes as usize).min(EDGE);
     buf.resize(head_len, 0);
@@ -272,7 +309,7 @@ fn hash_file_edges(path: &Path, size_bytes: u64) -> std::io::Result<String> {
     Ok(sha256_hex(&buf))
 }
 
-fn hash_file_full(path: &Path, expected_size: u64) -> std::io::Result<String> {
+fn hash_file_full(mut file: File, expected_size: u64) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind};
 
     if expected_size > DUPLICATE_MAX_FILE_BYTES {
@@ -281,7 +318,8 @@ fn hash_file_full(path: &Path, expected_size: u64) -> std::io::Result<String> {
             "File exceeds duplicate verification size limit",
         ));
     }
-    let mut file = File::open(path)?;
+    #[cfg(test)]
+    DUPLICATE_READ_ATTEMPTS.with(|attempts| attempts.set(attempts.get() + 1));
     let before = file.metadata()?;
     if !before.is_file() || before.len() != expected_size {
         return Err(Error::new(
@@ -289,6 +327,7 @@ fn hash_file_full(path: &Path, expected_size: u64) -> std::io::Result<String> {
             "File no longer matches the indexed candidate",
         ));
     }
+    file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::with_capacity(expected_size as usize);
     (&mut file).take(expected_size).read_to_end(&mut bytes)?;
     let after = file.metadata()?;
@@ -364,14 +403,13 @@ impl PersistentIndex {
         out
     }
 
-    /// Builds the complete WizTree-speed drive inventory + smart useless-file analysis report.
+    /// Builds inventory and smart findings from indexed metadata without opening file contents.
     pub fn build_inventory_report(
         &self,
         drive_letter: &str,
         elapsed_ms: u64,
         now_secs: u64,
         analyzed_items: &[AnalyzedItem],
-        run_dup_hash: bool,
     ) -> DriveInventoryReport {
         let root_frn = self.root_frn();
         let total_files: u64 = self.nodes.values().map(|n| n.own_files as u64).sum();
@@ -399,16 +437,7 @@ impl PersistentIndex {
         largest_files.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         largest_files.truncate(120);
 
-        // Two-stage exact duplicate detection
-        let (duplicate_groups, duplicate_coverage) = if run_dup_hash {
-            let (groups, coverage) =
-                verify_duplicates(&self.indexed_files, 40, DUPLICATE_WHOLE_READ_BUDGET);
-            (groups, Some(coverage))
-        } else {
-            (Vec::new(), None)
-        };
-
-        // Smart useless-file findings (combining AI/Review folders + file heuristics + duplicates)
+        // Smart findings combine AI/Review folders and metadata-based file heuristics.
         let mut findings: Vec<SmartFinding> = Vec::new();
         let mut seen_paths: fadda_core::FxHashSet<String> = fadda_core::FxHashSet::default();
 
@@ -455,41 +484,7 @@ impl PersistentIndex {
             }
         }
 
-        // 2. Surface duplicate extra copies (keeping paths[0] untouched as the original!)
-        for grp in &duplicate_groups {
-            let orig_name = grp
-                .paths
-                .first()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            for dup_path in grp.paths.iter().skip(1) {
-                let key = dup_path.to_string_lossy().to_ascii_lowercase();
-                if !seen_paths.insert(key) {
-                    continue;
-                }
-                let name = dup_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| dup_path.to_string_lossy().into_owned());
-                findings.push(SmartFinding {
-                    id: format!("dup:{:x}", fnv1a_64(dup_path.to_string_lossy().as_bytes())),
-                    path: dup_path.clone(),
-                    name,
-                    size_bytes: grp.file_size,
-                    file_count: 1,
-                    age_days: 0,
-                    category: SmartFileCategory::DuplicateCopy,
-                    reason_ar: format!(
-                        "تطابق محتوى وقت الفحص مع «{orig_name}» (SHA-256) — للمراجعة فقط"
-                    ),
-                    is_dir: false,
-                    selected: false,
-                });
-            }
-        }
-
-        // 3. Smart single-file useless analysis (old installers, archives/backups, dumps/logs, large forgotten)
+        // 2. Smart single-file useless analysis (old installers, archives/backups, dumps/logs, large forgotten)
         for f in &self.indexed_files {
             let age_days = if f.mtime_secs > 0 && now_secs > f.mtime_secs {
                 ((now_secs - f.mtime_secs) / 86_400) as u32
@@ -564,8 +559,9 @@ impl PersistentIndex {
             top_dirs,
             largest_files,
             smart_findings: findings,
-            duplicate_groups,
-            duplicate_coverage,
+            // None is deferred, not a completed search with zero matches.
+            duplicate_groups: Vec::new(),
+            duplicate_coverage: None,
         }
     }
 }
@@ -655,14 +651,28 @@ mod tests {
             },
         ];
 
-        let dups = find_exact_duplicates(&files, 10);
+        let mut index = PersistentIndex::new(1, 0, 0);
+        index.indexed_files = files.clone();
+        let before = DUPLICATE_READ_ATTEMPTS.with(std::cell::Cell::get);
+        let report = index.build_inventory_report("G", 0, 0, &[]);
+        assert_eq!(DUPLICATE_READ_ATTEMPTS.with(std::cell::Cell::get), before);
+        assert!(report.duplicate_groups.is_empty());
+        assert!(report.duplicate_coverage.is_none());
+
+        let handles = files
+            .iter()
+            .map(|file| (file.path.clone(), File::open(&file.path).unwrap()))
+            .collect();
+        let (dups, coverage) = verify_open_duplicate_candidates(&files, &handles);
+        assert!(DUPLICATE_READ_ATTEMPTS.with(std::cell::Cell::get) > before);
+        assert!(!coverage.limit_reached);
         assert_eq!(dups.len(), 1);
         assert_eq!(dups[0].paths.len(), 2);
         assert_eq!(dups[0].paths[0], p1);
         assert_eq!(dups[0].paths[1], p2);
         assert_eq!(dups[0].wasted_bytes, payload.len() as u64);
         assert_eq!(dups[0].sha256_hex, sha256_hex(&payload));
-        assert!(hash_file_full(&p1, payload.len() as u64 + 1).is_err());
+        assert!(hash_file_full(File::open(&p1).unwrap(), payload.len() as u64 + 1).is_err());
         let (limited, coverage) = verify_duplicates(&files, 10, payload.len() as u64);
         assert!(limited.is_empty());
         assert!(coverage.limit_reached);
@@ -695,7 +705,7 @@ mod tests {
                 sample.extend_from_slice(&chunk);
             }
             legacy_reads.push(sha256_hex(&sample));
-            assert!(hash_file_full(&path, len).is_err());
+            assert!(hash_file_full(File::open(&path).unwrap(), len).is_err());
             entries.push(IndexedFileEntry {
                 path,
                 name,
@@ -731,7 +741,7 @@ mod tests {
             .unwrap()
             .as_secs()
             + 20 * 86_400; // simulate 20 days later
-        let inv = idx.build_inventory_report("G", 12, now, &[], true);
+        let inv = idx.build_inventory_report("G", 12, now, &[]);
 
         assert!(inv.total_files >= 2);
         assert!(!inv.top_dirs.is_empty());

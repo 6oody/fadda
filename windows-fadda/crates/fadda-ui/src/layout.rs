@@ -1915,7 +1915,18 @@ fn build_cleaner_smart_panel(
             }
             notice
         }
-        None => "فحص التكرار لم يُجرَ".into(),
+        None => "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي".into(),
+    };
+    let duplicate_total = match state
+        .inventory
+        .as_ref()
+        .and_then(|inventory| inventory.duplicate_coverage.as_ref())
+    {
+        Some(_) => format!(
+            "الحجم المنطقي للمكررات المؤكدة: {}",
+            format_bytes_human(dup_wasted)
+        ),
+        None => "فحص التكرار لم يبدأ".into(),
     };
     let total_smart: u64 = findings.iter().map(|f| f.size_bytes).sum();
     let sel_bytes: u64 = findings
@@ -1937,10 +1948,10 @@ fn build_cleaner_smart_panel(
     b.card(bar);
     b.text(
         format!(
-            "{} عنصر للمراجعة ({}) • الحجم المنطقي للمكررات المؤكدة: {}",
+            "{} عنصر للمراجعة ({}) • {}",
             findings.len(),
             format_bytes_human(total_smart),
-            format_bytes_human(dup_wasted)
+            duplicate_total
         ),
         Rect::new(bar.x + 280.0, bar.y + 8.0, (bar.w - 296.0).max(120.0), 22.0),
         12.5,

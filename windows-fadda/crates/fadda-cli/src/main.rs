@@ -11,6 +11,7 @@
 //!   --undelete-deep <DRIVE> [MAX_CLUSTERS]   : Read-only unallocated cluster Deep Carving Scan
 //!   --undelete-recover <DRIVE> <ID> <DEST>   : Recovers a deleted file by ID to a DIFFERENT drive (refuses same drive)
 //!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
+//!   --verify-duplicates <ABS_FILE> <ABS_FILE> [...] : Explicit read-only whole-file verification; no scan or cleanup
 //!   --analyze-all-local        : Ctrl+C-cancellable metadata walk of fixed local drive letters; no MFT or cleanup
 //!   --delete [ROOT]             : Runs Analyze + Safe Delete (with Guard & Proof x2)
 //!   --dry [ROOT]                : Full dry-run (deletes nothing, logs audit + shadow + completeness report)
@@ -19,6 +20,7 @@
 //!   --selftest                  : Verifies Guard, Proof, Model G5 hash+Ed25519, RefPack G7, StorageRoot
 
 mod analyze_all_local;
+mod verify_duplicates;
 
 use fadda_ai::AiJudge;
 use fadda_core::{
@@ -855,8 +857,7 @@ impl Engine {
             .map(|c| c.to_ascii_uppercase().to_string())
             .unwrap_or_else(|| "C".into());
         let elapsed_so_far = t0.elapsed().as_millis() as u64;
-        let inventory =
-            index.build_inventory_report(&drv_letter, elapsed_so_far, now_secs, &items, true);
+        let inventory = index.build_inventory_report(&drv_letter, elapsed_so_far, now_secs, &items);
         self.last_inventory = Some(inventory);
         self.cached_index = Some(index);
         self.cached_index_scope = active_scope.cloned();
@@ -1562,6 +1563,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         attach_parent_console_if_cli();
+    }
+
+    if args.get(1).map(String::as_str) == Some("--verify-duplicates") {
+        std::process::exit(verify_duplicates::run(&args[2..]));
     }
 
     if let Some(valid) = analyze_all_local::requested(&args) {
