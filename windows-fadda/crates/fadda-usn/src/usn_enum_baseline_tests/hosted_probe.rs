@@ -1,35 +1,21 @@
 //! Ignored capability test; never used by the application.
-use super::{enumerate, Budget, FileId, Reply, Unavailable};
+use crate::enum_baseline::{enumerate_ntfs, FileId, Limits, SelectedVolume};
 use fadda_core::storage::write_guard::handle_file_id;
 use std::env;
-use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
-use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00b3;
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
-const GENERIC_READ: u32 = 0x8000_0000;
 const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
-const OPEN_EXISTING: u32 = 3;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const REPARSE_OR_RECALL: u32 = 0x400 | 0x1000 | 0x40000 | 0x0040_0000;
 const DRIVE_FIXED: u32 = 3;
-const FILE_TYPE_DISK: u32 = 1;
 const VOLUME_NAME_GUID: u32 = 1;
-const ERROR_HANDLE_EOF: u32 = 38;
 const LEAF: &str = "فضّي-💾.seed";
-
-#[repr(C)]
-struct MftEnumDataV0 {
-    start_file_reference: u64,
-    low_usn: i64,
-    high_usn: i64,
-}
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -46,27 +32,6 @@ extern "system" {
         filesystem_len: u32,
     ) -> i32;
     fn GetFinalPathNameByHandleW(handle: isize, path: *mut u16, len: u32, flags: u32) -> u32;
-    fn GetFileType(handle: isize) -> u32;
-    fn CreateFileW(
-        name: *const u16,
-        access: u32,
-        share: u32,
-        security: *mut c_void,
-        creation: u32,
-        flags: u32,
-        template: *mut c_void,
-    ) -> isize;
-    fn DeviceIoControl(
-        handle: isize,
-        code: u32,
-        input: *mut c_void,
-        input_len: u32,
-        output: *mut c_void,
-        output_len: u32,
-        returned: *mut u32,
-        overlapped: *mut c_void,
-    ) -> i32;
-    fn GetLastError() -> u32;
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
@@ -225,84 +190,10 @@ impl Fixture {
         }
         (seeds[0].0 != seeds[1].0 && seeds[0].1 != seeds[1].1).then_some(seeds)
     }
-
-    fn open_volume_readonly(&self) -> io::Result<File> {
-        // Removing the trailing slash opens the volume, not its root directory.
-        let path = wide_z(
-            self.guid
-                .strip_suffix('\\')
-                .expect("validated GUID terminator"),
-        );
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ,
-                FILE_SHARE_ALL,
-                std::ptr::null_mut(),
-                OPEN_EXISTING,
-                0,
-                std::ptr::null_mut(),
-            )
-        };
-        if handle == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a successful CreateFileW returned this owned Windows handle.
-        Ok(unsafe { File::from_raw_handle(handle as _) })
-    }
 }
 
 fn raw(file: &File) -> isize {
     file.as_raw_handle() as isize
-}
-
-fn category(code: u32) -> &'static str {
-    match code {
-        5 | 1314 => "permission_denied",
-        1 | 50 => "unsupported",
-        87 => "request_rejected",
-        122 | 234 => "buffer_limit",
-        1178 | 1179 => "journal_unavailable",
-        ERROR_HANDLE_EOF => "invalid_end",
-        _ => "transport_error",
-    }
-}
-
-fn read_page(volume: &File, cursor: u64) -> Result<Reply, u32> {
-    let mut request = MftEnumDataV0 {
-        start_file_reference: cursor,
-        low_usn: 0,
-        high_usn: i64::MAX,
-    };
-    let mut returned = 0;
-    let mut bytes = vec![0u8; 16 * 1024];
-    let ok = unsafe {
-        DeviceIoControl(
-            raw(volume),
-            FSCTL_ENUM_USN_DATA,
-            (&mut request as *mut MftEnumDataV0).cast(),
-            std::mem::size_of::<MftEnumDataV0>() as u32,
-            bytes.as_mut_ptr().cast(),
-            bytes.len() as u32,
-            &mut returned,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        let code = unsafe { GetLastError() };
-        // The probe accepts only the explicit zero-byte end status. In particular,
-        // ACCESS_DENIED, MORE_DATA, and an empty success cannot establish EOF.
-        return if code == ERROR_HANDLE_EOF && returned == 0 {
-            Ok(Reply::End)
-        } else {
-            Err(code)
-        };
-    }
-    if returned as usize > bytes.len() {
-        return Ok(Reply::Page(Vec::new())); // parser rejects missing/malformed header
-    }
-    bytes.truncate(returned as usize);
-    Ok(Reply::Page(bytes))
 }
 
 #[test]
@@ -315,48 +206,24 @@ fn hosted_usn_enum_metadata_only() {
     let seeds = fixture
         .seeds(serial)
         .expect("guard: independent seed metadata failed");
-    let volume = match fixture.open_volume_readonly() {
-        Ok(volume) => volume,
+    let mount = format!("{}:\\", char::from(fixture.letter));
+    let selection = SelectedVolume::new(&mount, &fixture.guid, serial)
+        .expect("guard: fixture selection failed");
+    let limits = Limits {
+        page_bytes: 16 * 1024,
+        max_calls: 64,
+        max_bytes: 1024 * 1024,
+        max_records: 4096,
+    };
+    let inventory = match enumerate_ntfs(&selection, limits, || false) {
+        Ok(inventory) => inventory,
         Err(error) => {
-            let code = error.raw_os_error().unwrap_or(0) as u32;
-            println!(
-                "USN_ENUM_PROBE status=unavailable stage=volume_open reason={} win32={code}",
-                category(code)
-            );
+            // This enum carries no path, filename, file ID, or page bytes.
+            println!("USN_ENUM_PROBE status=unavailable stage=library reason={error:?}");
             return;
         }
     };
-    if unsafe { GetFileType(raw(&volume)) } != FILE_TYPE_DISK
-        || fixture.verify_mount() != Some(serial)
-    {
-        println!("USN_ENUM_PROBE status=unavailable stage=volume_binding reason=identity");
-        return;
-    }
-
-    let result = enumerate(
-        |cursor| read_page(&volume, cursor),
-        || false,
-        Budget {
-            calls: 64,
-            bytes: 1024 * 1024,
-            records: 4096,
-        },
-    );
-    let records = match result {
-        Ok(rows) => rows,
-        Err(Unavailable::Transport(code)) => {
-            println!(
-                "USN_ENUM_PROBE status=unavailable stage=enumerate reason={} win32={code}",
-                category(code)
-            );
-            return;
-        }
-        Err(error) => {
-            // This enum contains no path, filename, file ID, or page bytes.
-            println!("USN_ENUM_PROBE status=unavailable stage=enumerate reason={error:?}");
-            return;
-        }
-    };
+    let records = inventory.records();
     if fixture.verify_mount() != Some(serial)
         || fixture.seeds(serial).as_deref() != Some(seeds.as_slice())
     {
@@ -389,7 +256,7 @@ fn hosted_usn_enum_metadata_only() {
         return;
     }
     println!(
-        "USN_ENUM_PROBE status=available stage=verified_end end=handle_eof matched={matches} records={} no_content_reads=true",
-        records.len()
+        "USN_ENUM_PROBE status=available stage=verified_end end=handle_eof matched={matches} records={} no_content_reads=true mode={}",
+        records.len(), inventory.mode_label()
     );
 }

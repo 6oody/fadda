@@ -7,6 +7,8 @@
 //!   version/checksum error) and surfaces a clear Arabic + English reason for cold rescan.
 //! - Includes the P3 Gate test: 100/100 random mutation trials matching a fresh full scan + wrap test.
 
+pub mod enum_baseline;
+
 use fadda_core::{FxHashMap, FxHashSet};
 use fadda_index::{path_to_frn, stat_single_dir, PersistentIndex};
 use std::collections::VecDeque;

@@ -1,181 +1,8 @@
-//! Isolated USN_ENUM_BASELINE wire/transport contract. Test-only: no volume opens or I/O.
-use std::collections::HashSet;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum FileId {
-    Ntfs64(u64),
-    Extended128([u8; 16]),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Record {
-    id: FileId,
-    parent: FileId,
-    minor: u16,
-    last_usn: i64,
-    attributes: u32,
-    name: Vec<u16>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Unavailable {
-    Cancelled,
-    Transport(u32),
-    Malformed,
-    UnsupportedMajor(u16),
-    StalledCursor,
-    DuplicateIdentity,
-    Budget,
-    Empty,
-}
-
-enum Reply {
-    Page(Vec<u8>),
-    // Only an adapter-verified terminal result may become End. An ordinary empty
-    // or short result, a read error, or a cancelled operation must not become End.
-    End,
-}
-
-#[derive(Clone, Copy)]
-struct Budget {
-    calls: usize,
-    bytes: usize,
-    records: usize,
-}
-
-fn bytes_at<const N: usize>(buf: &[u8], at: usize) -> Result<[u8; N], Unavailable> {
-    let end = at.checked_add(N).ok_or(Unavailable::Malformed)?;
-    buf.get(at..end)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or(Unavailable::Malformed)
-}
-
-fn decode_page(
-    bytes: &[u8],
-    current: u64,
-    remaining_records: usize,
-    cancelled: &mut impl FnMut() -> bool,
-) -> Result<(u64, Vec<Record>), Unavailable> {
-    let next = u64::from_le_bytes(bytes_at(bytes, 0)?);
-    if next <= current {
-        return Err(Unavailable::StalledCursor);
-    }
-    let mut offset = 8usize;
-    let mut records = Vec::new();
-    while offset < bytes.len() {
-        if cancelled() {
-            return Err(Unavailable::Cancelled);
-        }
-        if !offset.is_multiple_of(8) {
-            return Err(Unavailable::Malformed);
-        }
-        if records.len() == remaining_records {
-            return Err(Unavailable::Budget);
-        }
-        let tail = &bytes[offset..];
-        let len = u32::from_le_bytes(bytes_at(tail, 0)?) as usize;
-        let row = tail.get(..len).ok_or(Unavailable::Malformed)?;
-        let major = u16::from_le_bytes(bytes_at(row, 4)?);
-        let minor = u16::from_le_bytes(bytes_at(row, 6)?);
-        let (id, parent, usn_offset, attr_offset, name_fields, fixed) = match major {
-            2 => (
-                FileId::Ntfs64(u64::from_le_bytes(bytes_at(row, 8)?)),
-                FileId::Ntfs64(u64::from_le_bytes(bytes_at(row, 16)?)),
-                24,
-                52,
-                56,
-                60,
-            ),
-            3 => (
-                FileId::Extended128(bytes_at(row, 8)?),
-                FileId::Extended128(bytes_at(row, 24)?),
-                40,
-                68,
-                72,
-                76,
-            ),
-            other => return Err(Unavailable::UnsupportedMajor(other)),
-        };
-        let name_len = usize::from(u16::from_le_bytes(bytes_at(row, name_fields)?));
-        let name_offset = usize::from(u16::from_le_bytes(bytes_at(row, name_fields + 2)?));
-        let name_end = name_offset
-            .checked_add(name_len)
-            .ok_or(Unavailable::Malformed)?;
-        if name_len == 0
-            || !name_len.is_multiple_of(2)
-            || name_offset < fixed
-            || !name_offset.is_multiple_of(2)
-        {
-            return Err(Unavailable::Malformed);
-        }
-        let name_bytes = row
-            .get(name_offset..name_end)
-            .ok_or(Unavailable::Malformed)?;
-        let name: Vec<u16> = name_bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        if name.contains(&0) {
-            return Err(Unavailable::Malformed);
-        }
-        records.push(Record {
-            id,
-            parent,
-            minor,
-            last_usn: i64::from_le_bytes(bytes_at(row, usn_offset)?),
-            attributes: u32::from_le_bytes(bytes_at(row, attr_offset)?),
-            name,
-        });
-        offset += len;
-    }
-    Ok((next, records))
-}
-
-fn enumerate(
-    mut read: impl FnMut(u64) -> Result<Reply, u32>,
-    mut cancelled: impl FnMut() -> bool,
-    budget: Budget,
-) -> Result<Vec<Record>, Unavailable> {
-    let mut current = 0;
-    let mut received = 0usize;
-    let mut all = Vec::new();
-    let mut identities = HashSet::new();
-    for _ in 0..budget.calls {
-        if cancelled() {
-            return Err(Unavailable::Cancelled);
-        }
-        let reply = read(current);
-        if cancelled() {
-            return Err(Unavailable::Cancelled);
-        }
-        let Reply::Page(bytes) = reply.map_err(Unavailable::Transport)? else {
-            return if all.is_empty() {
-                Err(Unavailable::Empty)
-            } else {
-                Ok(all)
-            };
-        };
-        received = received
-            .checked_add(bytes.len())
-            .ok_or(Unavailable::Budget)?;
-        if received > budget.bytes {
-            return Err(Unavailable::Budget);
-        }
-        let (next, records) =
-            decode_page(&bytes, current, budget.records - all.len(), &mut cancelled)?;
-        for record in records {
-            // Keep same-ID/different-name aliases distinct; never mask file/parent ID bits.
-            if !identities.insert((record.id, record.parent, record.name.clone())) {
-                return Err(Unavailable::DuplicateIdentity);
-            }
-            all.push(record);
-        }
-        current = next;
-    }
-    Err(Unavailable::Budget)
-}
+//! Pure and mocked transport regression tests for the public NTFS inventory module.
+use crate::enum_baseline::{
+    decode_page, enumerate, enumerate_ntfs, native_error, Budget, FileId, Limits, NativeProblem,
+    NativeStage, Reply, SelectedVolume, Unavailable,
+};
 
 const BUDGET: Budget = Budget {
     calls: 10,
@@ -309,12 +136,12 @@ fn denies_partial_success_after_transport_failure_cancellation_or_budget_exhaust
             |cursor| if cursor == 0 {
                 Ok(Reply::Page(page(1, &[&one])))
             } else {
-                Err(5)
+                Err(native_error(NativeStage::Enumerate, 5))
             },
             || false,
             BUDGET,
         ),
-        Err(Unavailable::Transport(5)),
+        Err(native_error(NativeStage::Enumerate, 5)),
     );
     assert_eq!(
         enumerate(
@@ -378,3 +205,88 @@ fn rejects_duplicate_identity_stalled_cursor_empty_result_and_record_budget() {
 
 #[cfg(windows)]
 mod hosted_probe;
+
+#[test]
+fn selection_is_an_explicit_drive_root_exact_guid_and_nonzero_serial() {
+    const GUID: &str = r"\\?\Volume{00000000-1111-2222-3333-444444444444}\";
+    let selection = SelectedVolume::new(r"h:\", GUID, 77).unwrap();
+    assert_eq!(selection.drive_letter(), b'H');
+    assert_eq!(selection.guid_root(), GUID);
+    assert_eq!(selection.expected_serial(), 77);
+    for invalid in [
+        r"H:\folder",
+        r"H:",
+        r"\\.\PhysicalDrive0",
+        r"\\server\share\",
+        r"\\?\Volume{00000000-1111-2222-3333-444444444444}\",
+    ] {
+        assert_eq!(
+            SelectedVolume::new(invalid, GUID, 77).err(),
+            Some(Unavailable::InvalidSelection)
+        );
+    }
+    assert_eq!(
+        SelectedVolume::new(r"H:\", &GUID[..GUID.len() - 1], 77).err(),
+        Some(Unavailable::InvalidSelection)
+    );
+    assert_eq!(
+        SelectedVolume::new(r"H:\", GUID, 0).err(),
+        Some(Unavailable::InvalidSelection)
+    );
+}
+
+#[test]
+fn limits_and_pre_cancel_stop_before_any_native_volume_call() {
+    let selection = SelectedVolume::new(
+        r"H:\",
+        r"\\?\Volume{00000000-1111-2222-3333-444444444444}\",
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        enumerate_ntfs(&selection, Limits::default(), || true).err(),
+        Some(Unavailable::Cancelled)
+    );
+    assert_eq!(
+        enumerate_ntfs(
+            &selection,
+            Limits {
+                page_bytes: 0,
+                ..Limits::default()
+            },
+            || false
+        )
+        .err(),
+        Some(Unavailable::InvalidLimits)
+    );
+    assert_eq!(
+        enumerate_ntfs(
+            &selection,
+            Limits {
+                max_calls: usize::MAX,
+                ..Limits::default()
+            },
+            || false
+        )
+        .err(),
+        Some(Unavailable::InvalidLimits)
+    );
+}
+
+#[test]
+fn native_status_keeps_permission_unsupported_and_unverified_end_distinct() {
+    for (code, reason) in [
+        (5, NativeProblem::PermissionDenied),
+        (50, NativeProblem::Unsupported),
+        (38, NativeProblem::UnverifiedEnd),
+    ] {
+        assert_eq!(
+            native_error(NativeStage::Enumerate, code),
+            Unavailable::Native {
+                stage: NativeStage::Enumerate,
+                reason,
+                code,
+            }
+        );
+    }
+}
