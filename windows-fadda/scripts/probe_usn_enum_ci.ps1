@@ -1,5 +1,8 @@
 # Dedicated disposable fixture only. No device/volume arguments.
-param([Parameter(Mandatory)][string]$RunnerEnvironment)
+param(
+    [Parameter(Mandatory)][string]$RunnerEnvironment,
+    [ValidateSet('smoke', 'large')][string]$Profile = 'smoke'
+)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
@@ -7,13 +10,14 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
     throw 'Requires a disposable GitHub-hosted Windows runner'
 }
 
+$sizeMiB = if ($Profile -eq 'large') { 1024 } else { 256 }
 $nonce = [guid]::NewGuid().ToString('N')
 $label = 'FaddaUsnProbe-' + $nonce.Substring(0, 8)
 $work = Join-Path $env:RUNNER_TEMP ('fadda-usn-enum-' + $nonce)
 $imagePath = Join-Path $work 'synthetic-ntfs.vhdx'
 [void][IO.Directory]::CreateDirectory($work)
 
-$keys = @('FADDA_USN_PROBE_RUNNER', 'FADDA_USN_PROBE_LETTER', 'FADDA_USN_PROBE_GUID', 'FADDA_USN_PROBE_NONCE')
+$keys = @('FADDA_USN_PROBE_RUNNER', 'FADDA_USN_PROBE_LETTER', 'FADDA_USN_PROBE_GUID', 'FADDA_USN_PROBE_NONCE', 'FADDA_USN_PROBE_PROFILE')
 $old = @{}
 foreach ($key in $keys) { $old[$key] = [Environment]::GetEnvironmentVariable($key) }
 
@@ -22,7 +26,7 @@ try {
     if (Test-Path -LiteralPath $imagePath) { throw 'Refusing to reuse an existing image' }
     $dp = Join-Path $work 'attach.txt'
     @(
-        ('create vdisk file="{0}" maximum=256 type=expandable' -f $imagePath)
+        ('create vdisk file="{0}" maximum={1} type=expandable' -f $imagePath, $sizeMiB)
         ('select vdisk file="{0}"' -f $imagePath)
         'attach vdisk'
     ) | Set-Content -LiteralPath $dp -Encoding ascii
@@ -33,7 +37,7 @@ try {
     $image = Get-DiskImage -ImagePath $imagePath
     $disks = @($image | Get-Disk)
     if (-not $image.Attached -or $disks.Count -ne 1 -or $disks[0].IsBoot -or $disks[0].IsSystem -or
-        $disks[0].PartitionStyle -ne 'RAW' -or $disks[0].Size -ne 256MB) {
+        $disks[0].PartitionStyle -ne 'RAW' -or $disks[0].Size -ne ($sizeMiB * 1MB)) {
         throw 'Expected one fresh RAW synthetic disk, not an existing system or data disk'
     }
     $stage = 'format_disposable_ntfs'
@@ -58,11 +62,25 @@ try {
         $seed = Join-Path $parent 'فضّي-💾.seed'
         [IO.File]::Open($seed, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose()
     }
+    if ($Profile -eq 'large') {
+        $corpus = Join-Path $fixture 'corpus'
+        for ($group = 0; $group -lt 125; $group++) {
+            $parent = Join-Path $corpus ('group-{0:D3}' -f $group)
+            [void][IO.Directory]::CreateDirectory($parent)
+            # Two separately ID-verified Unicode seeds bring the total to exactly 100,000.
+            $count = if ($group -eq 124) { 798 } else { 800 }
+            for ($file = 0; $file -lt $count; $file++) {
+                $path = Join-Path $parent ('item-{0:D4}.seed' -f $file)
+                [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose()
+            }
+        }
+    }
     # Do not enable a journal or change permissions. The test performs metadata-only queries.
     $env:FADDA_USN_PROBE_RUNNER = $RunnerEnvironment
     $env:FADDA_USN_PROBE_LETTER = [string]$volume.DriveLetter
     $env:FADDA_USN_PROBE_GUID = $volume.UniqueId
     $env:FADDA_USN_PROBE_NONCE = $nonce
+    $env:FADDA_USN_PROBE_PROFILE = $Profile
 
     $stage = 'run_native_probe'
     $filter = 'usn_enum_baseline_tests::hosted_probe::hosted_usn_enum_metadata_only'

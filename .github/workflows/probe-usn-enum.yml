@@ -2,6 +2,14 @@ name: Probe NTFS USN enumeration (informational)
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Choose the smoke or 100,000-file synthetic metadata profile
+        type: choice
+        options:
+          - smoke
+          - large
+        default: smoke
   push:
     branches:
       - dot/fadda-quality-overhaul
@@ -16,7 +24,7 @@ permissions:
 jobs:
   metadata-probe:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: windows-fadda
@@ -31,4 +39,6 @@ jobs:
         run: cargo test --locked -p fadda-usn --lib --target x86_64-pc-windows-msvc --no-run
       - name: Probe only the new synthetic NTFS volume
         shell: pwsh
-        run: ./scripts/probe_usn_enum_ci.ps1 -RunnerEnvironment '${{ runner.environment }}'
+        env:
+          FADDA_ENUM_PROBE_PROFILE: ${{ github.ref == 'refs/heads/dot/fadda-quality-overhaul' && ((github.event_name == 'workflow_dispatch' && inputs.profile == 'large') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[enum-large]'))) && 'large' || 'smoke' }}
+        run: ./scripts/probe_usn_enum_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -Profile $env:FADDA_ENUM_PROBE_PROFILE
