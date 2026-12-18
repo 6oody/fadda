@@ -29,6 +29,28 @@ pub struct ReferenceStore {
     cache_path: PathBuf,
 }
 
+/// An in-memory, signature-verified view of an embedded pack. No live lookups or persistence.
+pub struct SignedReferenceView(ReferenceStore);
+
+impl SignedReferenceView {
+    pub fn new(bytes: &[u8]) -> Result<Self, String> {
+        let mut store = ReferenceStore {
+            pack_version: 0,
+            pack_entries: HashMap::new(),
+            live_cache: HashMap::new(),
+            state_path: PathBuf::new(),
+            pack_path: PathBuf::new(),
+            cache_path: PathBuf::new(),
+        };
+        store.load_pack_bytes(bytes)?;
+        Ok(Self(store))
+    }
+
+    pub fn lookup(&self, folder_basename: &str) -> NetRefVerdict {
+        self.0.lookup_local(folder_basename)
+    }
+}
+
 /// Normalize ONLY the final folder basename (strips paths, usernames, GUIDs, version numbers, hex hashes).
 pub fn normalize_folder_basename(raw_folder_name: &str) -> String {
     // Strip any accidental path separators just in case — basename ONLY!

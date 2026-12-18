@@ -19,3 +19,7 @@ The executor's rebuild proof must match the evidence that originally authorized 
 ## Developer API consent slice
 
 The opt-in developer API's SAFE route no longer falls through to generic quarantine without a valid same-item token. Batch input must declare its scope, and rejected items are not marked as removed. REVIEW quarantine uses a distinct explicit route. The older developer web REVIEW control is expected to fail closed until migrated. Native Cleaner and Smart interaction are unchanged. Loopback authentication and object identity across mutation remain independent release gates.
+
+## Reading observations outside the cleanup drive
+
+The first [two-drive fixture](https://github.com/6oody/fadda/actions/runs/50300468044/job/155152922119) made a distinction visible: the inventory of the first non-G: source was complete, but both actionable and review rows were filtered by the G:-only write guard before display. That guard stays in force. The separate `--recommend-read-only <DRIVE:\Users\PROFILE>` path explicitly labels its findings as observations, with no mutation token or cleanup control. It only inspects bounded, known local Temp and Firefox cache candidates and can abstain. Logical bytes describe the observed files; they are not a promise of reclaimable space. This is not the complete classifier or native desktop integration.

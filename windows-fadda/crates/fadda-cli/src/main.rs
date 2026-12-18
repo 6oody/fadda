@@ -11,6 +11,7 @@
 //!   --undelete-deep <DRIVE> [MAX_CLUSTERS]   : Read-only unallocated cluster Deep Carving Scan
 //!   --undelete-recover <DRIVE> <ID> <DEST>   : Recovers a deleted file by ID to a DIFFERENT drive (refuses same drive)
 //!   --analyze [ROOT]            : Runs warm (USN + cached AI) or cold (MFT + walk fallback) scan + completeness
+//!   --recommend-read-only <PROFILE_ROOT> : Bounded cache observations only; no cleanup or storage
 //!   --verify-duplicates <ABS_FILE> <ABS_FILE> [...] : Explicit read-only whole-file verification; no scan or cleanup
 //!   --analyze-all-local        : Ctrl+C-cancellable metadata walk of fixed local drive letters; no MFT or cleanup
 //!   --analyze-all-local-fast   : Experimental local NTFS identity/name coverage only; no sizes or cleanup
@@ -22,6 +23,7 @@
 
 mod analyze_all_local;
 mod analyze_all_local_fast;
+mod recommend_read_only;
 mod verify_duplicates;
 
 use fadda_ai::AiJudge;
@@ -1668,6 +1670,10 @@ fn main() {
             std::process::exit(2);
         }
         std::process::exit(analyze_all_local_fast::run());
+    }
+
+    if args.get(1).map(String::as_str) == Some("--recommend-read-only") {
+        std::process::exit(recommend_read_only::run(&args[2..]));
     }
 
     if args.get(1).map(String::as_str) == Some("--verify-duplicates") {
