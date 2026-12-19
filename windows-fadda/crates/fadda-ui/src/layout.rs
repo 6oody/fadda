@@ -522,6 +522,29 @@ impl Scene {
     }
 }
 
+/// The first pages get a separate allowlist; a newly drawn enabled mouse button
+/// in either flow does not thereby gain keyboard execution.
+pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) -> bool {
+    match (state.tab, action) {
+        (ActiveTab::Undelete, UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery)) => {
+            state.undelete_subtab != UndeleteSubTab::Recovery
+        }
+        (
+            ActiveTab::Undelete,
+            UiAction::SelectUndeleteSource(_)
+            | UiAction::RunUndeleteQuick
+            | UiAction::RunUndeleteDeep,
+        ) => state.undelete_subtab == UndeleteSubTab::Recovery && !state.undelete_busy(),
+        (ActiveTab::Transfer, UiAction::SetTransferSubTab(TransferSubTab::BackupRestore)) => {
+            state.transfer_subtab != TransferSubTab::BackupRestore
+        }
+        (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
+            state.transfer_subtab == TransferSubTab::BackupRestore && !state.transfer_busy
+        }
+        _ => false,
+    }
+}
+
 fn scoped_keyboard_action(action: &UiAction) -> bool {
     matches!(
         action,
@@ -544,6 +567,12 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::ToggleSafeItem(_)
             | UiAction::SafePagePrevious
             | UiAction::SafePageNext
+            | UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery)
+            | UiAction::SelectUndeleteSource(_)
+            | UiAction::RunUndeleteQuick
+            | UiAction::RunUndeleteDeep
+            | UiAction::SetTransferSubTab(TransferSubTab::BackupRestore)
+            | UiAction::RefreshTransferHub
     )
 }
 
@@ -899,6 +928,9 @@ fn build_scene_at_scroll(
                     | UiAction::CancelProfileAdvisory
             )
         });
+    } else if matches!(state.tab, ActiveTab::Undelete | ActiveTab::Transfer) {
+        b.keyboard_targets
+            .retain(|hit| first_screen_read_only_key(state, &hit.action));
     } else if !matches!(state.tab, ActiveTab::Home | ActiveTab::Cleaner) {
         b.keyboard_targets.clear();
     } else if state.tab == ActiveTab::Cleaner && state.pending_clean.is_some() {
@@ -1564,6 +1596,8 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             !overview.cancelling(),
             UiAction::CancelFastOverview,
         )
+    } else if overview.worker_disconnected() {
+        ("خدمة الفحص غير متاحة", false, UiAction::RunFastOverview)
     } else {
         (
             "افحص الأقراص",
@@ -1615,6 +1649,10 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             OverviewEnd::DiscoveryUnavailable => {
                 (StatusTone::Warning, "تعذّر تشغيل خدمة حصر الأقراص")
             }
+            OverviewEnd::WorkerDisconnected => (
+                StatusTone::Warning,
+                "انقطع الاتصال بخدمة الفحص. تُعرض النتائج المؤكدة فقط.",
+            ),
         })
     };
     if let Some((tone, message)) = progress {
@@ -3140,7 +3178,11 @@ fn build_cleaner_tree_panel(
     w: f32,
 ) -> f32 {
     let p = b.p;
-    let bar = Rect::new(x, y, w, 74.0);
+    let count = state.tree_nodes.len().min(120);
+    let tracked_count = state
+        .tree_tracked_count
+        .filter(|&n| n >= state.tree_nodes.len());
+    let bar = Rect::new(x, y, w, if tracked_count.is_some() { 96.0 } else { 74.0 });
     b.card(bar);
 
     let index_info = match state.inventory.as_ref() {
@@ -3217,9 +3259,21 @@ fn build_cleaner_tree_panel(
         VAlign::Center,
         false,
     );
+    if let Some(tracked) = tracked_count {
+        b.text(
+            format!("المعروض: {count} من {tracked} عنصر مسجّل هنا"),
+            Rect::new(bar.x + 14.0, bar.y + 69.0, bar.w - 28.0, 20.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    }
     y += bar.h + 12.0;
 
-    let count = state.tree_nodes.len().min(120);
     let row_h = 54.0;
     let body_h = if count == 0 {
         92.0
@@ -3231,7 +3285,13 @@ fn build_cleaner_tree_panel(
 
     if count == 0 {
         b.text(
-            "لا توجد مجلدات فرعية كبيرة في هذا المسار",
+            if state.tree_loading {
+                "جارٍ تحميل عناصر المجلد…"
+            } else if tracked_count == Some(0) {
+                "مافيش عناصر مسجّلة للعرض هنا"
+            } else {
+                "القائمة مش متاحة هنا"
+            },
             Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 26.0),
             13.0,
             TextWeight::Regular,
@@ -6338,6 +6398,59 @@ mod tests {
     }
 
     #[test]
+    fn cleaner_tree_discloses_display_cap_without_faking_unavailable_counts() {
+        use fadda_core::TreeNodeSummary;
+
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.cleaner_drive = "G".into();
+        let tracked_rows = (1..=150_u64)
+            .map(|i| TreeNodeSummary {
+                frn: i + 5,
+                parent_frn: 5,
+                name: format!("tracked-row-{i:03}"),
+                full_path: PathBuf::from(format!(r"G:\tracked-row-{i:03}")),
+                size_bytes: 151 - i,
+                pct_of_drive: None,
+                file_count: 1,
+                is_dir: false,
+                mtime_secs: 0,
+            })
+            .collect::<Vec<_>>();
+        let count_label = "المعروض: 120 من 151 عنصر مسجّل هنا";
+        let draws = |b: &Builder<'_>, text_value: &str| {
+            b.cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(text_value)))
+        };
+        for nested in [false, true] {
+            if nested {
+                state.tree_stack.push((10, "ليلى".into()));
+            }
+            state.tree_nodes = tracked_rows.clone();
+            state.tree_tracked_count = Some(151);
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
+            assert!(draws(&b, count_label));
+            assert!(draws(&b, "tracked-row-120"));
+            assert!(!draws(&b, "tracked-row-121"));
+        }
+
+        state.tree_nodes.clear();
+        state.tree_tracked_count = None;
+        state.tree_loading = true;
+        let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
+        assert!(draws(&b, "جارٍ تحميل عناصر المجلد"));
+        assert!(!draws(&b, "المعروض:"));
+
+        state.tree_loading = false;
+        state.tree_tracked_count = Some(0);
+        let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
+        assert!(draws(&b, "المعروض: 0 من 0"));
+    }
+
+    #[test]
     fn cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage() {
         use fadda_core::DriveInventoryReport;
 
@@ -7239,6 +7352,149 @@ mod tests {
                 .any(|h| h.action == UiAction::RunUndo),
             "Undo button must show when can_undo is true"
         );
+    }
+
+    #[test]
+    fn recovery_first_page_focus_never_exposes_save_picker_or_elevation() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_source_drive = "C".into();
+        st.undelete_dest_dir = r"G:\Recovered".into();
+        let first = st.undelete_report.as_ref().unwrap().files[0].id.clone();
+        st.selected_undelete_ids.clear();
+        st.toggle_undelete_entry(first);
+        let first_scene = build_scene(&st, 1060.0, 920.0, None, None);
+        let source = UiAction::SelectUndeleteSource(st.drives[0].letter.clone());
+        let quick = UiAction::RunUndeleteQuick;
+        let deep = UiAction::RunUndeleteDeep;
+        assert_eq!(
+            first_scene
+                .next_keyboard_target(None, false)
+                .unwrap()
+                .action,
+            source
+        );
+        assert_eq!(
+            first_scene.next_keyboard_target(None, true).unwrap().action,
+            deep
+        );
+        for action in [source.clone(), quick.clone(), deep.clone()] {
+            assert_eq!(
+                first_scene.keyboard_activation(&action, false),
+                Some(action.clone())
+            );
+            assert_eq!(first_scene.keyboard_activation(&action, true), None);
+        }
+        for action in [
+            UiAction::RunUndeleteRecover,
+            UiAction::PickUndeleteFolder,
+            UiAction::ElevateAdmin,
+        ] {
+            assert!(
+                first_scene.hits.iter().any(|hit| hit.action == action),
+                "missing pointer target: {action:?}"
+            );
+            assert!(first_scene.keyboard_target(&action).is_none());
+            assert_eq!(first_scene.keyboard_activation(&action, false), None);
+        }
+
+        // More fabricated results guarantee a scroll position below the scan controls.
+        let report = st.undelete_report.as_mut().unwrap();
+        let template = report.files[0].clone();
+        for n in 0..15 {
+            let mut entry = template.clone();
+            entry.id = format!("keyboard-fixture-{n}");
+            report.files.push(entry);
+        }
+        let small = build_scene(&st, 640.0, 460.0, None, None);
+        st.set_current_scroll(small.max_scroll);
+        let below = build_scene(&st, 640.0, 460.0, None, None);
+        assert_eq!(below.keyboard_activation(&quick, false), None);
+        st.set_current_scroll(below.reveal_keyboard_target(&quick).unwrap());
+        let revealed = build_scene(&st, 640.0, 460.0, None, None);
+        assert_eq!(
+            revealed.keyboard_activation(&quick, false),
+            Some(quick.clone())
+        );
+
+        st.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+        let busy = build_scene(&st, 1060.0, 920.0, None, None);
+        assert_eq!(busy.keyboard_activation(&quick, false), None);
+        assert!(busy.keyboard_target(&source).is_none());
+        st.undelete_subtab = UndeleteSubTab::Protection;
+        st.set_current_scroll(0.0);
+        let elsewhere = build_scene(&st, 1060.0, 920.0, None, None);
+        let back = UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery);
+        assert_eq!(elsewhere.keyboard_activation(&back, false), Some(back));
+        assert_eq!(elsewhere.keyboard_activation(&deep, false), None);
+        assert!(elsewhere
+            .keyboard_target(&UiAction::RunVaultSnapshot)
+            .is_none());
+        assert!(elsewhere
+            .keyboard_target(&UiAction::RunByteBackup)
+            .is_none());
+    }
+
+    #[test]
+    fn transfer_first_page_focus_refreshes_but_cannot_write_or_listen() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        st.tab = ActiveTab::Transfer;
+        st.transfer_loaded = true;
+        let path = PathBuf::from(r"G:\FaddaData\backups\test.faddabak");
+        st.backups.push(fadda_mover::BackupArchiveSummary {
+            archive_path: path.clone(),
+            label: "اختبار".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 128,
+        });
+        let refresh = UiAction::RefreshTransferHub;
+        let archive = UiAction::SetTransferSubTab(TransferSubTab::BackupRestore);
+        let scene = build_scene(&st, 820.0, 600.0, None, None);
+        assert_eq!(
+            scene.next_keyboard_target(None, false).unwrap().action,
+            refresh
+        );
+        assert_eq!(scene.keyboard_activation(&refresh, true), None);
+        assert_eq!(
+            scene.keyboard_activation(&refresh, false),
+            Some(refresh.clone())
+        );
+        for action in [
+            UiAction::CreatePersonalBackup,
+            UiAction::RestoreBackup(path),
+        ] {
+            assert!(scene.hits.iter().any(|hit| hit.action == action));
+            assert!(scene.keyboard_target(&action).is_none());
+            assert_eq!(scene.keyboard_activation(&action, false), None);
+        }
+
+        st.transfer_busy = true;
+        let busy = build_scene(&st, 820.0, 600.0, None, None);
+        assert_eq!(busy.keyboard_activation(&refresh, false), None);
+        st.transfer_busy = false;
+        st.transfer_subtab = TransferSubTab::LanTransfer;
+        let lan = build_scene(&st, 820.0, 600.0, None, None);
+        assert_eq!(
+            lan.next_keyboard_target(None, false).unwrap().action,
+            archive
+        );
+        assert_eq!(lan.keyboard_activation(&archive, false), Some(archive));
+        assert!(lan
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::StartLanReceive));
+        assert!(lan.keyboard_target(&UiAction::StartLanReceive).is_none());
+        assert!(!first_screen_read_only_key(
+            &st,
+            &UiAction::ExportProductKeys
+        ));
+        assert!(!first_screen_read_only_key(
+            &st,
+            &UiAction::RescueOfflineProfile(0)
+        ));
     }
 
     #[test]

@@ -1460,11 +1460,15 @@ impl DesktopGuiBackend for Engine {
         self.last_inventory.clone()
     }
 
-    fn tree_children(&self, parent_frn: u64, total_bytes: u64) -> Vec<fadda_core::TreeNodeSummary> {
-        match self.cached_index.as_ref() {
-            Some(idx) => idx.children_of(parent_frn, total_bytes),
-            None => Vec::new(),
-        }
+    fn tree_children(
+        &self,
+        parent_frn: u64,
+        total_bytes: u64,
+    ) -> fadda_core::TreeChildrenProjection {
+        self.cached_index
+            .as_ref()
+            .map(|idx| idx.tree_children_projection(parent_frn, total_bytes))
+            .unwrap_or_default()
     }
 
     fn quarantine_selected_paths(&mut self, paths: &[PathBuf], drive: &str) -> ActionResult {

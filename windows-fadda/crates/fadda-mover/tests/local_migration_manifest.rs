@@ -11,25 +11,52 @@ const LABEL: &str = "دفعة اختبار محلية";
 
 struct Fixture(PathBuf);
 
+#[cfg(windows)]
+fn hosted_fixture_root() -> PathBuf {
+    use std::os::windows::fs::MetadataExt;
+
+    // Normal Windows test runs ignore this test; a manual run may not fall back
+    // to the current directory, Cargo output storage, or a caller-supplied path.
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Windows"));
+    assert_eq!(
+        std::env::var("GITHUB_REF").as_deref(),
+        Ok("refs/heads/dot/fadda-quality-overhaul")
+    );
+    let nonce = std::env::var("FADDA_CI_LOCAL_MIGRATION_NONCE")
+        .expect("hosted local migration fixture nonce");
+    assert!(
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "invalid hosted local migration fixture nonce"
+    );
+    const REPARSE_POINT: u32 = 0x400;
+    let root = PathBuf::from(format!(r"G:\FaddaLocalMigrationCi-{nonce}"));
+    let metadata = fs::symlink_metadata(&root).expect("owned local migration fixture directory");
+    assert!(metadata.is_dir() && metadata.file_attributes() & REPARSE_POINT == 0);
+    for marker in [
+        PathBuf::from(r"G:\fadda-owner.txt"),
+        root.join("fadda-migration-owner.txt"),
+    ] {
+        let metadata = fs::symlink_metadata(&marker).expect("fixture ownership marker");
+        assert!(metadata.is_file() && metadata.file_attributes() & REPARSE_POINT == 0);
+        let actual = fs::read_to_string(marker).expect("read fixture ownership marker");
+        assert!(actual == nonce, "fixture ownership marker changed");
+    }
+    root
+}
+
 impl Fixture {
     fn create() -> Self {
-        let cargo_tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        assert!(cargo_tmp.is_absolute());
         #[cfg(windows)]
-        {
-            use std::path::{Component, Prefix};
-            assert!(
-                matches!(
-                    cargo_tmp.components().next(),
-                    Some(Component::Prefix(prefix))
-                        if matches!(prefix.kind(), Prefix::Disk(letter)
-                            if !letter.eq_ignore_ascii_case(&b'C'))
-                ),
-                "configure the Cargo target directory on owned non-C local fixture storage"
-            );
-        }
+        let base = hosted_fixture_root();
+        #[cfg(not(windows))]
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        assert!(base.is_absolute());
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let dir = cargo_tmp.join(format!(
+        let dir = base.join(format!(
             "fadda-local-migration-{}-{}",
             std::process::id(),
             nonce.as_nanos()
@@ -117,7 +144,7 @@ fn archive_entries(mut bytes: &[u8]) -> BTreeMap<String, Entry> {
 #[test]
 #[cfg_attr(
     windows,
-    ignore = "requires an explicitly owned non-C Cargo target directory"
+    ignore = "requires the nonce-bound synthetic Windows CI fixture"
 )]
 fn selected_local_archive_restores_exact_manifest_without_changing_source() {
     let fixture = Fixture::create();

@@ -606,6 +606,8 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         $env:GITHUB_REF -ceq 'refs/heads/dot/fadda-quality-overhaul') {
         . (Join-Path $PSScriptRoot 'assert_duplicate_main_stream_ci.ps1')
         Test-FaddaDuplicateMainStreamFixture $exe $work $nonce $report
+        . (Join-Path $PSScriptRoot 'assert_local_migration_ci.ps1')
+        Test-FaddaLocalMigrationFixture $work $nonce $report
     }
     $report.stage = 'passed'
     $report.passed = $true

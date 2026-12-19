@@ -1147,6 +1147,15 @@ pub struct TreeNodeSummary {
     pub mtime_secs: u64,
 }
 
+/// Bounded listing of immediate index-tracked rows, not a filesystem census.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeChildrenProjection {
+    pub rows: Vec<TreeNodeSummary>,
+    /// Candidates that passed the row filters, before the backend and display caps.
+    /// None means unavailable, not a list confirmed empty.
+    pub tracked_count: Option<usize>,
+}
+
 pub const DUPLICATE_MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Limitations of the duplicate check, which only examines tracked candidates.
@@ -1176,6 +1185,7 @@ pub struct DriveInventoryReport {
     pub elapsed_ms: u64,
     pub scan_mode: ScanMode,
     pub top_dirs: Vec<TreeNodeSummary>,
+    pub top_dirs_tracked_count: Option<usize>,
     pub largest_files: Vec<IndexedFileEntry>,
     pub smart_findings: Vec<SmartFinding>,
     pub duplicate_groups: Vec<DuplicateGroup>,

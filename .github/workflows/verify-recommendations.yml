@@ -20,6 +20,9 @@ on:
       - .github/workflows/verify-recommendations.yml
       - windows-fadda/scripts/assert_recommendations_ci.ps1
       - windows-fadda/scripts/assert_duplicate_main_stream_ci.ps1
+      - windows-fadda/scripts/assert_local_migration_ci.ps1
+      - windows-fadda/crates/fadda-mover/src/backup.rs
+      - windows-fadda/crates/fadda-mover/tests/local_migration_manifest.rs
       - windows-fadda/scripts/assert_recommendations_scale_ci.ps1
       - windows-fadda/scripts/assert_walk_repeat_ci.ps1
       - windows-fadda/scripts/bench_windows_ci.ps1

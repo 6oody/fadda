@@ -3,6 +3,8 @@
 
 use crate::batch_scan::{ScanCancel, ScanEpoch};
 use std::collections::BTreeMap;
+#[cfg(any(windows, test))]
+use std::sync::mpsc::TryRecvError;
 
 #[derive(Debug, Clone)]
 pub struct OverviewJob {
@@ -69,6 +71,7 @@ pub enum OverviewEnd {
     Cancelled,
     NoVolumes,
     DiscoveryUnavailable,
+    WorkerDisconnected,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +106,7 @@ pub struct OverviewState {
     discovered: bool,
     end: Option<OverviewEnd>,
     rows: BTreeMap<u8, VolumeRow>,
+    worker_disconnected: bool,
 }
 
 impl OverviewState {
@@ -139,7 +143,7 @@ impl OverviewState {
     }
 
     pub fn begin(&mut self) -> Option<OverviewJob> {
-        if self.busy() {
+        if self.busy() || self.worker_disconnected {
             return None;
         }
         self.epoch = self.epoch.wrapping_add(1);
@@ -164,6 +168,25 @@ impl OverviewState {
 
     pub fn end(&self) -> Option<OverviewEnd> {
         self.end
+    }
+
+    pub(crate) fn worker_disconnected(&self) -> bool {
+        self.worker_disconnected
+    }
+
+    /// Called after the receiver's buffered events have been consumed. Preserve a
+    /// delivered End; disconnection is only the reason for unfinished work.
+    #[cfg(any(windows, test))]
+    pub(crate) fn handle_worker_receive_error(&mut self, err: TryRecvError) -> bool {
+        if err != TryRecvError::Disconnected || self.worker_disconnected {
+            return false;
+        }
+        self.worker_disconnected = true;
+        if self.cancel.take().is_some() {
+            self.mark_interrupted_rows();
+            self.end = Some(OverviewEnd::WorkerDisconnected);
+        }
+        true
     }
 
     #[cfg(windows)]
@@ -207,6 +230,16 @@ impl OverviewState {
         }
     }
 
+    fn mark_interrupted_rows(&mut self) {
+        for row in self.rows.values_mut() {
+            row.status = match row.status {
+                VolumeStatus::Waiting => VolumeStatus::NotScanned,
+                VolumeStatus::Scanning => VolumeStatus::Interrupted,
+                status => status,
+            };
+        }
+    }
+
     pub fn apply(&mut self, event: OverviewEvent) -> bool {
         if event.epoch != ScanEpoch(self.epoch) || !self.busy() {
             return false;
@@ -214,13 +247,7 @@ impl OverviewState {
         if let OverviewUpdate::End(end) = event.update {
             if self.cancelling() || end == OverviewEnd::Cancelled {
                 self.end = Some(OverviewEnd::Cancelled);
-                for row in self.rows.values_mut() {
-                    row.status = match row.status {
-                        VolumeStatus::Waiting => VolumeStatus::NotScanned,
-                        VolumeStatus::Scanning => VolumeStatus::Interrupted,
-                        status => status,
-                    };
-                }
+                self.mark_interrupted_rows();
             } else {
                 for row in self.rows.values_mut() {
                     if matches!(row.status, VolumeStatus::Waiting | VolumeStatus::Scanning) {
@@ -586,6 +613,8 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{ActiveTab, AppState, WorkerEvent};
+    use std::sync::mpsc::{self, Receiver};
 
     fn evt(job: &OverviewJob, update: OverviewUpdate) -> OverviewEvent {
         OverviewEvent {
@@ -602,6 +631,126 @@ mod tests {
                 elapsed_ms: 23,
             },
         )
+    }
+
+    fn drain_fake_worker(state: &mut AppState, inbox: &Receiver<WorkerEvent>) -> bool {
+        loop {
+            match inbox.try_recv() {
+                Ok(event) => state.apply_event(event),
+                Err(err) => return state.fast_overview.handle_worker_receive_error(err),
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_overview_keeps_confirmed_scopes_and_marks_unfinished_rows() {
+        use crate::layout::{build_scene, DrawCmd, UiAction};
+
+        for stop_requested in [false, true] {
+            let mut state = AppState::new("fake worker".into(), false, false, false);
+            state.tab = ActiveTab::Overview;
+            let job = state.fast_overview.begin().unwrap();
+            let (sender, inbox) = mpsc::channel();
+            for event in [
+                OverviewUpdate::Discovered(vec![b'X', b'Y', b'Z']),
+                OverviewUpdate::Started(b'X'),
+                ready(b'X'),
+                OverviewUpdate::Started(b'Y'),
+            ] {
+                sender
+                    .send(WorkerEvent::FastOverview(evt(&job, event)))
+                    .unwrap();
+            }
+
+            assert!(
+                !drain_fake_worker(&mut state, &inbox),
+                "empty is not disconnected"
+            );
+            assert!(state.fast_overview.busy());
+            if stop_requested {
+                state.fast_overview.cancel();
+                assert!(state.fast_overview.cancelling());
+            }
+            drop(sender); // No terminal event, and no real worker, I/O or timeout.
+            assert!(drain_fake_worker(&mut state, &inbox));
+            assert!(
+                !drain_fake_worker(&mut state, &inbox),
+                "disconnect is idempotent"
+            );
+            let view = &mut state.fast_overview;
+            assert_eq!(view.end(), Some(OverviewEnd::WorkerDisconnected));
+            assert!(!view.busy() && !view.cancelling());
+            assert!(
+                view.begin().is_none(),
+                "this receiver cannot restart its sender"
+            );
+            assert!(!view.apply(evt(&job, ready(b'Y'))));
+            assert_eq!(
+                view.rows()
+                    .map(|row| (row.letter, row.status))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        b'X',
+                        VolumeStatus::Done(VolumeResult::Complete {
+                            identity_name_rows: 8,
+                            elapsed_ms: 23,
+                        })
+                    ),
+                    (b'Y', VolumeStatus::Interrupted),
+                    (b'Z', VolumeStatus::NotScanned),
+                ]
+            );
+
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let warning = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. }
+                        if text.starts_with("انقطع الاتصال بخدمة الفحص") =>
+                    {
+                        assert_eq!(rect.intersect(scene.content_viewport), Some(*rect));
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(warning.contains("أقراص تأكد فحصها: 1"));
+            assert!(warning.contains("بلا نتيجة مؤكدة: 2"));
+            assert!(!warning.contains("قيد الفحص") && !warning.contains("في الانتظار"));
+            assert!(scene
+                .keyboard_target(&UiAction::CancelFastOverview)
+                .is_none());
+            assert!(scene.keyboard_target(&UiAction::RunFastOverview).is_none());
+        }
+    }
+
+    #[test]
+    fn buffered_end_is_applied_before_worker_disconnect() {
+        let mut state = AppState::new("fake worker".into(), false, false, false);
+        let job = state.fast_overview.begin().unwrap();
+        let (sender, inbox) = mpsc::channel();
+        for event in [
+            OverviewUpdate::Discovered(vec![b'X', b'Y']),
+            OverviewUpdate::Started(b'X'),
+            ready(b'X'),
+            OverviewUpdate::Started(b'Y'),
+            ready(b'Y'),
+            OverviewUpdate::End(OverviewEnd::Complete),
+        ] {
+            sender
+                .send(WorkerEvent::FastOverview(evt(&job, event)))
+                .unwrap();
+        }
+        drop(sender);
+
+        assert!(drain_fake_worker(&mut state, &inbox));
+        let view = &mut state.fast_overview;
+        assert_eq!(view.end(), Some(OverviewEnd::Complete));
+        assert_eq!(view.progress_summary().unwrap().confirmed, 2);
+        assert!(!view.busy());
+        assert!(view.begin().is_none());
     }
 
     #[test]

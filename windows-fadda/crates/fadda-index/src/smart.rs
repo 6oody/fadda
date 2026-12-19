@@ -4,8 +4,8 @@
 use crate::PersistentIndex;
 use fadda_core::{
     sha256_hex, AnalyzedItem, DriveInventoryReport, DuplicateGroup, DuplicateScanCoverage,
-    FolderClass, FxHashMap, IndexedFileEntry, SmartFileCategory, SmartFinding, TreeNodeSummary,
-    VerdictTier, DUPLICATE_MAX_FILE_BYTES,
+    FolderClass, FxHashMap, IndexedFileEntry, SmartFileCategory, SmartFinding,
+    TreeChildrenProjection, TreeNodeSummary, VerdictTier, DUPLICATE_MAX_FILE_BYTES,
 };
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -364,6 +364,16 @@ impl PersistentIndex {
 
     /// Instant WizTree-style folder + file children listing for any directory FRN, sorted largest first.
     pub fn children_of(&self, parent_frn: u64, total_drive_bytes: u64) -> Vec<TreeNodeSummary> {
+        self.tree_children_projection(parent_frn, total_drive_bytes)
+            .rows
+    }
+
+    /// Keep the eligible index-row count before truncation; never count untracked entries.
+    pub fn tree_children_projection(
+        &self,
+        parent_frn: u64,
+        total_drive_bytes: u64,
+    ) -> TreeChildrenProjection {
         let indexed_total_bytes = (total_drive_bytes != 0).then_some(total_drive_bytes);
         let mut out: Vec<TreeNodeSummary> = Vec::new();
 
@@ -404,9 +414,13 @@ impl PersistentIndex {
             }
         }
 
+        let tracked_count = Some(out.len());
         out.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         out.truncate(150);
-        out
+        TreeChildrenProjection {
+            rows: out,
+            tracked_count,
+        }
     }
 
     /// Builds inventory and smart findings from indexed metadata without opening file contents.
@@ -425,10 +439,9 @@ impl PersistentIndex {
             .map(|n| n.subtree_bytes)
             .unwrap_or_else(|| self.nodes.values().map(|n| n.own_bytes).sum());
 
-        let top_dirs = match root_frn {
-            Some(r) => self.children_of(r, total_bytes),
-            None => Vec::new(),
-        };
+        let root_projection = root_frn
+            .map(|r| self.tree_children_projection(r, total_bytes))
+            .unwrap_or_default();
 
         // Largest non-system files across the entire drive
         let mut largest_files: Vec<IndexedFileEntry> = self
@@ -571,7 +584,8 @@ impl PersistentIndex {
             total_bytes,
             elapsed_ms,
             scan_mode: self.base_scan_mode,
-            top_dirs,
+            top_dirs: root_projection.rows,
+            top_dirs_tracked_count: root_projection.tracked_count,
             largest_files,
             smart_findings: findings,
             // None is deferred, not a completed search with zero matches.
@@ -672,6 +686,81 @@ mod tests {
         };
         assert_eq!(shares(0), [(3_072, None), (1_024, None)]);
         assert_eq!(shares(4_096), [(3_072, Some(75.0)), (1_024, Some(25.0))]);
+    }
+
+    #[test]
+    fn tree_projection_retains_the_pre_cap_count_for_root_and_nested_folders() {
+        let mut idx = PersistentIndex::new(1, 0, 0);
+        for (frn, parent_frn, name) in [(5, 5, "root"), (10, 5, "nested"), (11, 5, "empty")] {
+            let subtree_bytes = if frn == 11 {
+                0
+            } else {
+                64 * 1024 * 1024 * 1024
+            };
+            idx.nodes.insert(
+                frn,
+                fadda_core::DirAggregate {
+                    frn,
+                    parent_frn,
+                    name: name.into(),
+                    full_path: PathBuf::from(name),
+                    // Folder totals may include files absent from the tracked-file vector.
+                    own_bytes: 123,
+                    own_files: 277,
+                    subtree_bytes,
+                    subtree_files: 930,
+                    newest_mtime_secs: 0,
+                    oldest_mtime_secs: 0,
+                    ext_hist: [0; 16],
+                    has_cache_tag: false,
+                    has_executables: false,
+                    dirty: false,
+                    cached_ai: None,
+                },
+            );
+        }
+
+        for (parent_frn, tracked_files) in [(5, 150_u64), (10, 151)] {
+            idx.indexed_files.extend((0..=tracked_files).map(|i| {
+                let name = format!("tracked-{parent_frn}-{i}.bin");
+                IndexedFileEntry {
+                    path: PathBuf::from(&name),
+                    name,
+                    // The extra zero-byte entry must not count as an eligible row.
+                    size_bytes: if i == 0 {
+                        0
+                    } else {
+                        MIN_TRACKED_FILE_BYTES + i
+                    },
+                    mtime_secs: 0,
+                    parent_frn,
+                    category: SmartFileCategory::LargeForgotten,
+                }
+            }));
+        }
+        let inventory = idx.build_inventory_report("G", 0, 0, &[]);
+        let nested = idx.tree_children_projection(10, inventory.total_bytes);
+        assert_eq!(inventory.top_dirs_tracked_count, Some(151));
+        assert_eq!(nested.tracked_count, Some(151));
+        assert_eq!(inventory.top_dirs.len(), 150);
+        assert_eq!(nested.rows.len(), 150);
+        assert!(inventory.top_dirs[0].is_dir);
+        assert!(nested
+            .rows
+            .windows(2)
+            .all(|rows| rows[0].size_bytes > rows[1].size_bytes));
+        assert!(nested.rows.iter().all(|row| row.size_bytes > 0));
+        assert_eq!(
+            idx.tree_children_projection(11, inventory.total_bytes)
+                .tracked_count,
+            Some(0)
+        );
+        assert_eq!(
+            PersistentIndex::new(1, 0, 0)
+                .build_inventory_report("G", 0, 0, &[])
+                .top_dirs_tracked_count,
+            None
+        );
     }
 
     #[test]

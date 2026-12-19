@@ -1008,7 +1008,11 @@ impl WindowHost {
 
     fn poll_worker(&mut self) {
         let mut changed = false;
-        while let Ok(ev) = self.evt_rx.try_recv() {
+        let receive_error = loop {
+            let ev = match self.evt_rx.try_recv() {
+                Ok(event) => event,
+                Err(err) => break err,
+            };
             let sync_theme = matches!(ev, WorkerEvent::Initialized { .. });
             let overview = self.state.tab == ActiveTab::Overview;
             let overview_busy = self.state.fast_overview.busy();
@@ -1052,6 +1056,19 @@ impl WindowHost {
             }
             if sync_theme {
                 sync_dwm_titlebar(self.hwnd, self.state.theme.is_dark());
+            }
+            changed = true;
+        };
+        if self
+            .state
+            .fast_overview
+            .handle_worker_receive_error(receive_error)
+        {
+            if matches!(
+                self.keyboard_focus.as_ref(),
+                Some(UiAction::RunFastOverview | UiAction::CancelFastOverview)
+            ) {
+                self.keyboard_focus = None;
             }
             changed = true;
         }
@@ -1218,7 +1235,7 @@ impl WindowHost {
                     self.state.analyzed_items.clear();
                     self.state.inventory = None;
                     self.state.tree_stack.clear();
-                    self.state.tree_nodes.clear();
+                    self.state.clear_tree_projection();
                     self.state.selected_smart_ids.clear();
                     self.state.reset_safe_selection();
                     self.state.duplicate_review.invalidate();
@@ -1298,41 +1315,24 @@ impl WindowHost {
             }
             UiAction::DrillTreeNode(frn, name) => {
                 if frn > 0 {
-                    let total_bytes = self
-                        .state
-                        .inventory
-                        .as_ref()
-                        .map(|i| i.total_bytes)
-                        .unwrap_or(0);
                     self.state.tree_stack.push((frn, name));
                     self.state.set_current_scroll(0.0);
-                    let _ = self.cmd_tx.send(WorkerCmd::TreeChildren {
-                        parent_frn: frn,
-                        total_bytes,
-                    });
+                    let cmd = self.state.request_tree_children(frn);
+                    if self.cmd_tx.send(cmd).is_err() {
+                        self.state.clear_tree_projection();
+                    }
                 }
             }
             UiAction::TreeGoUp => {
                 self.state.tree_stack.pop();
                 self.state.set_current_scroll(0.0);
                 if let Some(&(parent_frn, _)) = self.state.tree_stack.last() {
-                    let total_bytes = self
-                        .state
-                        .inventory
-                        .as_ref()
-                        .map(|i| i.total_bytes)
-                        .unwrap_or(0);
-                    let _ = self.cmd_tx.send(WorkerCmd::TreeChildren {
-                        parent_frn,
-                        total_bytes,
-                    });
+                    let cmd = self.state.request_tree_children(parent_frn);
+                    if self.cmd_tx.send(cmd).is_err() {
+                        self.state.clear_tree_projection();
+                    }
                 } else {
-                    self.state.tree_nodes = self
-                        .state
-                        .inventory
-                        .as_ref()
-                        .map(|i| i.top_dirs.clone())
-                        .unwrap_or_default();
+                    self.state.show_root_tree();
                 }
             }
             UiAction::QuarantineTreePath(path) => {
@@ -1776,6 +1776,22 @@ impl WindowHost {
         };
         let scene = self.cleaner_keyboard_scene();
         if let Some(action) = scene.keyboard_activation(&focus, repeat) {
+            if matches!(self.state.tab, ActiveTab::Undelete | ActiveTab::Transfer) {
+                if !crate::layout::first_screen_read_only_key(&self.state, &action) {
+                    return;
+                }
+                if action
+                    == UiAction::SetTransferSubTab(crate::state::TransferSubTab::BackupRestore)
+                {
+                    // Keyboard re-entry to the archive page is navigation, not an
+                    // implicit refresh or a way to expose the receive button.
+                    self.state.transfer_subtab = crate::state::TransferSubTab::BackupRestore;
+                    self.state.set_current_scroll(0.0);
+                    self.keyboard_focus = None;
+                    self.invalidate();
+                    return;
+                }
+            }
             self.handle_action(action);
         } else {
             // A manual scroll may have moved the focus off screen. First reveal it;
@@ -1795,6 +1811,31 @@ impl WindowHost {
             self.state.set_current_scroll(next);
             self.invalidate();
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SceneVirtualKey {
+    MoveFocus,
+    Activate,
+}
+
+/// Ctrl+number and F5 are handled first by the window and stay unchanged.
+fn scene_virtual_key(tab: ActiveTab, key: u16) -> Option<SceneVirtualKey> {
+    if !matches!(
+        tab,
+        ActiveTab::Home
+            | ActiveTab::Cleaner
+            | ActiveTab::Overview
+            | ActiveTab::Undelete
+            | ActiveTab::Transfer
+    ) {
+        return None;
+    }
+    match key {
+        key if key == VK_TAB.0 => Some(SceneVirtualKey::MoveFocus),
+        key if key == VK_SPACE.0 || key == VK_RETURN.0 => Some(SceneVirtualKey::Activate),
+        _ => None,
     }
 }
 
@@ -2009,22 +2050,17 @@ unsafe extern "system" fn wnd_proc(
                     ActiveTab::Undelete => host.handle_action(UiAction::RunUndeleteQuick),
                     ActiveTab::Home | ActiveTab::Settings | ActiveTab::Overview => {}
                 }
-            } else if vk == VK_TAB.0
-                && matches!(
-                    host.state.tab,
-                    ActiveTab::Home | ActiveTab::Cleaner | ActiveTab::Overview
-                )
-            {
-                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-                host.move_cleaner_keyboard_focus(shift);
-            } else if (vk == VK_SPACE.0 || vk == VK_RETURN.0)
-                && matches!(
-                    host.state.tab,
-                    ActiveTab::Home | ActiveTab::Cleaner | ActiveTab::Overview
-                )
-            {
-                let repeat = (lparam.0 & (1 << 30)) != 0;
-                host.activate_cleaner_keyboard_focus(repeat);
+            } else if let Some(input) = scene_virtual_key(host.state.tab, vk) {
+                match input {
+                    SceneVirtualKey::MoveFocus => {
+                        let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                        host.move_cleaner_keyboard_focus(shift);
+                    }
+                    SceneVirtualKey::Activate => {
+                        let repeat = (lparam.0 & (1 << 30)) != 0;
+                        host.activate_cleaner_keyboard_focus(repeat);
+                    }
+                }
             } else if vk == VK_ESCAPE.0 {
                 if host.state.tab == ActiveTab::Overview {
                     if host.state.profile_advisory.busy() {
@@ -2465,6 +2501,32 @@ mod tests {
     use crate::duplicate_review::{DuplicateReview, MatchGroup};
     use crate::state::CleanerSubTab;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_OVERHANG_METRICS, DWRITE_TEXT_METRICS};
+
+    #[test]
+    fn native_scene_key_scope_enables_first_routes_without_claiming_shared_shortcuts() {
+        for tab in [
+            ActiveTab::Home,
+            ActiveTab::Cleaner,
+            ActiveTab::Overview,
+            ActiveTab::Undelete,
+            ActiveTab::Transfer,
+        ] {
+            assert_eq!(
+                scene_virtual_key(tab, VK_TAB.0),
+                Some(SceneVirtualKey::MoveFocus)
+            );
+            for key in [VK_SPACE.0, VK_RETURN.0] {
+                assert_eq!(scene_virtual_key(tab, key), Some(SceneVirtualKey::Activate));
+            }
+            for key in [VK_ESCAPE.0, VK_F5.0, 0x33, 0x34] {
+                assert_eq!(scene_virtual_key(tab, key), None);
+            }
+        }
+        for tab in [ActiveTab::AppMove, ActiveTab::Settings] {
+            assert_eq!(scene_virtual_key(tab, VK_TAB.0), None);
+            assert_eq!(scene_virtual_key(tab, VK_RETURN.0), None);
+        }
+    }
 
     #[test]
     fn native_home_startup_scene_renders_arabic_in_small_client() {

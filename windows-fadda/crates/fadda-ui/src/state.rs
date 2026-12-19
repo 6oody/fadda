@@ -11,8 +11,8 @@ use crate::profile_advisory::{
 };
 use crate::UiSummary;
 use fadda_core::{
-    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, TreeNodeSummary,
-    VerdictTier,
+    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
+    TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
     AppUsageStatus, BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey,
@@ -113,8 +113,8 @@ pub trait DesktopGuiBackend: Send {
     fn last_drive_inventory(&self) -> Option<DriveInventoryReport> {
         None
     }
-    fn tree_children(&self, _parent_frn: u64, _total_bytes: u64) -> Vec<TreeNodeSummary> {
-        Vec::new()
+    fn tree_children(&self, _parent_frn: u64, _total_bytes: u64) -> TreeChildrenProjection {
+        TreeChildrenProjection::default()
     }
     fn quarantine_selected_paths(&mut self, _paths: &[PathBuf], _drive: &str) -> ActionResult {
         ActionResult::Err("خدمة الحجر الذكي غير متوفرة في هذا المحرك".into())
@@ -490,6 +490,7 @@ pub enum WorkerCmd {
     TreeChildren {
         parent_frn: u64,
         total_bytes: u64,
+        request_id: u64,
     },
     Undo,
     DiscoverApps,
@@ -565,7 +566,10 @@ pub enum WorkerEvent {
         inventory: Option<DriveInventoryReport>,
         has_quarantine: bool,
     },
-    TreeChildrenLoaded(Vec<TreeNodeSummary>),
+    TreeChildrenLoaded {
+        request_id: u64,
+        projection: TreeChildrenProjection,
+    },
     DuplicatesVerified {
         id: u64,
         result: Result<DuplicateReview, String>,
@@ -701,9 +705,11 @@ where
                 WorkerCmd::TreeChildren {
                     parent_frn,
                     total_bytes,
-                } => Some(WorkerEvent::TreeChildrenLoaded(
-                    backend.tree_children(parent_frn, total_bytes),
-                )),
+                    request_id,
+                } => Some(WorkerEvent::TreeChildrenLoaded {
+                    request_id,
+                    projection: backend.tree_children(parent_frn, total_bytes),
+                }),
                 WorkerCmd::DeleteSafe(selection) => {
                     let matches_scan = last_scan.as_ref().is_some_and(|(id, drive)| {
                         *id == selection.scan_id && drive.eq_ignore_ascii_case(&selection.drive)
@@ -988,6 +994,9 @@ pub struct AppState {
     pub inventory: Option<DriveInventoryReport>,
     pub tree_stack: Vec<(u64, String)>,
     pub tree_nodes: Vec<TreeNodeSummary>,
+    pub(crate) tree_tracked_count: Option<usize>,
+    pub(crate) tree_loading: bool,
+    tree_request_id: u64,
     pub selected_smart_ids: HashSet<String>,
     pub expanded_item_idx: Option<usize>,
     pub clean_scan_id: u64,
@@ -1071,6 +1080,9 @@ impl AppState {
             inventory: None,
             tree_stack: Vec::new(),
             tree_nodes: Vec::new(),
+            tree_tracked_count: None,
+            tree_loading: false,
+            tree_request_id: 0,
             selected_smart_ids: HashSet::new(),
             expanded_item_idx: None,
             clean_scan_id: 0,
@@ -1192,7 +1204,41 @@ impl AppState {
         self.safe_page = 0;
     }
 
+    pub(crate) fn clear_tree_projection(&mut self) {
+        self.tree_nodes.clear();
+        self.tree_tracked_count = None;
+        self.tree_loading = false;
+        self.tree_request_id = self.tree_request_id.wrapping_add(1);
+    }
+
+    pub(crate) fn show_root_tree(&mut self) {
+        self.tree_stack.clear();
+        self.clear_tree_projection();
+        if let Some(inventory) = &self.inventory {
+            if inventory
+                .drive_letter
+                .eq_ignore_ascii_case(&self.cleaner_drive)
+            {
+                self.tree_nodes = inventory.top_dirs.clone();
+                self.tree_tracked_count = inventory.top_dirs_tracked_count;
+            }
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn request_tree_children(&mut self, parent_frn: u64) -> WorkerCmd {
+        self.clear_tree_projection();
+        self.tree_loading = true;
+        WorkerCmd::TreeChildren {
+            parent_frn,
+            total_bytes: self.inventory.as_ref().map_or(0, |inv| inv.total_bytes),
+            request_id: self.tree_request_id,
+        }
+    }
+
     pub fn begin_clean_scan(&mut self) -> u64 {
+        self.tree_stack.clear();
+        self.clear_tree_projection();
         self.reset_safe_selection();
         self.duplicate_review.invalidate();
         self.clean_scan_id = self.clean_scan_id.wrapping_add(1);
@@ -1275,6 +1321,8 @@ impl AppState {
         self.drives_loaded = true;
         self.drives_busy = false;
         if self.drives.is_empty() {
+            self.tree_stack.clear();
+            self.clear_tree_projection();
             self.reset_safe_selection();
             self.duplicate_review.invalidate();
             self.summary = None;
@@ -1297,6 +1345,8 @@ impl AppState {
         let reset_appmove = is_initial || !has_letter(&self.appmove_target_drive);
 
         if reset_cleaner {
+            self.tree_stack.clear();
+            self.clear_tree_projection();
             self.reset_safe_selection();
             self.duplicate_review.invalidate();
             self.summary = None;
@@ -1366,19 +1416,22 @@ impl AppState {
                 self.summary = Some(summary);
                 self.analyzed_items = items;
                 self.selected_smart_ids.clear();
-                self.tree_stack.clear();
-                self.tree_nodes = inventory
-                    .as_ref()
-                    .map(|inv| inv.top_dirs.clone())
-                    .unwrap_or_default();
                 self.inventory = inventory;
+                self.show_root_tree();
                 self.can_undo = has_quarantine;
             }
             WorkerEvent::DuplicatesVerified { id, result } => {
                 self.duplicate_review.finish(id, result);
             }
-            WorkerEvent::TreeChildrenLoaded(nodes) => {
-                self.tree_nodes = nodes;
+            WorkerEvent::TreeChildrenLoaded {
+                request_id,
+                projection,
+            } => {
+                if self.tree_loading && request_id == self.tree_request_id {
+                    self.tree_nodes = projection.rows;
+                    self.tree_tracked_count = projection.tracked_count;
+                    self.tree_loading = false;
+                }
             }
             WorkerEvent::DeletedSafe {
                 result,
@@ -1412,7 +1465,7 @@ impl AppState {
                 self.inventory = None;
                 self.summary = None;
                 self.analyzed_items.clear();
-                self.tree_nodes.clear();
+                self.clear_tree_projection();
                 self.tree_stack.clear();
                 self.selected_smart_ids.clear();
                 if let Some(status) = &mut self.cleaner_status {
@@ -1436,7 +1489,7 @@ impl AppState {
                     self.inventory = None;
                     self.summary = None;
                     self.analyzed_items.clear();
-                    self.tree_nodes.clear();
+                    self.clear_tree_projection();
                     self.tree_stack.clear();
                     self.selected_smart_ids.clear();
                     if let Some(status) = &mut self.cleaner_status {
@@ -2381,6 +2434,50 @@ mod tests {
         assert!(state.inventory.is_none());
         assert!(state.analyzed_items.is_empty());
         assert!(state.cleaner_status.unwrap().text.contains("أعد الفحص"));
+    }
+
+    #[test]
+    fn tree_projection_rejects_stale_counts_after_navigation_or_reanalysis() {
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.cleaner_drive = "G".into();
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            top_dirs_tracked_count: Some(151),
+            ..Default::default()
+        });
+        state.show_root_tree();
+        assert_eq!(state.tree_tracked_count, Some(151));
+
+        let next_id = |state: &mut AppState, parent_frn| {
+            let WorkerCmd::TreeChildren { request_id, .. } =
+                state.request_tree_children(parent_frn)
+            else {
+                unreachable!()
+            };
+            request_id
+        };
+        let reply = |request_id, tracked_count| WorkerEvent::TreeChildrenLoaded {
+            request_id,
+            projection: TreeChildrenProjection {
+                tracked_count: Some(tracked_count),
+                rows: Vec::new(),
+            },
+        };
+        let first = next_id(&mut state, 10);
+        let second = next_id(&mut state, 20);
+        state.apply_event(reply(first, 193));
+        assert!(state.tree_loading && state.tree_tracked_count.is_none());
+        state.apply_event(reply(second, 0));
+        assert!(!state.tree_loading);
+        assert_eq!(state.tree_tracked_count, Some(0));
+        let stale = next_id(&mut state, 10);
+        state.show_root_tree();
+        state.apply_event(reply(stale, 17));
+        assert_eq!(state.tree_tracked_count, Some(151));
+        let stale = next_id(&mut state, 10);
+        state.begin_clean_scan();
+        state.apply_event(reply(stale, 17));
+        assert!(!state.tree_loading && state.tree_tracked_count.is_none());
     }
 
     #[test]
