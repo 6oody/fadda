@@ -1,4 +1,43 @@
 # Internal hosted helper. The A/B correctness checks and owned fixture checks are required first.
+function New-FaddaWalkRepeatPhasePairs($ExistingPairs, [hashtable]$OffsetsBySlot) {
+    $sourcePairs = @($ExistingPairs | Where-Object { $_.source -ceq 'a' })
+    if ($sourcePairs.Count -ne 4 -or $OffsetsBySlot.Count -ne 8) {
+        throw 'Source A phase sample set was incomplete'
+    }
+    $used = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($pair in $sourcePairs) {
+        if ($pair.block -notin @(1, 2) -or $pair.first_position -notin @(1, 3)) {
+            throw 'Unexpected source A phase pair slot'
+        }
+        $firstSlot = '{0}{1}' -f $pair.block, $pair.first_position
+        $secondSlot = '{0}{1}' -f $pair.block, ($pair.first_position + 1)
+        $first = $OffsetsBySlot[$firstSlot]
+        $second = $OffsetsBySlot[$secondSlot]
+        if ($null -eq $first -or $null -eq $second -or
+            -not $used.Add($firstSlot) -or -not $used.Add($secondSlot) -or $first.variant -cne $pair.first_variant) {
+            throw 'Source A phase samples did not match the verified pair order'
+        }
+        if ($first.variant -ceq 'legacy' -and $second.variant -ceq 'single_handle') {
+            $control = $first.offsets
+            $candidate = $second.offsets
+        } elseif ($first.variant -ceq 'single_handle' -and $second.variant -ceq 'legacy') {
+            $control = $second.offsets
+            $candidate = $first.offsets
+        } else {
+            throw 'Source A phase pair did not contain both variants'
+        }
+        [ordered]@{
+            block = $pair.block
+            first_position = $pair.first_position
+            first_variant = $pair.first_variant
+            legacy_inventory_return_ns = $control.inventory_return_ns
+            legacy_terminal_return_ns = $control.terminal_return_ns
+            candidate_inventory_return_ns = $candidate.inventory_return_ns
+            candidate_terminal_return_ns = $candidate.terminal_return_ns
+        }
+    }
+}
+
 function Test-FaddaWalkRepeat($profiles, $candidateExe, $sourceA, $sourceB, $report) {
     $report.stage = 'walk-repeat-verify-control'
     Assert-OwnedVolumes -CheckNonce
@@ -58,6 +97,7 @@ function Test-FaddaWalkRepeat($profiles, $candidateExe, $sourceA, $sourceB, $rep
                 $invocations.Add([pscustomobject]@{
                     Profile = $profile; Block = $block; Position = $position
                     Slot = $slot; Variant = $variant; Cache = $cache; WallMs = $result.WallMs
+                    Stdout = $result.Stdout
                 })
             }
         }
@@ -65,11 +105,13 @@ function Test-FaddaWalkRepeat($profiles, $candidateExe, $sourceA, $sourceB, $rep
 
     $env:FADDA_CAPTURE_ANALYZE_METRICS = $null
     Assert-OwnedVolumes -CheckNonce
+    $stagedPhasesA = [Collections.Generic.List[object]]::new()
     foreach ($run in $invocations) {
         $profile = $run.Profile
         $report.stage = 'walk-repeat-verify-' + $profile.Id + '-' + $run.Slot
         $scan = Get-Content -LiteralPath (Join-Path $run.Cache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
-        $metrics = Get-Content -LiteralPath (Join-Path $run.Cache 'analyze_benchmark.json') -Raw | ConvertFrom-Json
+        $metricsJson = Get-Content -LiteralPath (Join-Path $run.Cache 'analyze_benchmark.json') -Raw
+        $metrics = $metricsJson | ConvertFrom-Json
         $verified = $profile.Evidence.inventory
         if ($scan.target_root -cne $profile.Root -or $scan.scan_mode -ne 'WALK_FALLBACK' -or
             $scan.base_index_mode -ne 'WALK_FALLBACK' -or $scan.filesystem_type -ne 'NTFS' -or
@@ -99,6 +141,12 @@ function Test-FaddaWalkRepeat($profiles, $candidateExe, $sourceA, $sourceB, $rep
             throw 'Feature-off walk control emitted a candidate receipt'
         }
 
+        if ($profile.Id -ceq 'a') {
+            $stagedPhasesA.Add([pscustomobject]@{
+                Run = $run; Json = $metricsJson; Files = $scan.indexed_files
+                LogicalBytes = $scan.indexed_logical_bytes; ExtraLinks = $scan.hardlink_extra_names_deduped; Hits = $hits
+            })
+        }
         $report.walk_repeat.samples += [ordered]@{
             source = $profile.Id
             block = $run.Block
@@ -146,4 +194,31 @@ function Test-FaddaWalkRepeat($profiles, $candidateExe, $sourceA, $sourceB, $rep
         throw 'Walk repeat result set was incomplete'
     }
     $report.walk_repeat.passed = $true
+
+    # Post-process existing A offsets; no added work inside the timed calls.
+    $report.stage = 'walk-repeat-analyze-phases-a'
+    Assert-OwnedVolumes -CheckNonce
+    $offsetsBySlot = @{}
+    foreach ($entry in $stagedPhasesA) {
+        $run = $entry.Run
+        if ($entry.Files -ne 50005 -or $entry.LogicalBytes -ne 51243008 -or $entry.ExtraLinks -ne 1 -or
+            ($run.Variant -ceq 'single_handle' -and $entry.Hits -ne 50006)) {
+            throw 'Source A phase sample was not the exact fully exercised hardlink fixture'
+        }
+        $jsonBytes = [Text.Encoding]::UTF8.GetByteCount($entry.Json)
+        $stdoutBytes = (Get-Item -LiteralPath $run.Stdout).Length
+        if ($jsonBytes -le 0 -or $jsonBytes -gt 1024 -or $stdoutBytes -le 0 -or $stdoutBytes -gt 16384) {
+            throw 'Source A phase metrics or stdout were not bounded'
+        }
+        $offsets = ConvertFrom-FaddaAnalyzePhases $entry.Json @(Get-Content -LiteralPath $run.Stdout) $run.Profile.Root $run.Cache -ExpectedFiles 50005
+        $offsetsBySlot.Add($run.Slot, [ordered]@{ variant = $run.Variant; offsets = $offsets })
+    }
+    # Return privately; the outer fixture publishes this only after all existing postchecks.
+    return [ordered]@{
+        files = 50005
+        logical_bytes = 51243008
+        extra_hardlink_names = 1
+        pairs = @(New-FaddaWalkRepeatPhasePairs $report.walk_repeat.pairs $offsetsBySlot)
+        limitations = 'Owned hosted source A with one hardlink; OS cache uncontrolled. Analyze offsets only, not model CPU, p95, first paint, or real-drive speed.'
+    }
 }

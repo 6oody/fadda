@@ -612,7 +612,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     $report.two_source_advisory_sequence_wall_ms = $advisorySequence.ElapsedMilliseconds
     if ($WalkRepeat) {
         . (Join-Path $PSScriptRoot 'assert_walk_repeat_ci.ps1')
-        Test-FaddaWalkRepeat $profiles $exe $sourceA $sourceB $report
+        $walkRepeatPhasesA = Test-FaddaWalkRepeat $profiles $exe $sourceA $sourceB $report
     }
 
     # Native proof is separate from the release CLI output. Execute the ignored
@@ -734,6 +734,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             $report.analyze_phases = $phaseReceipt
         }
     }
+    if ($WalkRepeat) { $report.walk_repeat.analyze_phases_a = $walkRepeatPhasesA }
     $report.stage = 'passed'
     $report.passed = $true
 }
