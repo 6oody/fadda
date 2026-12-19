@@ -86,6 +86,16 @@ pub struct OverviewEvent {
     pub update: OverviewUpdate,
 }
 
+/// Counts from the rows accepted in this scan epoch, not from estimates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct OverviewProgress {
+    pub(crate) confirmed: usize,
+    pub(crate) scanning: usize,
+    pub(crate) waiting: usize,
+    pub(crate) unconfirmed: usize,
+    pub(crate) duplicate_letters: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OverviewState {
     epoch: u64,
@@ -166,6 +176,28 @@ impl OverviewState {
 
     pub fn rows(&self) -> impl Iterator<Item = &VolumeRow> {
         self.rows.values()
+    }
+
+    pub(crate) fn progress_summary(&self) -> Option<OverviewProgress> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let mut progress = OverviewProgress::default();
+        for row in self.rows() {
+            match row.status {
+                VolumeStatus::Done(VolumeResult::Complete {
+                    identity_name_rows: 1..,
+                    ..
+                }) => progress.confirmed += 1,
+                VolumeStatus::Scanning => progress.scanning += 1,
+                VolumeStatus::Waiting => progress.waiting += 1,
+                VolumeStatus::Done(VolumeResult::AlreadyReported) => {
+                    progress.duplicate_letters += 1
+                }
+                _ => progress.unconfirmed += 1,
+            }
+        }
+        Some(progress)
     }
 
     /// Stops the worker directly; never enqueue a Cancel behind an active scan.
@@ -613,6 +645,85 @@ mod tests {
         assert!(s.apply(evt(&next, ready(b'C'))));
         assert!(s.apply(evt(&next, OverviewUpdate::End(OverviewEnd::Complete))));
         assert_eq!(s.end(), Some(OverviewEnd::Incomplete));
+    }
+
+    #[test]
+    fn overview_summary_shows_confirmed_progress_and_keeps_incomplete_scopes_distinct() {
+        use crate::layout::{build_scene, DrawCmd};
+        use crate::state::{ActiveTab, AppState, WorkerEvent};
+
+        const SUMMARY: &str = "أقراص تأكد فحصها:";
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Overview;
+        let text = |state: &AppState| {
+            let scene = build_scene(state, 640.0, 460.0, None, None);
+            scene.cmds.into_iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text.contains(SUMMARY) => {
+                    assert!(rect.y >= scene.content_viewport.y);
+                    assert!(rect.bottom() <= scene.content_viewport.bottom());
+                    Some(text)
+                }
+                _ => None,
+            })
+        };
+        let job = state.fast_overview.begin().unwrap();
+        assert!(text(&state).is_none());
+
+        state.apply_event(WorkerEvent::FastOverview(evt(
+            &job,
+            OverviewUpdate::Discovered(vec![b'X', b'Y', b'Z', b'R', b'S']),
+        )));
+        assert!(text(&state).unwrap().contains("أقراص تأكد فحصها: 0"));
+        for update in [
+            OverviewUpdate::Started(b'X'),
+            ready(b'X'),
+            OverviewUpdate::Started(b'Y'),
+            OverviewUpdate::VolumeDone(b'Y', VolumeResult::AlreadyReported),
+            OverviewUpdate::Started(b'Z'),
+            OverviewUpdate::VolumeDone(
+                b'Z',
+                VolumeResult::Unavailable {
+                    reason: UnavailableReason::Permission,
+                    elapsed_ms: 3,
+                },
+            ),
+            OverviewUpdate::Started(b'R'),
+            OverviewUpdate::VolumeDone(
+                b'R',
+                VolumeResult::Complete {
+                    identity_name_rows: 0,
+                    elapsed_ms: 0,
+                },
+            ),
+        ] {
+            state.apply_event(WorkerEvent::FastOverview(evt(&job, update)));
+        }
+        let active = text(&state).unwrap();
+        for label in [
+            "أقراص تأكد فحصها: 1",
+            "قيد الفحص: 1",
+            "في الانتظار: 1",
+            "بلا نتيجة مؤكدة: 1",
+            "حروف مكررة: 1",
+        ] {
+            assert!(active.contains(label), "missing {label}");
+        }
+
+        state.fast_overview.cancel();
+        state.apply_event(WorkerEvent::FastOverview(evt(&job, ready(b'R'))));
+        state.apply_event(WorkerEvent::FastOverview(evt(
+            &job,
+            OverviewUpdate::End(OverviewEnd::Cancelled),
+        )));
+        let stopped = text(&state).unwrap();
+        assert!(stopped.contains("أقراص تأكد فحصها: 1"));
+        assert!(stopped.contains("بلا نتيجة مؤكدة: 3"));
+        assert!(stopped.contains("حروف مكررة: 1"));
+        assert!(!stopped.contains("قيد الفحص") && !stopped.contains("في الانتظار"));
+
+        let _next = state.fast_overview.begin().unwrap();
+        state.apply_event(WorkerEvent::FastOverview(evt(&job, ready(b'S'))));
+        assert!(text(&state).is_none());
     }
 
     #[test]

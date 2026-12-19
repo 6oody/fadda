@@ -2590,6 +2590,91 @@ mod tests {
         }
     }
 
+    #[test]
+    fn synthetic_transfer_guidance_fits_at_small_client_size() {
+        const WIDTH: u32 = 800;
+        const HEIGHT: u32 = 500;
+        const EPS: f32 = 0.75;
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        state.appmove_target_drive = "H".into();
+        let scene = build_scene(&state, WIDTH as f32, HEIGHT as f32, None, None);
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless Direct2D + DirectWrite");
+        for expected in [
+            "نقل ويندوز والبرامج والإعدادات بالكامل",
+            "١. اعمل نسخة من ملفاتك",
+            "بيجمع الملفات اللي يقدر يقراها",
+            "إنشاء نسخة ملفات",
+            r"H:\FaddaData\backups",
+            "٢. استعد من نسخة محفوظة",
+            "مفيش نسخ ظاهرة في القائمة",
+            r"G:\FaddaData\backups",
+        ] {
+            let (text, rect, key) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        rtl,
+                        align,
+                        valign,
+                        wrap,
+                        ..
+                    } if text.contains(expected) => Some((
+                        text,
+                        *rect,
+                        TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: *wrap,
+                        },
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing Transfer text: {expected}"));
+            let format = d2d.text_format(key).expect("production DirectWrite format");
+            let viewport = scene.content_viewport;
+            assert!(viewport.contains(rect.x, rect.y));
+            assert!(viewport.contains(rect.right(), rect.bottom()));
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&to_utf16(text), &format, rect.w, rect.h)
+                    .expect("DirectWrite layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("measure text lines");
+                let ink = layout.GetOverhangMetrics().expect("measure glyph extents");
+                assert!(
+                    m.lineCount > 0
+                        && m.top >= -EPS
+                        && m.top + m.height <= rect.h + EPS
+                        && m.left >= -EPS
+                        && m.left + m.width <= rect.w + EPS
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|&overhang| overhang <= EPS),
+                    "Transfer copy clipped at {WIDTH}x{HEIGHT}: {expected}: {m:?} {ink:?}"
+                );
+            }
+        }
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("headless WIC");
+            render_scene_to_bitmap(&mut d2d, &wic, &scene, WIDTH, HEIGHT)
+                .expect("render production Transfer scene in memory");
+        }
+    }
+
     struct ComOwned;
 
     impl Drop for ComOwned {

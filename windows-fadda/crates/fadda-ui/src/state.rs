@@ -271,10 +271,10 @@ impl TransferSubTab {
     ];
     pub fn label_ar(self) -> &'static str {
         match self {
-            Self::BackupRestore => "نسخ احتياطي واستعادة",
-            Self::LanTransfer => "نقل عبر الشبكة",
-            Self::DataRescue => "إنقاذ قرص معطّل",
-            Self::ProductKeys => "مفاتيح المنتجات",
+            Self::BackupRestore => "نسخ واستعادة",
+            Self::LanTransfer => "استقبال ملفات",
+            Self::DataRescue => "إنقاذ ملفات",
+            Self::ProductKeys => "مفاتيح التفعيل",
         }
     }
 }
@@ -352,7 +352,7 @@ impl ActiveTab {
         match self {
             Self::Cleaner => "تنظيف القرص",
             Self::AppMove => "نقل البرامج",
-            Self::Transfer => "نقل ونسخ الجهاز",
+            Self::Transfer => "نسخ الملفات",
             Self::Undelete => "استعادة المحذوف",
             Self::Settings => "الإعدادات",
             Self::Overview => "نظرة على الأقراص",
@@ -1807,6 +1807,15 @@ impl AppState {
         s.undelete_source_drive = "C".into();
         s.undelete_dest_dir = r"G:\FaddaRecovered".into();
         s.can_undo = true;
+        s.transfer_loaded = true;
+        // This row is only drawn by the offscreen demo; no archive is opened or created.
+        s.backups.push(BackupArchiveSummary {
+            archive_path: PathBuf::from(r"G:\FaddaData\backups\demo-backup.faddabak"),
+            label: "نسخة تجريبية".into(),
+            created_unix: 0,
+            entry_count: 3,
+            archive_bytes: 2 * 1024 * 1024,
+        });
 
         let demo_items = vec![
             AnalyzedItem {

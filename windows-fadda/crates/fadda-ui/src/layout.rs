@@ -1284,27 +1284,27 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         tone: StatusTone::Info,
         text: "للأقراص المحلية الثابتة: تغطية أسماء وهويات NTFS فقط. الأحجام والمساحة الفعلية وترشيحات الحذف غير متاحة.".into(),
     };
-    b.status_banner(Rect::new(x, y, w, 60.0), &info);
-    y += 72.0;
+    // Keep the drive rows and profile controls at their existing positions.
+    let counts = overview.progress_summary();
+    let scope_height = if counts.is_some() { 48.0 } else { 60.0 };
+    b.status_banner(Rect::new(x, y, w, scope_height), &info);
+    y += scope_height + 12.0;
 
     let progress = if overview.cancelling() {
         Some((StatusTone::Info, "جارٍ الإيقاف بعد انتهاء طلب ويندوز الجاري"))
     } else if overview.busy() {
         Some((
             StatusTone::Info,
-            "جارٍ الفحص. نتيجة كل قرص تظهر بعد التحقق من نهاية الفحص.",
+            "جارٍ الفحص. النتائج تظهر بعد التحقق من نهايته.",
         ))
     } else {
         overview.end().map(|end| match end {
             OverviewEnd::Complete => (StatusTone::Info, "اكتمل التحقق من سجلات الأسماء والهويات فقط"),
             OverviewEnd::Incomplete => (
                 StatusTone::Warning,
-                "بعض الأقراص لم يكتمل فحصها. لا يوجد إجمالي لكل الأقراص.",
+                "بعض الأقراص لم تكتمل. لا يوجد إجمالي لكل الأقراص.",
             ),
-            OverviewEnd::Cancelled => (
-                StatusTone::Info,
-                "توقف الفحص. الظاهر أدناه هو نتائج الأقراص اللي اكتملت فقط.",
-            ),
+            OverviewEnd::Cancelled => (StatusTone::Info, "توقف الفحص. تُعرض النتائج المؤكدة فقط."),
             OverviewEnd::NoVolumes => (StatusTone::Info, "لم يُعثر على أقراص محلية ثابتة بحروف"),
             OverviewEnd::DiscoveryUnavailable => {
                 (StatusTone::Warning, "تعذّر تشغيل خدمة حصر الأقراص")
@@ -1312,14 +1312,26 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         })
     };
     if let Some((tone, message)) = progress {
-        b.status_banner(
-            Rect::new(x, y, w, 48.0),
-            &StatusBanner {
-                tone,
-                text: message.into(),
-            },
-        );
-        y += 60.0;
+        let (text, height) = if let Some(counts) = counts {
+            use std::fmt::Write;
+
+            let mut text = format!("{message}\nأقراص تأكد فحصها: {}", counts.confirmed);
+            for (label, count) in [
+                ("قيد الفحص", counts.scanning),
+                ("في الانتظار", counts.waiting),
+                ("بلا نتيجة مؤكدة", counts.unconfirmed),
+                ("حروف مكررة", counts.duplicate_letters),
+            ] {
+                if count != 0 {
+                    let _ = write!(text, " • {label}: {count}");
+                }
+            }
+            (text, 60.0)
+        } else {
+            (message.into(), 48.0)
+        };
+        b.status_banner(Rect::new(x, y, w, height), &StatusBanner { tone, text });
+        y += height + 12.0;
     }
 
     for row in overview.rows() {
@@ -1671,7 +1683,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         }
         y += 88.0;
     } else {
-        // Single-column vertical drive list — one clean full-width row per drive with aligned bars
+        // One drive per row, with static capacity labels separate from scan status.
         let row_h = 62.0;
         let list_h = state.drives.len() as f32 * row_h;
         let list_card = Rect::new(x, y, w, list_h);
@@ -1709,9 +1721,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
 
-            // Drive label + FS + type next to badge
-            let lbl_w = 188.0;
-            let lbl_x = letter_badge.x - 10.0 - lbl_w;
+            // Reserve a static capacity badge; the drive label contracts at narrow widths.
+            let stats = Rect::new(row_rect.x + 10.0, ry + 6.0, 184.0, 50.0);
+            let lbl_right = letter_badge.x - 10.0;
+            let lbl_w = (lbl_right - stats.right() - 12.0).clamp(0.0, 188.0);
+            let lbl_x = lbl_right - lbl_w;
             b.text(
                 &d.label,
                 Rect::new(lbl_x, ry + 9.0, lbl_w, 22.0),
@@ -1735,83 +1749,49 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
 
-            let used_pct = if d.total_bytes > 0 {
-                ((d.used_bytes as f64 / d.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+            // An unavailable or inconsistent sample is not an empty/full drive.
+            // This is only the drive-list snapshot, never scan progress or a write guarantee.
+            b.fill_rounded(stats, 9.0, p.card_alt);
+            if d.total_bytes > 0 && d.used_bytes.checked_add(d.free_bytes) == Some(d.total_bytes) {
+                for (line, (caption, bytes)) in [("مُستخدم", d.used_bytes), ("متاح", d.free_bytes)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let text_y = stats.y + 3.0 + line as f32 * 22.0;
+                    b.text(
+                        caption,
+                        Rect::new(stats.right() - 59.0, text_y, 50.0, 22.0),
+                        11.5,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        format_bytes_human(bytes),
+                        Rect::new(stats.x + 9.0, text_y, stats.w - 74.0, 22.0),
+                        12.0,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                }
             } else {
-                0.0
-            };
-            let bar_color = if used_pct >= 92.0 {
-                p.danger_fg
-            } else if used_pct >= 80.0 {
-                p.warning_fg
-            } else {
-                p.accent
-            };
-
-            // Leftmost: percentage + free/total text (fixed 195 px column so ALL bars align vertically!)
-            let stats_x = row_rect.x + 12.0;
-            let stats_w = 186.0;
-            b.text(
-                if d.total_bytes == 0 {
-                    "—".into()
-                } else {
-                    format!("{used_pct:.0}%")
-                },
-                Rect::new(stats_x, ry + 9.0, 44.0, 22.0),
-                12.5,
-                TextWeight::Bold,
-                bar_color,
-                false,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                if d.total_bytes == 0 {
-                    "السعة غير متاحة".into()
-                } else {
-                    format!("{} متاح", format_bytes_human(d.free_bytes))
-                },
-                Rect::new(stats_x + 46.0, ry + 9.0, stats_w - 46.0, 22.0),
-                12.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                if d.total_bytes == 0 {
-                    String::new()
-                } else {
-                    format!("من إجمالي {}", format_bytes_human(d.total_bytes))
-                },
-                Rect::new(stats_x, ry + 32.0, stats_w, 18.0),
-                11.0,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
-
-            // Middle: aligned wide usage bar
-            let bar_x = stats_x + stats_w + 14.0;
-            let bar_w = (lbl_x - 14.0 - bar_x).max(60.0);
-            let bar_rect = Rect::new(bar_x, ry + 26.0, bar_w, 10.0);
-            b.fill_rounded(bar_rect, 5.0, p.track);
-            let fill_w = (bar_rect.w * (used_pct as f32 / 100.0)).max(if used_pct > 0.0 {
-                8.0
-            } else {
-                0.0
-            });
-            if fill_w > 0.0 {
-                b.fill_rounded(
-                    Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
-                    5.0,
-                    bar_color,
+                b.text(
+                    "السعة غير متاحة",
+                    stats,
+                    12.0,
+                    TextWeight::SemiBold,
+                    p.muted,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
                 );
             }
 
@@ -2088,11 +2068,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     // 3. Explicit duplicate verification is available without running a disk scan.
     {
-        let smart_count = state
-            .inventory
-            .as_ref()
-            .map(|i| i.smart_findings.len())
-            .unwrap_or(0);
+        let smart_count = state.inventory.as_ref().map(|i| i.smart_findings.len());
         let subbar = Rect::new(x, y, w, 46.0);
         b.card(subbar);
         let gap = 8.0;
@@ -2107,7 +2083,10 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 CleanerSubTab::Safe => {
                     format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
                 }
-                CleanerSubTab::Smart => format!("{} ({})", sub.label_ar(), smart_count),
+                CleanerSubTab::Smart => smart_count.map_or_else(
+                    || sub.label_ar().to_owned(),
+                    |count| format!("{} ({count})", sub.label_ar()),
+                ),
                 CleanerSubTab::Duplicates | CleanerSubTab::Tree => sub.label_ar().to_string(),
             };
             b.button(
@@ -2594,7 +2573,10 @@ fn build_cleaner_smart_panel(
     {
         Some(coverage) => {
             let cap = fadda_core::DUPLICATE_MAX_FILE_BYTES / (1024 * 1024);
-            let mut notice = format!("فحص التكرار للملفات المرشحة فقط (حتى {cap} MiB للملف)");
+            let mut notice = format!(
+                "فحص التكرار للملفات المرشحة فقط (حتى {cap} MiB للملف) • الحجم المنطقي: {}",
+                format_bytes_human(dup_wasted)
+            );
             if coverage.large_candidates_skipped > 0 {
                 notice.push_str(&format!(
                     " • فوق الحد: {}",
@@ -2614,18 +2596,6 @@ fn build_cleaner_smart_panel(
         }
         None => "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي".into(),
     };
-    let duplicate_total = match state
-        .inventory
-        .as_ref()
-        .and_then(|inventory| inventory.duplicate_coverage.as_ref())
-    {
-        Some(_) => format!(
-            "الحجم المنطقي للمكررات المؤكدة: {}",
-            format_bytes_human(dup_wasted)
-        ),
-        None => "فحص التكرار لم يبدأ".into(),
-    };
-    let total_smart: u64 = findings.iter().map(|f| f.size_bytes).sum();
     let sel_bytes: u64 = findings
         .iter()
         .filter(|f| f.offers_manual_quarantine() && state.selected_smart_ids.contains(&f.id))
@@ -2640,17 +2610,40 @@ fn build_cleaner_smart_panel(
         .filter(|f| f.offers_manual_quarantine() && state.selected_smart_ids.contains(&f.id))
         .count();
 
-    // Summary & quarantine action bar
+    // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
     let bar = Rect::new(x, y, w, 82.0);
     b.card(bar);
+    let observation_count = findings.len() - selectable_count;
+    let (heading, guidance) = if state.inventory.is_none() {
+        (
+            "نتائج المراجعة مش متاحة".to_owned(),
+            "حلّل القرص لعرض نتائج المراجعة.",
+        )
+    } else if findings.is_empty() {
+        (
+            "مفيش ملاحظات في الفحص الحالي".to_owned(),
+            "مفيش عناصر متاحة للحجر في الفحص ده.",
+        )
+    } else if selectable_count == 0 {
+        (
+            format!("{observation_count} ملاحظة للعرض فقط"),
+            "مفيش عناصر متاحة للحجر في الفحص ده.",
+        )
+    } else {
+        (
+            if observation_count == 0 {
+                format!("{selectable_count} عنصر متاح للحجر")
+            } else {
+                format!("{selectable_count} متاح للحجر • {observation_count} للعرض فقط")
+            },
+            "اختار العناصر اللي عايز تنقلها للحجر.",
+        )
+    };
+    let text_offset = if selectable_count > 0 { 280.0 } else { 14.0 };
+    let text_width = (bar.w - text_offset - 16.0).max(120.0);
     b.text(
-        format!(
-            "{} عنصر للمراجعة ({}) • {}",
-            findings.len(),
-            format_bytes_human(total_smart),
-            duplicate_total
-        ),
-        Rect::new(bar.x + 280.0, bar.y + 8.0, (bar.w - 296.0).max(120.0), 22.0),
+        heading,
+        Rect::new(bar.x + text_offset, bar.y + 8.0, text_width, 22.0),
         12.5,
         TextWeight::SemiBold,
         p.ink,
@@ -2660,8 +2653,8 @@ fn build_cleaner_smart_panel(
         false,
     );
     b.text(
-        "اختر يدوياً ما تريد نقله للحجر الآمن خارج C: (قابل للاسترجاع خلال 30 يوماً — لا يُحذف شيء تلقائياً)",
-        Rect::new(bar.x + 280.0, bar.y + 32.0, (bar.w - 296.0).max(120.0), 20.0),
+        guidance,
+        Rect::new(bar.x + text_offset, bar.y + 32.0, text_width, 20.0),
         11.0,
         TextWeight::Regular,
         p.muted,
@@ -2670,31 +2663,36 @@ fn build_cleaner_smart_panel(
         VAlign::Center,
         false,
     );
-    b.button(
-        Rect::new(bar.x + 14.0, bar.y + 14.0, 174.0, 34.0),
-        &if sel_cnt > 0 {
-            format!("حجر آمن ({sel_cnt} • {})", format_bytes_human(sel_bytes))
-        } else {
-            "حدد عناصر للحجر".into()
-        },
-        p.success_btn,
-        Color::rgb(12, 102, 52),
-        Color::WHITE,
-        None,
-        sel_cnt > 0 && !state.cleaner_busy,
-        UiAction::QuarantineSelectedSmart,
-    );
-    let all_sel = selectable_count > 0 && sel_cnt == selectable_count;
-    b.button(
-        Rect::new(bar.x + 196.0, bar.y + 14.0, 76.0, 34.0),
-        if all_sel { "إلغاء" } else { "الكل" },
-        p.ghost_bg,
-        p.ghost_hover,
-        p.ink,
-        Some(p.border),
-        selectable_count > 0 && !state.cleaner_busy,
-        UiAction::ToggleSmartSelectAll,
-    );
+    if selectable_count > 0 {
+        b.button(
+            Rect::new(bar.x + 14.0, bar.y + 14.0, 174.0, 34.0),
+            &if sel_cnt > 0 {
+                format!("حجر آمن ({sel_cnt} • {})", format_bytes_human(sel_bytes))
+            } else {
+                "حدد عناصر للحجر".into()
+            },
+            p.success_btn,
+            Color::rgb(12, 102, 52),
+            Color::WHITE,
+            None,
+            sel_cnt > 0 && !state.cleaner_busy,
+            UiAction::QuarantineSelectedSmart,
+        );
+        b.button(
+            Rect::new(bar.x + 196.0, bar.y + 14.0, 76.0, 34.0),
+            if sel_cnt == selectable_count {
+                "إلغاء"
+            } else {
+                "الكل"
+            },
+            p.ghost_bg,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            !state.cleaner_busy,
+            UiAction::ToggleSmartSelectAll,
+        );
+    }
     b.text(
         coverage_notice,
         Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 20.0),
@@ -2709,29 +2707,12 @@ fn build_cleaner_smart_panel(
     y += 94.0;
 
     let count = findings.len().min(150);
-    let row_h = 62.0;
-    let body_h = if count == 0 {
-        96.0
-    } else {
-        count as f32 * row_h
-    };
-    let card = Rect::new(x, y, w, body_h);
-    b.card(card);
-
     if count == 0 {
-        b.text(
-            "لا توجد نتائج مؤكدة ضمن الملفات التي أمكن فحصها",
-            Rect::new(card.x + 20.0, card.y + 34.0, card.w - 40.0, 28.0),
-            13.0,
-            TextWeight::Regular,
-            p.muted,
-            true,
-            TextAlign::Center,
-            VAlign::Center,
-            false,
-        );
-        return y + card.h + 12.0;
+        return y;
     }
+    let row_h = 62.0;
+    let card = Rect::new(x, y, w, count as f32 * row_h);
+    b.card(card);
 
     let mut ry = card.y;
     for (idx, f) in findings.iter().take(count).enumerate() {
@@ -2748,7 +2729,7 @@ fn build_cleaner_smart_panel(
                 8.0,
                 p.accent_soft,
             );
-        } else if can_quarantine && b.is_hovered(&act) {
+        } else if can_quarantine && !state.cleaner_busy && b.is_hovered(&act) {
             b.fill_rounded(
                 Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
                 8.0,
@@ -2826,7 +2807,7 @@ fn build_cleaner_smart_panel(
             false,
         );
 
-        if can_quarantine {
+        if can_quarantine && !state.cleaner_busy {
             b.push_hit(row_rect, act);
         }
         ry += row_h;
@@ -3835,9 +3816,13 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         x,
         y,
         w,
-        "نقل ونسخ الجهاز",
-        "بديل EaseUS PCTrans المجاني بالكامل: نسخ احتياطي موثّق، نقل مباشر عبر الشبكة، إنقاذ قرص معطّل، ومفاتيح المنتجات",
-        Some(("تحديث", !state.transfer_busy, UiAction::RefreshTransferHub)),
+        "نسخ الملفات واستعادتها",
+        "نقل ويندوز والبرامج والإعدادات بالكامل مش متاح هنا.",
+        Some((
+            "تحديث القائمة",
+            !state.transfer_busy,
+            UiAction::RefreshTransferHub,
+        )),
     );
 
     // 4 sub-tabs
@@ -3873,15 +3858,30 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
     match state.transfer_subtab {
         TransferSubTab::BackupRestore => {
-            let hero = Rect::new(x, y, w, 82.0);
+            // These are display paths only. The backend still chooses and validates all writes.
+            let storage = Path::new(&state.storage_root_display);
+            let list_dir = storage.join("backups");
+            let target = state
+                .appmove_target_drive
+                .trim()
+                .trim_end_matches(&[':', '\\', '/'][..])
+                .to_ascii_uppercase();
+            let (save_dir, restore_dir) = if cfg!(windows) && target.len() == 1 && target != "C" {
+                (
+                    PathBuf::from(format!(r"{target}:\FaddaData\backups")),
+                    PathBuf::from(format!(r"{target}:\FaddaRestored")),
+                )
+            } else {
+                (list_dir.clone(), storage.join("restored"))
+            };
+
+            let hero = Rect::new(x, y, w, 126.0);
             b.card(hero);
+            let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
-                format!(
-                    "نسخة احتياطية موثّقة (SHA-256) لملفاتك الشخصية إلى القرص {}:\\FaddaData\\backups",
-                    state.appmove_target_drive
-                ),
-                Rect::new(hero.x + 204.0, hero.y + 12.0, (hero.w - 220.0).max(120.0), 24.0),
-                13.0,
+                "١. اعمل نسخة من ملفاتك",
+                right_line(10.0, 24.0),
+                16.0,
                 TextWeight::SemiBold,
                 p.ink,
                 true,
@@ -3890,22 +3890,44 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "يحفظ المستندات وسطح المكتب والصور في ملف .faddabak واحد يمكنك نقله على فلاشة واستعادته على أي جهاز",
-                Rect::new(hero.x + 204.0, hero.y + 40.0, (hero.w - 220.0).max(120.0), 22.0),
-                11.5,
+                "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور.",
+                right_line(39.0, 36.0),
+                13.0,
                 TextWeight::Regular,
                 p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+            b.text(
+                "مكان حفظ النسخة",
+                Rect::new(hero.x + 192.0, hero.y + 74.0, hero.w - 208.0, 19.0),
+                12.0,
+                TextWeight::SemiBold,
+                p.ink,
                 true,
                 TextAlign::Right,
                 VAlign::Center,
                 false,
             );
+            b.text(
+                save_dir.to_string_lossy(),
+                Rect::new(hero.x + 192.0, hero.y + 96.0, hero.w - 208.0, 18.0),
+                12.0,
+                TextWeight::Regular,
+                p.ink,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
             b.button(
-                Rect::new(hero.x + 14.0, hero.y + 22.0, 178.0, 38.0),
+                Rect::new(hero.x + 16.0, hero.y + 76.0, 160.0, 36.0),
                 if state.transfer_busy {
-                    "جارٍ الإنشاء..."
+                    "جارٍ العمل..."
                 } else {
-                    "إنشاء نسخة الآن"
+                    "إنشاء نسخة ملفات"
                 },
                 p.accent,
                 p.accent_hover,
@@ -3914,42 +3936,72 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 !state.transfer_busy,
                 UiAction::CreatePersonalBackup,
             );
-            y += 96.0;
+            y += hero.h + 12.0;
 
             let count = state.backups.len();
             let row_h = 62.0;
-            let card = Rect::new(
-                x,
-                y,
-                w,
-                if count == 0 {
-                    94.0
-                } else {
-                    count as f32 * row_h
-                },
-            );
+            let heading_h = 108.0;
+            let card = Rect::new(x, y, w, heading_h + count as f32 * row_h);
             b.card(card);
+            let right_line = |dy, h| Rect::new(card.x + 16.0, card.y + dy, card.w - 32.0, h);
+            b.text(
+                "٢. استعد من نسخة محفوظة",
+                right_line(10.0, 24.0),
+                16.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                if !state.transfer_loaded && state.transfer_busy {
+                    "جارٍ تحميل قائمة النسخ..."
+                } else if count == 0 {
+                    "مفيش نسخ ظاهرة في القائمة. لو معاك نسخة، حطها في المجلد ده وحدّث القائمة."
+                } else {
+                    "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
+                },
+                right_line(38.0, 36.0),
+                13.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
             if count == 0 {
                 b.text(
-                    "لا توجد نسخ احتياطية .faddabak محفوظة بعد — اضغط «إنشاء نسخة الآن» للبدء",
-                    Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
-                    13.0,
+                    list_dir.to_string_lossy(),
+                    right_line(78.0, 20.0),
+                    12.0,
                     TextWeight::Regular,
-                    p.muted,
-                    true,
-                    TextAlign::Center,
+                    p.ink,
+                    false,
+                    TextAlign::Right,
                     VAlign::Center,
                     false,
                 );
             } else {
-                let mut ry = card.y;
-                for (i, bk) in state.backups.iter().enumerate() {
-                    if i > 0 {
-                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
-                    }
+                b.text(
+                    restore_dir.to_string_lossy(),
+                    right_line(78.0, 20.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                let mut ry = card.y + heading_h;
+                for bk in &state.backups {
+                    b.hairline(card.x + 14.0, card.right() - 14.0, ry);
                     b.button(
                         Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
-                        &format!("استعادة إلى {}:", state.appmove_target_drive),
+                        "استعادة النسخة",
                         p.success_bg,
                         p.ghost_hover,
                         p.success_fg,
@@ -4012,7 +4064,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let card = Rect::new(x, y, w, 178.0);
             b.card(card);
             b.text(
-                "النقل المباشر بين جهازين عبر الشبكة المحلية (Wi-Fi / Ethernet)",
+                "استقبال ملفات على الشبكة المحلية",
                 Rect::new(card.x + 18.0, card.y + 14.0, card.w - 36.0, 26.0),
                 14.5,
                 TextWeight::SemiBold,
@@ -4023,7 +4075,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "بدون إنترنت وبدون سحابة — اتصال TCP مباشر محمي برمز PIN من 6 أرقام وتحقق SHA-256 لكل ملف",
+                "ده وضع استقبال ملفات فقط، مش نقل برامج أو استنساخ جهاز.",
                 Rect::new(card.x + 18.0, card.y + 42.0, card.w - 36.0, 20.0),
                 12.0,
                 TextWeight::Regular,
@@ -4057,7 +4109,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 if state.transfer_busy {
                     "بانتظار اتصال الجهاز الآخر..."
                 } else {
-                    "بدء وضع الاستقبال الآن"
+                    "ابدأ استقبال الملفات"
                 },
                 p.accent,
                 p.accent_hover,
@@ -4072,7 +4124,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let bar = Rect::new(x, y, w, 64.0);
             b.card(bar);
             b.text(
-                "اختر القرص الموصّل من الجهاز المعطّل لفحص ملفات المستخدمين (قراءة فقط):",
+                "اختار قرص موصّل واقرأ الملفات المتاحة عليه:",
                 Rect::new(bar.x + 160.0, bar.y + 8.0, (bar.w - 176.0).max(120.0), 22.0),
                 12.5,
                 TextWeight::SemiBold,
@@ -4208,7 +4260,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let bar = Rect::new(x, y, w, 62.0);
             b.card(bar);
             b.text(
-                "استخراج مفاتيح تفعيل Windows (BIOS/UEFI + Registry) و Microsoft Office بأمان محلياً",
+                "عرض مفاتيح التفعيل الموجودة، من غير نقل التفعيل.",
                 Rect::new(bar.x + 186.0, bar.y, (bar.w - 202.0).max(120.0), bar.h),
                 12.5,
                 TextWeight::SemiBold,
@@ -5434,6 +5486,127 @@ mod tests {
     }
 
     #[test]
+    fn transfer_guides_first_backup_and_restores_only_listed_archives() {
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        state.appmove_target_drive = "H".into();
+        let build = |state: &AppState| build_scene(state, 800.0, 500.0, None, None);
+        let text_rect = |scene: &Scene, needle: &str, rtl_expected| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, rtl, ..
+                    } if text.contains(needle) && *rtl == rtl_expected => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing Transfer text: {needle}"))
+        };
+
+        fn pointer_target<'a>(scene: &'a Scene, action: &UiAction) -> Option<&'a HitRegion> {
+            scene.hits.iter().find(|hit| &hit.action == action)
+        }
+        let empty = build(&state);
+        let boundary = text_rect(
+            &empty,
+            "نقل ويندوز والبرامج والإعدادات بالكامل مش متاح",
+            true,
+        );
+        let create = pointer_target(&empty, &UiAction::CreatePersonalBackup)
+            .expect("first useful action while idle")
+            .rect;
+        assert_eq!(
+            empty.hit_test(create.x + 4.0, create.y + 4.0),
+            Some(&UiAction::CreatePersonalBackup)
+        );
+        let heading = text_rect(&empty, "١. اعمل نسخة من ملفاتك", true);
+        let source = text_rect(&empty, "المستندات وسطح المكتب والصور", true);
+        let restore = text_rect(&empty, "٢. استعد من نسخة محفوظة", true);
+        let next = text_rect(&empty, "حطها في المجلد ده وحدّث القائمة.", true);
+        let list_path = Path::new(&state.storage_root_display).join("backups");
+        let list_folder = empty
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: false,
+                    ..
+                } if rect.y >= next.bottom() && text == list_path.to_string_lossy().as_ref() => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("restore list's separate LTR directory after guidance");
+        assert!(boundary.bottom() <= heading.y && heading.bottom() <= source.y);
+        assert!(source.bottom() <= create.y && create.bottom() <= restore.y);
+        assert!(restore.bottom() <= next.y && next.bottom() <= list_folder.y);
+        for rect in [
+            boundary,
+            heading,
+            source,
+            create,
+            restore,
+            next,
+            list_folder,
+        ] {
+            assert!(empty.content_viewport.contains(rect.x, rect.y));
+            assert!(empty.content_viewport.contains(rect.right(), rect.bottom()));
+        }
+        if cfg!(windows) {
+            let elsewhere = text_rect(&empty, r"H:\FaddaData\backups", false);
+            assert!(create.right() < elsewhere.x);
+        }
+        assert!(!empty
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_))));
+
+        state.transfer_loaded = false;
+        state.transfer_busy = true;
+        let loading = build(&state);
+        text_rect(&loading, "جارٍ تحميل قائمة النسخ", true);
+        assert!(pointer_target(&loading, &UiAction::CreatePersonalBackup).is_none());
+        assert!(pointer_target(&loading, &UiAction::RefreshTransferHub).is_none());
+
+        state.transfer_loaded = true;
+        state.transfer_busy = false;
+        let fake = list_path.join("sample.faddabak");
+        state.backups.push(fadda_mover::BackupArchiveSummary {
+            archive_path: fake.clone(),
+            label: "نسخة تجريبية".into(),
+            created_unix: 0,
+            entry_count: 3,
+            archive_bytes: 1234,
+        });
+        let ready = build(&state);
+        let restore_action = UiAction::RestoreBackup(fake);
+        let button = pointer_target(&ready, &restore_action)
+            .expect("exact listed archive")
+            .rect;
+        assert_eq!(
+            ready.hit_test(button.x + 4.0, button.y + 4.0),
+            Some(&restore_action)
+        );
+        let no_overwrite = text_rect(&ready, "مش هيتستبدل", true);
+        let expected = if cfg!(windows) {
+            PathBuf::from(r"H:\FaddaRestored")
+        } else {
+            Path::new(&state.storage_root_display).join("restored")
+        };
+        let dest = text_rect(&ready, &expected.to_string_lossy(), false);
+        assert!(no_overwrite.bottom() <= dest.y && dest.bottom() <= button.y);
+
+        state.transfer_busy = true;
+        let busy = build(&state);
+        assert!(pointer_target(&busy, &restore_action).is_none());
+        assert!(pointer_target(&busy, &UiAction::CreatePersonalBackup).is_none());
+    }
+
+    #[test]
     fn cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage() {
         use fadda_core::DriveInventoryReport;
 
@@ -5517,6 +5690,96 @@ mod tests {
         assert!(!b.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, .. } if text.contains("خريطة المساحة الكاملة")
         )));
+    }
+
+    #[test]
+    fn cleaner_drive_badge_distinguishes_known_zero_from_unavailable_capacity() {
+        use fadda_core::drives::NativeDriveInfo;
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let scenarios = [
+            (
+                128 * GIB,
+                32 * GIB,
+                96 * GIB,
+                Some(("32.00 GB", "96.00 GB")),
+            ),
+            (128 * GIB, 128 * GIB, 0, Some(("128.00 GB", "0 B"))),
+            (128 * GIB, 0, 128 * GIB, Some(("0 B", "128.00 GB"))),
+            (0, 0, 0, None),
+            (128 * GIB, 0, 129 * GIB, None),
+        ];
+
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_drive = "G".into();
+        for (total_bytes, used_bytes, free_bytes, expected) in scenarios {
+            state.drives = vec![NativeDriveInfo {
+                letter: "G".into(),
+                label: "Fixture drive".into(),
+                filesystem: "NTFS".into(),
+                drive_type: "Fixed".into(),
+                total_bytes,
+                used_bytes,
+                free_bytes,
+                is_system_drive: false,
+            }];
+            for width in [640.0, 820.0, 1440.0] {
+                let scene = build_scene(&state, width, 560.0, None, None);
+                let action = UiAction::SelectCleanerDrive("G".into());
+                let row = scene
+                    .keyboard_target(&action)
+                    .expect("drive still selectable")
+                    .rect;
+                assert_eq!(
+                    scene.hit_test(row.x + row.w / 2.0, row.y + row.h / 2.0),
+                    Some(&action)
+                );
+                let find_text = |needle: &str, direction: bool| {
+                    scene.cmds.iter().find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text, rect, rtl, ..
+                        } if text == needle
+                            && *rtl == direction
+                            && row.intersect(*rect) == Some(*rect) =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                };
+                let label = find_text("Fixture drive", false).expect("drive label");
+                let used_label = find_text("مُستخدم", true);
+                let free_label = find_text("متاح", true);
+                let unknown = find_text("السعة غير متاحة", true);
+                match expected {
+                    Some((used, free)) => {
+                        let used_label = used_label.expect("explicit usage label");
+                        let free_label = free_label.expect("explicit availability label");
+                        let used_value = find_text(used, false).expect("LTR used value");
+                        let free_value = find_text(free, false).expect("LTR free value");
+                        assert_eq!(used_label.y, used_value.y);
+                        assert_eq!(free_label.y, free_value.y);
+                        assert!(used_value.right() < used_label.x);
+                        assert!(free_value.right() < free_label.x);
+                        assert!(used_label.right() < label.x && free_label.right() < label.x);
+                        assert!(unknown.is_none());
+                    }
+                    None => {
+                        assert!(unknown.expect("capacity unavailable").right() < label.x);
+                        assert!(used_label.is_none() && free_label.is_none());
+                        assert!(find_text("0 B", false).is_none());
+                    }
+                }
+                assert!(!scene.cmds.iter().any(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } =>
+                        row.intersect(*rect) == Some(*rect) && text.ends_with('%'),
+                    DrawCmd::FillRoundedRect { rect, .. } =>
+                        row.intersect(*rect) == Some(*rect) && rect.h == 10.0,
+                    _ => false,
+                }));
+            }
+        }
     }
 
     #[test]
@@ -5944,6 +6207,142 @@ mod tests {
             h.action,
             UiAction::PickDuplicateFiles | UiAction::VerifyDuplicateFiles
         )));
+    }
+
+    fn smart_layout_finding(
+        id: &str,
+        category: SmartFileCategory,
+        size_mib: u64,
+    ) -> fadda_core::SmartFinding {
+        fadda_core::SmartFinding {
+            id: id.into(),
+            path: PathBuf::from(format!(r"G:\Fixture\{id}")),
+            name: id.into(),
+            size_bytes: size_mib * 1024 * 1024,
+            file_count: 1,
+            age_days: 1,
+            category,
+            reason_ar: "سبب للمراجعة".into(),
+            is_dir: false,
+            selected: false,
+        }
+    }
+
+    fn smart_layout_action(action: &UiAction) -> bool {
+        matches!(
+            action,
+            UiAction::ToggleSmartFinding(_)
+                | UiAction::ToggleSmartSelectAll
+                | UiAction::QuarantineSelectedSmart
+        )
+    }
+
+    #[test]
+    fn smart_observation_only_result_explains_why_there_is_no_quarantine_action() {
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        let observation =
+            smart_layout_finding("kept-for-review", SmartFileCategory::ObservationOnly, 9);
+        let row = UiAction::ToggleSmartFinding(observation.id.clone());
+        state.selected_smart_ids.insert(observation.id.clone());
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            smart_findings: vec![observation],
+            ..Default::default()
+        });
+
+        let scene = build_scene(&state, 820.0, 460.0, None, None);
+        for label in [
+            "1 ملاحظة للعرض فقط",
+            "مفيش عناصر متاحة للحجر في الفحص ده.",
+            "ملاحظة فقط",
+        ] {
+            assert!(
+                scene.cmds.iter().any(
+                    |cmd| matches!(cmd, DrawCmd::Text { text, rtl: true, .. } if text == label)
+                ),
+                "{label}"
+            );
+        }
+        assert!(!scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "حدد عناصر للحجر" || text == "الكل"
+        )));
+        assert!(!scene
+            .hits
+            .iter()
+            .any(|hit| smart_layout_action(&hit.action)));
+        for action in [
+            row,
+            UiAction::ToggleSmartSelectAll,
+            UiAction::QuarantineSelectedSmart,
+        ] {
+            assert_eq!(scene.keyboard_activation(&action, false), None);
+        }
+    }
+
+    #[test]
+    fn smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls() {
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        let eligible = smart_layout_finding("eligible", SmartFileCategory::OldInstaller, 2);
+        let observation =
+            smart_layout_finding("observation", SmartFileCategory::ObservationOnly, 9);
+        let eligible_action = UiAction::ToggleSmartFinding(eligible.id.clone());
+        let observation_action = UiAction::ToggleSmartFinding(observation.id.clone());
+        state
+            .selected_smart_ids
+            .extend([eligible.id.clone(), observation.id.clone()]);
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            smart_findings: vec![eligible, observation],
+            ..Default::default()
+        });
+
+        let ready = build_scene(&state, 820.0, 720.0, None, None);
+        let has_target = |action: &UiAction| ready.hits.iter().any(|hit| &hit.action == action);
+        assert!(has_target(&eligible_action));
+        assert!(has_target(&UiAction::QuarantineSelectedSmart));
+        assert!(has_target(&UiAction::ToggleSmartSelectAll));
+        assert!(!has_target(&observation_action));
+        assert!(ready.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "حجر آمن (1 • 2.0 MB)"
+        )));
+
+        state.cleaner_busy = true;
+        let busy = build_scene(&state, 820.0, 720.0, None, None);
+        assert!(!busy.hits.iter().any(|hit| smart_layout_action(&hit.action)));
+    }
+
+    #[test]
+    fn smart_badge_distinguishes_no_inventory_from_verified_zero() {
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        state.inventory = None;
+        let label = CleanerSubTab::Smart.label_ar();
+        let zero = format!("{label} (0)");
+        let has_text = |scene: &Scene, expected: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == expected))
+        };
+        let unavailable = build_scene(&state, 820.0, 460.0, None, None);
+        assert!(has_text(&unavailable, label));
+        assert!(!has_text(&unavailable, &zero));
+        assert!(!unavailable
+            .hits
+            .iter()
+            .any(|hit| smart_layout_action(&hit.action)));
+
+        state.inventory = Some(fadda_core::DriveInventoryReport::default());
+        let empty = build_scene(&state, 820.0, 460.0, None, None);
+        assert!(has_text(&empty, &zero));
+        assert!(has_text(&empty, "مفيش عناصر متاحة للحجر في الفحص ده."));
+        assert!(!empty
+            .hits
+            .iter()
+            .any(|hit| smart_layout_action(&hit.action)));
     }
 
     #[test]
