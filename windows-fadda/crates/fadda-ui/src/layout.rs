@@ -546,9 +546,12 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
             | UiAction::RunUndeleteQuick
             | UiAction::RunUndeleteDeep,
         ) => state.undelete_subtab == UndeleteSubTab::Recovery && !state.undelete_busy(),
-        (ActiveTab::Transfer, UiAction::SetTransferSubTab(TransferSubTab::BackupRestore)) => {
-            state.transfer_subtab != TransferSubTab::BackupRestore
-        }
+        (
+            ActiveTab::Transfer,
+            UiAction::SetTransferSubTab(
+                sub @ (TransferSubTab::BackupRestore | TransferSubTab::LanTransfer),
+            ),
+        ) => state.transfer_subtab != *sub,
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
             state.transfer_subtab == TransferSubTab::BackupRestore && !state.transfer_busy
         }
@@ -582,7 +585,9 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::SelectUndeleteSource(_)
             | UiAction::RunUndeleteQuick
             | UiAction::RunUndeleteDeep
-            | UiAction::SetTransferSubTab(TransferSubTab::BackupRestore)
+            | UiAction::SetTransferSubTab(
+                TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
+            )
             | UiAction::RefreshTransferHub
     )
 }
@@ -2216,11 +2221,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
     } else if let Some(ref sum) = state.summary {
-        // Speed/mode badge on the left
+        // The scan mode and elapsed time do not establish coverage.
         let mode_lbl = if sum.warm_path {
-            format!("{:.2} ث • فحص سريع", sum.elapsed_ms as f64 / 1000.0)
+            format!("{:.2} ث • تحديث الفحص", sum.elapsed_ms as f64 / 1000.0)
         } else {
-            format!("{:.2} ث • فحص كامل", sum.elapsed_ms as f64 / 1000.0)
+            format!("{:.2} ث • فحص جديد", sum.elapsed_ms as f64 / 1000.0)
         };
         b.badge(
             Rect::new(inner_x, hy + 4.0, 146.0, 26.0),
@@ -2230,7 +2235,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             true,
         );
         b.text(
-            sum.headline_ar(),
+            "ملخص الفحص",
             Rect::new(inner_x + 156.0, hy, (inner_w - 156.0).max(120.0), 34.0),
             20.0,
             TextWeight::Bold,
@@ -2241,10 +2246,10 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
         let sub_text = if state.analyzed_items.is_empty() {
-            "القرص نظيف حالياً — لا توجد ملفات مؤقتة آمنة للحذف".into()
+            "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
         } else {
             format!(
-                "تم التحقق من {} عنصر آمن للحذف (إجمالي {}) مع حماية كاملة لملفاتك وبرامجك",
+                "{} عنصر آمن للحجر • الحجم المنطقي: {}",
                 state.analyzed_items.len(),
                 format_bytes_human(sum.safe_bytes)
             )
@@ -2435,14 +2440,16 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
             let active = state.cleaner_subtab == *sub;
             let lbl = match sub {
-                CleanerSubTab::Safe => {
+                CleanerSubTab::Safe if state.summary.is_some() => {
                     format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
                 }
                 CleanerSubTab::Smart => smart_count.map_or_else(
                     || sub.label_ar().to_owned(),
                     |count| format!("{} ({count})", sub.label_ar()),
                 ),
-                CleanerSubTab::Duplicates | CleanerSubTab::Tree => sub.label_ar().to_string(),
+                CleanerSubTab::Safe | CleanerSubTab::Duplicates | CleanerSubTab::Tree => {
+                    sub.label_ar().to_string()
+                }
             };
             b.button(
                 brect,
@@ -2572,22 +2579,12 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
         let mut ry = list_rect.y + header_h;
         if rows.is_empty() {
-            b.cmds.push(DrawCmd::Icon {
-                kind: IconKind::Check,
-                rect: Rect::new(
-                    list_rect.x + list_rect.w * 0.5 - 14.0,
-                    ry + 20.0,
-                    28.0,
-                    28.0,
-                ),
-                color: p.success_fg,
-            });
             b.text(
-                "القرص نظيف — لم يتم العثور على ملفات كاش آمنة للحذف",
-                Rect::new(list_rect.x + 20.0, ry + 54.0, list_rect.w - 40.0, 28.0),
+                "لا توجد عناصر معروضة للحجر",
+                Rect::new(list_rect.x + 20.0, ry, list_rect.w - 40.0, body_h),
                 13.5,
                 TextWeight::SemiBold,
-                p.success_fg,
+                p.muted,
                 true,
                 TextAlign::Center,
                 VAlign::Center,
@@ -5138,7 +5135,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let c1 = Rect::new(x, y, w, 108.0);
         b.card(c1);
         b.text(
-            "خزنة الحماية (Recovery Vault) — حماية فورية ضد الحذف بالخطأ",
+            "الخزنة: نسخة محدودة",
             Rect::new(c1.x + 206.0, c1.y + 14.0, (c1.w - 222.0).max(120.0), 26.0),
             14.0,
             TextWeight::SemiBold,
@@ -5149,11 +5146,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             false,
         );
         b.text(
-            format!(
-                "يأخذ لقطة آمنة للمستندات وسطح المكتب والصور داخل {}\\recovery_vault (خارج C:) لاستعادتها كاملة 100% لو حُذفت لاحقاً",
-                state.storage_root_display
-            ),
-            Rect::new(c1.x + 206.0, c1.y + 44.0, (c1.w - 222.0).max(120.0), 46.0),
+            "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
+            Rect::new(c1.x + 206.0, c1.y + 44.0, (c1.w - 222.0).max(120.0), 42.0),
             12.0,
             TextWeight::Regular,
             p.muted,
@@ -5162,13 +5156,24 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Top,
             true,
         );
+        b.text(
+            format!(r"{}\recovery_vault", state.storage_root_display),
+            Rect::new(c1.x + 16.0, c1.y + 88.0, c1.w - 32.0, 18.0),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
         b.button(
             Rect::new(c1.x + 16.0, c1.y + 34.0, 176.0, 40.0),
             if matches!(
                 state.undelete_activity,
                 Some(UndeleteActivity::VaultSnapshot)
             ) {
-                "جارٍ التأمين..."
+                "جارٍ النسخ..."
             } else {
                 "تحديث خزنة الحماية"
             },
@@ -5185,10 +5190,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let c2 = Rect::new(x, y, w, 114.0);
         b.card(c2);
         b.text(
-            format!(
-                "نسخ القرص قطاع-بقطاع (Byte-to-Byte .img) من القرص {}: إلى القرص {}:",
-                state.undelete_source_drive, state.appmove_target_drive
-            ),
+            "صورة خام جزئية",
             Rect::new(c2.x + 206.0, c2.y + 14.0, (c2.w - 222.0).max(120.0), 26.0),
             14.0,
             TextWeight::SemiBold,
@@ -5199,8 +5201,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             false,
         );
         b.text(
-            "ينشئ صورة خام للقراءة فقط (حتى 512 MB لأول القطاعات) لحفظ القرص المعرّض للتلف قبل محاولة الاستعادة — لا يكتب أبداً على C: أو نفس القرص",
-            Rect::new(c2.x + 206.0, c2.y + 44.0, (c2.w - 222.0).max(120.0), 50.0),
+            "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
+            Rect::new(c2.x + 206.0, c2.y + 44.0, (c2.w - 222.0).max(120.0), 48.0),
             12.0,
             TextWeight::Regular,
             p.muted,
@@ -5208,6 +5210,20 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             TextAlign::Right,
             VAlign::Top,
             true,
+        );
+        b.text(
+            format!(
+                "المصدر {}: • حرف الحفظ المطلوب {}:",
+                state.undelete_source_drive, state.appmove_target_drive
+            ),
+            Rect::new(c2.x + 16.0, c2.y + 93.0, c2.w - 32.0, 20.0),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
         );
         let same_drv = state
             .undelete_source_drive
@@ -5351,8 +5367,28 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .filter(|file| state.selected_undelete_ids.contains(&file.id))
         .count();
     if let Some(ref status) = state.undelete_status {
-        b.status_banner(Rect::new(x, y, w, 42.0), status);
-        y += 54.0;
+        if let Some(details) = state.visible_recovery_save_details() {
+            let summary_h = (status.text.lines().count() as f32 * 18.0 + 8.0).max(42.0);
+            b.status_banner(Rect::new(x, y, w, summary_h), status);
+            y += summary_h + 10.0;
+            if let Some(ref error) = details.first_error {
+                y = build_recovery_receipt_detail(b, x, y, w, "سبب تعذّر الحفظ", error, true);
+            }
+            if let Some(ref destination) = details.destination {
+                y = build_recovery_receipt_detail(
+                    b,
+                    x,
+                    y,
+                    w,
+                    "المجلد اللي اخترته للحفظ",
+                    &destination.to_string_lossy(),
+                    false,
+                );
+            }
+        } else {
+            b.status_banner(Rect::new(x, y, w, 42.0), status);
+            y += 54.0;
+        }
     }
 
     let scoped_report = state.scoped_undelete_report();
@@ -5724,6 +5760,53 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     y + res_rect.h + 12.0
+}
+
+fn build_recovery_receipt_detail(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    detail: &str,
+    rtl: bool,
+) -> f32 {
+    let inner_w = (w - 24.0).max(1.0);
+    let display = path_display(detail);
+    // Allow wrapped details to grow in the existing scroll area. This estimate
+    // never changes the independently allocated result/warning above.
+    let chars_per_line = ((inner_w / 16.0) as usize).max(1);
+    let lines = display.encode_utf16().count().div_ceil(chars_per_line) + 1;
+    let text_h = (lines as f32 * 17.0).max(22.0);
+    let card = Rect::new(x, y, w, 28.0 + text_h);
+    b.card(card);
+    b.text(
+        label,
+        Rect::new(x + 12.0, y + 3.0, inner_w, 19.0),
+        11.5,
+        TextWeight::SemiBold,
+        b.p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        display,
+        Rect::new(x + 12.0, y + 22.0, inner_w, text_h),
+        11.5,
+        TextWeight::Regular,
+        b.p.ink,
+        rtl,
+        if rtl {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        },
+        VAlign::Top,
+        true,
+    );
+    card.bottom() + 10.0
 }
 
 fn build_undelete_save_choices(
@@ -6234,7 +6317,7 @@ mod tests {
                     .find_map(|cmd| match cmd {
                         DrawCmd::Text {
                             text, rect, color, ..
-                        } if text.contains("• فحص سريع") || text.contains("• فحص كامل") => {
+                        } if text.contains("• تحديث الفحص") || text.contains("• فحص جديد") => {
                             Some((*rect, *color))
                         }
                         _ => None,
@@ -6260,6 +6343,95 @@ mod tests {
                 let ratio = text_contrast(accent_ink, badge_fill);
                 assert!(ratio >= 4.5, "{theme:?} visible mode badge: {ratio:.2}");
             }
+        }
+    }
+
+    #[test]
+    fn cleaner_first_results_do_not_claim_unverified_scan_coverage() {
+        use crate::state::WorkerEvent;
+        use crate::UiSummary;
+        use fadda_core::{
+            drives::NativeDriveInfo, FaddaSettings, ScanCompletenessReport, ScanMode,
+        };
+
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let has_text = |scene: &Scene, needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
+        };
+        let no_unproved_claims = |scene: &Scene| {
+            for claim in ["فحص كامل", "القرص نظيف", "تقدر ترجّع"] {
+                assert!(!has_text(scene, claim), "unsupported claim: {claim}");
+            }
+        };
+        let mut state = AppState::new("اختبار".into(), false, false, false);
+        assert!(state.open_home_goal(HomeGoal::Clean));
+        let starting = build(&state);
+        assert!(!has_text(&starting, "ملخص الفحص"));
+        assert!(!has_text(&starting, "آمن للتنظيف (0)"));
+        assert!(starting.keyboard_target(&UiAction::RunAnalyze).is_none());
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![NativeDriveInfo {
+                letter: "G".into(),
+                label: "Synthetic".into(),
+                drive_type: "SSD".into(),
+                filesystem: "NTFS".into(),
+                total_bytes: 4096,
+                free_bytes: 2048,
+                used_bytes: 2048,
+                is_system_drive: false,
+            }],
+            has_quarantine: false,
+            settings: FaddaSettings::default(),
+        });
+        let discovered = build(&state);
+        assert!(discovered.keyboard_target(&UiAction::RunAnalyze).is_some());
+        assert!(!has_text(&discovered, "ملخص الفحص"));
+        assert!(!has_text(&discovered, "آمن للتنظيف (0)"));
+        no_unproved_claims(&discovered);
+
+        let report = ScanCompletenessReport {
+            scan_mode: ScanMode::WalkFallback,
+            base_index_mode: ScanMode::WalkFallback,
+            indexed_dirs: 2,
+            permission_denied_dirs: 1,
+            ..Default::default()
+        };
+        for (warm_path, coverage) in [
+            (false, None),
+            (false, Some(report.arabic_status_line())),
+            (true, None),
+        ] {
+            let scan_id = state.begin_clean_scan();
+            state.cleaner_busy = true;
+            state.apply_event(WorkerEvent::Analyzed {
+                drive: "G".into(),
+                scan_id,
+                summary: UiSummary::from_items(&[], 75, warm_path, None, None, coverage.clone()),
+                items: vec![],
+                inventory: None,
+                has_quarantine: false,
+            });
+            assert_eq!(state.completed_clean_scan, Some(scan_id));
+            let result = build(&state);
+            assert!(has_text(&result, "ملخص الفحص"));
+            assert!(has_text(&result, "ما ظهرش عناصر آمنة للحجر في النتائج دي."));
+            assert!(has_text(&result, "لا توجد عناصر معروضة للحجر"));
+            assert!(has_text(
+                &result,
+                if warm_path {
+                    "تحديث الفحص"
+                } else {
+                    "فحص جديد"
+                }
+            ));
+            assert_eq!(has_text(&result, "فحص جزئي"), coverage.is_some());
+            assert!(result
+                .keyboard_target(&UiAction::RequestConfirmClean)
+                .is_none());
+            no_unproved_claims(&result);
         }
     }
 
@@ -6365,6 +6537,63 @@ mod tests {
     }
 
     #[test]
+    fn protection_home_route_discloses_bounded_vault_and_partial_volume_image() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        st.home_more = true;
+        st.undelete_source_drive = "C".into();
+        st.appmove_target_drive = "G".into();
+        assert!(st.open_home_goal(HomeGoal::ProtectFiles));
+        assert_eq!(st.undelete_subtab, UndeleteSubTab::Protection);
+
+        for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+            let scene = build_scene(&st, w, h, None, None);
+            let texts: Vec<_> = scene
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, rtl, ..
+                    } => Some((text.as_str(), *rect, *rtl)),
+                    _ => None,
+                })
+                .collect();
+            for expected in [
+                "الخزنة: نسخة محدودة",
+                "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
+                "صورة خام جزئية",
+                "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
+                "المصدر C: • حرف الحفظ المطلوب G:",
+                r"G:\FaddaData\recovery_vault",
+            ] {
+                assert!(
+                    texts.iter().any(|(text, rect, rtl)| {
+                        *text == expected
+                            && scene.content_viewport.intersect(*rect) == Some(*rect)
+                            && *rtl == (expected != r"G:\FaddaData\recovery_vault")
+                    }),
+                    "missing or out-of-view Protection copy at {w}×{h}: {expected}"
+                );
+            }
+            assert!(texts.iter().all(|(text, _, _)| {
+                !text.contains("100%")
+                    && !text.contains("حماية فورية")
+                    && !text.contains("لا يكتب أبداً")
+            }));
+            for action in [UiAction::RunVaultSnapshot, UiAction::RunByteBackup] {
+                assert!(scene.hits.iter().any(|hit| hit.action == action));
+                assert!(scene.keyboard_target(&action).is_none());
+            }
+        }
+
+        st.appmove_target_drive = st.undelete_source_drive.clone();
+        let same_letter = build_scene(&st, 640.0, 460.0, None, None);
+        assert!(!same_letter
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::RunByteBackup));
+    }
+
+    #[test]
     fn all_tabs_build_nonempty_scenes_at_multiple_sizes() {
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
         for &(w, h) in &[(820.0, 560.0), (1060.0, 720.0), (1440.0, 900.0)] {
@@ -6438,6 +6667,76 @@ mod tests {
         assert!(scene.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, .. } if text.contains("غير متاح")
         )));
+    }
+
+    #[test]
+    fn compact_appmove_review_preserves_selected_name_with_a_same_prefix_neighbor() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.tab = ActiveTab::AppMove;
+        let prefix = "برنامج إدارة حسابات المعهد الدولي ".repeat(16);
+        let template = state.apps[0].clone();
+        state.apps = ["نسخة الطالب", "نسخة المدرّس"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, suffix)| fadda_mover::DetectedApp {
+                id: format!("synthetic-app-{i}"),
+                name: format!("{prefix}{suffix}"),
+                install_path: PathBuf::from(format!(r"C:\Program Files\Fixture{i}")),
+                ..template.clone()
+            })
+            .collect();
+
+        let ready = build_scene(&state, 640.0, 720.0, None, None);
+        for expected in 0..2 {
+            let request = UiAction::RequestMoveApp(expected);
+            let hit = ready.hits.iter().find(|h| h.action == request).unwrap();
+            let Some(UiAction::RequestMoveApp(selected)) =
+                ready.hit_test(hit.rect.x + 2.0, hit.rect.y + 2.0)
+            else {
+                panic!("review pointer must target its own row");
+            };
+            assert_eq!(*selected, expected);
+            // Mirror the review-only dispatcher state change; no move command.
+            state.pending_move_idx = Some(*selected);
+            let review = build_scene(&state, 640.0, 720.0, None, None);
+            let heading = review
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == "٣. اتأكد من البرنامج والوجهة" => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("selected review must be shown");
+            let name = review
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. }
+                        if rect.x == heading.x
+                            && rect.w == heading.w
+                            && rect.y >= heading.bottom()
+                            && rect.y < heading.bottom() + 8.0 =>
+                    {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .expect("name in the review strip, not a list row");
+            // This tests the complete payload entering the renderer, not glyph fitting.
+            assert_eq!(name, &state.apps[expected].name);
+            assert_ne!(name, &state.apps[1 - expected].name);
+            let confirmations: Vec<_> = review
+                .hits
+                .iter()
+                .filter_map(|hit| match hit.action {
+                    UiAction::ConfirmMoveApp(index) => Some(index),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(confirmations, vec![expected]);
+        }
     }
 
     #[test]
@@ -8193,6 +8492,60 @@ mod tests {
             assert!(!blocked.hits.iter().any(|hit| hit.action == save));
             assert_eq!(state.undelete_entries_to_recover().len(), 1);
         }
+    }
+
+    #[test]
+    fn compact_completed_recovery_keeps_warning_separate_from_details() {
+        use crate::state::WorkerEvent;
+
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_dest_dir = r"D:\Edited".into();
+        let summary = "تعذّر حفظ 1 ملف.\nاتحفظت 2 نسخة مستخرجة.\nمنها 1 جزئية أو غير مؤكدة.\nما اتقارنتش بالأصل.";
+        let receive = |state: &mut AppState, destination: &str, error: &str| {
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: destination.into(),
+            });
+            state.apply_event(WorkerEvent::UndeleteRecovered {
+                ok_cnt: 2,
+                uncertain_cnt: 1,
+                fail_cnt: 1,
+                first_error: Some(error.into()),
+            });
+            build_scene(state, 640.0, 460.0, None, None)
+        };
+        let run = |scene: &Scene, expected: &str, rtl: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: actual,
+                    wrap: true,
+                    ..
+                } if text == expected && *actual == rtl => Some(*rect),
+                _ => None,
+            })
+        };
+        let short = receive(&mut state, r"G:\Saved", "خطأ في الحفظ");
+        let long_path = format!(r"G:\{}\آخر مجلد", "Quarterly reports\\".repeat(16));
+        let long_error = "تعذّر حفظ إحدى النسخ في المجلد المحدد. ".repeat(12);
+        let long = receive(&mut state, &long_path, &long_error);
+
+        let summary_rect = run(&long, summary, true).expect("bounded warning");
+        assert_eq!(Some(summary_rect), run(&short, summary, true));
+        let error_rect = run(&long, &long_error, true).expect("persistent error detail");
+        let path_rect = run(&long, &long_path, false).expect("frozen LTR destination");
+        assert!(summary_rect.bottom() < error_rect.y);
+        assert!(error_rect.bottom() < path_rect.y);
+        assert!(run(&long, r"D:\Edited", false).is_none());
+
+        state.undelete_status = Some(StatusBanner {
+            tone: StatusTone::Info,
+            text: "رسالة أحدث".into(),
+        });
+        let newer = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(run(&newer, &long_path, false).is_none());
+        assert!(run(&newer, &long_error, true).is_none());
     }
 
     #[test]

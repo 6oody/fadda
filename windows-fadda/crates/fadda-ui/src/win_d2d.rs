@@ -1857,12 +1857,10 @@ impl WindowHost {
                 if !crate::layout::first_screen_read_only_key(&self.state, &action) {
                     return;
                 }
-                if action
-                    == UiAction::SetTransferSubTab(crate::state::TransferSubTab::BackupRestore)
-                {
-                    // Keyboard re-entry to the archive page is navigation, not an
-                    // implicit refresh or a way to expose the receive button.
-                    self.state.transfer_subtab = crate::state::TransferSubTab::BackupRestore;
+                if let UiAction::SetTransferSubTab(sub) = action {
+                    // The allowlisted archive/receive selectors only change the view.
+                    // Bypass the pointer handler's implicit hub load; no Start action.
+                    self.state.transfer_subtab = sub;
                     self.state.set_current_scroll(0.0);
                     self.keyboard_focus = None;
                     self.invalidate();
@@ -2657,6 +2655,81 @@ mod tests {
     }
 
     #[test]
+    fn transfer_keyboard_switches_views_without_loading_or_listening() {
+        use crate::state::TransferSubTab;
+        use std::sync::mpsc::{self, TryRecvError};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
+
+        struct MessageWindow(HWND);
+        impl Drop for MessageWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        // InvalidateRect with a null HWND would affect other windows. Use an
+        // owned message-only handle for this synthetic host instead.
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let window = MessageWindow(
+            unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR::null(),
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    HMENU::default(),
+                    instance,
+                    None,
+                )
+            }
+            .expect("message-only Transfer test window"),
+        );
+        host.hwnd = window.0;
+        let archive = UiAction::SetTransferSubTab(TransferSubTab::BackupRestore);
+        let receive = UiAction::SetTransferSubTab(TransferSubTab::LanTransfer);
+
+        host.move_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus, Some(UiAction::RefreshTransferHub));
+        host.move_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus, Some(receive));
+        host.activate_cleaner_keyboard_focus(true);
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::BackupRestore);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::LanTransfer);
+        assert_eq!(host.keyboard_focus, None);
+        assert!(!host.state.transfer_loaded && !host.state.transfer_busy);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let scene = host.cleaner_keyboard_scene();
+        assert!(scene
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::StartLanReceive));
+        assert!(scene.keyboard_target(&UiAction::StartLanReceive).is_none());
+
+        host.move_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus, Some(archive));
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::BackupRestore);
+        assert_eq!(host.keyboard_focus, None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
     fn duplicate_dialog_return_restores_only_eligible_keyboard_origin() {
         use std::sync::mpsc::{self, TryRecvError};
 
@@ -2730,7 +2803,17 @@ mod tests {
 
     #[test]
     fn synthetic_home_keys_enter_the_production_wndproc() {
-        use crate::state::HomeGoal;
+        use crate::state::{AppSubTab, HomeGoal, TransferSubTab, UndeleteSubTab};
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Destination {
+            Cleaner(CleanerSubTab),
+            Overview,
+            Undelete(UndeleteSubTab),
+            Transfer(TransferSubTab),
+            Move(AppSubTab),
+            Settings,
+        }
         use std::sync::mpsc::{self, TryRecvError};
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -2769,6 +2852,8 @@ mod tests {
             let mut state = AppState::new("synthetic".into(), false, false, false);
             state.drives_busy = false;
             let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+            host.width_dip = 640.0;
+            host.height_dip = 460.0;
 
             let name = to_wide("FaddaSyntheticHomeKeysTest");
             let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
@@ -2854,6 +2939,145 @@ mod tests {
             key_down(0x30, false);
             assert_eq!(tab(), ActiveTab::Home);
             assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+            // Independently specify the visible order and destinations instead of
+            // deriving them from the Home renderer's arrays or routing function.
+            use {
+                AppSubTab as A, CleanerSubTab as C, Destination as D, HomeGoal as G,
+                TransferSubTab as T, UndeleteSubTab as U,
+            };
+            let cards = [
+                (G::Clean, "فضّي مساحة", D::Cleaner(C::Safe)),
+                (G::InspectDrives, "استعرض الأقراص", D::Overview),
+                (
+                    G::RecoverDeleted,
+                    "دوّر على ملفات اتحذفت",
+                    D::Undelete(U::Recovery),
+                ),
+                (
+                    G::ArchiveFiles,
+                    "اعمل نسخة أو استعد منها",
+                    D::Transfer(T::BackupRestore),
+                ),
+                (G::MoveApps, "انقل برنامج لقرص تاني", D::Move(A::Move)),
+                (
+                    G::BrowseIndexedFiles,
+                    "افتح شجرة الملفات",
+                    D::Cleaner(C::Tree),
+                ),
+                (
+                    G::VerifyDuplicates,
+                    "تحقّق من الملفات المتكررة",
+                    D::Cleaner(C::Duplicates),
+                ),
+                (
+                    G::MoveFolders,
+                    "انقل مجلد شخصي",
+                    D::Move(A::PersonalFolders),
+                ),
+                (
+                    G::InspectDiskHealth,
+                    "راجع صحة الأقراص",
+                    D::Undelete(U::DiskHealth),
+                ),
+                (
+                    G::ProtectFiles,
+                    "افتح أدوات الحماية",
+                    D::Undelete(U::Protection),
+                ),
+                (
+                    G::CopyFromOfflineDisk,
+                    "انسخ ملفات من قرص موصّل",
+                    D::Transfer(T::DataRescue),
+                ),
+                (
+                    G::ProductKeys,
+                    "افتح صفحة مفاتيح المنتجات",
+                    D::Transfer(T::ProductKeys),
+                ),
+                (G::Settings, "افتح الإعدادات", D::Settings),
+            ];
+            let mut order: Vec<_> = cards
+                .iter()
+                .map(|&(goal, label, _)| (UiAction::OpenHomeGoal(goal), label))
+                .collect();
+            order.insert(5, (UiAction::ToggleHomeTasks, "مهام تانية"));
+            let home_scene = || unsafe { (*host_ptr).cleaner_keyboard_scene() };
+            let destination = || unsafe {
+                let state = &(*host_ptr).state;
+                match state.tab {
+                    ActiveTab::Cleaner => D::Cleaner(state.cleaner_subtab),
+                    ActiveTab::Overview => D::Overview,
+                    ActiveTab::Undelete => D::Undelete(state.undelete_subtab),
+                    ActiveTab::Transfer => D::Transfer(state.transfer_subtab),
+                    ActiveTab::AppMove => D::Move(state.app_subtab),
+                    ActiveTab::Settings => D::Settings,
+                    ActiveTab::Home => panic!("Home did not open the focused task"),
+                }
+            };
+            set_modifier(None);
+            let mut last_y = -1.0;
+            for (action, label) in &order {
+                key_down(VK_TAB.0, false);
+                assert_eq!(focus().as_ref(), Some(action), "{label}");
+                let scene = home_scene();
+                let rect = scene
+                    .keyboard_target(action)
+                    .expect("visible focus target")
+                    .rect;
+                let y = rect.y + scene.scroll_offset;
+                assert!(y > last_y, "{label} is out of visual order");
+                last_y = y;
+                assert_eq!(
+                    scene.keyboard_activation(action, false).as_ref(),
+                    Some(action),
+                    "{label} was not fully revealed"
+                );
+                assert!(
+                    scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rtl: true, rect: text_rect, .. }
+                            if text == label && rect.intersect(*text_rect) == Some(*text_rect)
+                    )),
+                    "painted Arabic label must match focused row: {label}"
+                );
+                if *action == UiAction::ToggleHomeTasks {
+                    key_down(VK_SPACE.0, false);
+                    assert_eq!(tab(), ActiveTab::Home);
+                }
+            }
+
+            set_modifier(Some(VK_SHIFT.0));
+            for (action, label) in order.iter().rev().skip(1) {
+                key_down(VK_TAB.0, false);
+                assert_eq!(focus().as_ref(), Some(action), "reverse: {label}");
+                assert_eq!(
+                    home_scene().keyboard_activation(action, false).as_ref(),
+                    Some(action)
+                );
+            }
+
+            for (goal, label, expected) in cards {
+                set_modifier(None);
+                let wanted = UiAction::OpenHomeGoal(goal);
+                for _ in 0..order.len() {
+                    if focus().as_ref() == Some(&wanted) {
+                        break;
+                    }
+                    key_down(VK_TAB.0, false);
+                }
+                assert_eq!(focus().as_ref(), Some(&wanted), "{label}");
+                key_down(VK_RETURN.0, true);
+                assert_eq!(tab(), ActiveTab::Home, "held Enter routed {label}");
+                key_down(VK_RETURN.0, false);
+                assert_eq!(destination(), expected, "{label}");
+                assert!(
+                    matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)),
+                    "{label} queued work"
+                );
+                set_modifier(Some(VK_CONTROL.0));
+                key_down(0x30, false);
+                assert_eq!(tab(), ActiveTab::Home);
+            }
 
             unsafe { SetKeyboardState(&original.0) }.expect("restore private keyboard table");
             let mut restored = [0u8; 256];
@@ -3297,6 +3521,73 @@ mod tests {
                 .expect("initialize COM");
         }
         ComOwned
+    }
+
+    #[test]
+    fn compact_appmove_observed_size_qualifier_is_not_trimmed() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const QUALIFIER: &str = "مرصود بالمجلد";
+        let mut state = AppState::demo_preview("اختبار صناعي".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = crate::state::AppSubTab::Move;
+        state.apps.truncate(1);
+        state.apps[0].size_bytes = 4096;
+        state.apps[0].size_origin = fadda_mover::AppSizeOrigin::ObservedFolder;
+        let scene = build_scene(&state, 640.0, 720.0, None, None);
+        let (rect, key) = scene
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    size,
+                    weight,
+                    rtl,
+                    align,
+                    valign,
+                    wrap,
+                    ..
+                } if text == QUALIFIER => Some((
+                    *rect,
+                    TextFormatKey {
+                        size_tenths: (*size * 10.0).round() as u32,
+                        weight: *weight,
+                        rtl: *rtl,
+                        align: *align,
+                        valign: *valign,
+                        wrap: *wrap,
+                    },
+                )),
+                _ => None,
+            })
+            .expect("observed folder size must have a qualifier");
+        assert!(key.rtl && !key.wrap);
+        assert!(scene.content_viewport.contains(rect.x, rect.y));
+        assert!(scene.content_viewport.contains(rect.right(), rect.bottom()));
+
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless renderer");
+        let format = d2d.text_format(key).expect("production AppMove format");
+        unsafe {
+            let text = to_utf16(QUALIFIER);
+            let layout = d2d
+                .dwrite_factory
+                .CreateTextLayout(&text, &format, rect.w, rect.h)
+                .expect("AppMove qualifier text layout");
+            let mut line = [DWRITE_LINE_METRICS::default()];
+            let mut count = 0;
+            layout
+                .GetLineMetrics(Some(&mut line), &mut count)
+                .expect("AppMove qualifier fits on one text line");
+            assert_eq!(count, 1);
+            assert!(
+                !line[0].isTrimmed.as_bool(),
+                "AppMove must not hide the observed-size qualifier"
+            );
+            assert_eq!(line[0].length as usize, text.len());
+        }
     }
 
     #[test]

@@ -74,6 +74,14 @@ impl StatusBanner {
     }
 }
 
+/// Details belong to one completed Recovery save, not to the current picker.
+#[derive(Debug, Clone)]
+pub(crate) struct RecoverySaveDetails {
+    status: StatusBanner,
+    pub(crate) destination: Option<PathBuf>,
+    pub(crate) first_error: Option<String>,
+}
+
 /// Backend interface connecting the pure-Rust native GUI to the real Rust engines.
 pub trait DesktopGuiBackend: Send {
     fn list_drives(&mut self) -> Vec<NativeDriveInfo>;
@@ -1065,6 +1073,7 @@ pub struct AppState {
     pub undelete_report: Option<UndeleteScanReport>,
     pub selected_undelete_ids: HashSet<String>,
     pub undelete_status: Option<StatusBanner>,
+    recovery_save_details: Option<RecoverySaveDetails>,
 
     // Global banner / scroll / spinner animation phase
     pub global_banner: Option<StatusBanner>,
@@ -1149,6 +1158,7 @@ impl AppState {
             undelete_report: None,
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
+            recovery_save_details: None,
             global_banner: None,
             scroll_offsets: [0.0; ActiveTab::ALL.len()],
             anim_tick: 0,
@@ -1678,45 +1688,47 @@ impl AppState {
                 fail_cnt,
                 first_error,
             } => {
-                let activity = self.undelete_activity.take();
-                let uncertainty = if uncertain_cnt > 0 {
-                    format!(" منها {uncertain_cnt} جزئية أو غير مؤكدة.")
-                } else {
-                    String::new()
+                let destination = match self.undelete_activity.take() {
+                    Some(UndeleteActivity::Save { destination }) => Some(destination),
+                    _ => None,
+                };
+                let mut summary = Vec::with_capacity(4);
+                if fail_cnt > 0 || ok_cnt == 0 {
+                    summary.push(format!("تعذّر حفظ {fail_cnt} ملف."));
+                }
+                if ok_cnt > 0 {
+                    summary.push(format!("اتحفظت {ok_cnt} نسخة مستخرجة."));
+                    if uncertain_cnt > 0 {
+                        summary.push(format!("منها {uncertain_cnt} جزئية أو غير مؤكدة."));
+                    }
+                    summary.push("ما اتقارنتش بالأصل.".into());
+                }
+                let status = StatusBanner {
+                    tone: if ok_cnt == 0 {
+                        StatusTone::Error
+                    } else if fail_cnt > 0 || uncertain_cnt > 0 {
+                        StatusTone::Warning
+                    } else {
+                        StatusTone::Success
+                    },
+                    text: summary.join("\n"),
                 };
                 if ok_cnt > 0 && fail_cnt == 0 {
                     self.selected_undelete_ids.clear();
-                    self.undelete_status = Some(StatusBanner {
-                        tone: if uncertain_cnt > 0 {
-                            StatusTone::Warning
-                        } else {
-                            StatusTone::Success
-                        },
-                        text: match activity {
-                            Some(UndeleteActivity::Save { destination }) => format!(
-                                "اتحفظت {ok_cnt} نسخة مستخرجة.{uncertainty} ما اتقارنتش بالأصل. المجلد: {}",
-                                destination.display()
-                            ),
-                            _ => format!("اتحفظت {ok_cnt} نسخة مستخرجة.{uncertainty} ما اتقارنتش بالأصل."),
-                        },
-                    });
-                } else if ok_cnt > 0 && fail_cnt > 0 {
-                    let detail = first_error
-                        .as_deref()
-                        .map(|e| format!(" — {e}"))
-                        .unwrap_or_default();
-                    self.undelete_status = Some(StatusBanner {
-                        tone: StatusTone::Warning,
-                        text: format!("اتحفظت {ok_cnt} نسخة مستخرجة من غير مقارنة بالأصل.{uncertainty} تعذّر حفظ {fail_cnt}{detail}"),
-                    });
-                } else {
-                    let detail =
-                        first_error.unwrap_or_else(|| "تأكد من الصلاحيات وقرص الحفظ المختلف".into());
-                    self.undelete_status = Some(StatusBanner {
-                        tone: StatusTone::Error,
-                        text: format!("تعذّرت استعادة {fail_cnt} ملف: {detail}"),
-                    });
                 }
+                self.recovery_save_details = Some(RecoverySaveDetails {
+                    status: status.clone(),
+                    destination,
+                    first_error: if ok_cnt == 0 {
+                        Some(
+                            first_error
+                                .unwrap_or_else(|| "تأكد من الصلاحيات وقرص الحفظ المختلف".into()),
+                        )
+                    } else {
+                        first_error
+                    },
+                });
+                self.undelete_status = Some(status);
             }
             WorkerEvent::TransferHubLoaded {
                 backups,
@@ -1886,7 +1898,14 @@ impl AppState {
         self.undelete_activity.is_some()
     }
 
+    pub(crate) fn visible_recovery_save_details(&self) -> Option<&RecoverySaveDetails> {
+        self.recovery_save_details.as_ref().filter(|details| {
+            !self.undelete_busy() && self.undelete_status.as_ref() == Some(&details.status)
+        })
+    }
+
     fn clear_undelete_results(&mut self) {
+        self.recovery_save_details = None;
         self.undelete_report = None;
         self.selected_undelete_ids.clear();
         self.undelete_preview_id = None;
@@ -2248,6 +2267,7 @@ impl AppState {
             },
         ];
 
+        let demo_note = "بيانات تجريبية للعرض؛ لم يُقرأ محتوى الملف.";
         let demo_files = vec![
             DeletedFileEntry {
                 id: "mft-1042".into(),
@@ -2263,7 +2283,7 @@ impl AppState {
                 recoverability: Recoverability::Recoverable,
                 total_clusters: 599,
                 overwritten_clusters: 0,
-                note_ar: "جميع القطاعات سليمة".into(),
+                note_ar: demo_note.into(),
                 payload: PayloadLocation::Missing,
             },
             DeletedFileEntry {
@@ -2280,7 +2300,7 @@ impl AppState {
                 recoverability: Recoverability::Recoverable,
                 total_clusters: 1250,
                 overwritten_clusters: 0,
-                note_ar: "جميع القطاعات سليمة".into(),
+                note_ar: demo_note.into(),
                 payload: PayloadLocation::Missing,
             },
             DeletedFileEntry {
@@ -2297,7 +2317,7 @@ impl AppState {
                 recoverability: Recoverability::PartiallyOverwritten,
                 total_clusters: 8496,
                 overwritten_clusters: 420,
-                note_ar: "تم الكتابة فوق 5% من القطاعات".into(),
+                note_ar: demo_note.into(),
                 payload: PayloadLocation::Missing,
             },
         ];
@@ -2311,7 +2331,7 @@ impl AppState {
             partial_count: 1,
             unrecoverable_count: 4,
             files: demo_files,
-            scope_note_ar: "فحص للقراءة فقط لسجل NTFS $MFT".into(),
+            scope_note_ar: "نتائج تجريبية للعرض؛ لم يُفحص أي قرص.".into(),
         });
         s
     }
@@ -2554,6 +2574,87 @@ mod tests {
     }
 
     #[test]
+    fn overview_receipt_does_not_replace_cleaner_coverage_after_drive_fallback() {
+        use crate::fast_overview::{VolumeResult, VolumeStatus};
+        use fadda_core::{ScanCompletenessReport, ScanMode};
+
+        let drive = |letter: &str| NativeDriveInfo {
+            letter: letter.into(),
+            label: "Synthetic".into(),
+            drive_type: "SSD".into(),
+            filesystem: "NTFS".into(),
+            total_bytes: 4096,
+            free_bytes: 2048,
+            used_bytes: 2048,
+            is_system_drive: false,
+        };
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![drive("D"), drive("C")],
+            has_quarantine: false,
+            settings: FaddaSettings::default(),
+        });
+        assert_eq!(state.cleaner_drive, "D");
+        state.fast_overview = OverviewState::synthetic_demo();
+        let overview_c = |state: &AppState| {
+            state
+                .fast_overview
+                .rows()
+                .find(|row| row.letter == b'C')
+                .map(|row| row.status)
+        };
+        let names_only = overview_c(&state);
+        assert!(matches!(
+            names_only,
+            Some(VolumeStatus::Done(VolumeResult::Complete {
+                identity_name_rows: 1..,
+                ..
+            }))
+        ));
+        assert!(state.summary.is_none() && state.completed_clean_scan.is_none());
+
+        let report = ScanCompletenessReport {
+            scan_mode: ScanMode::WalkFallback,
+            base_index_mode: ScanMode::WalkFallback,
+            target_root: r"D:\".into(),
+            indexed_dirs: 2,
+            permission_denied_dirs: 1,
+            ..Default::default()
+        };
+        let partial_notice = report.arabic_status_line();
+        assert!(partial_notice.contains("مجلدات لم تُفحص: 1"));
+        let scan_id = state.begin_clean_scan();
+        state.cleaner_busy = true;
+        let analyzed_d = || WorkerEvent::Analyzed {
+            drive: "D".into(),
+            scan_id,
+            summary: UiSummary::from_items(&[], 4, false, None, None, Some(partial_notice.clone())),
+            items: vec![],
+            inventory: None,
+            has_quarantine: false,
+        };
+        state.apply_event(analyzed_d());
+        assert_eq!(state.completed_clean_scan, Some(scan_id));
+        assert_eq!(
+            state
+                .summary
+                .as_ref()
+                .and_then(|sum| sum.completeness_notice_ar.as_deref()),
+            Some(partial_notice.as_str()),
+        );
+        assert_eq!(overview_c(&state), names_only);
+
+        // Losing the selected drive exercises the portable fallback reducer,
+        // not the Windows-only drive picker.
+        state.apply_event(WorkerEvent::Drives(vec![drive("C")]));
+        assert_eq!(state.cleaner_drive, "C");
+        assert!(state.summary.is_none() && state.completed_clean_scan.is_none());
+        state.apply_event(analyzed_d());
+        assert!(state.summary.is_none() && state.completed_clean_scan.is_none());
+        assert_eq!(overview_c(&state), names_only);
+    }
+
+    #[test]
     fn partial_smart_quarantine_invalidates_stale_inventory() {
         let mut state = AppState::demo_preview(r"G:\Fadda".into(), false);
         state.inventory = Some(DriveInventoryReport::default());
@@ -2730,6 +2831,18 @@ mod tests {
     }
 
     #[test]
+    fn demo_recovery_captions_disclose_that_no_content_was_read() {
+        let state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        let report = state.undelete_report.expect("demo Recovery report");
+        assert_eq!(report.scope_note_ar, "نتائج تجريبية للعرض؛ لم يُفحص أي قرص.");
+        assert!(!report.files.is_empty());
+        for row in report.files {
+            assert!(matches!(row.payload, PayloadLocation::Missing));
+            assert_eq!(row.note_ar, "بيانات تجريبية للعرض؛ لم يُقرأ محتوى الملف.");
+        }
+    }
+
+    #[test]
     fn undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report() {
         use crate::layout::{build_scene, DrawCmd, UiAction};
 
@@ -2848,8 +2961,15 @@ mod tests {
 
         assert!(!st.undelete_busy());
         let text = &st.undelete_status.as_ref().unwrap().text;
-        assert!(text.contains(r"G:\Submitted"));
+        assert!(!text.contains(r"G:\Submitted"));
         assert!(!text.contains(r"D:\Different"));
+        assert_eq!(
+            st.visible_recovery_save_details()
+                .unwrap()
+                .destination
+                .as_deref(),
+            Some(Path::new(r"G:\Submitted"))
+        );
         assert!(text.contains("نسخة مستخرجة"));
         assert!(text.contains("ما اتقارنتش بالأصل"));
     }
@@ -2865,7 +2985,8 @@ mod tests {
         });
         let status = st.undelete_status.unwrap();
         assert_eq!(status.tone, StatusTone::Warning);
-        assert!(status.text.contains("نسخة مستخرجة من غير مقارنة بالأصل"));
+        assert!(status.text.contains("نسخة مستخرجة"));
+        assert!(status.text.contains("ما اتقارنتش بالأصل"));
         assert!(status.text.contains("تعذّر حفظ 1"));
     }
 
@@ -2889,7 +3010,7 @@ mod tests {
         assert!(status.text.contains("اتحفظت 1 نسخة"));
         assert!(status.text.contains("منها 1 جزئية أو غير مؤكدة"));
         assert!(status.text.contains("ما اتقارنتش بالأصل"));
-        assert!(status.text.contains(r"G:\Submitted"));
+        assert!(!status.text.contains(r"G:\Submitted"));
         assert!(!status.text.contains("تعذّر حفظ"));
 
         st.apply_event(summarize_undelete_saves([
@@ -2900,7 +3021,13 @@ mod tests {
         assert_eq!(mixed.tone, StatusTone::Warning);
         assert!(mixed.text.contains("منها 1 جزئية أو غير مؤكدة"));
         assert!(mixed.text.contains("تعذّر حفظ 1"));
-        assert!(mixed.text.contains("synthetic write failure"));
+        assert_eq!(
+            st.visible_recovery_save_details()
+                .unwrap()
+                .first_error
+                .as_deref(),
+            Some("synthetic write failure")
+        );
     }
 
     #[test]
@@ -2914,6 +3041,13 @@ mod tests {
         });
         let banner = st.undelete_status.as_ref().expect("banner set");
         assert_eq!(banner.tone, StatusTone::Error);
-        assert!(banner.text.contains("Access denied"));
+        assert!(!banner.text.contains("Access denied"));
+        assert!(st
+            .visible_recovery_save_details()
+            .unwrap()
+            .first_error
+            .as_deref()
+            .unwrap()
+            .contains("Access denied"));
     }
 }
