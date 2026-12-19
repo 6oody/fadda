@@ -109,7 +109,9 @@ function Test-FaddaWalkRepeat($profiles, $candidateExe, $sourceA, $sourceB, $rep
     foreach ($run in $invocations) {
         $profile = $run.Profile
         $report.stage = 'walk-repeat-verify-' + $profile.Id + '-' + $run.Slot
-        $scan = Get-Content -LiteralPath (Join-Path $run.Cache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
+        $scanJson = Get-Content -LiteralPath (Join-Path $run.Cache 'last_scan_completeness.json') -Raw
+        Assert-FaddaMeasuredWalkIterationZero $scanJson
+        $scan = $scanJson | ConvertFrom-Json
         $metricsJson = Get-Content -LiteralPath (Join-Path $run.Cache 'analyze_benchmark.json') -Raw
         $metrics = $metricsJson | ConvertFrom-Json
         $verified = $profile.Evidence.inventory

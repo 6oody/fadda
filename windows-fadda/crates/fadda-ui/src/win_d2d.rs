@@ -3840,32 +3840,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compact_data_rescue_receipt_and_arabic_destination_fit_separately() {
-        use crate::state::TransferSubTab;
+    fn assert_receipt_text_fits(scene: &Scene, receipt: &str, runs: &[(&str, bool)]) {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
-
         const EPS: f32 = 0.75;
-        const SUMMARY: &str = "اتنسخ المحتوى الأساسي لـ 1 ملف عادي. ممكن تكون فيه عناصر اتخطّت.";
-        let destination = Path::new(fadda_mover::RESCUE_DESTINATION_ROOT)
-            .join("أحمد عبد الرحمن")
-            .join("Documents");
-        let target = destination.to_string_lossy().into_owned();
-        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
-        state.tab = ActiveTab::Transfer;
-        state.transfer_subtab = TransferSubTab::DataRescue;
-        state.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome {
-            copied_files: 1,
-            copied_bytes: 19,
-            dest_path: destination,
-            message_ar: format!("{SUMMARY} الحفظ: {target}"),
-        })));
-        let scene = build_scene(&state, 640.0, 720.0, None, None);
         let _com = init_com();
         let mut d2d = D2dResources::new().expect("native DirectWrite resources");
         let mut previous_bottom = 0.0f32;
 
-        for (expected, expected_rtl) in [(SUMMARY, true), (target.as_str(), false)] {
+        for &(expected, expected_rtl) in runs {
             let (rect, key) = scene
                 .cmds
                 .iter()
@@ -3893,7 +3875,7 @@ mod tests {
                     )),
                     _ => None,
                 })
-                .expect("separate Data Rescue receipt text run");
+                .unwrap_or_else(|| panic!("{receipt} receipt missing distinct text: {expected}"));
             assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
             assert!(rect.y >= previous_bottom);
             previous_bottom = rect.bottom();
@@ -3927,12 +3909,57 @@ mod tests {
                         && [ink.left, ink.top, ink.right, ink.bottom]
                             .iter()
                             .all(|edge| *edge <= EPS),
-                    "Data Rescue receipt overflows {}×{} DIP: {expected}: {m:?} {ink:?} {lines:?}",
+                    "{receipt} receipt overflows {}×{} DIP: {expected}: {m:?} {ink:?} {lines:?}",
                     rect.w,
                     rect.h,
                 );
             }
         }
+    }
+
+    #[test]
+    fn compact_data_rescue_receipt_and_arabic_destination_fit_separately() {
+        use crate::state::TransferSubTab;
+
+        const SUMMARY: &str = "اتنسخ المحتوى الأساسي لـ 1 ملف عادي. ممكن تكون فيه عناصر اتخطّت.";
+        let destination = Path::new(fadda_mover::RESCUE_DESTINATION_ROOT)
+            .join("أحمد عبد الرحمن")
+            .join("Documents");
+        let target = destination.to_string_lossy().into_owned();
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome {
+            copied_files: 1,
+            copied_bytes: 19,
+            dest_path: destination,
+            message_ar: format!("{SUMMARY} الحفظ: {target}"),
+        })));
+        let scene = build_scene(&state, 640.0, 720.0, None, None);
+        assert_receipt_text_fits(
+            &scene,
+            "Data Rescue",
+            &[(SUMMARY, true), (target.as_str(), false)],
+        );
+    }
+
+    #[test]
+    fn compact_archive_restore_actual_destination_and_unread_output_caveat_fit() {
+        const DEST: &str = r"H:\Restored Files\مشروع محلي\Documents\Archive checkpoint";
+        const UNREAD: &str = "الناتج ما اتقراش تاني.";
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_event(WorkerEvent::BackupRestored {
+            outcome: fadda_mover::BackupOutcome {
+                archive_path: PathBuf::from(DEST),
+                files_processed: 2,
+                total_bytes: 16,
+                message_ar: "synthetic receipt; no filesystem activity".into(),
+            },
+            backups: vec![],
+        });
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        assert_receipt_text_fits(&scene, "Archive restore", &[(UNREAD, true), (DEST, false)]);
     }
 
     #[test]

@@ -15,6 +15,26 @@ function New-FaddaAnalyzePhaseProvenance([string]$Checkout, [string]$Source, [st
     }
 }
 
+function Assert-FaddaMeasuredWalkIterationZero([string]$Json) {
+    # Only this writer's explicit integer zero is measured; legacy/malformed receipts fail closed.
+    $document = [System.Text.Json.JsonDocument]::Parse($Json)
+    try {
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            throw 'Invalid walk completeness receipt'
+        }
+        $fields = @($document.RootElement.EnumerateObject() | Where-Object {
+            $_.Name -ieq 'walk_directory_iteration_errors'
+        })
+        if ($fields.Count -ne 1 -or $fields[0].Name -cne 'walk_directory_iteration_errors' -or
+            $fields[0].Value.ValueKind -ne [System.Text.Json.JsonValueKind]::Number -or
+            $fields[0].Value.GetRawText() -cne '0') {
+            throw 'Walk completeness requires a measured zero directory iteration error count'
+        }
+    } finally {
+        $document.Dispose()
+    }
+}
+
 function ConvertFrom-FaddaAnalyzePhases([string]$Json, [string[]]$StdoutLines,
     [string]$FixtureRoot, [string]$FixtureCache, [ValidateSet('5', '50005')][int]$ExpectedFiles = 5) {
     # Parse strictly without ConvertFrom-Json silently retaining only the last duplicate key.
@@ -429,7 +449,9 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
 
         $expectedExtraLinks = if ($WalkAb) { 1 } else { 0 }
         $report.stage = 'verify-inventory-' + $profile.Id
-        $scan = Get-Content -LiteralPath (Join-Path $cache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
+        $scanJson = Get-Content -LiteralPath (Join-Path $cache 'last_scan_completeness.json') -Raw
+        Assert-FaddaMeasuredWalkIterationZero $scanJson
+        $scan = $scanJson | ConvertFrom-Json
         $metricsPath = Join-Path $cache 'analyze_benchmark.json'
         $verifyPhases = $null -ne $AnalyzePhaseProvenance -and $profile.Id -ceq 'a'
         if ($verifyPhases) {
@@ -490,7 +512,9 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         if ($WalkAb) {
             $report.stage = 'verify-walk-ab-' + $profile.Id
             $candidateCache = $profile.CandidateRun.Cache
-            $candidate = Get-Content -LiteralPath (Join-Path $candidateCache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
+            $candidateJson = Get-Content -LiteralPath (Join-Path $candidateCache 'last_scan_completeness.json') -Raw
+            Assert-FaddaMeasuredWalkIterationZero $candidateJson
+            $candidate = $candidateJson | ConvertFrom-Json
             $candidateMetrics = Get-Content -LiteralPath (Join-Path $candidateCache 'analyze_benchmark.json') -Raw | ConvertFrom-Json
             $candidateWalk = Read-FixtureWalkProfile $candidateCache $candidate 'single_handle'
             if ($candidate.indexed_files -ne $expectedFiles -or $candidate.indexed_logical_bytes -ne $expectedBytes -or
