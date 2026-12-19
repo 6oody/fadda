@@ -7,8 +7,9 @@
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::state::{
-    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
-    ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter, UndeleteSubTab,
+    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
+    StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
+    UndeleteSubTab,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::AppUsageStatus;
@@ -285,6 +286,8 @@ pub enum DrawCmd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiAction {
     SwitchTab(ActiveTab),
+    OpenHomeGoal(HomeGoal),
+    ToggleHomeTasks,
     ToggleTheme,
     ElevateAdmin,
     RefreshDrives,
@@ -522,7 +525,9 @@ impl Scene {
 fn scoped_keyboard_action(action: &UiAction) -> bool {
     matches!(
         action,
-        UiAction::RunFastOverview
+        UiAction::OpenHomeGoal(_)
+            | UiAction::ToggleHomeTasks
+            | UiAction::RunFastOverview
             | UiAction::CancelFastOverview
             | UiAction::PickAdvisoryProfile
             | UiAction::RunProfileAdvisory
@@ -765,17 +770,6 @@ impl<'a> Builder<'a> {
     }
 }
 
-fn avatar_color(category: &str) -> Color {
-    match category.to_ascii_lowercase().as_str() {
-        "games" | "gaming" => Color::rgb(124, 58, 237),
-        "development" | "dev" => Color::rgb(15, 108, 189),
-        "design" | "creative" => Color::rgb(217, 70, 239),
-        "media" | "video" => Color::rgb(225, 29, 72),
-        "browser" | "internet" => Color::rgb(2, 132, 199),
-        _ => Color::rgb(14, 122, 62),
-    }
-}
-
 pub fn build_scene(
     state: &AppState,
     width: f32,
@@ -785,7 +779,7 @@ pub fn build_scene(
 ) -> Scene {
     let scroll = state.current_scroll();
     let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
-    if state.tab == ActiveTab::Overview && scroll > scene.max_scroll {
+    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
         // A scope change or resize can shrink the page. Render and hit-test from the
         // same clamped geometry immediately, even when the animation timer is idle.
         build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll)
@@ -804,7 +798,11 @@ fn build_scene_at_scroll(
 ) -> Scene {
     let w = width.max(640.0);
     let h = height.max(460.0);
-    let p = Palette::for_theme(state.theme);
+    let p = if state.tab == ActiveTab::Home {
+        home_palette(state.theme)
+    } else {
+        Palette::for_theme(state.theme)
+    };
     let mut b = Builder::new(p, hovered, pressed);
 
     // Full canvas background
@@ -852,6 +850,7 @@ fn build_scene_at_scroll(
     }
 
     y = match state.tab {
+        ActiveTab::Home => build_home_tab(&mut b, state.home_more, col_x, y, col_w),
         ActiveTab::Cleaner => build_cleaner_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::AppMove => build_appmove_tab(&mut b, state, col_x, y, col_w),
         ActiveTab::Transfer => build_transfer_tab(&mut b, state, col_x, y, col_w),
@@ -900,9 +899,9 @@ fn build_scene_at_scroll(
                     | UiAction::CancelProfileAdvisory
             )
         });
-    } else if state.tab != ActiveTab::Cleaner {
+    } else if !matches!(state.tab, ActiveTab::Home | ActiveTab::Cleaner) {
         b.keyboard_targets.clear();
-    } else if state.pending_clean.is_some() {
+    } else if state.tab == ActiveTab::Cleaner && state.pending_clean.is_some() {
         b.keyboard_targets.retain(|h| {
             matches!(
                 h.action,
@@ -950,7 +949,8 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         emblem_size,
         emblem_size,
     );
-    b.fill_rounded(emblem_rect, 11.0, p.accent);
+    let home = state.tab == ActiveTab::Home;
+    b.fill_rounded(emblem_rect, 11.0, if home { p.card_alt } else { p.accent });
     b.cmds.push(DrawCmd::Icon {
         kind: IconKind::BrandEmblem,
         rect: Rect::new(
@@ -959,7 +959,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
             emblem_size - 16.0,
             emblem_size - 16.0,
         ),
-        color: Color::WHITE,
+        color: if home { p.ink } else { Color::WHITE },
     });
 
     let title_x = sb.x + pad;
@@ -976,7 +976,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         false,
     );
     b.text(
-        "منظّف ويندوز الذكي",
+        "المساحة والملفات",
         Rect::new(title_x, 45.0, title_w, 18.0),
         11.5,
         TextWeight::Regular,
@@ -987,12 +987,14 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         false,
     );
 
-    b.hairline(sb.x + pad, sb.right() - pad, 82.0);
+    if !home {
+        b.hairline(sb.x + pad, sb.right() - pad, 82.0);
+    }
 
     // Navigation items
     let mut ny = 96.0;
     let footer_h = 132.0;
-    let nav_step = ((sb.h - footer_h - ny - 16.0) / ActiveTab::ALL.len() as f32).clamp(33.0, 50.0);
+    let nav_step = ((sb.h - footer_h - ny - 16.0) / ActiveTab::ALL.len() as f32).clamp(30.0, 50.0);
     let nav_height = nav_step - 6.0;
     for tab in ActiveTab::ALL {
         let act = UiAction::SwitchTab(tab);
@@ -1002,22 +1004,24 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
 
         if active {
             b.fill_rounded(item_rect, 9.0, p.nav_active);
-            // Fluent right-side indicator pill
-            b.fill_rounded(
-                Rect::new(
-                    item_rect.right() - 4.0,
-                    item_rect.y + (nav_height - 22.0) / 2.0,
-                    3.5,
-                    22.0,
-                ),
-                2.0,
-                p.accent,
-            );
+            if !home {
+                b.fill_rounded(
+                    Rect::new(
+                        item_rect.right() - 4.0,
+                        item_rect.y + (nav_height - 22.0) / 2.0,
+                        3.5,
+                        22.0,
+                    ),
+                    2.0,
+                    p.accent,
+                );
+            }
         } else if hovered {
             b.fill_rounded(item_rect, 9.0, p.nav_hover);
         }
 
         let icon_kind = match tab {
+            ActiveTab::Home => IconKind::BrandEmblem,
             ActiveTab::Cleaner => IconKind::Cleaner,
             ActiveTab::AppMove => IconKind::AppMove,
             ActiveTab::Transfer => IconKind::Folder,
@@ -1071,10 +1075,14 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
 
     // Admin status / Elevate button
     let admin_rect = Rect::new(sb.x + 14.0, footer_y + 14.0, sb.w - 28.0, 36.0);
-    if state.tab == ActiveTab::Overview {
+    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) {
         b.fill_rounded(admin_rect, 9.0, p.card_alt);
         b.text(
-            "للقراءة فقط • بدون طلب صلاحيات",
+            if state.tab == ActiveTab::Home {
+                "اختار المهمة الأول"
+            } else {
+                "للقراءة فقط • بدون طلب صلاحيات"
+            },
             admin_rect,
             11.5,
             TextWeight::Regular,
@@ -1190,7 +1198,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
 
     // Subtle footer signature
     b.text(
-        "Rust • Direct2D • v2.0",
+        concat!("v", env!("CARGO_PKG_VERSION")),
         Rect::new(sb.x + 14.0, footer_y + 102.0, sb.w - 28.0, 18.0),
         10.5,
         TextWeight::Regular,
@@ -1255,6 +1263,298 @@ fn build_page_header(
     y + 66.0
 }
 
+/// A quieter neutral surface for the entry page. Existing feature palettes
+/// and native Windows window controls remain unchanged.
+fn home_palette(theme: ThemeMode) -> Palette {
+    let base = Palette::for_theme(theme);
+    match theme {
+        ThemeMode::Light => Palette {
+            canvas: Color::WHITE,
+            sidebar: Color::rgb(245, 247, 247),
+            card: Color::rgb(250, 251, 251),
+            card_alt: Color::rgb(233, 233, 236),
+            border: Color::rgb(221, 222, 226),
+            hairline: Color::rgb(226, 226, 230),
+            ink: Color::rgb(28, 28, 30),
+            muted: Color::rgb(91, 91, 96),
+            accent: Color::rgb(18, 102, 99),
+            nav_active: Color::rgb(225, 240, 238),
+            nav_hover: Color::rgb(230, 230, 233),
+            ghost_bg: Color::rgb(233, 233, 236),
+            ghost_hover: Color::rgb(242, 242, 245),
+            ..base
+        },
+        ThemeMode::Dark => Palette {
+            canvas: Color::rgb(27, 27, 29),
+            sidebar: Color::rgb(35, 35, 38),
+            card: Color::rgb(40, 40, 43),
+            card_alt: Color::rgb(49, 49, 52),
+            border: Color::rgb(63, 63, 67),
+            hairline: Color::rgb(57, 57, 60),
+            ink: Color::rgb(242, 242, 244),
+            muted: Color::rgb(176, 176, 183),
+            accent: Color::rgb(118, 174, 252),
+            nav_active: Color::rgb(45, 60, 81),
+            nav_hover: Color::rgb(46, 46, 50),
+            ghost_bg: Color::rgb(49, 49, 52),
+            ghost_hover: Color::rgb(48, 48, 52),
+            ..base
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HomeRow {
+    goal: HomeGoal,
+    icon: IconKind,
+    title: &'static str,
+    detail: &'static str,
+}
+
+impl HomeRow {
+    const fn new(
+        goal: HomeGoal,
+        icon: IconKind,
+        title: &'static str,
+        detail: &'static str,
+    ) -> Self {
+        Self {
+            goal,
+            icon,
+            title,
+            detail,
+        }
+    }
+}
+
+const HOME_SPACE: [HomeRow; 2] = [
+    HomeRow::new(
+        HomeGoal::Clean,
+        IconKind::Cleaner,
+        "فضّي مساحة",
+        "راجع اقتراحات التنظيف قبل ما تختار أي حاجة.",
+    ),
+    HomeRow::new(
+        HomeGoal::InspectDrives,
+        IconKind::Folder,
+        "استعرض الأقراص",
+        "جرّب حصر أسماء الملفات على الأقراص المحلية.",
+    ),
+];
+const HOME_FILES: [HomeRow; 3] = [
+    HomeRow::new(
+        HomeGoal::RecoverDeleted,
+        IconKind::Undelete,
+        "دوّر على ملفات اتحذفت",
+        "اختار قرص الفحص ومجلد الحفظ، وبعدين راجع النتائج.",
+    ),
+    HomeRow::new(
+        HomeGoal::ArchiveFiles,
+        IconKind::Shield,
+        "اعمل نسخة أو استعد منها",
+        "احفظ ملفاتك الشخصية في أرشيف، أو استعد من نسخة موجودة.",
+    ),
+    HomeRow::new(
+        HomeGoal::MoveApps,
+        IconKind::AppMove,
+        "انقل برنامج لقرص تاني",
+        "شوف البرامج اللي ينفع تنقلها قبل تأكيد النقل.",
+    ),
+];
+const HOME_MORE: [HomeRow; 8] = [
+    HomeRow::new(
+        HomeGoal::BrowseIndexedFiles,
+        IconKind::Folder,
+        "افتح شجرة الملفات",
+        "استعرض المجلدات وأحجام الملفات المفهرسة.",
+    ),
+    HomeRow::new(
+        HomeGoal::VerifyDuplicates,
+        IconKind::Check,
+        "تحقّق من الملفات المتكررة",
+        "اختار الملفات بنفسك وقارنها من غير تنظيف.",
+    ),
+    HomeRow::new(
+        HomeGoal::MoveFolders,
+        IconKind::Folder,
+        "انقل مجلد شخصي",
+        "زي مجلد التنزيلات أو المستندات.",
+    ),
+    HomeRow::new(
+        HomeGoal::InspectDiskHealth,
+        IconKind::Shield,
+        "راجع صحة الأقراص",
+        "افتح معلومات حالة الأقراص.",
+    ),
+    HomeRow::new(
+        HomeGoal::ProtectFiles,
+        IconKind::Shield,
+        "افتح أدوات الحماية",
+        "خيارات خزنة الملفات وصورة القرص.",
+    ),
+    HomeRow::new(
+        HomeGoal::CopyFromOfflineDisk,
+        IconKind::Folder,
+        "انسخ ملفات من قرص موصّل",
+        "راجع مجلدات المستخدمين على قرص الجهاز التاني.",
+    ),
+    HomeRow::new(
+        HomeGoal::ProductKeys,
+        IconKind::Settings,
+        "افتح صفحة مفاتيح المنتجات",
+        "عرض أو تصدير المفاتيح المتاحة على الجهاز.",
+    ),
+    HomeRow::new(
+        HomeGoal::Settings,
+        IconKind::Settings,
+        "افتح الإعدادات",
+        "اضبط المظهر وخيارات فضّي.",
+    ),
+];
+
+fn build_home_tab(b: &mut Builder<'_>, show_more: bool, x: f32, y: f32, w: f32) -> f32 {
+    let p = b.p;
+    b.text(
+        "اختار مهمة",
+        Rect::new(x + 6.0, y + 3.0, w - 12.0, 33.0),
+        24.0,
+        TextWeight::Bold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "اختار اللي محتاجه. فضّي هيفتح الصفحة من غير ما يبدأ المهمة.",
+        Rect::new(x + 6.0, y + 39.0, w - 12.0, 36.0),
+        13.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    let mut y = y + 80.0;
+    for (heading, rows) in [
+        ("المساحة والتنظيف", HOME_SPACE.as_slice()),
+        ("استعادة ونقل الملفات", HOME_FILES.as_slice()),
+    ] {
+        b.text(
+            heading,
+            Rect::new(x + 8.0, y, w - 16.0, 22.0),
+            12.5,
+            TextWeight::SemiBold,
+            p.accent,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        y = build_home_group(b, x, y + 26.0, w, rows) + 12.0;
+    }
+
+    let disclosure = Rect::new(x, y, w, 53.0);
+    b.card(disclosure);
+    let action = UiAction::ToggleHomeTasks;
+    if b.is_hovered(&action) || b.is_pressed(&action) {
+        b.fill_rounded(disclosure, 12.0, p.ghost_hover);
+    }
+    b.text(
+        "مهام تانية",
+        Rect::new(x + 36.0, y + 3.0, w - 50.0, 25.0),
+        14.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "اختصارات للملفات والأقراص والإعدادات.",
+        Rect::new(x + 36.0, y + 29.0, w - 50.0, 19.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.cmds.push(DrawCmd::Icon {
+        kind: if show_more {
+            IconKind::ChevronDown
+        } else {
+            IconKind::ChevronLeft
+        },
+        rect: Rect::new(x + 13.0, y + 20.0, 13.0, 13.0),
+        color: p.muted,
+    });
+    b.push_hit(disclosure, action);
+    if show_more {
+        build_home_group(b, x, disclosure.bottom() + 8.0, w, &HOME_MORE)
+    } else {
+        disclosure.bottom()
+    }
+}
+
+fn build_home_group(b: &mut Builder<'_>, x: f32, y: f32, w: f32, rows: &[HomeRow]) -> f32 {
+    let p = b.p;
+    const ROW_H: f32 = 58.0;
+    let group = Rect::new(x, y, w, ROW_H * rows.len() as f32);
+    b.card(group);
+    for (i, item) in rows.iter().enumerate() {
+        let row = Rect::new(x + 3.0, y + i as f32 * ROW_H, w - 6.0, ROW_H);
+        let action = UiAction::OpenHomeGoal(item.goal);
+        if i > 0 {
+            b.hairline(row.x + 34.0, row.right() - 40.0, row.y);
+        }
+        if b.is_pressed(&action) || b.is_hovered(&action) {
+            b.fill_rounded(
+                Rect::new(row.x + 2.0, row.y + 3.0, row.w - 4.0, row.h - 6.0),
+                7.0,
+                p.ghost_hover,
+            );
+        }
+        b.cmds.push(DrawCmd::Icon {
+            kind: item.icon,
+            rect: Rect::new(row.right() - 32.0, row.y + 19.0, 19.0, 19.0),
+            color: p.muted,
+        });
+        b.cmds.push(DrawCmd::Icon {
+            kind: IconKind::ChevronLeft,
+            rect: Rect::new(row.x + 12.0, row.y + 23.0, 12.0, 12.0),
+            color: p.muted,
+        });
+        b.text(
+            item.title,
+            Rect::new(row.x + 32.0, row.y + 4.0, row.w - 75.0, 23.0),
+            15.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            item.detail,
+            Rect::new(row.x + 32.0, row.y + 28.0, row.w - 75.0, 30.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+        b.push_hit(row, action);
+    }
+    group.bottom()
+}
+
 fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     let overview = &state.fast_overview;
@@ -1266,7 +1566,7 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         )
     } else {
         (
-            "ابدأ النظرة",
+            "افحص الأقراص",
             !state.profile_advisory.busy(),
             UiAction::RunFastOverview,
         )
@@ -1277,17 +1577,23 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y,
         w,
         "نظرة على الأقراص",
-        "فحص تجريبي سريع • للقراءة فقط",
+        "مساران منفصلان • للقراءة فقط",
         Some(button),
     );
-    let info = StatusBanner {
-        tone: StatusTone::Info,
-        text: "للأقراص المحلية الثابتة: تغطية أسماء وهويات NTFS فقط. الأحجام والمساحة الفعلية وترشيحات الحذف غير متاحة.".into(),
-    };
     // Keep the drive rows and profile controls at their existing positions.
     let counts = overview.progress_summary();
     let scope_height = if counts.is_some() { 48.0 } else { 60.0 };
-    b.status_banner(Rect::new(x, y, w, scope_height), &info);
+    b.text(
+        "فحص الأقراص المحلية الثابتة يعرض أسماء وهويات NTFS فقط. الأحجام والمساحة الفعلية وترشيحات الحذف غير متاحة.",
+        Rect::new(x + 12.0, y, w - 24.0, scope_height),
+        12.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
     y += scope_height + 12.0;
 
     let progress = if overview.cancelling() {
@@ -1440,8 +1746,18 @@ fn build_profile_advisory(
         },
     );
     b.card(card);
+    let step = if view.busy() {
+        "مراجعة الحساب المختار"
+    } else {
+        match view.outcome() {
+            Some(Ok(_)) => "نتيجة مراجعة الحساب",
+            Some(Err(_)) => "مراجعة الحساب لم تكتمل",
+            None if view.profile().is_some() => "ابدأ مراجعة الحساب",
+            None => "اختار حساب للمراجعة",
+        }
+    };
     b.text(
-        "ملاحظات لحساب تختاره",
+        step,
         Rect::new(x + 12.0, y + 7.0, w - 24.0, 25.0),
         14.5,
         TextWeight::Bold,
@@ -1452,7 +1768,7 @@ fn build_profile_advisory(
         false,
     );
     b.text(
-        "اختر مجلّد حساب واحد تحت Users. هنراجع خصائص ملفات مؤقتة وكاش فايرفوكس فقط، من غير قراءة المحتوى أو الحذف.",
+        "مراجعة اختيارية لحساب واحد داخل Users. هنراجع خصائص الملفات المؤقتة وكاش فايرفوكس فقط، من غير قراءة المحتوى أو الحذف.",
         Rect::new(x + 12.0, y + 37.0, w - 24.0, 40.0),
         12.0, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
     );
@@ -1489,7 +1805,7 @@ fn build_profile_advisory(
         )
     } else {
         (
-            "اعرض الملاحظات",
+            "ابدأ المراجعة",
             view.profile().is_some() && !state.fast_overview.busy(),
             UiAction::RunProfileAdvisory,
         )
@@ -3042,17 +3358,11 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         x,
         y,
         w,
-        "البرامج والمجلدات",
-        "انقل البرامج والمجلدات الشخصية لقرص آخر بأمان، واكتشف البرامج غير المستخدمة لإزالتها",
+        "نقل داخل الجهاز",
+        "بين أقراص الكمبيوتر ده، مش لجهاز تاني.",
         Some(("تحديث القائمة", !state.apps_busy, UiAction::RefreshApps)),
     );
 
-    // Sub-tab switcher: App Migration / Unused Advisor & Manage / Move Personal Folders
-    let unused_cnt = state
-        .all_apps
-        .iter()
-        .filter(|a| a.usage_status.is_unused_candidate())
-        .count();
     let subbar = Rect::new(x, y, w, 46.0);
     b.card(subbar);
     let gap = 8.0;
@@ -3061,104 +3371,25 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
         let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
         let active = state.app_subtab == *sub;
-        let lbl = match sub {
-            AppSubTab::Move => format!("{} ({})", sub.label_ar(), state.apps.len()),
-            AppSubTab::UnusedAndManage => format!("{} ({})", sub.label_ar(), unused_cnt),
-            AppSubTab::PersonalFolders => {
-                format!("{} ({})", sub.label_ar(), state.personal_folders.len())
-            }
+        let label = match sub {
+            AppSubTab::Move => "نقل البرامج",
+            AppSubTab::UnusedAndManage => "استخدام البرامج",
+            AppSubTab::PersonalFolders => "مجلداتك",
         };
         b.button(
             brect,
-            &lbl,
-            if active { p.accent } else { p.ghost_bg },
-            if active {
-                p.accent_hover
-            } else {
-                p.ghost_hover
-            },
-            if active { Color::WHITE } else { p.ink },
-            if active { None } else { Some(p.border) },
+            label,
+            if active { p.accent_soft } else { p.card },
+            p.ghost_hover,
+            if active { p.accent } else { p.ink },
+            Some(p.border),
             true,
             UiAction::SetAppSubTab(*sub),
         );
     }
     y += 58.0;
 
-    // Target drive control bar card (used by Move Apps and Move Personal Folders)
-    let bar_rect = Rect::new(x, y, w, 60.0);
-    b.card(bar_rect);
-    b.text(
-        "انقل إلى القرص:",
-        Rect::new(bar_rect.right() - 122.0, bar_rect.y, 104.0, bar_rect.h),
-        13.0,
-        TextWeight::SemiBold,
-        p.ink,
-        true,
-        TextAlign::Right,
-        VAlign::Center,
-        false,
-    );
-
-    let mut px = bar_rect.right() - 130.0;
-    for d in &state.drives {
-        let pw = 46.0;
-        px -= pw;
-        let active = state.appmove_target_drive.eq_ignore_ascii_case(&d.letter);
-        let pill = Rect::new(px, bar_rect.y + 14.0, pw, 32.0);
-        let act = UiAction::SelectAppMoveTarget(d.letter.clone());
-        let bg = if active {
-            p.accent
-        } else if b.is_hovered(&act) {
-            p.ghost_hover
-        } else {
-            p.ghost_bg
-        };
-        b.fill_rounded(pill, 8.0, bg);
-        b.text(
-            format!("{}:", d.letter),
-            pill,
-            12.5,
-            TextWeight::SemiBold,
-            if active { Color::WHITE } else { p.ink },
-            false,
-            TextAlign::Center,
-            VAlign::Center,
-            false,
-        );
-        b.push_hit(pill, act);
-        px -= 6.0;
-    }
-
-    // Free space indicator for chosen target drive on the left
-    if let Some(target_drv) = state
-        .drives
-        .iter()
-        .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
-    {
-        let (label, bg, fg) = if target_drv.total_bytes == 0 {
-            ("السعة غير متاحة".to_string(), p.warning_bg, p.warning_fg)
-        } else {
-            (
-                format!(
-                    "متاح على {}: {}",
-                    target_drv.letter,
-                    format_bytes_human(target_drv.free_bytes)
-                ),
-                p.success_bg,
-                p.success_fg,
-            )
-        };
-        b.badge(
-            Rect::new(bar_rect.x + 16.0, bar_rect.y + 16.0, 178.0, 28.0),
-            &label,
-            bg,
-            fg,
-            true,
-        );
-    }
-
-    y += 72.0;
+    y = build_appmove_target_step(b, state, x, y, w);
 
     if let Some(ref status) = state.appmove_status {
         b.status_banner(Rect::new(x, y, w, 42.0), status);
@@ -3172,66 +3403,41 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         return build_personal_folders_panel(b, state, x, y, w);
     }
 
-    // Inline confirmation bar
-    if let Some(idx) = state.pending_move_idx {
-        if let Some(app) = state.apps.get(idx) {
-            let conf = Rect::new(x, y, w, 58.0);
-            b.fill_rounded(conf, 12.0, p.accent_soft);
-            b.stroke_rounded(conf, 12.0, 1.5, p.accent);
-            b.text(
-                format!(
-                    "تأكيد نقل {} ({}) من {}: إلى {}:؟",
-                    app.name,
-                    format_bytes_human(app.size_bytes),
-                    app.drive_letter,
-                    state.appmove_target_drive
-                ),
-                Rect::new(conf.x + 206.0, conf.y, (conf.w - 224.0).max(80.0), conf.h),
-                13.5,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.button(
-                Rect::new(conf.x + 12.0, conf.y + 12.0, 96.0, 34.0),
-                "تأكيد النقل",
-                p.accent,
-                p.accent_hover,
-                Color::WHITE,
-                None,
-                !state.apps_busy,
-                UiAction::ConfirmMoveApp(idx),
-            );
-            b.button(
-                Rect::new(conf.x + 116.0, conf.y + 12.0, 78.0, 34.0),
-                "إلغاء",
-                p.card,
-                p.ghost_hover,
-                p.ink,
-                Some(p.border),
-                true,
-                UiAction::CancelMoveApp,
-            );
-            y += 70.0;
+    // Keep the pending preview at the selected row, including after scrolling.
+    let mut pending = state.pending_move_idx.filter(|&idx| idx < state.apps.len());
+    if state.apps_busy {
+        if let Some(idx) = pending.take() {
+            y = build_appmove_confirmation(b, state, idx, x, y, w) + 12.0;
         }
     }
-
-    // Apps table card
-    let header_h = 44.0;
+    let header_h = 67.0;
     let body_h = if state.apps_busy || state.apps.is_empty() {
         132.0
     } else {
         state.apps.len().min(200) as f32 * 62.0
+            + if pending.is_some_and(|idx| idx < 200) {
+                APPMOVE_CONFIRM_HEIGHT
+            } else {
+                0.0
+            }
     };
     let card_rect = Rect::new(x, y, w, header_h + body_h);
     b.card(card_rect);
+    b.text(
+        "٢. اختار برنامج وراجع النقل",
+        Rect::new(x + 16.0, y + 7.0, w - 32.0, 29.0),
+        15.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
 
     b.text(
         "البرنامج",
-        Rect::new(card_rect.right() - 220.0, card_rect.y, 200.0, header_h),
+        Rect::new(x + 238.0, y + 38.0, w - 254.0, 28.0),
         12.5,
         TextWeight::SemiBold,
         p.muted,
@@ -3242,7 +3448,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     );
     b.text(
         "الإجراء",
-        Rect::new(card_rect.x + 18.0, card_rect.y, 92.0, header_h),
+        Rect::new(x + 14.0, y + 38.0, 88.0, 28.0),
         12.5,
         TextWeight::SemiBold,
         p.muted,
@@ -3253,7 +3459,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     );
     b.text(
         "الحجم",
-        Rect::new(card_rect.x + 124.0, card_rect.y, 82.0, header_h),
+        Rect::new(x + 112.0, y + 38.0, 73.0, 28.0),
         12.5,
         TextWeight::SemiBold,
         p.muted,
@@ -3264,7 +3470,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     );
     b.text(
         "القرص",
-        Rect::new(card_rect.x + 216.0, card_rect.y, 52.0, header_h),
+        Rect::new(x + 192.0, y + 38.0, 40.0, 28.0),
         12.5,
         TextWeight::SemiBold,
         p.muted,
@@ -3288,7 +3494,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             color: p.accent,
         });
         b.text(
-            "جارٍ البحث عن البرامج القابلة للنقل...",
+            "جارٍ تجهيز قائمة البرامج أو تنفيذ الطلب...",
             Rect::new(card_rect.x + 20.0, ry + 72.0, card_rect.w - 40.0, 24.0),
             13.5,
             TextWeight::Regular,
@@ -3300,9 +3506,9 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         );
     } else if state.apps.is_empty() {
         let msg = if state.apps_loaded {
-            "لم يتم العثور على برامج قابلة للنقل حالياً"
+            "مفيش برامج متاحة للنقل في القائمة دي."
         } else {
-            "اضغط «تحديث القائمة» لاكتشاف البرامج المثبتة القابلة للنقل"
+            "اعرض البرامج الأول، وبعدها اختار برنامج للمراجعة."
         };
         b.text(
             msg,
@@ -3334,41 +3540,17 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         }
     } else {
         for (i, app) in state.apps.iter().take(200).enumerate() {
-            if i > 0 {
+            if pending == Some(i) {
+                let confirm_x = x + 8.0;
+                ry = build_appmove_confirmation(b, state, i, confirm_x, ry, w - 16.0);
+            }
+            if i > 0 || pending == Some(i) {
                 b.hairline(card_rect.x + 16.0, card_rect.right() - 16.0, ry);
             }
             let row_h = 62.0;
 
-            // Colored initial avatar on right
-            let av_x = card_rect.right() - 52.0;
-            let av_y = ry + 13.0;
-            b.cmds.push(DrawCmd::FillCircle {
-                cx: av_x + 18.0,
-                cy: av_y + 18.0,
-                radius: 18.0,
-                color: avatar_color(&app.category),
-            });
-            let initial = app
-                .name
-                .chars()
-                .next()
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .unwrap_or_else(|| "A".into());
-            b.text(
-                initial,
-                Rect::new(av_x, av_y, 36.0, 36.0),
-                14.5,
-                TextWeight::Bold,
-                Color::WHITE,
-                false,
-                TextAlign::Center,
-                VAlign::Center,
-                false,
-            );
-
-            // Name & publisher
-            let name_x = card_rect.x + 278.0;
-            let name_w = (av_x - 12.0 - name_x).max(80.0);
+            let name_x = x + 238.0;
+            let name_w = w - 254.0;
             b.text(
                 &app.name,
                 Rect::new(name_x, ry + 10.0, name_w, 22.0),
@@ -3381,7 +3563,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
             let sub = if app.is_moved {
-                format!("منقول عبر Junction • {}", app.publisher)
+                format!("اتنقل قبل كده • {}", app.publisher)
             } else if app.publisher.is_empty() {
                 app.category.clone()
             } else {
@@ -3401,7 +3583,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
             // Drive badge
             b.badge(
-                Rect::new(card_rect.x + 220.0, ry + 19.0, 44.0, 24.0),
+                Rect::new(x + 192.0, ry + 19.0, 40.0, 24.0),
                 &format!("{}:", app.drive_letter),
                 if app.is_moved { p.success_bg } else { p.track },
                 if app.is_moved { p.success_fg } else { p.ink },
@@ -3411,7 +3593,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             // Size
             b.text(
                 format_bytes_human(app.size_bytes),
-                Rect::new(card_rect.x + 124.0, ry, 86.0, row_h),
+                Rect::new(x + 112.0, ry, 73.0, row_h),
                 13.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -3422,15 +3604,15 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             );
 
             // Action button
-            let act_rect = Rect::new(card_rect.x + 18.0, ry + 15.0, 92.0, 32.0);
+            let act_rect = Rect::new(x + 14.0, ry + 15.0, 88.0, 32.0);
             if app.is_moved {
                 b.button(
                     act_rect,
-                    "استعادة",
-                    p.success_bg,
+                    "رجّع لمكانه",
+                    p.card,
                     p.ghost_hover,
-                    p.success_fg,
-                    Some(p.success_fg),
+                    p.ink,
+                    Some(p.border),
                     !state.apps_busy,
                     UiAction::RestoreApp(app.id.clone()),
                 );
@@ -3438,15 +3620,15 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 .drive_letter
                 .eq_ignore_ascii_case(&state.appmove_target_drive)
             {
-                b.badge(act_rect, "هنا", p.track, p.muted, true);
+                b.badge(act_rect, "على الوجهة", p.track, p.muted, true);
             } else {
                 b.button(
                     act_rect,
-                    "انقل",
-                    p.accent_soft,
+                    "راجع النقل",
+                    p.card,
                     p.ghost_hover,
-                    p.accent,
-                    Some(p.accent),
+                    p.ink,
+                    Some(p.border),
                     !state.apps_busy,
                     UiAction::RequestMoveApp(i),
                 );
@@ -3457,6 +3639,223 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     }
 
     y + card_rect.h + 12.0
+}
+
+fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f32, w: f32) -> f32 {
+    let p = b.p;
+    let cols = (((w - 32.0 + 6.0) / 52.0).floor() as usize).max(1);
+    let rows = state.drives.len().max(1).div_ceil(cols);
+    let bar = Rect::new(x, y, w, 62.0 + rows as f32 * 38.0);
+    b.card(bar);
+    let caption = if state.app_subtab == AppSubTab::UnusedAndManage {
+        "وجهة نقل البرامج والمجلدات"
+    } else {
+        "١. اختار وجهة النقل"
+    };
+    b.text(
+        caption,
+        Rect::new(x + 16.0, y + 8.0, w - 32.0, 26.0),
+        15.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+
+    let allowed = state
+        .drives
+        .iter()
+        .any(|d| d.letter.eq_ignore_ascii_case("G"));
+    let explanation = if state.drives_busy && state.drives.is_empty() {
+        "جارٍ قراءة الأقراص"
+    } else if !allowed {
+        "قرص النقل المسموح مش ظاهر"
+    } else if !state.appmove_target_drive.eq_ignore_ascii_case("G") {
+        "اختار القرص المسموح"
+    } else {
+        "النقل مسموح إلى"
+    };
+    let gate_w = (w - 146.0).min(220.0);
+    let gate_x = bar.right() - 16.0 - gate_w;
+    b.text(
+        explanation,
+        Rect::new(gate_x + 36.0, y + 36.0, gate_w - 36.0, 19.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "G:",
+        Rect::new(gate_x, y + 36.0, 34.0, 19.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        false,
+        TextAlign::Center,
+        VAlign::Center,
+        false,
+    );
+    if let Some(d) = state
+        .drives
+        .iter()
+        .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
+    {
+        let (text, rtl) = if d.total_bytes == 0 {
+            ("المساحة مش معروفة".into(), true)
+        } else {
+            (format_bytes_human(d.free_bytes), false)
+        };
+        b.text(
+            text,
+            Rect::new(x + 16.0, y + 36.0, 102.0, 19.0),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            rtl,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        if d.total_bytes != 0 {
+            b.text(
+                "المتاح على الوجهة",
+                Rect::new(x + 16.0, y + 14.0, 112.0, 19.0),
+                10.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        }
+    }
+    for (i, d) in state.drives.iter().enumerate() {
+        let active = state.appmove_target_drive.eq_ignore_ascii_case(&d.letter);
+        let pill = Rect::new(
+            bar.right() - 16.0 - 46.0 - (i % cols) as f32 * 52.0,
+            bar.y + 60.0 + (i / cols) as f32 * 38.0,
+            46.0,
+            32.0,
+        );
+        let action = UiAction::SelectAppMoveTarget(d.letter.clone());
+        let bg = if active {
+            p.accent_soft
+        } else if b.is_hovered(&action) {
+            p.ghost_hover
+        } else {
+            p.card
+        };
+        b.fill_rounded(pill, 8.0, bg);
+        b.stroke_rounded(pill, 8.0, 1.0, if active { p.accent } else { p.border });
+        b.text(
+            format!("{}:", d.letter),
+            pill,
+            12.5,
+            TextWeight::SemiBold,
+            if active { p.accent } else { p.ink },
+            false,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.push_hit(pill, action);
+    }
+    y + bar.h + 12.0
+}
+
+const APPMOVE_CONFIRM_HEIGHT: f32 = 152.0;
+
+fn build_appmove_confirmation(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    idx: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let app = &state.apps[idx];
+    let card = Rect::new(x, y, w, APPMOVE_CONFIRM_HEIGHT);
+    b.fill_rounded(card, 10.0, p.sidebar);
+    b.stroke_rounded(card, 10.0, 1.0, p.border);
+    b.text(
+        "٣. اتأكد من البرنامج والوجهة",
+        Rect::new(x + 14.0, y + 8.0, w - 28.0, 23.0),
+        15.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        &app.name,
+        Rect::new(x + 14.0, y + 32.0, w - 28.0, 22.0),
+        14.0,
+        TextWeight::SemiBold,
+        p.ink,
+        false,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    let half = (w - 38.0) / 2.0;
+    for (cell_x, label, drive) in [
+        (x + w - 14.0 - half, "القرص الحالي", &app.drive_letter),
+        (x + 14.0, "القرص الوجهة", &state.appmove_target_drive),
+    ] {
+        b.text(
+            label,
+            Rect::new(cell_x, y + 60.0, half, 18.0),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{drive}:"),
+            Rect::new(cell_x, y + 78.0, half, 20.0),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    }
+    b.button(
+        Rect::new(x + 14.0, y + 108.0, 108.0, 34.0),
+        "ابدأ النقل",
+        p.accent,
+        p.accent_hover,
+        Color::WHITE,
+        None,
+        !state.apps_busy,
+        UiAction::ConfirmMoveApp(idx),
+    );
+    b.button(
+        Rect::new(x + 130.0, y + 108.0, 82.0, 34.0),
+        "إلغاء",
+        p.card,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        true,
+        UiAction::CancelMoveApp,
+    );
+    y + card.h
 }
 
 fn build_unused_apps_panel(
@@ -3483,7 +3882,7 @@ fn build_unused_apps_panel(
     b.card(banner);
     b.text(
         format!(
-            "مستشار البرامج المهجورة: {unused_cnt} برنامج قليل/عديم الاستخدام يشغل {}",
+            "برامج محتاجة مراجعة الاستخدام: {unused_cnt} · الحجم الظاهر {}",
             format_bytes_human(unused_bytes)
         ),
         Rect::new(banner.x + 16.0, banner.y + 8.0, banner.w - 32.0, 22.0),
@@ -3496,7 +3895,7 @@ fn build_unused_apps_panel(
         false,
     );
     b.text(
-        "يعتمد التحليل على سجلات التشغيل الحقيقية في ويندوز (Prefetch / BAM / UserAssist وتاريخ التثبيت)",
+        "دي مؤشرات استخدام من ويندوز. الإزالة والإصلاح مش متاحين هنا.",
         Rect::new(banner.x + 16.0, banner.y + 32.0, banner.w - 32.0, 18.0),
         11.0,
         TextWeight::Regular,
@@ -3525,7 +3924,8 @@ fn build_unused_apps_panel(
     });
 
     let count = order.len().min(150);
-    let row_h = 66.0;
+    let narrow = w < 500.0;
+    let row_h = if narrow { 92.0 } else { 66.0 };
     let body_h = if state.apps_busy || count == 0 {
         110.0
     } else {
@@ -3550,7 +3950,7 @@ fn build_unused_apps_panel(
     }
     if count == 0 {
         b.text(
-            "اضغط «تحديث القائمة» لتحليل كل البرامج المثبتة واكتشاف البرامج المهجورة",
+            "حدّث القائمة عشان تعرض معلومات الاستخدام المتاحة.",
             Rect::new(card.x + 20.0, card.y + 42.0, card.w - 40.0, 26.0),
             13.0,
             TextWeight::Regular,
@@ -3571,7 +3971,8 @@ fn build_unused_apps_panel(
         }
 
         // Left action buttons: Uninstall + Repair (disabled under G:-only write guard)
-        let uninst_rect = Rect::new(card.x + 14.0, ry + 17.0, 74.0, 32.0);
+        let action_y = ry + if narrow { 52.0 } else { 17.0 };
+        let uninst_rect = Rect::new(card.x + 14.0, action_y, 74.0, 32.0);
         b.button(
             uninst_rect,
             "إزالة",
@@ -3582,7 +3983,7 @@ fn build_unused_apps_panel(
             false,
             UiAction::UninstallApp(orig_idx),
         );
-        let repair_rect = Rect::new(card.x + 94.0, ry + 17.0, 62.0, 32.0);
+        let repair_rect = Rect::new(card.x + 94.0, action_y, 62.0, 32.0);
         b.button(
             repair_rect,
             "إصلاح",
@@ -3597,7 +3998,11 @@ fn build_unused_apps_panel(
         // Size
         b.text(
             format_bytes_human(app.size_bytes),
-            Rect::new(card.x + 164.0, ry, 76.0, row_h),
+            if narrow {
+                Rect::new(card.x + 14.0, ry + 10.0, 76.0, 22.0)
+            } else {
+                Rect::new(card.x + 164.0, ry, 76.0, row_h)
+            },
             12.5,
             TextWeight::SemiBold,
             p.ink,
@@ -3615,7 +4020,11 @@ fn build_unused_apps_panel(
             AppUsageStatus::Unknown => (p.track, p.muted),
         };
         b.badge(
-            Rect::new(card.x + 246.0, ry + 21.0, 128.0, 24.0),
+            if narrow {
+                Rect::new(card.right() - 144.0, ry + 56.0, 128.0, 24.0)
+            } else {
+                Rect::new(card.x + 246.0, ry + 21.0, 128.0, 24.0)
+            },
             app.usage_status.label_ar(),
             ubg,
             ufg,
@@ -3623,8 +4032,8 @@ fn build_unused_apps_panel(
         );
 
         // App name + usage detail on right
-        let nx = card.x + 382.0;
-        let nw = (card.right() - 16.0 - nx).max(100.0);
+        let nx = card.x + if narrow { 104.0 } else { 382.0 };
+        let nw = card.right() - 16.0 - nx;
         let title = if app.version.is_empty() {
             app.name.clone()
         } else {
@@ -3675,15 +4084,12 @@ fn build_personal_folders_panel(
     w: f32,
 ) -> f32 {
     let p = b.p;
-    let info = Rect::new(x, y, w, 54.0);
+    let info = Rect::new(x, y, w, 66.0);
     b.card(info);
     b.text(
-        format!(
-            "انقل مجلدات المستخدم الثقيلة (التنزيلات، المستندات، سطح المكتب، الصور، الفيديو) إلى القرص {}: لتفريغ C: فوراً",
-            state.appmove_target_drive
-        ),
-        Rect::new(info.x + 16.0, info.y, info.w - 32.0, info.h),
-        12.5,
+        "٢. راجع المجلد ومكانه الحالي",
+        Rect::new(x + 16.0, y + 8.0, w - 32.0, 24.0),
+        15.0,
         TextWeight::SemiBold,
         p.ink,
         true,
@@ -3691,7 +4097,18 @@ fn build_personal_folders_panel(
         VAlign::Center,
         false,
     );
-    y += 66.0;
+    b.text(
+        "زر «نقل المجلد» بيبدأ النقل للوجهة المختارة مباشرة.",
+        Rect::new(x + 16.0, y + 32.0, w - 32.0, 28.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    y += info.h + 12.0;
 
     let count = state.personal_folders.len();
     let row_h = 66.0;
@@ -3730,17 +4147,17 @@ fn build_personal_folders_panel(
         let same_target = fld
             .drive_letter
             .eq_ignore_ascii_case(&state.appmove_target_drive);
-        let btn_rect = Rect::new(card.x + 14.0, ry + 17.0, 106.0, 32.0);
+        let btn_rect = Rect::new(card.x + 14.0, ry + 17.0, 88.0, 32.0);
         if same_target {
-            b.badge(btn_rect, "موجود هنا", p.success_bg, p.success_fg, true);
+            b.badge(btn_rect, "على الوجهة", p.track, p.muted, true);
         } else {
             b.button(
                 btn_rect,
-                &format!("انقل إلى {}:", state.appmove_target_drive),
-                p.accent_soft,
+                "نقل المجلد",
+                p.card,
                 p.ghost_hover,
-                p.accent,
-                Some(p.accent),
+                p.ink,
+                Some(p.border),
                 !state.apps_busy && !state.appmove_target_drive.eq_ignore_ascii_case("C"),
                 UiAction::MovePersonalFolder(idx),
             );
@@ -3748,7 +4165,7 @@ fn build_personal_folders_panel(
 
         b.text(
             format_bytes_human(fld.size_bytes),
-            Rect::new(card.x + 130.0, ry + 10.0, 88.0, 22.0),
+            Rect::new(card.x + 112.0, ry + 10.0, 73.0, 22.0),
             13.0,
             TextWeight::Bold,
             p.ink,
@@ -3759,7 +4176,7 @@ fn build_personal_folders_panel(
         );
         b.text(
             format!("{} ملف", fld.file_count),
-            Rect::new(card.x + 130.0, ry + 34.0, 88.0, 18.0),
+            Rect::new(card.x + 112.0, ry + 34.0, 73.0, 18.0),
             11.0,
             TextWeight::Regular,
             p.muted,
@@ -3769,17 +4186,16 @@ fn build_personal_folders_panel(
             false,
         );
 
-        let is_c = fld.drive_letter.eq_ignore_ascii_case("C");
         b.badge(
-            Rect::new(card.x + 226.0, ry + 21.0, 44.0, 24.0),
+            Rect::new(card.x + 192.0, ry + 21.0, 40.0, 24.0),
             &format!("{}:", fld.drive_letter),
-            if is_c { p.warning_bg } else { p.success_bg },
-            if is_c { p.warning_fg } else { p.success_fg },
+            p.track,
+            p.ink,
             false,
         );
 
-        let nx = card.x + 280.0;
-        let nw = (card.right() - 18.0 - nx).max(100.0);
+        let nx = card.x + 238.0;
+        let nw = w - 254.0;
         b.text(
             &fld.name_ar,
             Rect::new(nx, ry + 10.0, nw, 22.0),
@@ -3875,7 +4291,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 (list_dir.clone(), storage.join("restored"))
             };
 
-            let hero = Rect::new(x, y, w, 126.0);
+            let hero = Rect::new(x, y, w, 150.0);
             b.card(hero);
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
@@ -3901,8 +4317,19 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
+                "ملف النسخة غير مشفّر. احفظه في مكان خاص.",
+                right_line(76.0, 20.0),
+                12.0,
+                TextWeight::SemiBold,
+                p.warning_fg,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                true,
+            );
+            b.text(
                 "مكان حفظ النسخة",
-                Rect::new(hero.x + 192.0, hero.y + 74.0, hero.w - 208.0, 19.0),
+                Rect::new(hero.x + 192.0, hero.y + 98.0, hero.w - 208.0, 19.0),
                 12.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -3913,7 +4340,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             b.text(
                 save_dir.to_string_lossy(),
-                Rect::new(hero.x + 192.0, hero.y + 96.0, hero.w - 208.0, 18.0),
+                Rect::new(hero.x + 192.0, hero.y + 120.0, hero.w - 208.0, 18.0),
                 12.0,
                 TextWeight::Regular,
                 p.ink,
@@ -3923,7 +4350,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.button(
-                Rect::new(hero.x + 16.0, hero.y + 76.0, 160.0, 36.0),
+                Rect::new(hero.x + 16.0, hero.y + 100.0, 160.0, 36.0),
                 if state.transfer_busy {
                     "جارٍ العمل..."
                 } else {
@@ -4021,7 +4448,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         false,
                     );
                     b.text(
-                        format!("{} ملف", bk.entry_count),
+                        format!("{} ملف مُسجّل", bk.entry_count),
                         Rect::new(card.x + 140.0, ry + 34.0, 88.0, 18.0),
                         11.0,
                         TextWeight::Regular,
@@ -4381,7 +4808,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y,
         w,
         "استعادة المحذوف",
-        "راجع نتائج فحص الملفات المحذوفة واختار اللي عايز تحاول تسترجعه",
+        "افحص القرص، اختار من النتائج، واحفظ نسخة على قرص تاني.",
         None,
     );
 
@@ -4396,7 +4823,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let active = state.undelete_subtab == *sub;
         b.button(
             brect,
-            sub.label_ar(),
+            if *sub == UndeleteSubTab::Recovery {
+                "استعادة الملفات"
+            } else {
+                sub.label_ar()
+            },
             if active { p.accent } else { p.ghost_bg },
             if active {
                 p.accent_hover
@@ -4637,20 +5068,22 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         Path::new(&state.undelete_dest_dir),
     );
 
-    // Controls card
-    let warn_h = if dest_check.is_err() { 34.0 } else { 0.0 };
+    // Step 1 is read-only. Keep scan actions on their own row at every width.
+    let pad = 16.0;
+    let letters: Vec<String> = if state.drives.is_empty() {
+        vec!["C".into(), "D".into(), "G".into()]
+    } else {
+        state.drives.iter().map(|d| d.letter.clone()).collect()
+    };
+    let columns = ((w - pad * 2.0 + 6.0) / 50.0).floor().max(1.0) as usize;
+    let source_rows = letters.len().div_ceil(columns);
     let admin_h = if !state.is_elevated { 46.0 } else { 0.0 };
-    let ctrl_h = 166.0 + warn_h + admin_h;
+    let ctrl_h = 87.0 + source_rows as f32 * 38.0 + admin_h;
     let ctrl_rect = Rect::new(x, y, w, ctrl_h);
     b.card(ctrl_rect);
-
-    let pad = 20.0;
-    let mut cy = ctrl_rect.y + 16.0;
-
-    // Row 1: Source drive pills
     b.text(
-        "القرص المراد فحصه:",
-        Rect::new(ctrl_rect.right() - pad - 134.0, cy, 134.0, 32.0),
+        "١. افحص القرص للقراءة فقط",
+        Rect::new(x + pad, y + 7.0, w - pad * 2.0, 24.0),
         13.0,
         TextWeight::SemiBold,
         p.ink,
@@ -4659,17 +5092,12 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         VAlign::Center,
         false,
     );
-    let mut dx = ctrl_rect.right() - pad - 142.0;
-    let letters: Vec<String> = if state.drives.is_empty() {
-        vec!["C".into(), "D".into(), "G".into()]
-    } else {
-        state.drives.iter().map(|d| d.letter.clone()).collect()
-    };
-    for letter in &letters {
-        let pw = 44.0;
-        dx -= pw;
+
+    for (idx, letter) in letters.iter().enumerate() {
+        let dx = ctrl_rect.right() - pad - 44.0 - (idx % columns) as f32 * 50.0;
+        let cy = y + 36.0 + (idx / columns) as f32 * 38.0;
         let active = state.undelete_source_drive.eq_ignore_ascii_case(letter);
-        let pill = Rect::new(dx, cy, pw, 32.0);
+        let pill = Rect::new(dx, cy, 44.0, 32.0);
         let act = UiAction::SelectUndeleteSource(letter.clone());
         let bg = if active {
             p.accent
@@ -4691,92 +5119,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             false,
         );
         b.push_hit(pill, act);
-        dx -= 6.0;
     }
 
-    cy += 46.0;
-
-    // Row 2: Destination folder (native Windows folder picker + path box + quick drive buttons)
-    b.text(
-        "مجلد الحفظ:",
-        Rect::new(ctrl_rect.right() - pad - 96.0, cy, 96.0, 36.0),
-        13.0,
-        TextWeight::SemiBold,
-        p.ink,
-        true,
-        TextAlign::Right,
-        VAlign::Center,
-        false,
-    );
-
-    let pick_btn = Rect::new(ctrl_rect.x + pad, cy, 128.0, 36.0);
-    b.button(
-        pick_btn,
-        "اختيار مجلد...",
-        p.ghost_bg,
-        p.ghost_hover,
-        p.ink,
-        Some(p.border),
-        !state.undelete_busy(),
-        UiAction::PickUndeleteFolder,
-    );
-
-    let path_x = pick_btn.right() + 10.0;
-    let path_w = (ctrl_rect.right() - pad - 104.0 - path_x).max(120.0);
-    let path_box = Rect::new(path_x, cy, path_w, 36.0);
-    b.fill_rounded(path_box, 8.0, p.card_alt);
-    b.stroke_rounded(
-        path_box,
-        8.0,
-        1.0,
-        if dest_check.is_err() {
-            p.danger_fg
-        } else {
-            p.border
-        },
-    );
-    b.cmds.push(DrawCmd::Icon {
-        kind: IconKind::Folder,
-        rect: Rect::new(path_box.x + 10.0, path_box.y + 10.0, 16.0, 16.0),
-        color: p.muted,
-    });
-    b.text(
-        &state.undelete_dest_dir,
-        Rect::new(
-            path_box.x + 34.0,
-            path_box.y,
-            (path_box.w - 44.0).max(40.0),
-            path_box.h,
-        ),
-        12.5,
-        TextWeight::Regular,
-        p.ink,
-        false,
-        TextAlign::Left,
-        VAlign::Center,
-        false,
-    );
-    b.push_hit(path_box, UiAction::PickUndeleteFolder);
-
-    cy += 46.0;
-
-    if let Err(ref msg) = dest_check {
-        let wrect = Rect::new(ctrl_rect.x + pad, cy, ctrl_rect.w - pad * 2.0, 26.0);
-        b.fill_rounded(wrect, 6.0, p.danger_bg);
-        b.text(
-            msg,
-            Rect::new(wrect.x + 10.0, wrect.y, wrect.w - 20.0, wrect.h),
-            11.5,
-            TextWeight::SemiBold,
-            p.danger_fg,
-            true,
-            TextAlign::Right,
-            VAlign::Center,
-            false,
-        );
-        cy += 34.0;
-    }
-
+    let mut cy = y + 36.0 + source_rows as f32 * 38.0;
     if !state.is_elevated {
         let arect = Rect::new(ctrl_rect.x + pad, cy, ctrl_rect.w - pad * 2.0, 38.0);
         b.fill_rounded(arect, 8.0, p.warning_bg);
@@ -4809,13 +5154,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         cy += 46.0;
     }
 
-    // Row 3: Scan & Recover action buttons
-    let mut bx = ctrl_rect.right() - pad;
-    let quick_w = 148.0;
-    bx -= quick_w;
+    let scan_w = ((w - pad * 2.0 - 10.0) / 2.0).min(148.0);
+    let scan_x = ctrl_rect.right() - pad - scan_w;
     b.button(
-        Rect::new(bx, cy + 4.0, quick_w, 38.0),
-        "مسح سريع (MFT)",
+        Rect::new(scan_x, cy + 4.0, scan_w, 38.0),
+        "فحص سريع",
         p.accent,
         p.accent_hover,
         Color::WHITE,
@@ -4823,12 +5166,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         !state.undelete_busy(),
         UiAction::RunUndeleteQuick,
     );
-
-    let deep_w = 128.0;
-    bx -= 10.0 + deep_w;
     b.button(
-        Rect::new(bx, cy + 4.0, deep_w, 38.0),
-        "مسح عميق",
+        Rect::new(scan_x - 10.0 - scan_w, cy + 4.0, scan_w, 38.0),
+        "فحص أعمق",
         p.ghost_bg,
         p.ghost_hover,
         p.ink,
@@ -4836,6 +5176,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         !state.undelete_busy(),
         UiAction::RunUndeleteDeep,
     );
+    y += ctrl_h + 14.0;
 
     let visible_files: Vec<_> = state.visible_undelete_entries().collect();
     let files_count = visible_files.len();
@@ -4843,49 +5184,6 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .iter()
         .filter(|file| state.selected_undelete_ids.contains(&file.id))
         .count();
-    if sel_count > 0 {
-        let rec_w = 158.0;
-        bx -= 10.0 + rec_w;
-        let recover_label =
-            if matches!(state.undelete_activity, Some(UndeleteActivity::Save { .. })) {
-                "طلب الحفظ قيد المعالجة".into()
-            } else {
-                format!("استعادة ({sel_count})")
-            };
-        b.button(
-            Rect::new(bx, cy + 4.0, rec_w, 38.0),
-            &recover_label,
-            p.success_btn,
-            Color::rgb(12, 102, 52),
-            Color::WHITE,
-            None,
-            !state.undelete_busy() && dest_check.is_ok(),
-            UiAction::RunUndeleteRecover,
-        );
-    }
-
-    // Quick non-source drive destination pills on left if available
-    let mut qx = ctrl_rect.x + pad;
-    for d in &state.drives {
-        if !d.letter.eq_ignore_ascii_case(&state.undelete_source_drive) && qx + 76.0 < bx - 12.0 {
-            let pill = Rect::new(qx, cy + 9.0, 70.0, 28.0);
-            let act = UiAction::QuickSetUndeleteDestDrive(d.letter.clone());
-            b.button(
-                pill,
-                &format!("حفظ {}: ", d.letter),
-                p.card_alt,
-                p.ghost_hover,
-                p.muted,
-                Some(p.border),
-                !state.undelete_busy(),
-                act,
-            );
-            qx += 76.0;
-        }
-    }
-
-    y += ctrl_h + 14.0;
-
     if let Some(ref status) = state.undelete_status {
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
@@ -4897,8 +5195,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let fbar = Rect::new(x, y, w, 44.0);
         b.card(fbar);
         let mut fx = fbar.right() - 12.0;
+        let fw =
+            ((fbar.w - 24.0 - 6.0 * (UndeleteCategoryFilter::ALL.len().saturating_sub(1)) as f32)
+                / UndeleteCategoryFilter::ALL.len() as f32)
+                .min(86.0);
         for fcat in UndeleteCategoryFilter::ALL {
-            let fw = 86.0;
             fx -= fw;
             let active = state.undelete_filter == fcat;
             b.button(
@@ -4972,7 +5273,13 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Results card
-    let header_h = 46.0;
+    let header_h = 58.0;
+    let save_h = if scoped_report.is_some() {
+        124.0 + if dest_check.is_err() { 32.0 } else { 0.0 }
+    } else {
+        0.0
+    };
+    let row_h = if w < 480.0 { 78.0 } else { 58.0 };
     let recovery_pending = match state.undelete_activity.as_ref() {
         Some(UndeleteActivity::Scan { source_drive }) => Some((
             "طلب فحص القرص للقراءة فقط قيد المعالجة",
@@ -4987,21 +5294,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     let body_h = if recovery_pending.is_some() || files_count == 0 {
         118.0
     } else {
-        files_count as f32 * 58.0
+        files_count as f32 * row_h
     };
-    let res_rect = Rect::new(x, y, w, header_h + body_h);
+    let res_rect = Rect::new(x, y, w, header_h + save_h + body_h);
     b.card(res_rect);
 
-    let title_str = match scoped_report {
-        Some(rep) => format!(
-            "المعروض: {files_count} من {} نتيجة في التقرير",
-            rep.files.len()
-        ),
-        None => "نتائج الفحص".into(),
-    };
     b.text(
-        title_str,
-        Rect::new(res_rect.x + 140.0, res_rect.y, res_rect.w - 158.0, header_h),
+        "٢. اختار من نتائج الفحص",
+        Rect::new(
+            res_rect.x + 140.0,
+            res_rect.y + 4.0,
+            res_rect.w - 158.0,
+            24.0,
+        ),
         13.0,
         TextWeight::SemiBold,
         p.ink,
@@ -5010,6 +5315,24 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         VAlign::Center,
         false,
     );
+    if let Some(rep) = scoped_report {
+        b.text(
+            format!("المعروض: {files_count} من {} نتيجة", rep.files.len()),
+            Rect::new(
+                res_rect.x + 140.0,
+                res_rect.y + 28.0,
+                res_rect.w - 158.0,
+                24.0,
+            ),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+    }
     if files_count > 0 {
         let all_selected = sel_count == files_count;
         b.button(
@@ -5029,7 +5352,18 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
     b.hairline(res_rect.x, res_rect.right(), res_rect.y + header_h);
 
-    let mut ry = res_rect.y + header_h;
+    let controls_y = res_rect.y + header_h;
+    if save_h > 0.0 {
+        build_undelete_save_choices(
+            b,
+            state,
+            Rect::new(x + 14.0, controls_y + 8.0, w - 28.0, save_h - 16.0),
+            sel_count,
+            dest_check.as_ref().err().map(String::as_str),
+        );
+    }
+
+    let mut ry = controls_y + save_h;
     if let Some((label, scope)) = recovery_pending {
         b.cmds.push(DrawCmd::Icon {
             kind: IconKind::Spinner(state.anim_tick),
@@ -5076,8 +5410,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 if idx > 0 {
                     b.hairline(res_rect.x + 16.0, res_rect.right() - 16.0, ry);
                 }
-                let row_h = 58.0;
                 let row_rect = Rect::new(res_rect.x + 2.0, ry, res_rect.w - 4.0, row_h);
+                let compact = w < 480.0;
                 let checked = state.selected_undelete_ids.contains(&file.id);
                 let act = UiAction::ToggleUndeleteSelect(file.id.clone());
 
@@ -5133,9 +5467,14 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 );
 
                 // Size next to Preview
+                let size_box = if compact {
+                    Rect::new(row_rect.x + 12.0, ry + 51.0, 76.0, 24.0)
+                } else {
+                    Rect::new(row_rect.x + 76.0, ry, 76.0, row_h)
+                };
                 b.text(
                     format_bytes_human(file.size_bytes),
-                    Rect::new(row_rect.x + 76.0, ry, 76.0, row_h),
+                    size_box,
                     12.5,
                     TextWeight::SemiBold,
                     p.ink,
@@ -5147,21 +5486,20 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
                 // Recoverability pill next to size
                 let (rbg, rfg, rlbl) = match file.recoverability {
-                    Recoverability::Recoverable => (p.success_bg, p.success_fg, "قابل للاستعادة"),
+                    Recoverability::Recoverable => (p.card_alt, p.muted, "استرجاع محتمل"),
                     Recoverability::PartiallyOverwritten => (p.warning_bg, p.warning_fg, "جزئي"),
                     Recoverability::Unrecoverable => (p.danger_bg, p.danger_fg, "غير قابل"),
                 };
-                b.badge(
-                    Rect::new(row_rect.x + 156.0, ry + 17.0, 104.0, 24.0),
-                    rlbl,
-                    rbg,
-                    rfg,
-                    true,
-                );
+                let evidence_box = if compact {
+                    Rect::new(row_rect.x + 94.0, ry + 51.0, 104.0, 24.0)
+                } else {
+                    Rect::new(row_rect.x + 156.0, ry + 17.0, 104.0, 24.0)
+                };
+                b.badge(evidence_box, rlbl, rbg, rfg, true);
 
                 // Filename & original path
-                let fx = row_rect.x + 268.0;
-                let fw = (cb.x - 12.0 - fx).max(80.0);
+                let fx = row_rect.x + if compact { 80.0 } else { 268.0 };
+                let fw = (cb.x - 12.0 - fx).max(0.0);
                 b.text(
                     &file.name,
                     Rect::new(fx, ry + 8.0, fw, 22.0),
@@ -5191,7 +5529,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         }
     } else {
         b.text(
-            "اختر القرص ثم اضغط «مسح سريع (MFT)» لاكتشاف الملفات المحذوفة",
+            "اختار قرص واضغط «فحص سريع» لعرض النتائج.",
             Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
             13.5,
             TextWeight::Regular,
@@ -5204,6 +5542,143 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     y + res_rect.h + 12.0
+}
+
+fn build_undelete_save_choices(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    panel: Rect,
+    selected: usize,
+    dest_warning: Option<&str>,
+) {
+    let p = b.p;
+    b.fill_rounded(panel, 8.0, p.card_alt);
+    let inner_x = panel.x + 10.0;
+    let inner_w = panel.w - 20.0;
+    b.text(
+        "٣. اختار مجلد على قرص تاني",
+        Rect::new(inner_x, panel.y + 3.0, inner_w, 22.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    let mut shortcut_x = inner_x;
+    for drive in &state.drives {
+        if drive
+            .letter
+            .eq_ignore_ascii_case(&state.undelete_source_drive)
+            || shortcut_x + 64.0 > panel.right() - 190.0
+        {
+            continue;
+        }
+        b.button(
+            Rect::new(shortcut_x, panel.y + 3.0, 64.0, 22.0),
+            &format!("حفظ {}:", drive.letter),
+            p.ghost_bg,
+            p.ghost_hover,
+            p.muted,
+            Some(p.border),
+            !state.undelete_busy(),
+            UiAction::QuickSetUndeleteDestDrive(drive.letter.clone()),
+        );
+        shortcut_x += 70.0;
+    }
+    let picker = Rect::new(inner_x, panel.y + 27.0, 116.0, 32.0);
+    b.button(
+        picker,
+        "اختيار مجلد…",
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        !state.undelete_busy(),
+        UiAction::PickUndeleteFolder,
+    );
+    let path = Rect::new(picker.right() + 8.0, picker.y, inner_w - 124.0, picker.h);
+    b.fill_rounded(path, 7.0, p.card);
+    b.stroke_rounded(
+        path,
+        7.0,
+        1.0,
+        if dest_warning.is_some() {
+            p.danger_fg
+        } else {
+            p.border
+        },
+    );
+    b.text(
+        &state.undelete_dest_dir,
+        Rect::new(path.x + 8.0, path.y, path.w - 16.0, path.h),
+        12.0,
+        TextWeight::Regular,
+        p.ink,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    if !state.undelete_busy() {
+        b.push_hit(path, UiAction::PickUndeleteFolder);
+    }
+
+    let action_y = if let Some(message) = dest_warning {
+        b.text(
+            message,
+            Rect::new(inner_x, panel.y + 62.0, inner_w, 30.0),
+            11.5,
+            TextWeight::Regular,
+            p.danger_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        panel.y + 98.0
+    } else {
+        panel.y + 66.0
+    };
+    let action = Rect::new(inner_x, action_y, 146.0, 34.0);
+    let (guide_x, guide_w) = if selected > 0 {
+        (action.right() + 8.0, inner_w - 154.0)
+    } else {
+        (inner_x, inner_w)
+    };
+    b.text(
+        if selected > 0 {
+            "٤. احفظ نسخة من المحدد"
+        } else {
+            "٤. حدّد ملفات عشان تقدر تحفظ"
+        },
+        Rect::new(guide_x, action.y, guide_w, action.h),
+        12.0,
+        TextWeight::SemiBold,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    if selected > 0 {
+        let label = if matches!(state.undelete_activity, Some(UndeleteActivity::Save { .. })) {
+            "طلب الحفظ قيد المعالجة".into()
+        } else {
+            format!("استعادة ({selected})")
+        };
+        b.button(
+            action,
+            &label,
+            p.success_btn,
+            Color::rgb(12, 102, 52),
+            Color::WHITE,
+            None,
+            !state.undelete_busy() && dest_warning.is_none(),
+            UiAction::RunUndeleteRecover,
+        );
+    }
 }
 
 fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
@@ -5460,6 +5935,107 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_home_first_frame_has_only_arabic_navigation_goals() {
+        let st = AppState::new("اختبار".into(), false, false, false);
+        assert_eq!(st.tab, ActiveTab::Home);
+        for (w, h) in [(640.0, 560.0), (820.0, 560.0), (1080.0, 720.0)] {
+            let scene = build_scene(&st, w, h, None, None);
+            assert_eq!(scene.max_scroll, 0.0);
+            assert_eq!(scene.keyboard_targets.len(), 6);
+            assert!(scene.hits.iter().all(|hit| matches!(
+                hit.action,
+                UiAction::OpenHomeGoal(_)
+                    | UiAction::ToggleHomeTasks
+                    | UiAction::SwitchTab(_)
+                    | UiAction::ToggleTheme
+            )));
+            let mut previous = None;
+            for item in HOME_SPACE.iter().chain(HOME_FILES.iter()) {
+                let action = UiAction::OpenHomeGoal(item.goal);
+                let target = scene
+                    .next_keyboard_target(previous.as_ref(), false)
+                    .unwrap();
+                assert_eq!(target.action, action);
+                let r = target.rect;
+                assert_eq!(
+                    scene.hit_test(r.x + r.w / 2.0, r.y + r.h / 2.0),
+                    Some(&action)
+                );
+                assert_eq!(
+                    scene.keyboard_activation(&action, false),
+                    Some(action.clone())
+                );
+                assert_eq!(scene.keyboard_activation(&action, true), None);
+                assert!(scene.cmds.iter().any(|paint| matches!(
+                    paint, DrawCmd::Text { text, rtl: true, rect, .. }
+                        if text == item.title && r.intersect(*rect) == Some(*rect)
+                )));
+                previous = Some(action);
+            }
+            assert_eq!(
+                scene.next_keyboard_target(None, true).unwrap().action,
+                UiAction::ToggleHomeTasks
+            );
+            assert!(scene
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::SwitchTab(ActiveTab::Home)));
+            assert!(scene
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::ToggleTheme && h.rect.bottom() <= scene.height));
+            for (i, target) in scene.keyboard_targets.iter().enumerate() {
+                assert!(scene.keyboard_targets[i + 1..]
+                    .iter()
+                    .all(|other| target.rect.intersect(other.rect).is_none()));
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_home_reaches_every_goal_by_keyboard_without_activating_hidden_items() {
+        let mut st = AppState::new("اختبار".into(), false, false, false);
+        let size = (640.0, 460.0);
+        let collapsed = build_scene(&st, size.0, size.1, None, None);
+        let disclosure = UiAction::ToggleHomeTasks;
+        let extra = UiAction::OpenHomeGoal(HomeGoal::Settings);
+        assert!(collapsed.keyboard_target(&extra).is_none());
+        assert_eq!(collapsed.keyboard_activation(&extra, false), None);
+        st.set_current_scroll(collapsed.reveal_keyboard_target(&disclosure).unwrap());
+        let visible = build_scene(&st, size.0, size.1, None, None);
+        assert_eq!(
+            visible.keyboard_activation(&disclosure, false),
+            Some(disclosure.clone())
+        );
+
+        st.home_more = true;
+        let mut current = disclosure;
+        for item in HOME_MORE {
+            let live = build_scene(&st, size.0, size.1, None, None);
+            let next = UiAction::OpenHomeGoal(item.goal);
+            assert_eq!(
+                live.next_keyboard_target(Some(&current), false)
+                    .unwrap()
+                    .action,
+                next
+            );
+            st.set_current_scroll(live.reveal_keyboard_target(&next).unwrap());
+            let revealed = build_scene(&st, size.0, size.1, None, None);
+            assert_eq!(
+                revealed.keyboard_activation(&next, false),
+                Some(next.clone())
+            );
+            assert_eq!(revealed.keyboard_activation(&next, true), None);
+            current = next;
+        }
+        assert!(st.current_scroll() > 0.0);
+        st.home_more = false;
+        let shrunk = build_scene(&st, size.0, size.1, None, None);
+        assert_eq!(shrunk.keyboard_activation(&extra, false), None);
+        assert!(shrunk.scroll_offset <= shrunk.max_scroll);
+    }
+
+    #[test]
     fn all_tabs_build_nonempty_scenes_at_multiple_sizes() {
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
         for &(w, h) in &[(820.0, 560.0), (1060.0, 720.0), (1440.0, 900.0)] {
@@ -5483,6 +6059,145 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn appmove_walks_from_local_destination_to_explicit_app_review() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.tab = ActiveTab::AppMove;
+        let prototype = state.drives[0].clone();
+        state.drives = ('A'..='J')
+            .map(|letter| fadda_core::drives::NativeDriveInfo {
+                letter: letter.to_string(),
+                ..prototype.clone()
+            })
+            .collect();
+        let build = |state: &AppState| build_scene(state, 640.0, 500.0, None, None);
+
+        fn pointer_for<'a>(scene: &'a Scene, action: &UiAction) -> &'a HitRegion {
+            let hit = scene.hits.iter().find(|hit| &hit.action == action).unwrap();
+            assert_eq!(
+                scene.hit_test(hit.rect.x + 2.0, hit.rect.y + 2.0),
+                Some(action)
+            );
+            hit
+        }
+        fn run_rect(scene: &Scene, word: &str, rtl_expected: bool) -> Rect {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, rtl, ..
+                    } if text == word && *rtl == rtl_expected => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing AppMove run: {word}"))
+        }
+
+        let ready = build(&state);
+        run_rect(&ready, "بين أقراص الكمبيوتر ده، مش لجهاز تاني.", true);
+        let choice = run_rect(&ready, "١. اختار وجهة النقل", true);
+        let heading = run_rect(&ready, "٢. اختار برنامج وراجع النقل", true);
+        let drives: Vec<_> = state
+            .drives
+            .iter()
+            .map(|d| pointer_for(&ready, &UiAction::SelectAppMoveTarget(d.letter.clone())).rect)
+            .collect();
+        assert!(drives.windows(2).any(|pair| pair[0].y != pair[1].y));
+        for (i, rect) in drives.iter().enumerate() {
+            assert!(rect.y >= choice.bottom() && rect.bottom() < heading.y);
+            assert!(ready.content_viewport.contains(rect.x, rect.y));
+            assert!(ready.content_viewport.contains(rect.right(), rect.bottom()));
+            assert!(drives[..i]
+                .iter()
+                .all(|other| rect.intersect(*other).is_none()));
+        }
+        let review = pointer_for(&ready, &UiAction::RequestMoveApp(0)).rect;
+        assert!(heading.bottom() < review.y);
+        assert!(!ready
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+
+        // Open the exact pending state requested by the existing pointer action.
+        state.pending_move_idx = Some(0);
+        let pending = build(&state);
+        let prompt = run_rect(&pending, "٣. اتأكد من البرنامج والوجهة", true);
+        let old_drive = run_rect(&pending, "القرص الحالي", true);
+        let new_drive = run_rect(&pending, "القرص الوجهة", true);
+        let c = run_rect(&pending, "C:", false);
+        // Separate LTR drive value in confirmation (not the earlier policy label/pill).
+        let g = pending
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: false,
+                    ..
+                } if text == "G:" && rect.y >= new_drive.bottom() => Some(*rect),
+                _ => None,
+            })
+            .unwrap();
+        assert!(review.y >= prompt.y && review.y < prompt.bottom());
+        assert!(old_drive.x >= new_drive.right());
+        assert_eq!(c.y, drives[2].y, "first C run is the destination selector");
+        assert!(pending.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text {
+            text, rect, rtl: false, ..
+        } if text == "C:" && rect.y == g.y && rect.x > g.x)));
+
+        state.set_current_scroll(pending.max_scroll.min(130.0));
+        let scrolled = build(&state);
+        let confirm = pointer_for(&scrolled, &UiAction::ConfirmMoveApp(0)).rect;
+        let cancel = pointer_for(&scrolled, &UiAction::CancelMoveApp).rect;
+        assert!(confirm.right() < cancel.x && confirm.h == 34.0);
+
+        state.apps_busy = true;
+        state.set_current_scroll(0.0);
+        let busy = build(&state);
+        assert!(!busy
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+    }
+
+    #[test]
+    fn appmove_personal_folders_keep_direct_action_and_manage_stays_disabled() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::PersonalFolders;
+        let build = |state: &AppState| build_scene(state, 640.0, 500.0, None, None);
+
+        let folders = build(&state);
+        assert!(folders
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. }
+            if text == "زر «نقل المجلد» بيبدأ النقل للوجهة المختارة مباشرة.")));
+        assert!(folders
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::MovePersonalFolder(_))));
+        assert!(!folders
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+
+        state.appmove_target_drive = "C".into();
+        let blocked = build(&state);
+        assert!(!blocked
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::MovePersonalFolder(_))));
+
+        state.app_subtab = AppSubTab::UnusedAndManage;
+        let manage = build(&state);
+        assert!(!manage.hits.iter().any(|hit| matches!(
+            hit.action,
+            UiAction::UninstallApp(_) | UiAction::RepairApp(_)
+        )));
     }
 
     #[test]
@@ -5523,6 +6238,8 @@ mod tests {
         );
         let heading = text_rect(&empty, "١. اعمل نسخة من ملفاتك", true);
         let source = text_rect(&empty, "المستندات وسطح المكتب والصور", true);
+        let disclosure_text = "ملف النسخة غير مشفّر. احفظه في مكان خاص.";
+        let disclosure = text_rect(&empty, disclosure_text, true);
         let restore = text_rect(&empty, "٢. استعد من نسخة محفوظة", true);
         let next = text_rect(&empty, "حطها في المجلد ده وحدّث القائمة.", true);
         let list_path = Path::new(&state.storage_root_display).join("backups");
@@ -5542,12 +6259,14 @@ mod tests {
             })
             .expect("restore list's separate LTR directory after guidance");
         assert!(boundary.bottom() <= heading.y && heading.bottom() <= source.y);
-        assert!(source.bottom() <= create.y && create.bottom() <= restore.y);
+        assert!(source.bottom() <= disclosure.y && disclosure.bottom() <= create.y);
+        assert!(create.bottom() <= restore.y);
         assert!(restore.bottom() <= next.y && next.bottom() <= list_folder.y);
         for rect in [
             boundary,
             heading,
             source,
+            disclosure,
             create,
             restore,
             next,
@@ -5564,6 +6283,16 @@ mod tests {
             .hits
             .iter()
             .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_))));
+
+        let compact = build_scene(&state, 640.0, 460.0, None, None);
+        let compact_disclosure = text_rect(&compact, disclosure_text, true);
+        let compact_create = pointer_target(&compact, &UiAction::CreatePersonalBackup)
+            .expect("creation remains available at the minimum size")
+            .rect;
+        assert!(compact_disclosure.bottom() <= compact_create.y);
+        assert!(compact
+            .content_viewport
+            .contains(compact_disclosure.right(), compact_disclosure.bottom()));
 
         state.transfer_loaded = false;
         state.transfer_busy = true;
@@ -5583,6 +6312,8 @@ mod tests {
             archive_bytes: 1234,
         });
         let ready = build(&state);
+        text_rect(&ready, disclosure_text, true);
+        text_rect(&ready, "3 ملف مُسجّل", true);
         let restore_action = UiAction::RestoreBackup(fake);
         let button = pointer_target(&ready, &restore_action)
             .expect("exact listed archive")
@@ -5939,6 +6670,72 @@ mod tests {
             assert!(viewport.contains(rect.x, rect.y));
             assert!(viewport.contains(rect.right(), rect.bottom()));
         }
+    }
+
+    #[test]
+    fn overview_guides_an_independent_read_only_profile_review_at_minimum_size() {
+        use crate::profile_advisory::{AdvisoryCompletion, AdvisoryError, AdvisoryReport};
+
+        let mut st = AppState::new("اختبار".into(), false, false, false);
+        st.tab = ActiveTab::Overview;
+        let build = |st: &AppState| build_scene(st, 640.0, 460.0, None, None);
+        let visible_label = |scene: &Scene, label: &str| {
+            scene.cmds.iter().any(|cmd| {
+                matches!(cmd, DrawCmd::Text { text, rect, rtl: true, .. }
+                    if text == label && rect.intersect(scene.content_viewport) == Some(*rect))
+            })
+        };
+        let ready = build(&st);
+        let pick = UiAction::PickAdvisoryProfile;
+        let run = UiAction::RunProfileAdvisory;
+        let stop = UiAction::CancelProfileAdvisory;
+        assert!(visible_label(&ready, "مساران منفصلان • للقراءة فقط"));
+        assert!(visible_label(&ready, "اختار حساب للمراجعة"));
+        assert_eq!(
+            ready.keyboard_activation(&UiAction::RunFastOverview, false),
+            Some(UiAction::RunFastOverview)
+        );
+        assert_eq!(ready.keyboard_activation(&pick, false), Some(pick));
+        assert!(ready.keyboard_activation(&run, false).is_none());
+
+        // Profile review does not depend on starting or completing the disk census.
+        assert!(st.profile_advisory.select(PathBuf::from(r"X:\Users\ليلى")));
+        let selected = build(&st);
+        assert!(visible_label(&selected, "ابدأ مراجعة الحساب"));
+        assert_eq!(selected.keyboard_activation(&run, false), Some(run.clone()));
+        let run_rect = selected.keyboard_target(&run).unwrap().rect;
+        let job = st.profile_advisory.begin().unwrap();
+        let checking = build(&st);
+        assert!(visible_label(&checking, "مراجعة الحساب المختار"));
+        assert_eq!(
+            checking.keyboard_activation(&stop, false),
+            Some(stop.clone())
+        );
+        assert_eq!(checking.keyboard_target(&stop).unwrap().rect, run_rect);
+        assert!(checking
+            .keyboard_target(&UiAction::RunFastOverview)
+            .is_none());
+
+        st.profile_advisory.cancel();
+        assert!(st.profile_advisory.finish(AdvisoryCompletion {
+            epoch: job.epoch,
+            result: Err(AdvisoryError::Cancelled),
+        }));
+        let cancelled = build(&st);
+        assert!(visible_label(&cancelled, "مراجعة الحساب لم تكتمل"));
+        assert!(!visible_label(&cancelled, "نتيجة مراجعة الحساب"));
+        let retry = st.profile_advisory.begin().unwrap();
+        assert!(st.profile_advisory.finish(AdvisoryCompletion {
+            epoch: retry.epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 1,
+                omitted: 0,
+                items: vec![],
+            }),
+        }));
+        let outcome = build(&st);
+        assert!(visible_label(&outcome, "نتيجة مراجعة الحساب"));
+        assert_eq!(outcome.keyboard_target(&run).unwrap().rect, run_rect);
     }
 
     #[test]
@@ -6442,6 +7239,96 @@ mod tests {
                 .any(|h| h.action == UiAction::RunUndo),
             "Undo button must show when can_undo is true"
         );
+    }
+
+    #[test]
+    fn undelete_recovery_steps_keep_review_and_save_distinct_on_compact_scenes() {
+        fn text(scene: &Scene, value: &str, direction: bool) -> Option<Rect> {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == value && *rtl == direction => Some(*rect),
+                _ => None,
+            })
+        }
+        fn target(scene: &Scene, action: &UiAction) -> Rect {
+            let rect = scene
+                .hits
+                .iter()
+                .find(|hit| &hit.action == action)
+                .unwrap_or_else(|| panic!("missing pointer target: {action:?}"))
+                .rect;
+            assert!(rect.x >= scene.content_viewport.x);
+            assert!(rect.right() <= scene.content_viewport.right());
+            rect
+        }
+
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        let report = state.undelete_report.take().unwrap();
+        let chosen = UiAction::ToggleUndeleteSelect(report.files[0].id.clone());
+        let pick = UiAction::PickUndeleteFolder;
+        let save = UiAction::RunUndeleteRecover;
+        for width in [640.0, 820.0] {
+            state.set_current_scroll(0.0);
+            state.undelete_report = None;
+            state.selected_undelete_ids.clear();
+            state.undelete_dest_dir = r"G:\Recovered".into();
+
+            let home = build_scene(&state, width, 460.0, None, None);
+            assert!(text(&home, "١. افحص القرص للقراءة فقط", true).is_some());
+            assert!(!home.hits.iter().any(|hit| hit.action == pick));
+            assert!(!home.hits.iter().any(|hit| hit.action == save));
+            let quick = target(&home, &UiAction::RunUndeleteQuick);
+            let deep = target(&home, &UiAction::RunUndeleteDeep);
+            assert!(quick.intersect(deep).is_none());
+
+            state.undelete_report = Some(report.clone());
+            let review = build_scene(&state, width, 720.0, None, None);
+            let choose = text(&review, "٢. اختار من نتائج الفحص", true).unwrap();
+            let dest = text(&review, "٣. اختار مجلد على قرص تاني", true).unwrap();
+            let path = text(&review, r"G:\Recovered", false).unwrap();
+            let picker = target(&review, &pick);
+            assert!(choose.bottom() < dest.y && dest.bottom() < picker.y);
+            assert!(picker.right() < path.x && path.right() <= review.content_viewport.right());
+            assert!(!review.hits.iter().any(|hit| hit.action == save));
+            assert!(text(&review, "استرجاع محتمل", true).is_some());
+
+            let row = target(&review, &chosen);
+            let name = text(&review, &report.files[0].name, false).unwrap();
+            let preview = target(
+                &review,
+                &UiAction::ToggleUndeletePreview(report.files[0].id.clone()),
+            );
+            assert_eq!(row.intersect(name), Some(name));
+            assert!(name.x > preview.right());
+            assert!(name.right() <= row.right() - 36.0);
+
+            state.toggle_undelete_entry(report.files[0].id.clone());
+            let actionable = build_scene(&state, width, 720.0, None, None);
+            let save_rect = target(&actionable, &save);
+            assert!(text(&actionable, "٤. احفظ نسخة من المحدد", true).is_some());
+            assert!(save_rect.y > picker.bottom());
+            let compact = build_scene(&state, width, 460.0, None, None);
+            let scroll = (save_rect.bottom() - compact.content_viewport.bottom() + 8.0)
+                .clamp(0.0, compact.max_scroll);
+            state.set_current_scroll(scroll);
+            let revealed = build_scene(&state, width, 460.0, None, None);
+            let save_rect = target(&revealed, &save);
+            assert_eq!(
+                revealed.hit_test(
+                    save_rect.x + save_rect.w / 2.0,
+                    save_rect.y + save_rect.h / 2.0
+                ),
+                Some(&save)
+            );
+
+            state.undelete_dest_dir = r"C:\BadSameDrive".into();
+            let blocked = build_scene(&state, width, 460.0, None, None);
+            assert!(blocked.hits.iter().any(|hit| hit.action == pick));
+            assert!(!blocked.hits.iter().any(|hit| hit.action == save));
+            assert_eq!(state.undelete_entries_to_recover().len(), 1);
+        }
     }
 
     #[test]

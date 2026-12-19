@@ -1076,6 +1076,29 @@ impl WindowHost {
 
     fn handle_action(&mut self, action: UiAction) {
         match action {
+            UiAction::OpenHomeGoal(goal) => {
+                // Unlike SwitchTab, opening a Home goal cannot send work.
+                if self.state.open_home_goal(goal) {
+                    self.keyboard_focus = None;
+                    if self.state.tab == ActiveTab::Cleaner
+                        && self.state.cleaner_subtab == crate::state::CleanerSubTab::Duplicates
+                    {
+                        let scroll = self
+                            .cleaner_keyboard_scene()
+                            .reveal_duplicate_entry()
+                            .unwrap_or(0.0);
+                        self.state.set_current_scroll(scroll);
+                    }
+                }
+            }
+            UiAction::ToggleHomeTasks => {
+                if self.state.tab == ActiveTab::Home {
+                    self.state.home_more = !self.state.home_more;
+                    if matches!(self.keyboard_focus, Some(UiAction::OpenHomeGoal(_))) {
+                        self.keyboard_focus = Some(UiAction::ToggleHomeTasks);
+                    }
+                }
+            }
             UiAction::SwitchTab(tab) => {
                 if self.state.tab != tab {
                     self.keyboard_focus = None;
@@ -1103,7 +1126,8 @@ impl WindowHost {
                     quarantine_days: self.state.quarantine_days,
                 });
             }
-            UiAction::ElevateAdmin if self.state.tab == ActiveTab::Overview => {}
+            UiAction::ElevateAdmin
+                if matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview) => {}
             UiAction::ElevateAdmin => match relaunch_as_admin() {
                 Ok(()) => unsafe {
                     PostQuitMessage(0);
@@ -1968,6 +1992,7 @@ unsafe extern "system" fn wnd_proc(
             let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
             if ctrl {
                 match vk {
+                    0x30 => host.handle_action(UiAction::SwitchTab(ActiveTab::Home)),
                     0x31 => host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner)),
                     0x32 => host.handle_action(UiAction::SwitchTab(ActiveTab::AppMove)),
                     0x33 => host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer)),
@@ -1982,15 +2007,21 @@ unsafe extern "system" fn wnd_proc(
                     ActiveTab::AppMove => host.handle_action(UiAction::RefreshApps),
                     ActiveTab::Transfer => host.handle_action(UiAction::RefreshTransferHub),
                     ActiveTab::Undelete => host.handle_action(UiAction::RunUndeleteQuick),
-                    ActiveTab::Settings | ActiveTab::Overview => {}
+                    ActiveTab::Home | ActiveTab::Settings | ActiveTab::Overview => {}
                 }
             } else if vk == VK_TAB.0
-                && matches!(host.state.tab, ActiveTab::Cleaner | ActiveTab::Overview)
+                && matches!(
+                    host.state.tab,
+                    ActiveTab::Home | ActiveTab::Cleaner | ActiveTab::Overview
+                )
             {
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 host.move_cleaner_keyboard_focus(shift);
             } else if (vk == VK_SPACE.0 || vk == VK_RETURN.0)
-                && matches!(host.state.tab, ActiveTab::Cleaner | ActiveTab::Overview)
+                && matches!(
+                    host.state.tab,
+                    ActiveTab::Home | ActiveTab::Cleaner | ActiveTab::Overview
+                )
             {
                 let repeat = (lparam.0 & (1 << 30)) != 0;
                 host.activate_cleaner_keyboard_focus(repeat);
@@ -2434,6 +2465,88 @@ mod tests {
     use crate::duplicate_review::{DuplicateReview, MatchGroup};
     use crate::state::CleanerSubTab;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_OVERHANG_METRICS, DWRITE_TEXT_METRICS};
+
+    #[test]
+    fn native_home_startup_scene_renders_arabic_in_small_client() {
+        const W: u32 = 640;
+        const H: u32 = 560;
+        let state = AppState::new("اختبار صناعي".into(), false, false, false);
+        let scene = build_scene(&state, W as f32, H as f32, None, None);
+        assert_eq!(state.tab, ActiveTab::Home);
+        let _com = init_com();
+        unsafe {
+            let mut d2d = D2dResources::new().expect("native renderer");
+            let mut measured = 0;
+            for cmd in &scene.cmds {
+                let DrawCmd::Text {
+                    text,
+                    rect,
+                    size,
+                    weight,
+                    rtl,
+                    align,
+                    valign,
+                    wrap,
+                    ..
+                } = cmd
+                else {
+                    continue;
+                };
+                if !rtl || rect.right() > scene.content_viewport.right() {
+                    continue; // Sidebar and version are not Home content.
+                }
+                let format = d2d
+                    .text_format(TextFormatKey {
+                        size_tenths: (*size * 10.0).round() as u32,
+                        weight: *weight,
+                        rtl: *rtl,
+                        align: *align,
+                        valign: *valign,
+                        wrap: *wrap,
+                    })
+                    .expect("Arabic text style");
+                let utf16 = to_utf16(text);
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                    .expect("Arabic layout");
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout
+                    .GetMetrics(&mut metrics)
+                    .expect("Arabic text metrics");
+                let overhang = layout.GetOverhangMetrics().expect("Arabic ink extents");
+                assert!(
+                    metrics.lineCount > 0
+                        && metrics.height <= rect.h + 0.75
+                        && metrics.width <= rect.w + 0.75
+                        && [overhang.left, overhang.top, overhang.right, overhang.bottom]
+                            .iter()
+                            .all(|edge| *edge <= 0.75),
+                    "clipped Home text: {text}"
+                );
+                assert!(rect.bottom() <= scene.content_viewport.bottom());
+                measured += 1;
+            }
+            assert_eq!(
+                measured, 16,
+                "heading, two group labels, and task/disclosure copy"
+            );
+
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("headless WIC");
+            let bitmap = render_scene_to_bitmap(&mut d2d, &wic, &scene, W, H)
+                .expect("render Home with the production renderer");
+            let stride = W as usize * 4;
+            let mut pixels = vec![0u8; stride * H as usize];
+            bitmap
+                .CopyPixels(core::ptr::null(), stride as u32, &mut pixels)
+                .expect("read synthetic Home pixels");
+            let inside_card = 139 * stride + 48 * 4;
+            assert_eq!(pixels[3], 255);
+            assert_ne!(&pixels[..4], &pixels[inside_card..inside_card + 4]);
+        }
+    }
 
     #[test]
     fn synthetic_duplicate_copy_fits_at_small_client_size() {

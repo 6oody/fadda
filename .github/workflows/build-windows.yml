@@ -126,9 +126,57 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:FADDA_DATA_DIR = "G:\FaddaSmokeData"
-          & "target\release\fadda.exe" --render-preview "target\release\ui-previews" --demo
-          Get-ChildItem "target\release\ui-previews" | Format-Table Name, Length
+          $drive = [IO.DriveInfo]::new('G:\')
+          if (-not $drive.IsReady -or $drive.DriveFormat -ne 'NTFS' -or $drive.VolumeLabel -ne 'FaddaG') {
+            throw 'Expected the provisioned FaddaG NTFS preview fixture'
+          }
+          $scope = 'G:\FaddaPreviewCi-' + [guid]::NewGuid().ToString('N')
+          $out = 'target\release\ui-previews'
+          if ((Test-Path -LiteralPath $scope) -or (Test-Path -LiteralPath $out)) {
+            throw 'Preview fixture/output already exists; refusing to reuse it'
+          }
+          $env:FADDA_DATA_DIR = Join-Path $scope 'data'
+
+          # The release EXE is a GUI process: await completion before reading the directory.
+          $exe = (Resolve-Path -LiteralPath 'target\release\fadda.exe').Path
+          $p = Start-Process -FilePath $exe -WorkingDirectory $PWD.Path -ArgumentList @('--render-preview', $out, '--demo') -PassThru
+          try {
+            if (-not $p.WaitForExit(60000)) {
+              $p.Kill()
+              throw 'Native preview did not exit in 60 seconds'
+            }
+            if ($p.ExitCode -ne 0) { throw "Native preview exited $($p.ExitCode)" }
+          } finally { $p.Dispose() }
+
+          $slugs = @('home', 'cleaner', 'appmove', 'transfer', 'undelete', 'settings', 'volume-overview')
+          $small = @('demo-overview-offered-small.png', 'demo-overview-zero-small.png')
+          $expected = @($slugs | ForEach-Object { 'native-{0}.png' -f $_; 'demo-{0}-light.png' -f $_ })
+          $expected += @('demo-cleaner-dark.png') + $small
+          $pngs = @(Get-ChildItem -LiteralPath $out -File -Filter '*.png')
+          $missing = @($expected | Where-Object { $_ -cnotin $pngs.Name })
+          $extra = @($pngs.Name | Where-Object { $_ -cnotin $expected })
+          if ($missing.Count -or $extra.Count) {
+            throw "Preview manifest mismatch. Missing: $($missing -join ', '); extra: $($extra -join ', ')"
+          }
+
+          foreach ($file in $pngs) {
+            # PNG signature + IHDR width/height; no decoder/library dependency.
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
+            try { $header = $reader.ReadBytes(24) } finally { $reader.Dispose() }
+            if ($file.Length -lt 45 -or $header.Length -ne 24 -or
+                [BitConverter]::ToString($header, 0, 16) -cne '89-50-4E-47-0D-0A-1A-0A-00-00-00-0D-49-48-44-52') {
+              throw "Invalid PNG header: $($file.Name)"
+            }
+            $w = [Convert]::ToUInt32(([BitConverter]::ToString($header, 16, 4) -replace '-', ''), 16)
+            $h = [Convert]::ToUInt32(([BitConverter]::ToString($header, 20, 4) -replace '-', ''), 16)
+            if ($file.Name -cin $small) {
+              if ($w -ne 820 -or $h -ne 460) { throw "Unexpected compact preview size: $($file.Name)" }
+            } elseif ($w -ne 1080 -or $h -ne 720) {
+              throw "Unexpected standard preview size: $($file.Name)"
+            }
+            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+            Write-Output "$($file.Name) $w x $h, $($file.Length) bytes, SHA256 $sha"
+          }
       - name: Compute size & SHA-256
         shell: pwsh
         run: |

@@ -1,6 +1,9 @@
 //! Backup & Restore Image Transfer (EaseUS PCTrans "Backup & Restore" replacement).
 //!
-//! Pure-Rust streaming `.faddabak` verified archive format:
+//! Unencrypted `.faddabak` v1 archive format. The stored checksums are
+//! compared against archive payloads before restore writes, not used to
+//! authenticate the backup or verify the saved destination.
+//!
 //!   magic: [u8; 8] = b"FADDBAK1"
 //!   version: u32 = 1
 //!   created_unix: u64
@@ -108,7 +111,7 @@ pub fn inspect_backup_archive(archive_path: &Path) -> Result<BackupArchiveSummar
     })
 }
 
-/// Creates a verified `.faddabak` archive from one or more source folders/files into a non-`C:` archive path.
+/// Creates an unencrypted `.faddabak` archive with per-file checksums into a non-`C:` archive path.
 pub fn create_backup_archive(
     sources: &[(String, PathBuf)],
     dest_archive_path: &Path,
@@ -195,7 +198,7 @@ pub fn create_backup_archive(
         files_processed: files.len() as u64,
         total_bytes,
         message_ar: format!(
-            "تم إنشاء نسخة احتياطية موثّقة ({} ملف • {mb:.1} MB) بنجاح",
+            "تم إنشاء نسخة ملفات غير مشفّرة ({} ملف • {mb:.1} MB)",
             files.len()
         ),
     })
@@ -284,13 +287,12 @@ pub fn restore_backup_archive(
         total_bytes += file_len;
     }
 
-    let mb = total_bytes as f64 / (1024.0 * 1024.0);
     Ok(BackupOutcome {
         archive_path: dest_dir.to_path_buf(),
         files_processed: entry_count,
         total_bytes,
         message_ar: format!(
-            "تمت استعادة {entry_count} ملف ({mb:.1} MB) مع تحقق SHA-256 كامل إلى {}",
+            "تمت استعادة {entry_count} ملف إلى {} بعد مطابقة بياناتها مع البصمات المسجّلة في النسخة",
             dest_dir.display()
         ),
     })
@@ -440,6 +442,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.files_processed, 2);
+        assert!(created.message_ar.contains("نسخة ملفات غير مشفّرة"));
 
         let info = inspect_backup_archive(&archive).unwrap();
         assert_eq!(info.entry_count, 2);
@@ -447,6 +450,7 @@ mod tests {
 
         let restored = restore_backup_archive(&archive, &dst).unwrap();
         assert_eq!(restored.files_processed, 2);
+        assert!(restored.message_ar.contains("البصمات المسجّلة في النسخة"));
         assert_eq!(
             fs::read(dst.join("Documents/a.txt")).unwrap(),
             b"hello fadda backup"

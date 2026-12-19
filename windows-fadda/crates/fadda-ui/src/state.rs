@@ -318,7 +318,39 @@ impl AppSubTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeGoal {
+    Clean,
+    InspectDrives,
+    RecoverDeleted,
+    ArchiveFiles,
+    MoveApps,
+    BrowseIndexedFiles,
+    VerifyDuplicates,
+    MoveFolders,
+    InspectDiskHealth,
+    ProtectFiles,
+    CopyFromOfflineDisk,
+    ProductKeys,
+    Settings,
+}
+
+impl HomeGoal {
+    #[cfg(any(windows, test))]
+    fn is_secondary(self) -> bool {
+        !matches!(
+            self,
+            Self::Clean
+                | Self::InspectDrives
+                | Self::RecoverDeleted
+                | Self::ArchiveFiles
+                | Self::MoveApps
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
+    Home,
     Cleaner,
     AppMove,
     Transfer,
@@ -328,7 +360,8 @@ pub enum ActiveTab {
 }
 
 impl ActiveTab {
-    pub const ALL: [ActiveTab; 6] = [
+    pub const ALL: [ActiveTab; 7] = [
+        ActiveTab::Home,
         ActiveTab::Cleaner,
         ActiveTab::AppMove,
         ActiveTab::Transfer,
@@ -339,6 +372,7 @@ impl ActiveTab {
 
     pub fn index(self) -> usize {
         match self {
+            Self::Home => 6,
             Self::Cleaner => 0,
             Self::AppMove => 1,
             Self::Transfer => 2,
@@ -350,8 +384,9 @@ impl ActiveTab {
 
     pub fn label_ar(self) -> &'static str {
         match self {
+            Self::Home => "الرئيسية",
             Self::Cleaner => "تنظيف القرص",
-            Self::AppMove => "نقل البرامج",
+            Self::AppMove => "البرامج والمجلدات",
             Self::Transfer => "نسخ الملفات",
             Self::Undelete => "استعادة المحذوف",
             Self::Settings => "الإعدادات",
@@ -361,6 +396,7 @@ impl ActiveTab {
 
     pub fn slug(self) -> &'static str {
         match self {
+            Self::Home => "home",
             Self::Cleaner => "cleaner",
             Self::AppMove => "appmove",
             Self::Transfer => "transfer",
@@ -929,6 +965,7 @@ pub(crate) enum UndeleteActivity {
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub tab: ActiveTab,
+    pub home_more: bool,
     pub theme: ThemeMode,
     pub is_elevated: bool,
     pub storage_root_display: String,
@@ -1013,7 +1050,8 @@ impl AppState {
         is_elevated: bool,
     ) -> Self {
         Self {
-            tab: ActiveTab::Cleaner,
+            tab: ActiveTab::Home,
+            home_more: false,
             theme: ThemeMode::Light,
             is_elevated,
             storage_root_display,
@@ -1089,6 +1127,53 @@ impl AppState {
             || self.apps_busy
             || self.transfer_busy
             || self.undelete_busy()
+    }
+
+    /// Home changes navigation only. It does not use the sidebar's auto-load
+    /// handler or dispatch any worker command.
+    #[cfg(any(windows, test))]
+    pub(crate) fn open_home_goal(&mut self, goal: HomeGoal) -> bool {
+        if self.tab != ActiveTab::Home || (goal.is_secondary() && !self.home_more) {
+            return false;
+        }
+        self.tab = match goal {
+            HomeGoal::Clean | HomeGoal::BrowseIndexedFiles | HomeGoal::VerifyDuplicates => {
+                self.cleaner_subtab = match goal {
+                    HomeGoal::BrowseIndexedFiles => CleanerSubTab::Tree,
+                    HomeGoal::VerifyDuplicates => CleanerSubTab::Duplicates,
+                    _ => CleanerSubTab::Safe,
+                };
+                ActiveTab::Cleaner
+            }
+            HomeGoal::InspectDrives => ActiveTab::Overview,
+            HomeGoal::RecoverDeleted | HomeGoal::InspectDiskHealth | HomeGoal::ProtectFiles => {
+                self.undelete_subtab = match goal {
+                    HomeGoal::InspectDiskHealth => UndeleteSubTab::DiskHealth,
+                    HomeGoal::ProtectFiles => UndeleteSubTab::Protection,
+                    _ => UndeleteSubTab::Recovery,
+                };
+                ActiveTab::Undelete
+            }
+            HomeGoal::MoveApps | HomeGoal::MoveFolders => {
+                self.app_subtab = if goal == HomeGoal::MoveApps {
+                    AppSubTab::Move
+                } else {
+                    AppSubTab::PersonalFolders
+                };
+                ActiveTab::AppMove
+            }
+            HomeGoal::ArchiveFiles | HomeGoal::CopyFromOfflineDisk | HomeGoal::ProductKeys => {
+                self.transfer_subtab = match goal {
+                    HomeGoal::CopyFromOfflineDisk => TransferSubTab::DataRescue,
+                    HomeGoal::ProductKeys => TransferSubTab::ProductKeys,
+                    _ => TransferSubTab::BackupRestore,
+                };
+                ActiveTab::Transfer
+            }
+            HomeGoal::Settings => ActiveTab::Settings,
+        };
+        self.set_current_scroll(0.0);
+        true
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -1344,6 +1429,20 @@ impl AppState {
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 self.can_undo = has_quarantine;
                 self.apply_drives(drives, false);
+                // An error may follow a partial restore. Only the no-items
+                // outcome leaves the previous inventory known unchanged.
+                if !matches!(result, ActionResult::Info(_)) {
+                    self.clean_scan_id = self.clean_scan_id.wrapping_add(1);
+                    self.inventory = None;
+                    self.summary = None;
+                    self.analyzed_items.clear();
+                    self.tree_nodes.clear();
+                    self.tree_stack.clear();
+                    self.selected_smart_ids.clear();
+                    if let Some(status) = &mut self.cleaner_status {
+                        status.text.push_str(" — أعد الفحص لتحديث القائمة");
+                    }
+                }
             }
             WorkerEvent::AppsDiscovered {
                 movable_apps,
@@ -1778,6 +1877,8 @@ impl AppState {
     /// Populated preview fixture strictly for `--render-preview --demo` visual QA captures.
     pub fn demo_preview(storage_root_display: String, is_elevated: bool) -> Self {
         let mut s = Self::new(storage_root_display, true, false, is_elevated);
+        // Keep the populated Cleaner fixture usable by existing panel tests.
+        s.tab = ActiveTab::Cleaner;
         s.drives = vec![
             NativeDriveInfo {
                 letter: "C".into(),
@@ -2095,6 +2196,133 @@ mod tests {
     }
 
     #[test]
+    fn explicit_home_goals_open_only_the_intended_page_with_no_work_queued() {
+        use HomeGoal::*;
+        let cases = [
+            (
+                Clean,
+                ActiveTab::Cleaner,
+                Some(CleanerSubTab::Safe),
+                None,
+                None,
+                None,
+            ),
+            (InspectDrives, ActiveTab::Overview, None, None, None, None),
+            (
+                RecoverDeleted,
+                ActiveTab::Undelete,
+                None,
+                None,
+                None,
+                Some(UndeleteSubTab::Recovery),
+            ),
+            (
+                ArchiveFiles,
+                ActiveTab::Transfer,
+                None,
+                None,
+                Some(TransferSubTab::BackupRestore),
+                None,
+            ),
+            (
+                MoveApps,
+                ActiveTab::AppMove,
+                None,
+                Some(AppSubTab::Move),
+                None,
+                None,
+            ),
+            (
+                BrowseIndexedFiles,
+                ActiveTab::Cleaner,
+                Some(CleanerSubTab::Tree),
+                None,
+                None,
+                None,
+            ),
+            (
+                VerifyDuplicates,
+                ActiveTab::Cleaner,
+                Some(CleanerSubTab::Duplicates),
+                None,
+                None,
+                None,
+            ),
+            (
+                MoveFolders,
+                ActiveTab::AppMove,
+                None,
+                Some(AppSubTab::PersonalFolders),
+                None,
+                None,
+            ),
+            (
+                InspectDiskHealth,
+                ActiveTab::Undelete,
+                None,
+                None,
+                None,
+                Some(UndeleteSubTab::DiskHealth),
+            ),
+            (
+                ProtectFiles,
+                ActiveTab::Undelete,
+                None,
+                None,
+                None,
+                Some(UndeleteSubTab::Protection),
+            ),
+            (
+                CopyFromOfflineDisk,
+                ActiveTab::Transfer,
+                None,
+                None,
+                Some(TransferSubTab::DataRescue),
+                None,
+            ),
+            (
+                ProductKeys,
+                ActiveTab::Transfer,
+                None,
+                None,
+                Some(TransferSubTab::ProductKeys),
+                None,
+            ),
+            (Settings, ActiveTab::Settings, None, None, None, None),
+        ];
+        for (goal, tab, cleaner, app, transfer, undelete) in cases {
+            let mut st = AppState::new("اختبار".into(), false, false, false);
+            st.scroll_offsets[tab.index()] = 68.0;
+            st.scroll_offsets[ActiveTab::Home.index()] = 35.0;
+            if goal.is_secondary() {
+                assert!(!st.open_home_goal(goal));
+                assert_eq!(st.tab, ActiveTab::Home);
+                st.home_more = true;
+            }
+            assert!(st.open_home_goal(goal));
+            assert_eq!(st.tab, tab);
+            assert_eq!(st.current_scroll(), 0.0);
+            assert_eq!(st.scroll_offsets[ActiveTab::Home.index()], 35.0);
+            assert_eq!(
+                Some(st.cleaner_subtab),
+                cleaner.or(Some(CleanerSubTab::Safe))
+            );
+            assert_eq!(Some(st.app_subtab), app.or(Some(AppSubTab::Move)));
+            assert_eq!(
+                Some(st.transfer_subtab),
+                transfer.or(Some(TransferSubTab::BackupRestore))
+            );
+            assert_eq!(
+                Some(st.undelete_subtab),
+                undelete.or(Some(UndeleteSubTab::Recovery))
+            );
+            assert!(!st.cleaner_busy && !st.apps_busy && !st.transfer_busy);
+            assert!(!st.undelete_busy() && !st.fast_overview.busy() && !st.profile_advisory.busy());
+            assert!(!st.open_home_goal(InspectDrives)); // stale Home click outside Home
+        }
+    }
+
+    #[test]
     fn safe_preview_only_contains_explicit_rows_across_pages() {
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
         let template = st.analyzed_items[0].clone();
@@ -2153,6 +2381,101 @@ mod tests {
         assert!(state.inventory.is_none());
         assert!(state.analyzed_items.is_empty());
         assert!(state.cleaner_status.unwrap().text.contains("أعد الفحص"));
+    }
+
+    #[test]
+    fn undo_invalidates_same_drive_review_until_fresh_analysis() {
+        use fadda_core::{SmartFileCategory, SmartFinding};
+
+        let analysis = |scan_id, id: &str| {
+            let path = PathBuf::from(format!(r"G:\{id}.tmp"));
+            WorkerEvent::Analyzed {
+                drive: "G".into(),
+                scan_id,
+                summary: UiSummary::from_items(&[], 1, false, None, None, None),
+                items: vec![],
+                inventory: Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    smart_findings: vec![SmartFinding {
+                        id: id.into(),
+                        path: path.clone(),
+                        name: id.into(),
+                        size_bytes: 4096,
+                        file_count: 1,
+                        age_days: 8,
+                        category: SmartFileCategory::TempOrCache,
+                        reason_ar: "ملف مؤقت اختباري".into(),
+                        is_dir: false,
+                        selected: false,
+                    }],
+                    top_dirs: vec![TreeNodeSummary {
+                        frn: 22,
+                        parent_frn: 5,
+                        name: id.into(),
+                        full_path: path,
+                        size_bytes: 4096,
+                        pct_of_drive: None,
+                        file_count: 1,
+                        is_dir: false,
+                        mtime_secs: 0,
+                    }],
+                    ..Default::default()
+                }),
+                has_quarantine: true,
+            }
+        };
+
+        for (result, tone, more_to_undo) in [
+            (
+                ActionResult::Ok("تم الاسترجاع".into()),
+                StatusTone::Success,
+                false,
+            ),
+            (
+                ActionResult::Err("تعذّر إكمال الاسترجاع".into()),
+                StatusTone::Error,
+                true,
+            ),
+        ] {
+            let mut state = AppState::demo_preview(r"G:\Fadda".into(), false);
+            state.cleaner_drive = "G".into();
+            state.cleaner_subtab = CleanerSubTab::Smart;
+            let old = state.begin_clean_scan();
+            state.apply_event(analysis(old, "old"));
+            assert_eq!(state.completed_clean_scan, Some(old));
+            assert_eq!(
+                state.inventory.as_ref().unwrap().smart_findings[0].id,
+                "old"
+            );
+            assert_eq!(state.tree_nodes.len(), 1);
+            state.selected_smart_ids.insert("old".into());
+            state.tree_stack.push((22, "old".into()));
+            state.cleaner_busy = true;
+
+            state.apply_event(WorkerEvent::Undone {
+                result,
+                drives: state.drives.clone(),
+                has_quarantine: more_to_undo,
+            });
+            assert_eq!(state.cleaner_drive, "G");
+            assert!(!state.cleaner_busy);
+            assert_eq!(state.can_undo, more_to_undo);
+            assert!(state.inventory.is_none() && state.summary.is_none());
+            assert!(state.tree_nodes.is_empty() && state.tree_stack.is_empty());
+            assert!(state.selected_smart_ids.is_empty());
+            assert!(state.completed_clean_scan.is_none());
+            let status = state.cleaner_status.as_ref().unwrap();
+            assert_eq!(status.tone, tone);
+            assert!(status.text.contains("أعد الفحص"));
+
+            state.apply_event(analysis(old, "old"));
+            assert!(state.inventory.is_none() && state.selected_smart_ids.is_empty());
+            let fresh = state.begin_clean_scan();
+            state.apply_event(analysis(fresh, "new"));
+            assert_eq!(state.completed_clean_scan, Some(fresh));
+            assert_eq!(state.inventory.unwrap().smart_findings[0].id, "new");
+            assert!(state.selected_smart_ids.is_empty());
+        }
     }
 
     #[test]
