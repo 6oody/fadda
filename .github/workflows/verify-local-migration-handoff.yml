@@ -1,0 +1,149 @@
+name: Verify synthetic archive handoff between hosted Windows jobs
+
+on:
+  push:
+    branches: [dot/fadda-quality-overhaul]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  producer:
+    if: >-
+      github.ref == 'refs/heads/dot/fadda-quality-overhaul' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[migration-two-vm]'))
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      head: ${{ steps.prove.outputs.head }}
+      run: ${{ steps.prove.outputs.run }}
+      attempt: ${{ steps.prove.outputs.attempt }}
+      sha: ${{ steps.prove.outputs.sha }}
+      bytes: ${{ steps.prove.outputs.bytes }}
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compile only the migration fixture
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64') { throw 'Expected fresh hosted Windows x64 VM' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain install failed' }
+          cargo test --locked --release -p fadda-mover --test local_migration_manifest --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
+      - name: Produce one archive from the owned synthetic NTFS volume
+        id: prove
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment $env:RUNNER_ENVIRONMENT -LocalMigrationRole producer
+          $proof = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'fadda-local-migration-role.json') -Raw | ConvertFrom-Json
+          $archive = Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'fadda-local-migration-carrier\transfer.faddabak')
+          $digest = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+          if (-not $proof.passed -or $proof.commit_sha -cne $env:GITHUB_SHA -or
+              $proof.run_id -cne $env:GITHUB_RUN_ID -or $proof.run_attempt -cne $env:GITHUB_RUN_ATTEMPT -or
+              $proof.local_migration.role -cne 'producer' -or $proof.local_migration.exact_test_count -ne 1 -or
+              $proof.local_migration.archive_sha256 -cne $digest -or $proof.local_migration.archive_bytes -ne $archive.Length) {
+            throw 'Producer fixture evidence or archive does not match'
+          }
+          @(
+            ('head=' + $proof.commit_sha)
+            ('run=' + $proof.run_id)
+            ('attempt=' + $proof.run_attempt)
+            ('sha=' + $digest)
+            ('bytes=' + $archive.Length)
+            ('carrier_path=' + $archive.FullName)
+          ) | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Upload only the verified synthetic archive
+        id: archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fadda-local-migration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.prove.outputs.carrier_path }}
+          if-no-files-found: error
+          retention-days: 1
+
+  consumer:
+    needs: producer
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PRODUCER_HEAD: ${{ needs.producer.outputs.head }}
+      PRODUCER_RUN: ${{ needs.producer.outputs.run }}
+      PRODUCER_ATTEMPT: ${{ needs.producer.outputs.attempt }}
+      PRODUCER_ARTIFACT: ${{ needs.producer.outputs.artifact }}
+      FADDA_MIGRATION_EXPECTED_ARCHIVE_SHA: ${{ needs.producer.outputs.sha }}
+      FADDA_MIGRATION_EXPECTED_ARCHIVE_BYTES: ${{ needs.producer.outputs.bytes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact producer and allocate a fresh carrier path
+        id: carrier
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:PRODUCER_HEAD -cne $env:GITHUB_SHA -or
+              $env:PRODUCER_RUN -cne $env:GITHUB_RUN_ID -or $env:PRODUCER_ATTEMPT -cne $env:GITHUB_RUN_ATTEMPT -or
+              $env:PRODUCER_ARTIFACT -cnotmatch '^[1-9][0-9]*$' -or
+              $env:FADDA_MIGRATION_EXPECTED_ARCHIVE_SHA -cnotmatch '^[0-9A-F]{64}$' -or
+              $env:FADDA_MIGRATION_EXPECTED_ARCHIVE_BYTES -cnotmatch '^[1-9][0-9]{0,3}$') {
+            throw 'Wrong producer or runner; rerun both jobs for a fresh attempt'
+          }
+          $path = Join-Path $env:RUNNER_TEMP 'fadda-local-migration-carrier'
+          if (Test-Path -LiteralPath $path) { throw 'Carrier path already exists' }
+          ('carrier_path=' + $path) | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Download only the producer artifact ID from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.producer.outputs.artifact }}
+          path: ${{ steps.carrier.outputs.carrier_path }}
+          merge-multiple: true
+      - name: Hard-fail unless the carrier matches the raw archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'fadda-local-migration-carrier') -Force
+          if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Consumer carrier must be a plain directory'
+          }
+          $items = @(Get-ChildItem -LiteralPath $dir.FullName -Force)
+          if ($items.Count -ne 1 -or $items[0].Name -cne 'transfer.faddabak' -or $items[0].PSIsContainer -or
+              ($items[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $items[0].Length -ne [long]$env:FADDA_MIGRATION_EXPECTED_ARCHIVE_BYTES -or
+              (Get-FileHash -LiteralPath $items[0].FullName -Algorithm SHA256).Hash -cne $env:FADDA_MIGRATION_EXPECTED_ARCHIVE_SHA) {
+            throw 'Raw producer archive hash, size or carrier shape mismatch'
+          }
+      - name: Compile only the migration fixture
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain install failed' }
+          cargo test --locked --release -p fadda-mover --test local_migration_manifest --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
+      - name: Consume on a separately owned synthetic NTFS volume
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment $env:RUNNER_ENVIRONMENT -LocalMigrationRole consumer
+          $proof = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'fadda-local-migration-role.json') -Raw | ConvertFrom-Json
+          if (-not $proof.passed -or $proof.commit_sha -cne $env:GITHUB_SHA -or
+              $proof.run_id -cne $env:GITHUB_RUN_ID -or $proof.run_attempt -cne $env:GITHUB_RUN_ATTEMPT -or
+              $proof.local_migration.role -cne 'consumer' -or $proof.local_migration.exact_test_count -ne 1 -or
+              $proof.local_migration.archive_sha256 -cne $env:FADDA_MIGRATION_EXPECTED_ARCHIVE_SHA -or
+              $proof.local_migration.archive_bytes -ne [long]$env:FADDA_MIGRATION_EXPECTED_ARCHIVE_BYTES) {
+            throw 'Consumer fixture evidence or restored archive scope does not match'
+          }
+          Write-Output 'LOCAL_MIGRATION_TWO_HOSTED_X64_VMS_PASS: exact selected synthetic archive only'

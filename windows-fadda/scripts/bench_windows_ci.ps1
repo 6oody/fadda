@@ -8,7 +8,8 @@ param(
     [switch]$WalkAb,
     [switch]$WalkRepeat,
     [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke',
-    [ValidateSet('smoke', 'large')][string]$UsnMutationProfile = 'smoke'
+    [ValidateSet('smoke', 'large')][string]$UsnMutationProfile = 'smoke',
+    [ValidateSet('none', 'producer', 'consumer')][string]$LocalMigrationRole = 'none'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -34,17 +35,6 @@ if (-not $VerifyRecommendations -and $RecommendationProfile -ne 'smoke') {
 if (-not $VerifyUsnMutations -and $UsnMutationProfile -ne 'smoke') {
     throw 'The large profile is for correctness acceptance, not performance benchmarking'
 }
-
-$exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\fadda.exe')).Path
-$work = Join-Path $env:RUNNER_TEMP ('fadda-perf-' + [guid]::NewGuid().ToString('N'))
-$outputName = if ($VerifyRecommendations) { 'fadda-recommendation-acceptance.json' }
-elseif ($VerifyUsnMutations) { 'fadda-usn-acceptance.json' }
-else { 'fadda-perf.json' }
-$output = Join-Path $env:RUNNER_TEMP $outputName
-$scanImage = Join-Path $work 'synthetic-source.vhdx'
-$dataImage = Join-Path $work 'scan-cache.vhdx'
-$recommendationImage = Join-Path $work 'recommendation-source-b.vhdx'
-[void][IO.Directory]::CreateDirectory($work)
 
 function Get-VerifiedFixtureVolume([string]$imagePath, [string]$label) {
     $image = Get-DiskImage -ImagePath $imagePath
@@ -95,6 +85,94 @@ function New-DisposableNtfsVolume([string]$imagePath, [int]$sizeMiB, [string]$la
     [void](Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel $label -Confirm:$false)
     Get-VerifiedFixtureVolume $imagePath $label
 }
+
+# The split migration roles reuse the same provisioner and fixture checks
+# below no caller-supplied drive/file path. They never initialize Fadda's CLI.
+if ($LocalMigrationRole -ne 'none') {
+    if ($VerifyUsnMutations -or $VerifyRecommendations -or $WalkProfile -or $WalkAb -or $WalkRepeat -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-quality-overhaul' -or
+        $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+        $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
+        throw 'Invalid hosted local migration workflow context'
+    }
+    $head = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse HEAD | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Migration checkout changed' }
+    if ((Get-PSDrive -Name 'G' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath 'G:\')) {
+        throw 'G: is already present; no migration fixture was provisioned'
+    }
+    $nonce = [Guid]::NewGuid().ToString('N')
+    $work = Join-Path $env:RUNNER_TEMP ('fadda-migration-' + $nonce)
+    $receipt = Join-Path $env:RUNNER_TEMP 'fadda-local-migration-role.json'
+    if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $receipt)) {
+        throw 'Refusing to reuse migration fixture state'
+    }
+    [void](New-Item -ItemType Directory -Path $work -ErrorAction Stop)
+    $dataImage = Join-Path $work 'migration.vhdx'
+    $label = 'FaddaMigrationCi'
+    $ownerPath = 'G:\fadda-owner.txt'
+    $report = [ordered]@{
+        commit_sha = $head
+        run_id = $env:GITHUB_RUN_ID
+        run_attempt = $env:GITHUB_RUN_ATTEMPT
+        runner_arch = $env:RUNNER_ARCH
+        runner_image = $env:ImageOS
+        runner_image_version = $env:ImageVersion
+        rustc = (& rustc --version | Out-String).Trim()
+        stage = 'local-migration-provision'
+        passed = $false
+    }
+    try {
+        $owned = New-DisposableNtfsVolume $dataImage 256 $label 'G'
+        function Assert-OwnedVolumes([switch]$CheckNonce) {
+            $live = Get-VerifiedFixtureVolume $dataImage $label
+            if ($live.DriveLetter -cne 'G' -or $live.UniqueId -cne $owned.UniqueId) {
+                throw 'Migration fixture volume identity changed'
+            }
+            if ($CheckNonce) {
+                $marker = Get-Item -LiteralPath $ownerPath -Force
+                if ($marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    [IO.File]::ReadAllText($ownerPath) -cne $nonce) {
+                    throw 'Migration fixture owner changed'
+                }
+            }
+        }
+        Assert-OwnedVolumes
+        $handle = [IO.File]::Open($ownerPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $token = [Text.Encoding]::ASCII.GetBytes($nonce)
+            $handle.Write($token, 0, $token.Length)
+        } finally { $handle.Dispose() }
+        Assert-OwnedVolumes -CheckNonce
+        . (Join-Path $PSScriptRoot 'assert_local_migration_ci.ps1')
+        Test-FaddaLocalMigrationFixture $work $nonce $report -Role $LocalMigrationRole
+        Assert-OwnedVolumes -CheckNonce
+        $report.stage = 'passed'
+        $report.passed = $true
+    } catch {
+        throw ('Synthetic migration role failed during ' + $report.stage)
+    } finally {
+        # Dismount only this invocation's unique image file, never a letter.
+        if (Test-Path -LiteralPath $dataImage) {
+            $image = Get-DiskImage -ImagePath $dataImage -ErrorAction SilentlyContinue
+            if ($image -and $image.Attached) { Dismount-DiskImage -ImagePath $dataImage | Out-Null }
+        }
+        $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $receipt -Encoding utf8
+    }
+    return
+}
+
+$exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\fadda.exe')).Path
+$work = Join-Path $env:RUNNER_TEMP ('fadda-perf-' + [guid]::NewGuid().ToString('N'))
+$outputName = if ($VerifyRecommendations) { 'fadda-recommendation-acceptance.json' }
+elseif ($VerifyUsnMutations) { 'fadda-usn-acceptance.json' }
+else { 'fadda-perf.json' }
+$output = Join-Path $env:RUNNER_TEMP $outputName
+$scanImage = Join-Path $work 'synthetic-source.vhdx'
+$dataImage = Join-Path $work 'scan-cache.vhdx'
+$recommendationImage = Join-Path $work 'recommendation-source-b.vhdx'
+[void][IO.Directory]::CreateDirectory($work)
 
 $groups = 512
 $filesPerGroup = 16
