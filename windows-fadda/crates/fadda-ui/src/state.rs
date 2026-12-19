@@ -1023,7 +1023,10 @@ pub struct AppState {
     pub transfer_subtab: TransferSubTab,
     pub transfer_loaded: bool,
     pub transfer_busy: bool,
-    pub transfer_status: Option<StatusBanner>,
+    transfer_archive_status: Option<StatusBanner>,
+    transfer_lan_status: Option<StatusBanner>,
+    // Data Rescue and Product Keys retain their current status path.
+    transfer_status: Option<StatusBanner>,
     pub backups: Vec<BackupArchiveSummary>,
     pub lan_local_ip: String,
     pub lan_pin: String,
@@ -1105,6 +1108,8 @@ impl AppState {
             transfer_subtab: TransferSubTab::BackupRestore,
             transfer_loaded: false,
             transfer_busy: false,
+            transfer_archive_status: None,
+            transfer_lan_status: None,
             transfer_status: None,
             backups: Vec::new(),
             lan_local_ip: "127.0.0.1".into(),
@@ -1186,6 +1191,20 @@ impl AppState {
         };
         self.set_current_scroll(0.0);
         true
+    }
+
+    pub(crate) fn displayed_transfer_status(&self) -> Option<&StatusBanner> {
+        match self.transfer_subtab {
+            TransferSubTab::BackupRestore if !self.transfer_busy => {
+                self.transfer_archive_status.as_ref()
+            }
+            TransferSubTab::LanTransfer if !self.transfer_busy => self.transfer_lan_status.as_ref(),
+            // The previous outcome must not announce completion while work is still pending.
+            TransferSubTab::BackupRestore | TransferSubTab::LanTransfer => None,
+            TransferSubTab::DataRescue | TransferSubTab::ProductKeys => {
+                self.transfer_status.as_ref()
+            }
+        }
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -1603,7 +1622,7 @@ impl AppState {
                         self.undelete_status = Some(StatusBanner {
                             tone: StatusTone::Info,
                             text: format!(
-                                "اكتمل الفحص ({} ms) — قابل للاستعادة: {} • جزئي: {}",
+                                "نتائج الفحص ({} ms): {} محتملة • {} جزئية أو غير مؤكدة",
                                 rep.elapsed_ms, rep.recoverable_count, rep.partial_count
                             ),
                         });
@@ -1635,10 +1654,10 @@ impl AppState {
                         tone: StatusTone::Success,
                         text: match activity {
                             Some(UndeleteActivity::Save { destination }) => format!(
-                                "اتحفظ {ok_cnt} ملف في {}. سلامة المحتوى مش مؤكدة.",
+                                "اتحفظت {ok_cnt} نسخة مستخرجة. ما اتقارنتش بالأصل. المجلد: {}",
                                 destination.display()
                             ),
-                            _ => format!("اتحفظ {ok_cnt} ملف. سلامة المحتوى مش مؤكدة."),
+                            _ => format!("اتحفظت {ok_cnt} نسخة مستخرجة. ما اتقارنتش بالأصل."),
                         },
                     });
                 } else if ok_cnt > 0 && fail_cnt > 0 {
@@ -1648,7 +1667,7 @@ impl AppState {
                         .unwrap_or_default();
                     self.undelete_status = Some(StatusBanner {
                         tone: StatusTone::Warning,
-                        text: format!("اتحفظ {ok_cnt} ملف وتعذّر حفظ {fail_cnt}{detail}"),
+                        text: format!("اتحفظت {ok_cnt} نسخة مستخرجة من غير مقارنة بالأصل. تعذّر حفظ {fail_cnt}{detail}"),
                     });
                 } else {
                     let detail =
@@ -1675,7 +1694,7 @@ impl AppState {
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
                 self.backups = backups;
-                self.transfer_status = Some(match result {
+                self.transfer_archive_status = Some(match result {
                     Ok(out) => StatusBanner {
                         tone: StatusTone::Success,
                         text: out.message_ar,
@@ -1688,7 +1707,7 @@ impl AppState {
             }
             WorkerEvent::LanReceiveDone(res) => {
                 self.transfer_busy = false;
-                self.transfer_status = Some(match res {
+                self.transfer_lan_status = Some(match res {
                     Ok(sum) => StatusBanner {
                         tone: StatusTone::Success,
                         text: sum.message_ar,
@@ -2663,7 +2682,7 @@ mod tests {
                 .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
         };
         assert!(drawn("250 من 253"));
-        assert!(drawn("استعادة (250)"));
+        assert!(drawn("حفظ (250)"));
         assert!(drawn("document-249"));
         assert!(!drawn("document-250"));
         assert!(!drawn("wrong-drive"));
@@ -2734,7 +2753,22 @@ mod tests {
         let text = &st.undelete_status.as_ref().unwrap().text;
         assert!(text.contains(r"G:\Submitted"));
         assert!(!text.contains(r"D:\Different"));
-        assert!(text.contains("سلامة المحتوى مش مؤكدة"));
+        assert!(text.contains("نسخة مستخرجة"));
+        assert!(text.contains("ما اتقارنتش بالأصل"));
+    }
+
+    #[test]
+    fn undelete_mixed_save_does_not_imply_an_original_match() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            fail_cnt: 1,
+            first_error: Some("synthetic write error".into()),
+        });
+        let status = st.undelete_status.unwrap();
+        assert_eq!(status.tone, StatusTone::Warning);
+        assert!(status.text.contains("نسخة مستخرجة من غير مقارنة بالأصل"));
+        assert!(status.text.contains("تعذّر حفظ 1"));
     }
 
     #[test]

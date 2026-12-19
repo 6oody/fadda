@@ -4327,8 +4327,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
     y += 58.0;
 
-    if let Some(ref st) = state.transfer_status {
-        b.status_banner(Rect::new(x, y, w, 42.0), st);
+    if let Some(status) = state.displayed_transfer_status() {
+        b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
     }
 
@@ -5739,7 +5739,7 @@ fn build_undelete_save_choices(
     };
     b.text(
         if selected > 0 {
-            "٤. احفظ نسخة من المحدد"
+            "٤. احفظ البيانات المستخرجة فقط"
         } else {
             "٤. حدّد ملفات عشان تقدر تحفظ"
         },
@@ -5756,7 +5756,7 @@ fn build_undelete_save_choices(
         let label = if matches!(state.undelete_activity, Some(UndeleteActivity::Save { .. })) {
             "طلب الحفظ قيد المعالجة".into()
         } else {
-            format!("استعادة ({selected})")
+            format!("حفظ ({selected})")
         };
         b.button(
             action,
@@ -6338,6 +6338,73 @@ mod tests {
             hit.action,
             UiAction::UninstallApp(_) | UiAction::RepairApp(_)
         )));
+    }
+
+    #[test]
+    fn transfer_outcomes_stay_in_the_origin_tab_when_events_arrive_late() {
+        use crate::state::WorkerEvent;
+        const CREATED: &str = "تم إنشاء النسخة ألف";
+        const LAN_TIMEOUT: &str = "انتهت مهلة انتظار الجهاز المرسل";
+        const RESTORED: &str = "تمت الاستعادة من النسخة باء";
+
+        let archive_done = |message: &str| WorkerEvent::BackupDone {
+            result: Ok(fadda_mover::BackupOutcome {
+                archive_path: PathBuf::from(r"G:\FaddaData\backups\capture.faddabak"),
+                files_processed: 1,
+                total_bytes: 256,
+                message_ar: message.into(),
+            }),
+            backups: Vec::new(),
+        };
+        let visible = |st: &AppState, text: &str| {
+            build_scene(st, 820.0, 560.0, None, None)
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text: shown, .. } if shown == text))
+        };
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        st.tab = ActiveTab::Transfer;
+        st.transfer_loaded = true;
+
+        st.apply_event(archive_done(CREATED));
+        assert!(visible(&st, CREATED));
+        st.transfer_subtab = TransferSubTab::LanTransfer;
+        assert!(!visible(&st, CREATED));
+
+        // Receive ends after the user has returned to the archive tab.
+        st.transfer_busy = true;
+        st.transfer_subtab = TransferSubTab::BackupRestore;
+        assert!(!visible(&st, CREATED));
+        st.apply_event(WorkerEvent::LanReceiveDone(Err(LAN_TIMEOUT.into())));
+        assert!(!visible(&st, LAN_TIMEOUT));
+        assert!(visible(&st, CREATED));
+
+        // A new archive operation hides the previous terminal outcome; its
+        // completion still returns to Archive if the user is elsewhere.
+        st.transfer_busy = true;
+        assert!(!visible(&st, CREATED));
+        st.transfer_subtab = TransferSubTab::LanTransfer;
+        assert!(!visible(&st, LAN_TIMEOUT));
+        st.apply_event(archive_done(RESTORED));
+        assert!(!visible(&st, RESTORED));
+        assert!(visible(&st, LAN_TIMEOUT));
+        assert_eq!(
+            st.displayed_transfer_status().unwrap().tone,
+            StatusTone::Warning
+        );
+
+        st.transfer_subtab = TransferSubTab::BackupRestore;
+        assert!(visible(&st, RESTORED));
+        assert!(!visible(&st, CREATED));
+        assert_eq!(
+            st.displayed_transfer_status().unwrap().tone,
+            StatusTone::Success
+        );
+        for unrelated in [TransferSubTab::DataRescue, TransferSubTab::ProductKeys] {
+            st.transfer_subtab = unrelated;
+            assert!(!visible(&st, RESTORED));
+            assert!(!visible(&st, LAN_TIMEOUT));
+        }
     }
 
     #[test]
@@ -7643,7 +7710,8 @@ mod tests {
             state.toggle_undelete_entry(report.files[0].id.clone());
             let actionable = build_scene(&state, width, 720.0, None, None);
             let save_rect = target(&actionable, &save);
-            assert!(text(&actionable, "٤. احفظ نسخة من المحدد", true).is_some());
+            assert!(text(&actionable, "٤. احفظ البيانات المستخرجة فقط", true).is_some());
+            assert!(text(&actionable, "حفظ (1)", true).is_some());
             assert!(save_rect.y > picker.bottom());
             let compact = build_scene(&state, width, 460.0, None, None);
             let scroll = (save_rect.bottom() - compact.content_viewport.bottom() + 8.0)

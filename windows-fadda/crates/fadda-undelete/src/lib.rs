@@ -74,9 +74,9 @@ impl Recoverability {
 
     pub fn label_ar(self) -> &'static str {
         match self {
-            Self::Recoverable => "قابل للاستعادة بالكامل",
-            Self::PartiallyOverwritten => "مكتوب فوق جزء منه (استعادة جزئية)",
-            Self::Unrecoverable => "مكتوب فوقه بالكامل (غير قابل للاستعادة)",
+            Self::Recoverable => "مرشّح للحفظ، مش مؤكد",
+            Self::PartiallyOverwritten => "جزئي أو غير مؤكد",
+            Self::Unrecoverable => "غير متاح للحفظ من نتائج الفحص",
         }
     }
 }
@@ -614,20 +614,20 @@ pub fn quick_scan_mft(
                 Recoverability::Recoverable,
                 1,
                 0,
-                "الملف محفوظ بالكامل داخل سجل MFT ويمكن استعادته بدقة 100%".to_string(),
+                "بيانات المحتوى الأساسي موجودة في سجل MFT؛ ما اتقارنتش بالأصل.".to_string(),
             ),
             PayloadLocation::DataRuns(runs) => {
                 if let Some(ref bm) = bitmap {
                     let (verdict, total, ov) = evaluate_runs_recoverability(runs, bm);
                     let note = match verdict {
                         Recoverability::Recoverable => {
-                            "جميع الكلاسترات فارغة ولم يُكتب فوقها — قابل للاستعادة بالكامل".into()
+                            "خريطة التخصيص بتشير إن الكتل مش مستخدمة حاليًا؛ المحتوى ما اتقارنش بالأصل.".into()
                         }
                         Recoverability::PartiallyOverwritten => format!(
-                            "تم الكتابة فوق {ov} من أصل {total} كلاستر — الاستعادة ستكون جزئية وقد يكون الملف تالفاً"
+                            "خريطة التخصيص بتشير إن {ov} من {total} كتلة قيد الاستخدام؛ الناتج ممكن يكون ناقص."
                         ),
                         Recoverability::Unrecoverable => format!(
-                            "تم الكتابة فوق جميع الكلاسترات ({ov}/{total}) بواسطة ملفات أحدث — لا يمكن استعادة البيانات الأصلية"
+                            "خريطة التخصيص بتشير إن كل الكتل ({ov}/{total}) قيد الاستخدام؛ الاستخراج غير متاح."
                         ),
                     };
                     (verdict, total, ov, note)
@@ -637,7 +637,7 @@ pub fn quick_scan_mft(
                         Recoverability::PartiallyOverwritten,
                         total,
                         0,
-                        "تعذر قراءة $Bitmap — لا يمكن تأكيد سلامة الكلاسترات؛ تُصنّف الاستعادة كجزئية غير مؤكدة".into(),
+                        "تعذّرت قراءة $Bitmap؛ حالة الكتل والمحتوى مش مؤكدة.".into(),
                     )
                 }
             }
@@ -1062,7 +1062,7 @@ pub fn recover_entry_to_dir(
 
     if entry.recoverability == Recoverability::Unrecoverable {
         return Err(format!(
-            "الملف «{}» مكتوب فوقه بالكامل وغير قابل للاستعادة — لن نكتب ملفاً تالفاً",
+            "الملف «{}» غير قابل للاستعادة من نتيجة الفحص الحالية؛ لم نحفظ نسخة",
             entry.name
         ));
     }
@@ -1736,6 +1736,8 @@ mod tests {
             .find(|f| f.name == "notes.txt")
             .expect("notes.txt found");
         assert_eq!(notes.recoverability, Recoverability::Recoverable);
+        assert!(notes.note_ar.contains("المحتوى الأساسي"));
+        assert!(notes.note_ar.contains("ما اتقارنتش بالأصل"));
         assert_eq!(
             notes.original_path.as_deref(),
             Some(r"X:\Documents\notes.txt")
@@ -1747,6 +1749,10 @@ mod tests {
             .find(|f| f.name == "report.pdf")
             .expect("report.pdf found");
         assert_eq!(pdf.recoverability, Recoverability::Recoverable);
+        let preview = signatures::preview_entry_summary(pdf);
+        assert!(preview.contains("المحتوى الأساسي"));
+        assert!(preview.contains("دليل الفحص"));
+        assert!(preview.contains("ما اتقارنش بالأصل"));
         assert_eq!(
             pdf.original_path.as_deref(),
             Some(r"X:\Documents\report.pdf")

@@ -555,12 +555,15 @@ pub fn preview_entry_summary(entry: &DeletedFileEntry) -> String {
     match &entry.payload {
         PayloadLocation::Resident(bytes) => {
             let hex = format_hex_preview(bytes, 160);
-            format!("معاينة فورية (داخل MFT • {} بايت):\n{hex}", bytes.len())
+            format!(
+                "معاينة المحتوى الأساسي داخل MFT ({} بايت؛ من غير مقارنة بالأصل):\n{hex}",
+                bytes.len()
+            )
         }
         PayloadLocation::DataRuns(runs) => {
             let first = runs.first().copied().unwrap_or((0, 0));
             format!(
-                "موقع الملف: {} قطاع ممتد (يبدأ من الكتلة LCN {} بطول {} كتلة)\nالتحقق من السلامة: {}",
+                "موقع بيانات المحتوى الأساسي: {} قطاع ممتد (يبدأ من الكتلة LCN {} بطول {} كتلة)\nدليل الفحص: {}",
                 runs.len(),
                 first.0,
                 first.1,
