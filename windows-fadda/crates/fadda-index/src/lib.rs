@@ -30,6 +30,12 @@ pub mod smart;
 
 #[cfg(test)]
 mod batched_dir_page_fixture;
+#[cfg(test)]
+#[allow(dead_code)] // Standalone witness tests also exercise the relative-path interface.
+#[path = "../tests/support/scoped_path_witness.rs"]
+mod scoped_path_witness;
+#[cfg(test)]
+mod walk_path_fixture;
 
 // The ordinary build expands to just the original operation, without clocks or counters.
 macro_rules! ci_measure_walk {
@@ -1220,8 +1226,25 @@ struct WalkStats {
     hiberfil_bytes: u64,
     swapfile_bytes: u64,
     tracked_files: Vec<IndexedFileEntry>,
+    #[cfg(test)]
+    walk_path_witness: Option<walk_path_fixture::Probe>,
     #[cfg(all(windows, feature = "ci-walk-profile"))]
     ci_profile: Option<ci_walk_profile::WalkTiming>,
+}
+
+#[cfg(test)]
+impl WalkStats {
+    fn witnessed_accepted_file(&mut self, path: &Path, logical_len: u64) {
+        if let Some(probe) = &mut self.walk_path_witness {
+            probe.accepted_file(path, logical_len);
+        }
+    }
+
+    fn witnessed_input_errors(&mut self, count: usize) {
+        if let Some(probe) = &mut self.walk_path_witness {
+            probe.record_input_errors(count);
+        }
+    }
 }
 
 #[inline]
@@ -1318,6 +1341,8 @@ fn stat_single_dir_tracked(
         Err(_) => {
             if let Some(st) = stats.as_deref_mut() {
                 st.permission_denied_dirs = st.permission_denied_dirs.saturating_add(1);
+                #[cfg(test)]
+                st.witnessed_input_errors(1);
             }
             return Ok((agg, subdirs));
         }
@@ -1343,6 +1368,14 @@ fn stat_single_dir_tracked(
             )
         } else {
             raw_read_dir.next()
+        }
+    });
+    #[cfg(test)]
+    let iterator_errors = std::cell::Cell::new(0usize);
+    #[cfg(test)]
+    let rd = rd.inspect(|entry| {
+        if entry.is_err() {
+            iterator_errors.set(iterator_errors.get().saturating_add(1));
         }
     });
     for entry in rd.flatten() {
@@ -1388,7 +1421,13 @@ fn stat_single_dir_tracked(
                 fs::symlink_metadata(&open_child)
             ) {
                 Ok(m) => m,
-                Err(_) => continue,
+                Err(_) => {
+                    #[cfg(test)]
+                    if let Some(st) = stats.as_deref_mut() {
+                        st.witnessed_input_errors(1);
+                    }
+                    continue;
+                }
             };
             if is_cloud_placeholder_meta(&meta) {
                 if let Some(st) = stats.as_deref_mut() {
@@ -1451,6 +1490,8 @@ fn stat_single_dir_tracked(
             if let Some(st) = stats.as_deref_mut() {
                 st.indexed_files = st.indexed_files.saturating_add(1);
                 st.indexed_logical_bytes = st.indexed_logical_bytes.saturating_add(sz);
+                #[cfg(test)]
+                st.witnessed_accepted_file(&canonical_child, sz);
                 if is_root {
                     let fstr = fname.to_string_lossy();
                     if fstr.eq_ignore_ascii_case("pagefile.sys") {
@@ -1505,6 +1546,10 @@ fn stat_single_dir_tracked(
                 agg.has_executables = true;
             }
         }
+    }
+    #[cfg(test)]
+    if let Some(st) = &mut stats {
+        st.witnessed_input_errors(iterator_errors.get());
     }
     #[cfg(all(windows, feature = "ci-walk-profile"))]
     if capture_next {

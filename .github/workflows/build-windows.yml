@@ -126,6 +126,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          if ($env:GITHUB_ACTIONS -cne 'true' -or
+              $env:GITHUB_REPOSITORY -cnotmatch '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z' -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or
+              $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z' -or
+              $env:GITHUB_SHA -inotmatch '\A[0-9a-f]{40}\z' -or
+              $env:GITHUB_WORKFLOW_SHA -inotmatch '\A[0-9a-f]{40}\z') {
+            throw 'Missing or malformed GitHub preview run identity'
+          }
+          $headSha = (& git rev-parse --verify HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $headSha -ine $env:GITHUB_SHA) {
+            throw 'Preview checkout does not match the workflow commit'
+          }
           $drive = [IO.DriveInfo]::new('G:\')
           if (-not $drive.IsReady -or $drive.DriveFormat -ne 'NTFS' -or $drive.VolumeLabel -ne 'FaddaG') {
             throw 'Expected the provisioned FaddaG NTFS preview fixture'
@@ -159,6 +171,7 @@ jobs:
             throw "Preview manifest mismatch. Missing: $($missing -join ', '); extra: $($extra -join ', ')"
           }
 
+          $previewRows = [Collections.Generic.List[object]]::new()
           foreach ($file in $pngs) {
             # PNG signature + IHDR width/height; no decoder/library dependency.
             $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
@@ -176,7 +189,25 @@ jobs:
             }
             $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
             Write-Output "$($file.Name) $w x $h, $($file.Length) bytes, SHA256 $sha"
+            $previewRows.Add([ordered]@{
+              file = $file.Name
+              width = $w
+              height = $h
+              bytes = $file.Length
+              sha256 = $sha
+            })
           }
+          [ordered]@{
+            schema_version = 1
+            capture_mode = 'offscreen_direct2d_directwrite_wic'
+            repository = $env:GITHUB_REPOSITORY
+            head_sha = $headSha
+            workflow_sha = $env:GITHUB_WORKFLOW_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            previews = $previewRows.ToArray()
+          } | ConvertTo-Json -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $out 'preview-evidence.json') -Encoding utf8NoBOM
       - name: Compute size & SHA-256
         shell: pwsh
         run: |
@@ -199,6 +230,7 @@ jobs:
             windows-fadda/target/release/fadda.exe
             windows-fadda/target/release/fadda.exe.sha256
             windows-fadda/target/release/ui-previews/*.png
+            windows-fadda/target/release/ui-previews/preview-evidence.json
             fadda-v1.8-src.zip
       - name: Compile unsigned installer for internal QA
         shell: pwsh

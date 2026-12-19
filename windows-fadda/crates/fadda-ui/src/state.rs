@@ -1024,6 +1024,7 @@ pub struct AppState {
     pub transfer_loaded: bool,
     pub transfer_busy: bool,
     transfer_archive_status: Option<StatusBanner>,
+    transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
     // Data Rescue and Product Keys retain their current status path.
     transfer_status: Option<StatusBanner>,
@@ -1110,6 +1111,7 @@ impl AppState {
             transfer_loaded: false,
             transfer_busy: false,
             transfer_archive_status: None,
+            transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
             transfer_status: None,
             backups: Vec::new(),
@@ -1193,6 +1195,16 @@ impl AppState {
         };
         self.set_current_scroll(0.0);
         true
+    }
+
+    /// Logical payload of the last completed archive operation, not a size
+    /// estimate for a listed archive or a measurement of storage allocation.
+    pub(crate) fn displayed_archive_logical_bytes(&self) -> Option<u64> {
+        if self.transfer_subtab == TransferSubTab::BackupRestore && !self.transfer_busy {
+            self.transfer_archive_logical_bytes
+        } else {
+            None
+        }
     }
 
     pub(crate) fn displayed_transfer_status(&self) -> Option<&StatusBanner> {
@@ -1696,6 +1708,8 @@ impl AppState {
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
                 self.backups = backups;
+                self.transfer_archive_logical_bytes =
+                    result.as_ref().ok().map(|out| out.total_bytes);
                 self.transfer_archive_status = Some(match result {
                     Ok(out) => StatusBanner {
                         tone: StatusTone::Success,
@@ -1747,7 +1761,7 @@ impl AppState {
                 self.transfer_busy = false;
                 self.transfer_status = Some(match res {
                     Ok(out) => StatusBanner {
-                        tone: StatusTone::Success,
+                        tone: StatusTone::Info,
                         text: out.message_ar,
                     },
                     Err(e) => StatusBanner {
@@ -2277,6 +2291,29 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescue_receipt_is_informational_and_partial_write_errors_stay_visible() {
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.transfer_busy = true;
+        let receipt = "المحتوى الأساسي فقط. ممكن تكون فيه عناصر اتخطّت.".to_owned();
+        state.apply_event(WorkerEvent::RescueDone(Ok(RescueOutcome {
+            copied_files: 1,
+            copied_bytes: 19,
+            dest_path: PathBuf::from(r"G:\FaddaRescue\User\Documents"),
+            message_ar: receipt.clone(),
+        })));
+        let status = state.transfer_status.as_ref().unwrap();
+        assert_eq!(status.tone, StatusTone::Info);
+        assert_eq!(status.text, receipt);
+        assert!(!state.transfer_busy);
+
+        let partial = "النسخ ما اكتملش؛ ممكن تلاقي ملفات ناقصة في مجلد الحفظ".to_owned();
+        state.apply_event(WorkerEvent::RescueDone(Err(partial.clone())));
+        let status = state.transfer_status.unwrap();
+        assert_eq!(status.tone, StatusTone::Error);
+        assert_eq!(status.text, partial);
+    }
 
     #[test]
     fn format_bytes_human_scales_cleanly() {

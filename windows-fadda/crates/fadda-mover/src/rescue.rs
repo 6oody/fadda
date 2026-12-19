@@ -110,17 +110,20 @@ pub fn rescue_offline_entry(
     if copied_files == 0 {
         return Err("ما اتنسخش أي ملف عادي؛ ممكن يكون مجلد الحفظ اتعمل".into());
     }
-    let mb = copied_bytes as f64 / (1024.0 * 1024.0);
     Ok(RescueOutcome {
         copied_files,
         copied_bytes,
         dest_path: target.clone(),
-        message_ar: format!(
-            "اتنسخ محتوى {} ({copied_files} ملف عادي • {mb:.1} MB) إلى {}",
-            entry.folder_label_ar,
-            target.display()
-        ),
+        message_ar: format_rescue_receipt(copied_files, &target),
     })
+}
+
+fn format_rescue_receipt(copied_files: u64, destination: &Path) -> String {
+    // The writer reports copied items, not a complete manifest or omission count.
+    format!(
+        "اتنسخ المحتوى الأساسي لـ {copied_files} ملف عادي. ممكن تكون فيه عناصر اتخطّت. الحفظ: {}",
+        destination.display()
+    )
 }
 
 fn rescue_target(entry: &OfflineProfileEntry, dest: &Path) -> Result<PathBuf, String> {
@@ -246,6 +249,15 @@ mod tests {
             size_bytes: 6,
             file_count: 1,
         }
+    }
+
+    #[test]
+    fn rescue_receipt_reports_copied_files_not_complete_profile() {
+        let path = Path::new(r"G:\FaddaRescue\أحمد\Documents");
+        let receipt = format_rescue_receipt(1, path);
+        assert!(receipt.contains("المحتوى الأساسي لـ 1 ملف عادي"));
+        assert!(receipt.contains("ممكن تكون فيه عناصر اتخطّت"));
+        assert!(receipt.contains(path.to_str().unwrap()));
     }
 
     #[test]

@@ -838,8 +838,9 @@ fn build_scene_at_scroll(
 ) -> Scene {
     let w = width.max(640.0);
     let h = height.max(460.0);
+    let shell = neutral_shell_palette(state.theme);
     let p = if state.tab == ActiveTab::Home {
-        home_palette(state.theme)
+        shell
     } else {
         Palette::for_theme(state.theme)
     };
@@ -856,7 +857,7 @@ fn build_scene_at_scroll(
     let sb_rect = Rect::new(sb_x, 0.0, SIDEBAR_WIDTH, h);
     b.cmds.push(DrawCmd::FillRect {
         rect: sb_rect,
-        color: p.sidebar,
+        color: shell.sidebar,
     });
     b.cmds.push(DrawCmd::Line {
         x0: sb_x,
@@ -864,10 +865,10 @@ fn build_scene_at_scroll(
         x1: sb_x,
         y1: h,
         width: 1.0,
-        color: p.border,
+        color: shell.border,
     });
 
-    build_sidebar(&mut b, state, sb_rect);
+    build_sidebar(&mut b, state, sb_rect, shell);
 
     // Main content viewport (to the left of the sidebar)
     let vp_w = sb_x;
@@ -980,8 +981,7 @@ fn build_scene_at_scroll(
     }
 }
 
-fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
-    let p = b.p;
+fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect, p: Palette) {
     let pad = 16.0;
 
     // Brand header (RTL: emblem on the right, title & subtitle to its left)
@@ -992,8 +992,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         emblem_size,
         emblem_size,
     );
-    let home = state.tab == ActiveTab::Home;
-    b.fill_rounded(emblem_rect, 11.0, if home { p.card_alt } else { p.accent });
+    b.fill_rounded(emblem_rect, 11.0, p.card_alt);
     b.cmds.push(DrawCmd::Icon {
         kind: IconKind::BrandEmblem,
         rect: Rect::new(
@@ -1002,7 +1001,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
             emblem_size - 16.0,
             emblem_size - 16.0,
         ),
-        color: if home { p.ink } else { Color::WHITE },
+        color: p.ink,
     });
 
     let title_x = sb.x + pad;
@@ -1030,10 +1029,6 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
         false,
     );
 
-    if !home {
-        b.hairline(sb.x + pad, sb.right() - pad, 82.0);
-    }
-
     // Navigation items
     let mut ny = 96.0;
     let footer_h = 132.0;
@@ -1047,18 +1042,6 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
 
         if active {
             b.fill_rounded(item_rect, 9.0, p.nav_active);
-            if !home {
-                b.fill_rounded(
-                    Rect::new(
-                        item_rect.right() - 4.0,
-                        item_rect.y + (nav_height - 22.0) / 2.0,
-                        3.5,
-                        22.0,
-                    ),
-                    2.0,
-                    p.accent,
-                );
-            }
         } else if hovered {
             b.fill_rounded(item_rect, 9.0, p.nav_hover);
         }
@@ -1114,7 +1097,14 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect) {
 
     // Bottom utility controls pinned near bottom of sidebar
     let footer_y = (sb.h - footer_h).max(ny + 16.0);
-    b.hairline(sb.x + pad, sb.right() - pad, footer_y);
+    b.cmds.push(DrawCmd::Line {
+        x0: sb.x + pad,
+        y0: footer_y,
+        x1: sb.right() - pad,
+        y1: footer_y,
+        width: 1.0,
+        color: p.hairline,
+    });
 
     // Admin status / Elevate button
     let admin_rect = Rect::new(sb.x + 14.0, footer_y + 14.0, sb.w - 28.0, 36.0);
@@ -1306,9 +1296,9 @@ fn build_page_header(
     y + 66.0
 }
 
-/// A quieter neutral surface for the entry page. Existing feature palettes
-/// and native Windows window controls remain unchanged.
-fn home_palette(theme: ThemeMode) -> Palette {
+/// Home's neutral rail is shared on every page; only Home uses these
+/// tokens for its content. Feature palettes and native window controls stay unchanged.
+fn neutral_shell_palette(theme: ThemeMode) -> Palette {
     let base = Palette::for_theme(theme);
     match theme {
         ThemeMode::Light => Palette {
@@ -4342,6 +4332,33 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
     }
+    if let Some(bytes) = state.displayed_archive_logical_bytes() {
+        let receipt = Rect::new(x, y, w, 32.0);
+        b.card(receipt);
+        b.text(
+            "حجم الملفات المنطقي في آخر عملية",
+            Rect::new(receipt.x + 132.0, receipt.y, receipt.w - 148.0, receipt.h),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format_bytes_human(bytes),
+            Rect::new(receipt.x + 16.0, receipt.y, 108.0, receipt.h),
+            12.0,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        y += receipt.h + 12.0;
+    }
 
     match state.transfer_subtab {
         TransferSubTab::BackupRestore => {
@@ -4437,8 +4454,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += hero.h + 12.0;
 
             let count = state.backups.len();
-            let row_h = 62.0;
-            let heading_h = 108.0;
+            let row_h = 74.0;
+            let heading_h = if count == 0 { 108.0 } else { 130.0 };
             let card = Rect::new(x, y, w, heading_h + count as f32 * row_h);
             b.card(card);
             let right_line = |dy, h| Rect::new(card.x + 16.0, card.y + dy, card.w - 32.0, h);
@@ -4494,11 +4511,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
+                b.text(
+                    "المساحة المطلوبة للاستعادة مش مقاسة",
+                    right_line(100.0, 18.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
                 let mut ry = card.y + heading_h;
                 for bk in &state.backups {
                     b.hairline(card.x + 14.0, card.right() - 14.0, ry);
                     b.button(
-                        Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
+                        Rect::new(card.x + 14.0, ry + 21.0, 118.0, 32.0),
                         "استعادة النسخة",
                         p.success_bg,
                         p.ghost_hover,
@@ -4508,8 +4536,19 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         UiAction::RestoreBackup(bk.archive_path.clone()),
                     );
                     b.text(
+                        "حجم ملف النسخة",
+                        Rect::new(card.x + 140.0, ry + 6.0, 96.0, 18.0),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
                         format_bytes_human(bk.archive_bytes),
-                        Rect::new(card.x + 140.0, ry + 10.0, 88.0, 22.0),
+                        Rect::new(card.x + 140.0, ry + 25.0, 96.0, 22.0),
                         12.5,
                         TextWeight::Bold,
                         p.ink,
@@ -4520,7 +4559,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     );
                     b.text(
                         format!("{} ملف مُسجّل", bk.entry_count),
-                        Rect::new(card.x + 140.0, ry + 34.0, 88.0, 18.0),
+                        Rect::new(card.x + 140.0, ry + 49.0, 96.0, 18.0),
                         11.0,
                         TextWeight::Regular,
                         p.muted,
@@ -4529,8 +4568,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         VAlign::Center,
                         false,
                     );
-                    let nx = card.x + 236.0;
-                    let nw = (card.right() - 16.0 - nx).max(100.0);
+                    let nx = card.x + 244.0;
+                    let nw = card.right() - 16.0 - nx;
                     b.text(
                         &bk.label,
                         Rect::new(nx, ry + 10.0, nw, 22.0),
@@ -6501,6 +6540,78 @@ mod tests {
     }
 
     #[test]
+    fn archive_payload_receipt_is_distinct_from_listed_container_bytes_and_headroom() {
+        use crate::state::WorkerEvent;
+        use fadda_mover::{BackupArchiveSummary, BackupOutcome};
+
+        const PAYLOAD: &str = "حجم الملفات المنطقي في آخر عملية";
+        const CONTAINER: &str = "حجم ملف النسخة";
+        const UNMEASURED: &str = "المساحة المطلوبة للاستعادة مش مقاسة";
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        let archive_path = PathBuf::from(r"G:\FaddaData\backups\capture.faddabak");
+        let listed = BackupArchiveSummary {
+            archive_path: archive_path.clone(),
+            label: "نسخة تجريبية".into(),
+            created_unix: 0,
+            entry_count: 1,
+            archive_bytes: 8 * 1024 * 1024,
+        };
+        state.backups = vec![listed.clone()];
+        let measure = |scene: &Scene, value: &str, direction: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == value && *rtl == direction => Some(*rect),
+                _ => None,
+            })
+        };
+        let build = |state: &AppState| build_scene(state, 640.0, 560.0, None, None);
+
+        let initial = build(&state);
+        assert!(measure(&initial, CONTAINER, true).is_some());
+        assert!(measure(&initial, "8.0 MB", false).is_some());
+        assert!(measure(&initial, UNMEASURED, true).is_some());
+        assert!(measure(&initial, PAYLOAD, true).is_none());
+        assert!(measure(&initial, "0 B", false).is_none());
+
+        for (logical_bytes, value) in [(256, "256 B"), (0, "0 B")] {
+            state.apply_event(WorkerEvent::BackupDone {
+                result: Ok(BackupOutcome {
+                    archive_path: archive_path.clone(),
+                    files_processed: 1,
+                    total_bytes: logical_bytes,
+                    message_ar: "عملية نسخة تجريبية".into(),
+                }),
+                backups: vec![listed.clone()],
+            });
+            let complete = build(&state);
+            let caption = measure(&complete, PAYLOAD, true).unwrap();
+            let amount = measure(&complete, value, false).unwrap();
+            let raw_size = measure(&complete, "8.0 MB", false).unwrap();
+            let container = measure(&complete, CONTAINER, true).unwrap();
+            assert_eq!(caption.y, amount.y);
+            assert!(amount.right() < caption.x && caption.bottom() < container.y);
+            assert!(container.bottom() <= raw_size.y);
+            assert!(caption.right() <= complete.content_viewport.right());
+            assert!(measure(&complete, UNMEASURED, true).is_some());
+        }
+
+        state.transfer_busy = true;
+        assert!(measure(&build(&state), PAYLOAD, true).is_none());
+        state.transfer_busy = false;
+        state.transfer_subtab = TransferSubTab::LanTransfer;
+        assert!(measure(&build(&state), PAYLOAD, true).is_none());
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Err("فشلت العملية".into()),
+            backups: vec![listed],
+        });
+        assert!(measure(&build(&state), PAYLOAD, true).is_none());
+    }
+
+    #[test]
     fn transfer_outcomes_stay_in_the_origin_tab_when_events_arrive_late() {
         use crate::state::WorkerEvent;
         const CREATED: &str = "تم إنشاء النسخة ألف";
@@ -7282,6 +7393,77 @@ mod tests {
         assert!(cancelling
             .keyboard_target(&UiAction::CancelFastOverview)
             .is_none());
+    }
+
+    #[test]
+    fn neutral_shell_matches_home_without_moving_sidebar_hits_or_feature_colors() {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let shell = neutral_shell_palette(theme);
+            let feature = Palette::for_theme(theme);
+            assert!(text_contrast(shell.accent, shell.nav_active) >= 4.5);
+            assert!(text_contrast(shell.ink, shell.sidebar) >= 4.5);
+            assert!(text_contrast(shell.muted, shell.sidebar) >= 4.5);
+            for tone in [StatusTone::Warning, StatusTone::Error] {
+                assert_eq!(shell.tone_colors(tone), feature.tone_colors(tone));
+            }
+
+            let mut st = AppState::new("اختبار".into(), false, false, false);
+            st.theme = theme;
+            for (width, height) in [(820.0, 560.0), (1080.0, 720.0)] {
+                let rail = Rect::new(width - SIDEBAR_WIDTH, 0.0, SIDEBAR_WIDTH, height);
+                st.tab = ActiveTab::Home;
+                let home = build_scene(&st, width, height, None, None);
+                let controls = |scene: &Scene| {
+                    scene
+                        .hits
+                        .iter()
+                        .filter(|hit| {
+                            hit.rect.x >= rail.x
+                                && matches!(
+                                    hit.action,
+                                    UiAction::SwitchTab(_) | UiAction::ToggleTheme
+                                )
+                        })
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect::<Vec<_>>()
+                };
+                for tab in ActiveTab::ALL {
+                    st.tab = tab;
+                    let scene = build_scene(&st, width, height, None, None);
+                    assert_eq!(
+                        controls(&scene),
+                        controls(&home),
+                        "rail targets moved in {tab:?}"
+                    );
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRect { rect, color } if *rect == rail && *color == shell.sidebar
+                    )));
+                    let active = scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == UiAction::SwitchTab(tab))
+                        .unwrap();
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, color, .. }
+                            if *rect == active.rect && *color == shell.nav_active
+                    )));
+                    let expected_canvas = if tab == ActiveTab::Home {
+                        shell.canvas
+                    } else {
+                        feature.canvas
+                    };
+                    assert!(matches!(
+                        scene.cmds.first(), Some(DrawCmd::FillRect { color, .. }) if *color == expected_canvas
+                    ));
+                    if !matches!(tab, ActiveTab::Home | ActiveTab::Overview) {
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, color, .. }
+                                if text == "تشغيل كمسؤول" && *color == feature.warning_fg
+                        )));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
