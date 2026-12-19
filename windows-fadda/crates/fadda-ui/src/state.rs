@@ -1043,6 +1043,7 @@ pub struct AppState {
     pub disk_health_loaded: bool,
     pub undelete_source_drive: String,
     pub undelete_dest_dir: String,
+    pub(crate) undelete_picker_notice: Option<&'static str>,
     pub(crate) undelete_activity: Option<UndeleteActivity>,
     pub undelete_report: Option<UndeleteScanReport>,
     pub selected_undelete_ids: HashSet<String>,
@@ -1125,6 +1126,7 @@ impl AppState {
             disk_health_loaded: false,
             undelete_source_drive: "C".into(),
             undelete_dest_dir: r"G:\FaddaRecovered".into(),
+            undelete_picker_notice: None,
             undelete_activity: None,
             undelete_report: None,
             selected_undelete_ids: HashSet::new(),
@@ -1854,6 +1856,7 @@ impl AppState {
         if !self.undelete_source_drive.eq_ignore_ascii_case(&drive) {
             self.clear_undelete_results();
             self.undelete_status = None;
+            self.undelete_picker_notice = None;
         }
         self.undelete_source_drive = drive;
     }
@@ -1946,6 +1949,33 @@ impl AppState {
             .filter(|entry| self.selected_undelete_ids.contains(&entry.id))
             .cloned()
             .collect()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_undelete_destination(&mut self, path: String) {
+        self.undelete_dest_dir = path;
+        self.undelete_picker_notice = None;
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn apply_undelete_picker_result(
+        &mut self,
+        result: Result<Option<PathBuf>, std::io::ErrorKind>,
+    ) {
+        match result {
+            Ok(Some(folder)) => {
+                self.set_undelete_destination(folder.to_string_lossy().into_owned())
+            }
+            Ok(None) => {} // Cancellation is not a failed selection.
+            Err(kind) => {
+                self.undelete_picker_notice =
+                    Some(if kind == std::io::ErrorKind::PermissionDenied {
+                        "ويندوز منع الوصول. مجلد الحفظ ما اتغيّرش."
+                    } else {
+                        "تعذّر اختيار المجلد. مجلد الحفظ ما اتغيّرش."
+                    });
+            }
+        }
     }
 
     pub fn set_undelete_source_drive(&mut self, drive: String) {

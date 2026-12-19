@@ -63,6 +63,11 @@ pub struct Palette {
     pub muted: Color,
     pub accent: Color,
     pub accent_hover: Color,
+    /// Foreground text on neutral surfaces and tinted badges.
+    pub accent_ink: Color,
+    /// Solid control backgrounds that carry white labels.
+    pub accent_fill: Color,
+    pub accent_fill_hover: Color,
     pub accent_soft: Color,
     pub nav_hover: Color,
     pub nav_active: Color,
@@ -96,6 +101,9 @@ impl Palette {
                 muted: Color::rgb(92, 102, 118),
                 accent: Color::rgb(15, 108, 189),
                 accent_hover: Color::rgb(17, 94, 163),
+                accent_ink: Color::rgb(15, 108, 189),
+                accent_fill: Color::rgb(15, 108, 189),
+                accent_fill_hover: Color::rgb(17, 94, 163),
                 accent_soft: Color::rgb(235, 244, 253),
                 nav_hover: Color::rgb(243, 246, 250),
                 nav_active: Color::rgb(235, 244, 253),
@@ -125,6 +133,9 @@ impl Palette {
                 muted: Color::rgb(148, 163, 184),
                 accent: Color::rgb(37, 118, 224),
                 accent_hover: Color::rgb(56, 138, 240),
+                accent_ink: Color::rgb(96, 176, 250),
+                accent_fill: Color::rgb(26, 106, 201),
+                accent_fill_hover: Color::rgb(33, 114, 212),
                 accent_soft: Color::rgb(25, 45, 69),
                 nav_hover: Color::rgb(34, 42, 56),
                 nav_active: Color::rgb(27, 46, 70),
@@ -2225,7 +2236,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             Rect::new(inner_x, hy + 4.0, 146.0, 26.0),
             &mode_lbl,
             p.accent_soft,
-            p.accent,
+            p.accent_ink,
             true,
         );
         b.text(
@@ -2298,8 +2309,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     b.button(
         Rect::new(bx, hy, scan_w, 38.0),
         scan_lbl,
-        p.accent,
-        p.accent_hover,
+        p.accent_fill,
+        p.accent_fill_hover,
         Color::WHITE,
         None,
         !state.cleaner_busy && !state.drives.is_empty(),
@@ -5365,7 +5376,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     // Results card
     let header_h = 58.0;
     let save_h = if scoped_report.is_some() {
-        124.0 + if dest_check.is_err() { 32.0 } else { 0.0 }
+        let warnings =
+            usize::from(dest_check.is_err()) + usize::from(state.undelete_picker_notice.is_some());
+        124.0 + 32.0 * warnings as f32
     } else {
         0.0
     };
@@ -5715,22 +5728,28 @@ fn build_undelete_save_choices(
         b.push_hit(path, UiAction::PickUndeleteFolder);
     }
 
-    let action_y = if let Some(message) = dest_warning {
-        b.text(
-            message,
-            Rect::new(inner_x, panel.y + 62.0, inner_w, 30.0),
-            11.5,
-            TextWeight::Regular,
-            p.danger_fg,
-            true,
-            TextAlign::Right,
-            VAlign::Center,
-            true,
-        );
-        panel.y + 98.0
-    } else {
-        panel.y + 66.0
-    };
+    // Picker failure reports that the displayed path did not change. It is
+    // separate from path validation and must not enable or disable saving.
+    let mut action_y = panel.y + 66.0;
+    for (notice, color) in [
+        (state.undelete_picker_notice, p.warning_fg),
+        (dest_warning, p.danger_fg),
+    ] {
+        if let Some(message) = notice {
+            b.text(
+                message,
+                Rect::new(inner_x, action_y - 4.0, inner_w, 30.0),
+                11.5,
+                TextWeight::Regular,
+                color,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                true,
+            );
+            action_y += 32.0;
+        }
+    }
     let action = Rect::new(inner_x, action_y, 146.0, 34.0);
     let (guide_x, guide_w) = if selected > 0 {
         (action.right() + 8.0, inner_w - 154.0)
@@ -6023,6 +6042,147 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+    // WCAG relative luminance on opaque sRGB fills. Check contrast against the
+    // actual rendered label and fill, not against the nominal palette alone.
+    fn text_contrast(fg: Color, bg: Color) -> f64 {
+        fn luminance(color: Color) -> f64 {
+            fn linear(channel: f32) -> f64 {
+                let v = f64::from(channel);
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            }
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        }
+        assert_eq!(fg.a, 1.0);
+        assert_eq!(bg.a, 1.0);
+        let (x, y) = (luminance(fg), luminance(bg));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn palette_accent_ink_and_white_label_fills_meet_normal_text_contrast() {
+        let old_dark = Palette::for_theme(ThemeMode::Dark);
+        assert!(text_contrast(Color::WHITE, old_dark.accent) < 4.5);
+        assert!(text_contrast(Color::WHITE, old_dark.accent_hover) < 4.5);
+        assert!(text_contrast(old_dark.accent, old_dark.accent_soft) < 4.5);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = Palette::for_theme(theme);
+            if theme == ThemeMode::Light {
+                assert_eq!(p.accent_fill, p.accent);
+                assert_eq!(p.accent_fill_hover, p.accent_hover);
+                assert_eq!(p.accent_ink, p.accent);
+            }
+            for surface in [
+                p.canvas,
+                p.card,
+                p.card_alt,
+                p.accent_soft,
+                p.ghost_bg,
+                p.ghost_hover,
+            ] {
+                let ratio = text_contrast(p.accent_ink, surface);
+                assert!(ratio >= 4.5, "{theme:?} accent ink contrast: {ratio:.2}");
+            }
+            for background in [p.accent_fill, p.accent_fill_hover] {
+                let ratio = text_contrast(Color::WHITE, background);
+                assert!(ratio >= 4.5, "{theme:?} white label contrast: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_renders_contrasting_labels_at_rest_hover_and_press() {
+        let action = UiAction::RunAnalyze;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut state = AppState::demo_preview(r"G:\Synthetic".into(), false);
+            state.tab = ActiveTab::Cleaner;
+            state.theme = theme;
+            for (hovered, pressed) in [(false, false), (true, false), (true, true)] {
+                let scene = build_scene(
+                    &state,
+                    1060.0,
+                    720.0,
+                    hovered.then_some(&action),
+                    pressed.then_some(&action),
+                );
+                let rect = scene.hits.iter().find(|h| h.action == action).unwrap().rect;
+                let fill = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect {
+                            rect: bounds,
+                            color,
+                            ..
+                        } if *bounds == rect => Some(*color),
+                        _ => None,
+                    })
+                    .expect("actual Run Analyze fill");
+                let ink = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, color, .. } if text == "إعادة الفحص" => {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("actual Run Analyze label");
+                let p = Palette::for_theme(theme);
+                assert_eq!(ink, Color::WHITE);
+                if !pressed {
+                    assert_eq!(
+                        fill,
+                        if hovered {
+                            p.accent_fill_hover
+                        } else {
+                            p.accent_fill
+                        }
+                    );
+                }
+                let ratio = text_contrast(ink, fill);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme:?}, hover={hovered}, press={pressed}: {ratio:.2}"
+                );
+
+                let (ink_rect, accent_ink) = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text, rect, color, ..
+                        } if text.contains("• فحص سريع") || text.contains("• فحص كامل") => {
+                            Some((*rect, *color))
+                        }
+                        _ => None,
+                    })
+                    .expect("actual accent-as-ink mode badge");
+                let badge_fill = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect { rect, color, .. }
+                            if rect.y == ink_rect.y
+                                && rect.h == ink_rect.h
+                                && rect.x < ink_rect.x
+                                && rect.right() > ink_rect.right() =>
+                        {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("actual mode badge background");
+                assert_eq!(accent_ink, p.accent_ink);
+                assert_eq!(badge_fill, p.accent_soft);
+                let ratio = text_contrast(accent_ink, badge_fill);
+                assert!(ratio >= 4.5, "{theme:?} visible mode badge: {ratio:.2}");
+            }
+        }
+    }
 
     #[test]
     fn native_home_first_frame_has_only_arabic_navigation_goals() {
@@ -7778,6 +7938,72 @@ mod tests {
         let protection = build_scene(&st, 1060.0, 720.0, None, None);
         assert!(!draws(&protection, "جارٍ التأمين"));
         assert!(!draws(&protection, "جارٍ النسخ"));
+    }
+
+    #[test]
+    fn recovery_picker_cancel_failure_and_accept_keep_save_validation_independent() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_source_drive = "C".into();
+        st.undelete_dest_dir = r"G:\Previous".into();
+        let first = st.undelete_report.as_ref().unwrap().files[0].id.clone();
+        st.selected_undelete_ids.clear();
+        st.toggle_undelete_entry(first);
+        let selected = st.selected_undelete_ids.clone();
+        let ready = |st: &AppState| build_scene(st, 820.0, 960.0, None, None);
+        let save = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::RunUndeleteRecover)
+        };
+        let text = |scene: &Scene, needle: &str, rtl: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: reading,
+                    ..
+                } if text.contains(needle) && *reading == rtl => Some(*rect),
+                _ => None,
+            })
+        };
+
+        st.apply_undelete_picker_result(Ok(None));
+        assert_eq!(st.undelete_dest_dir, r"G:\Previous");
+        assert!(st.undelete_picker_notice.is_none());
+        assert!(save(&ready(&st)));
+
+        st.apply_undelete_picker_result(Err(std::io::ErrorKind::PermissionDenied));
+        let denied = ready(&st);
+        assert_eq!(st.undelete_dest_dir, r"G:\Previous");
+        let note = text(&denied, "ويندوز منع الوصول. مجلد الحفظ ما اتغيّرش.", true).unwrap();
+        let path = text(&denied, r"G:\Previous", false).unwrap();
+        assert!(path.bottom() < note.y);
+        assert!(
+            save(&denied),
+            "the previous valid path is still authorized for the same action"
+        );
+        assert_eq!(st.selected_undelete_ids, selected);
+
+        st.undelete_dest_dir = r"C:\SameDrive".into();
+        st.apply_undelete_picker_result(Err(std::io::ErrorKind::Other));
+        let blocked = ready(&st);
+        assert_eq!(st.undelete_dest_dir, r"C:\SameDrive");
+        let failed = text(&blocked, "تعذّر اختيار المجلد. مجلد الحفظ ما اتغيّرش.", true).unwrap();
+        let invalid = text(&blocked, "على نفس القرص", true).unwrap();
+        assert!(failed.bottom() <= invalid.y);
+        assert!(!save(&blocked));
+
+        st.apply_undelete_picker_result(Ok(Some(PathBuf::from(r"H:\استرجاع"))));
+        let accepted = ready(&st);
+        assert_eq!(st.undelete_dest_dir, r"H:\استرجاع");
+        assert!(st.undelete_picker_notice.is_none());
+        assert!(text(&accepted, r"H:\استرجاع", false).is_some());
+        assert!(text(&accepted, "ما اتغيّرش", true).is_none());
+        assert!(save(&accepted));
+        assert_eq!(st.selected_undelete_ids, selected);
+        assert!(!st.undelete_busy(), "selection did not submit a save");
     }
 
     #[test]

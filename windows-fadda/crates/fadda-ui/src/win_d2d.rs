@@ -179,27 +179,45 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     }
 }
 
-fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
-    pick_folder_dialog_impl(owner, title, false)
+fn pick_folder_dialog_impl(owner: HWND, title: &str, private_scope: bool) -> Option<PathBuf> {
+    // Preserve the existing advisory picker contract.
+    pick_folder_dialog_result(owner, title, private_scope)
+        .ok()
+        .flatten()
 }
 
-fn pick_folder_dialog_impl(owner: HWND, title: &str, private_scope: bool) -> Option<PathBuf> {
+fn folder_dialog_accepted(result: windows::core::Result<()>) -> windows::core::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        // IFileDialog::Show uses HRESULT_FROM_WIN32(ERROR_CANCELLED) for user cancellation.
+        Err(error) if error.code().0 == 0x800704C7u32 as i32 => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn pick_folder_dialog_result(
+    owner: HWND,
+    title: &str,
+    private_scope: bool,
+) -> windows::core::Result<Option<PathBuf>> {
     unsafe {
         let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let cur_opts = dialog.GetOptions().ok()?;
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let cur_opts = dialog.GetOptions()?;
         let options = cur_opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM;
         let options = if private_scope {
             options | FOS_DONTADDTORECENT | FOS_NOCHANGEDIR | FOS_NODEREFERENCELINKS
         } else {
             options
         };
-        dialog.SetOptions(options).ok()?;
+        dialog.SetOptions(options)?;
         let wtitle = to_wide(title);
         let _ = dialog.SetTitle(PCWSTR(wtitle.as_ptr()));
-        dialog.Show(owner).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let pwstr: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        if !folder_dialog_accepted(dialog.Show(owner))? {
+            return Ok(None);
+        }
+        let item = dialog.GetResult()?;
+        let pwstr: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH)?;
         let mut len = 0usize;
         while *pwstr.0.add(len) != 0 {
             len += 1;
@@ -207,7 +225,7 @@ fn pick_folder_dialog_impl(owner: HWND, title: &str, private_scope: bool) -> Opt
         let slice = std::slice::from_raw_parts(pwstr.0, len);
         let path = PathBuf::from(OsString::from_wide(slice));
         CoTaskMemFree(Some(pwstr.0.cast()));
-        Some(path)
+        Ok(Some(path))
     }
 }
 
@@ -1661,14 +1679,20 @@ impl WindowHost {
                 self.state.set_undelete_source_drive(drv);
             }
             UiAction::PickUndeleteFolder => {
-                if let Some(folder) =
-                    pick_folder_dialog(self.hwnd, "اختر مجلد الحفظ (على قرص مختلف)")
-                {
-                    self.state.undelete_dest_dir = folder.to_string_lossy().into_owned();
-                }
+                let result =
+                    pick_folder_dialog_result(self.hwnd, "اختر مجلد الحفظ (على قرص مختلف)", false)
+                        .map_err(|error| {
+                            if error.code().0 == 0x80070005u32 as i32 {
+                                std::io::ErrorKind::PermissionDenied
+                            } else {
+                                std::io::ErrorKind::Other
+                            }
+                        });
+                self.state.apply_undelete_picker_result(result);
             }
             UiAction::QuickSetUndeleteDestDrive(drv) => {
-                self.state.undelete_dest_dir = format!(r"{drv}:\FaddaRecovered");
+                self.state
+                    .set_undelete_destination(format!(r"{drv}:\FaddaRecovered"));
             }
             UiAction::RunUndeleteQuick => {
                 if !self.state.undelete_busy() {
@@ -2505,6 +2529,21 @@ mod tests {
     use windows::Win32::Graphics::DirectWrite::{DWRITE_OVERHANG_METRICS, DWRITE_TEXT_METRICS};
 
     #[test]
+    fn folder_dialog_result_distinguishes_user_cancel_from_shell_failure() {
+        use windows::core::{Error, HRESULT};
+        assert!(folder_dialog_accepted(Ok(())).unwrap());
+        let cancelled = Error::from(HRESULT(0x800704C7u32 as i32));
+        assert!(!folder_dialog_accepted(Err(cancelled)).unwrap());
+        let denied = HRESULT(0x80070005u32 as i32);
+        assert_eq!(
+            folder_dialog_accepted(Err(Error::from(denied)))
+                .unwrap_err()
+                .code(),
+            denied,
+        );
+    }
+
+    #[test]
     fn native_scene_key_scope_enables_first_routes_without_claiming_shared_shortcuts() {
         for tab in [
             ActiveTab::Home,
@@ -2528,6 +2567,164 @@ mod tests {
             assert_eq!(scene_virtual_key(tab, VK_TAB.0), None);
             assert_eq!(scene_virtual_key(tab, VK_RETURN.0), None);
         }
+    }
+
+    #[test]
+    fn synthetic_home_keys_enter_the_production_wndproc() {
+        use crate::state::HomeGoal;
+        use std::sync::mpsc::{self, TryRecvError};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, RegisterClassW, SendMessageW, UnregisterClassW, HWND_MESSAGE, WNDCLASSW,
+        };
+
+        struct ProbeWindow {
+            name: Vec<u16>,
+            instance: HINSTANCE,
+            hwnd: Option<HWND>,
+        }
+        impl Drop for ProbeWindow {
+            fn drop(&mut self) {
+                unsafe {
+                    if let Some(hwnd) = self.hwnd {
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    let _ = UnregisterClassW(PCWSTR(self.name.as_ptr()), self.instance);
+                }
+            }
+        }
+
+        struct OriginalKeys([u8; 256]);
+        impl Drop for OriginalKeys {
+            fn drop(&mut self) {
+                // A dedicated thread also ensures failed cleanup cannot leak to other tests.
+                let _ = unsafe { SetKeyboardState(&self.0) };
+            }
+        }
+
+        std::thread::spawn(|| {
+            let _com = init_com();
+            let (cmd_tx, cmd_rx) = mpsc::channel();
+            let (_evt_tx, evt_rx) = mpsc::channel();
+            let mut state = AppState::new("synthetic".into(), false, false, false);
+            state.drives_busy = false;
+            let mut host = Box::new(WindowHost {
+                hwnd: HWND::default(),
+                dpi: 96,
+                width_dip: 800.0,
+                height_dip: 560.0,
+                state,
+                cmd_tx,
+                evt_rx,
+                d2d: D2dResources::new().expect("synthetic native resources"),
+                render_target: None,
+                brush: None,
+                last_scene: None,
+                hovered: None,
+                pressed: None,
+                keyboard_focus: None,
+                tracking_mouse: false,
+                dragging_scrollbar: false,
+                drag_start_y: 0.0,
+                drag_start_scroll: 0.0,
+                timer_running: false,
+                cursor_arrow: HCURSOR::default(),
+                cursor_hand: HCURSOR::default(),
+            });
+
+            let name = to_wide("FaddaSyntheticHomeKeysTest");
+            let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: instance,
+                lpszClassName: PCWSTR(name.as_ptr()),
+                ..Default::default()
+            };
+            assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+            // Declare after host so GWLP_USERDATA is cleared before host can drop.
+            let mut window = ProbeWindow {
+                name,
+                instance,
+                hwnd: None,
+            };
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(window.name.as_ptr()),
+                    PCWSTR::null(),
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    HMENU::default(),
+                    instance,
+                    None,
+                )
+            }
+            .expect("message-only test HWND");
+            window.hwnd = Some(hwnd);
+            host.hwnd = hwnd;
+            let host_ptr = std::ptr::from_mut(&mut *host);
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, host_ptr as isize) };
+            assert_eq!(
+                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) },
+                host_ptr as isize
+            );
+
+            let mut original = [0u8; 256];
+            unsafe { GetKeyboardState(&mut original) }.expect("read private keyboard table");
+            let original = OriginalKeys(original);
+            let set_modifier = |modifier: Option<u16>| {
+                let mut synthetic = [0u8; 256];
+                if let Some(vk) = modifier {
+                    synthetic[usize::from(vk)] = 0x80;
+                }
+                unsafe { SetKeyboardState(&synthetic) }.expect("set private keyboard table");
+            };
+            let key_down = |vk: u16, repeat| {
+                let flags = if repeat { (1 << 30) | 1 } else { 1 };
+                let result = unsafe {
+                    SendMessageW(hwnd, WM_KEYDOWN, WPARAM(usize::from(vk)), LPARAM(flags))
+                };
+                assert_eq!(result.0, 0);
+            };
+            // No references into host survive a synchronous dispatch to its WndProc.
+            let focus = || unsafe { (*host_ptr).keyboard_focus.clone() };
+            let tab = || unsafe { (*host_ptr).state.tab };
+
+            assert_eq!(tab(), ActiveTab::Home);
+            set_modifier(None);
+            key_down(VK_F5.0, false);
+            set_modifier(Some(VK_SHIFT.0));
+            key_down(VK_TAB.0, false);
+            assert_eq!(focus(), Some(UiAction::ToggleHomeTasks));
+
+            set_modifier(None);
+            key_down(VK_TAB.0, false);
+            assert_eq!(focus(), Some(UiAction::OpenHomeGoal(HomeGoal::Clean)));
+            key_down(VK_RETURN.0, true);
+            assert_eq!(tab(), ActiveTab::Home);
+            key_down(VK_RETURN.0, false);
+            assert_eq!(tab(), ActiveTab::Cleaner);
+            assert_eq!(focus(), None);
+
+            key_down(0x30, false); // Bare 0 must not route to Home.
+            assert_eq!(tab(), ActiveTab::Cleaner);
+            set_modifier(Some(VK_CONTROL.0));
+            key_down(0x30, false);
+            assert_eq!(tab(), ActiveTab::Home);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+            unsafe { SetKeyboardState(&original.0) }.expect("restore private keyboard table");
+            let mut restored = [0u8; 256];
+            unsafe { GetKeyboardState(&mut restored) }.expect("verify restored keyboard table");
+            assert_eq!(restored, original.0);
+        })
+        .join()
+        .expect("synthetic Win32 routing probe");
     }
 
     #[test]

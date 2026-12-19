@@ -608,6 +608,8 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         Test-FaddaDuplicateMainStreamFixture $exe $work $nonce $report
         . (Join-Path $PSScriptRoot 'assert_local_migration_ci.ps1')
         Test-FaddaLocalMigrationFixture $work $nonce $report
+        . (Join-Path $PSScriptRoot 'assert_data_rescue_ci.ps1')
+        Test-FaddaDataRescueAcrossOwnedVolumes $work $nonce $report
     }
     $report.stage = 'passed'
     $report.passed = $true
