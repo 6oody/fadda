@@ -2442,7 +2442,7 @@ impl AppMover {
         let _ = remove_tree_no_reparse(&backup_path);
         steps.push(MoveStep {
             step: "cleanup".into(),
-            label_ar: format!("تحرير المساحة على {src_drive}:"),
+            label_ar: app_move_source_cleanup_label(&src_drive),
             status: "done".into(),
             duration_ms: t_clean.elapsed().as_millis() as u64,
         });
@@ -2605,6 +2605,12 @@ impl AppMover {
     }
 }
 
+fn app_move_source_cleanup_label(source_drive: &str) -> String {
+    format!(
+        "محاولة إزالة النسخة الاحتياطية من المصدر {source_drive}: (المساحة اللي اتوفّرت مش مقاسة)"
+    )
+}
+
 fn extract_drive_letter_strict(path: &Path) -> Option<String> {
     let s = path.to_str()?;
     let b = s.as_bytes();
@@ -2659,6 +2665,24 @@ mod tests {
         assert!(check_move_allowed(Path::new(r"C:\Program Files\EasyAntiCheat")).is_err());
         assert!(check_move_allowed(Path::new(r"C:\Program Files\Adobe")).is_ok());
         assert!(check_move_allowed(Path::new(r"D:\SteamLibrary\steamapps\common\Game")).is_ok());
+    }
+
+    #[test]
+    fn app_move_cleanup_receipt_reports_attempt_and_unmeasured_source_space() {
+        for (source, expected) in [
+            (
+                "C",
+                "محاولة إزالة النسخة الاحتياطية من المصدر C: (المساحة اللي اتوفّرت مش مقاسة)",
+            ),
+            (
+                "D",
+                "محاولة إزالة النسخة الاحتياطية من المصدر D: (المساحة اللي اتوفّرت مش مقاسة)",
+            ),
+        ] {
+            let label = app_move_source_cleanup_label(source);
+            assert_eq!(label, expected);
+            assert!(!label.contains("G:")); // A destination is not the cleaned volume.
+        }
     }
 
     #[test]

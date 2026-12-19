@@ -5428,12 +5428,16 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             format!("{source_drive}:"),
         )),
         Some(UndeleteActivity::Save { destination }) => Some((
-            "طلب حفظ الملفات المختارة في المجلد ده قيد المعالجة",
+            "طلب حفظ الملفات المختارة قيد المعالجة",
             path_display(&destination.to_string_lossy()),
         )),
         _ => None,
     };
-    let body_h = if recovery_pending.is_some() || files_count == 0 {
+    let compact_pending = w < 480.0 && recovery_pending.is_some();
+    let body_h = if compact_pending {
+        // Separate wrapping runs keep the queued operation and its frozen scope legible.
+        152.0
+    } else if recovery_pending.is_some() || files_count == 0 {
         118.0
     } else {
         files_count as f32 * row_h
@@ -5512,27 +5516,37 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             rect: Rect::new(res_rect.x + res_rect.w * 0.5 - 14.0, ry + 26.0, 28.0, 28.0),
             color: p.accent,
         });
+        let details_x = res_rect.x + 20.0;
+        let details_w = res_rect.w - 40.0;
+        let label_h = if compact_pending { 33.0 } else { 24.0 };
+        let scope_h = if compact_pending { 46.0 } else { 22.0 };
+        let label_rect = Rect::new(details_x, ry + 64.0, details_w, label_h);
+        let scope_rect = Rect::new(details_x, label_rect.bottom() + 1.0, details_w, scope_h);
         b.text(
             label,
-            Rect::new(res_rect.x + 20.0, ry + 64.0, res_rect.w - 40.0, 24.0),
+            label_rect,
             13.5,
             TextWeight::Regular,
             p.muted,
             true,
             TextAlign::Center,
             VAlign::Center,
-            false,
+            compact_pending,
         );
         b.text(
             scope,
-            Rect::new(res_rect.x + 20.0, ry + 89.0, res_rect.w - 40.0, 22.0),
+            scope_rect,
             12.0,
             TextWeight::Regular,
             p.ink,
             false,
             TextAlign::Center,
-            VAlign::Center,
-            false,
+            if compact_pending {
+                VAlign::Top
+            } else {
+                VAlign::Center
+            },
+            compact_pending,
         );
     } else if scoped_report.is_some() {
         if visible_files.is_empty() {
@@ -5797,7 +5811,7 @@ fn build_undelete_save_choices(
     };
     b.text(
         if selected > 0 {
-            "٤. احفظ البيانات المستخرجة فقط"
+            "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة."
         } else {
             "٤. حدّد ملفات عشان تقدر تحفظ"
         },
@@ -5808,7 +5822,7 @@ fn build_undelete_save_choices(
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        selected > 0,
     );
     if selected > 0 {
         let label = if matches!(state.undelete_activity, Some(UndeleteActivity::Save { .. })) {
@@ -8008,6 +8022,7 @@ mod tests {
             rect
         }
 
+        let warning = "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة.";
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
         state.tab = ActiveTab::Undelete;
         let report = state.undelete_report.take().unwrap();
@@ -8037,6 +8052,7 @@ mod tests {
             assert!(choose.bottom() < dest.y && dest.bottom() < picker.y);
             assert!(picker.right() < path.x && path.right() <= review.content_viewport.right());
             assert!(!review.hits.iter().any(|hit| hit.action == save));
+            assert!(text(&review, warning, true).is_none());
             assert!(text(&review, "استرجاع محتمل", true).is_some());
 
             let row = target(&review, &chosen);
@@ -8052,7 +8068,13 @@ mod tests {
             state.toggle_undelete_entry(report.files[0].id.clone());
             let actionable = build_scene(&state, width, 720.0, None, None);
             let save_rect = target(&actionable, &save);
-            assert!(text(&actionable, "٤. احفظ البيانات المستخرجة فقط", true).is_some());
+            let notice = text(&actionable, warning, true).expect("visible pre-save warning");
+            assert!(save_rect.right() < notice.x);
+            assert_eq!(save_rect.y, notice.y);
+            assert!(notice.right() <= actionable.content_viewport.right());
+            assert!(actionable.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, wrap: true, .. } if text == warning
+            )));
             assert!(text(&actionable, "حفظ (1)", true).is_some());
             assert!(save_rect.y > picker.bottom());
             let compact = build_scene(&state, width, 460.0, None, None);
@@ -8075,6 +8097,51 @@ mod tests {
             assert!(!blocked.hits.iter().any(|hit| hit.action == save));
             assert_eq!(state.undelete_entries_to_recover().len(), 1);
         }
+    }
+
+    #[test]
+    fn compact_pending_recovery_wraps_status_and_frozen_destination_separately() {
+        const SUBMITTED: &str =
+            r"G:\Recovered Documents\Quarterly Archives\ملفات المشروع\Archive exports\Final copies";
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_dest_dir = r"D:\Edited".into();
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: SUBMITTED.into(),
+        });
+
+        let scene = build_scene(&st, 640.0, 460.0, None, None);
+        let run = |scene: &Scene, expected: &str, rtl: bool| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        wrap: true,
+                        rtl: actual,
+                        ..
+                    } if text == expected && *actual == rtl => Some(*rect),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let path = run(&scene, SUBMITTED, false);
+        st.set_current_scroll((path.bottom() + 8.0 - scene.height).clamp(0.0, scene.max_scroll));
+        let shown = build_scene(&st, 640.0, 460.0, None, None);
+        let label = run(&shown, "طلب حفظ الملفات المختارة قيد المعالجة", true);
+        let path = run(&shown, SUBMITTED, false);
+        assert!(label.bottom() < path.y && path.h >= 42.0);
+        assert!(shown.content_viewport.contains(label.x, label.y));
+        assert!(shown.content_viewport.contains(path.right(), path.bottom()));
+        assert!(!shown
+            .hits
+            .iter()
+            .any(|h| h.action == UiAction::RunUndeleteRecover));
+        assert!(!shown.cmds.iter().any(|c| matches!(
+            c, DrawCmd::Text { text, .. } if text == r"D:\Edited"
+        )));
     }
 
     #[test]

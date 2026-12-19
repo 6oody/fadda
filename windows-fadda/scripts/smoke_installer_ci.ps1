@@ -25,6 +25,30 @@ function Invoke-Bounded([string]$Exe, [string[]]$Arguments, [int]$Seconds) {
     } finally { $p.Dispose() }
 }
 
+function Assert-FixtureStartShortcut([string]$Group, [string]$Installed) {
+    $groupInfo = Get-Item -LiteralPath $Group -Force
+    if (-not $groupInfo.PSIsContainer -or ($groupInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Installer did not create a plain fixture Start menu group'
+    }
+    $linkInfo = Get-Item -LiteralPath (Join-Path $Group 'فضّي — نضّف جهازك بأمان.lnk') -Force
+    if ($linkInfo.PSIsContainer -or ($linkInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Expected one plain fixture Start menu shortcut'
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $null
+    try {
+        # Open the existing .lnk only. Do not Save, Resolve, or launch it.
+        $shortcut = $shell.CreateShortcut($linkInfo.FullName)
+        if ($shortcut.TargetPath -ine $Installed -or [string]$shortcut.Arguments -cne '') {
+            throw 'Start menu shortcut must target the fixture executable with no arguments'
+        }
+    } finally {
+        if ($null -ne $shortcut) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    }
+    Write-Output 'Fixture Start menu shortcut metadata passed: exact installed EXE, no arguments (not launched)'
+}
+
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $setup = @(Get-ChildItem -LiteralPath (Join-Path $root 'installer\Output') -Filter 'Fadda-Setup-*-UNSIGNED.exe' -File)
 if ($setup.Count -ne 1) { throw 'Expected one compiled unsigned installer' }
@@ -32,6 +56,15 @@ $release = Join-Path $root 'target\release\fadda.exe'
 $id = [guid]::NewGuid().ToString('N')
 $fixture = "G:\FaddaInstallerCi-$id"
 $app = Join-Path $fixture 'app'
+$programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+if ($programs -notmatch '^[A-Za-z]:\\') { throw 'Expected a local per-user Programs folder' }
+$programsInfo = Get-Item -LiteralPath $programs -Force
+if (-not $programsInfo.PSIsContainer -or ($programsInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Expected a plain per-user Programs folder'
+}
+$group = "FaddaInstallerCi-$id"
+$startGroup = Join-Path $programs $group
+if (Test-Path -LiteralPath $startGroup) { throw 'Fixture Start menu group already exists' }
 $reject = "C:\FaddaInstallerCi-Rejected-$id"
 $logs = Join-Path $env:RUNNER_TEMP 'fadda-installer-ci-logs'
 if ((Test-Path -LiteralPath $fixture) -or (Test-Path -LiteralPath $reject)) { throw 'Fixture collision' }
@@ -47,12 +80,14 @@ if ($code -eq 0 -or (Test-Path -LiteralPath $reject) -or
     -not (Select-String -LiteralPath $rejectLog -SimpleMatch 'Choose a writable local drive other than C: for Fadda.' -Quiet)) {
     throw "Installer did not prove rejection of the C: destination (exit $code)"
 }
-$code = Invoke-Bounded $setup[0].FullName ($flags + @("/DIR=$app", "/LOG=$installLog")) 60
+$code = Invoke-Bounded $setup[0].FullName ($flags + @("/DIR=$app", "/GROUP=$group", "/LOG=$installLog")) 60
 if ($code -ne 0) { throw "G: install failed (exit $code)" }
 $installed = Join-Path $app 'fadda.exe'
 if ((Get-FileHash -LiteralPath $release).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {
     throw 'Installed binary does not match the MSVC release build'
 }
+
+Assert-FixtureStartShortcut $startGroup $installed
 
 $env:FADDA_DATA_DIR = Join-Path $fixture 'data'
 $previews = Join-Path $fixture 'previews'
@@ -79,4 +114,4 @@ for ($i = 0; $i -lt 40 -and ((Test-Path -LiteralPath $installed) -or (Test-Path 
 if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $uninstallExe)) {
     throw 'Fixture uninstaller left the executable or uninstaller in place'
 }
-Write-Output 'Installer smoke passed: C: blocked, G: install, installed native launch and uninstall'
+Write-Output 'Installer smoke passed: C: blocked, G: install, Start shortcut metadata, offscreen installed render and uninstall'

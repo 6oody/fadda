@@ -2977,6 +2977,90 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_pending_draws_complete_status_and_wrapped_path() {
+        const W: f32 = 640.0;
+        const H: f32 = 460.0;
+        const LABEL: &str = "طلب حفظ الملفات المختارة قيد المعالجة";
+        const PATH: &str =
+            r"G:\Recovered Documents\Quarterly Archives\ملفات المشروع\Archive exports\Final copies";
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PATH.into(),
+        });
+        let first = build_scene(&st, W, H, None, None);
+        let bottom = first
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == PATH => Some(rect.bottom()),
+                _ => None,
+            })
+            .expect("pending destination");
+        st.set_current_scroll((bottom + 8.0 - H).clamp(0.0, first.max_scroll));
+        let scene = build_scene(&st, W, H, None, None);
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native renderer");
+        for (expected, is_rtl) in [(LABEL, true), (PATH, false)] {
+            let (rect, format_key) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        rtl,
+                        align,
+                        valign,
+                        wrap: true,
+                        ..
+                    } if text == expected && *rtl == is_rtl => Some((
+                        *rect,
+                        TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: true,
+                        },
+                    )),
+                    _ => None,
+                })
+                .expect("separate wrapped pending text");
+            assert!(scene.content_viewport.contains(rect.x, rect.y));
+            assert!(scene.content_viewport.contains(rect.right(), rect.bottom()));
+            let format = d2d
+                .text_format(format_key)
+                .expect("production DirectWrite format");
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&to_utf16(expected), &format, rect.w, rect.h)
+                    .expect("pending text layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("pending text metrics");
+                let ink = layout
+                    .GetOverhangMetrics()
+                    .expect("pending text ink extents");
+                assert!(m.lineCount > if is_rtl { 0 } else { 1 });
+                assert!(
+                    m.top >= -0.75
+                        && m.top + m.height <= rect.h + 0.75
+                        && m.left >= -0.75
+                        && m.left + m.width <= rect.w + 0.75
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|&value| value <= 0.75),
+                    "pending text clipped: {expected}: {m:?} {ink:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
     fn synthetic_transfer_guidance_fits_at_small_client_size() {
         const WIDTH: u32 = 800;
         const HEIGHT: u32 = 500;
