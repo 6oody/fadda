@@ -275,7 +275,7 @@ pub fn restore_backup_archive(
         // and then open it in a mode that can truncate an existing file.
         let mut output = File::create_new(&target).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
-                format!("المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات سابقة قد استُخرجت.")
+                format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي.")
             } else {
                 format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}")
             }
@@ -410,8 +410,10 @@ mod tests {
         .unwrap();
 
         let error = restore_backup_archive(&archive, &dest).unwrap_err();
-        assert!(error.contains("لم يُستبدل"));
-        assert!(error.contains("قد تكون"));
+        assert_eq!(
+            error,
+            "توقفت الاستعادة: المسار Selected/existing.txt موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي."
+        );
         assert_eq!(
             fs::read(&occupied).unwrap(),
             b"existing destination contents"

@@ -5,6 +5,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useListDrives } from "@workspace/api-client-react";
 import { cn } from "@/lib/utils";
 import { bytes } from "@/lib/fmt";
+import { projectDriveStripCapacity } from "@/lib/drive-strip-capacity";
 import { Ltr, iconBtn } from "./bits";
 
 const DriveCtx = createContext<{ drive: string; setDrive: (d: string) => void }>({ drive: "ALL", setDrive: () => {} });
@@ -29,24 +30,32 @@ function DriveStrip() {
   const { drive, setDrive } = useDrive();
   const { data } = useListDrives();
   if (!data) return <div className="mx-auto h-12 w-80 animate-pulse rounded-xl bg-muted" />;
-  const item = (key: string, label: ReactNode, free: string, used: number) => (
+  const item = (key: string, label: ReactNode, capacity: ReturnType<typeof projectDriveStripCapacity>) => (
     <button key={key} data-testid={`button-drive-${key}`} onClick={() => setDrive(key)}
       className={cn("flex w-[88px] shrink-0 flex-col gap-1 rounded-[9px] px-2.5 py-1.5 text-right transition",
         drive === key ? "bg-card shadow-[0_1px_3px_rgba(0,0,0,0.12)] dark:bg-secondary" : "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]")}>
       <span className="flex items-baseline justify-between gap-1 text-xs">
         <span className="font-semibold">{label}</span>
-        <Ltr className="text-[10px] text-muted-foreground">{free}</Ltr>
+        {capacity ? (
+          <Ltr className="text-[10px] text-muted-foreground">{bytes(capacity.freeBytes, 0)}</Ltr>
+        ) : (
+          <span dir="rtl" className="text-[10px] leading-tight text-muted-foreground">السعة غير متاحة</span>
+        )}
       </span>
-      <span className="h-[3px] w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/10">
-        <span className={cn("block h-full rounded-full", used > 0.88 ? "bg-protected" : "bg-primary")} style={{ width: `${used * 100}%` }} />
-      </span>
+      {capacity ? (
+        <span className="h-[3px] w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/10">
+          <span className={cn("block h-full rounded-full", capacity.usedFraction > 0.88 ? "bg-protected" : "bg-primary")} style={{ width: `${capacity.usedFraction * 100}%` }} />
+        </span>
+      ) : (
+        <span className="h-[3px]" aria-hidden />
+      )}
     </button>
   );
   return (
     <div className="flex justify-center">
       <div className="flex max-w-full gap-0.5 overflow-x-auto rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
-        {item("ALL", "الكل", bytes(data.totalFreeBytes, 0), data.totalCapacityBytes ? data.totalUsedBytes / data.totalCapacityBytes : 0)}
-        {data.drives.map((d) => item(d.letter, <Ltr className="font-semibold">{d.letter}:</Ltr>, bytes(d.freeBytes, 0), d.totalBytes ? d.usedBytes / d.totalBytes : 0))}
+        {item("ALL", "الكل", projectDriveStripCapacity(data.totalCapacityBytes, data.totalUsedBytes, data.totalFreeBytes))}
+        {data.drives.map((d) => item(d.letter, <Ltr className="font-semibold">{d.letter}:</Ltr>, projectDriveStripCapacity(d.totalBytes, d.usedBytes, d.freeBytes)))}
       </div>
     </div>
   );

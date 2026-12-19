@@ -1479,24 +1479,7 @@ impl DesktopGuiBackend for Engine {
             self.target_root.clone()
         };
         let batch = exec.quarantine_selected_paths(paths, &vol_root);
-        if batch.deleted_items == 0 && !batch.skipped_reasons.is_empty() {
-            ActionResult::Err(batch.skipped_reasons[0].1.clone())
-        } else if batch.deleted_items == 0 {
-            ActionResult::Info("لم يتم نقل أي ملف — ربما حُذف مسبقاً أو محمي بالنظام".into())
-        } else {
-            let mb = batch.estimated_bytes as f64 / (1024.0 * 1024.0);
-            if batch.skipped_items == 0 {
-                ActionResult::Ok(format!(
-                    "تم نقل {} عنصر (حجم الملفات التقريبي: {mb:.1} MiB) إلى الحجر الآمن خارج C: — يمكنك التراجع بضغطة واحدة",
-                    batch.deleted_items
-                ))
-            } else {
-                ActionResult::Ok(format!(
-                    "تم نقل {} عنصر (حجم الملفات التقريبي: {mb:.1} MiB) للحجر الآمن وتخطي {} عنصر قيد الاستخدام أو محمي",
-                    batch.deleted_items, batch.skipped_items
-                ))
-            }
-        }
+        smart_quarantine_receipt(paths.len(), &batch)
     }
 
     fn save_settings(&mut self) {
@@ -2012,6 +1995,31 @@ fn main() {
     }
 }
 
+fn smart_quarantine_receipt(requested: usize, report: &fadda_exec::DeleteReport) -> ActionResult {
+    let moved = report.deleted_items;
+    let Some(not_moved) = requested.checked_sub(moved) else {
+        return ActionResult::Err("أعداد نتيجة الحجر غير متطابقة؛ أعد الفحص لتأكيد النتيجة".into());
+    };
+    // A path can disappear without an explicit skip reason. The selection is
+    // the denominator, and the receipt intentionally does not expose raw errors.
+    if moved == 0 {
+        let text = format!("لم يتم نقل أي عنصر للحجر (0 من {requested}).");
+        if report.skipped_reasons.is_empty() {
+            ActionResult::Info(text)
+        } else {
+            ActionResult::Err(text)
+        }
+    } else if not_moved > 0 {
+        ActionResult::Info(format!(
+            "تم نقل {moved} من {requested} عنصر مختار للحجر؛ لم يتم نقل {not_moved}."
+        ))
+    } else {
+        ActionResult::Ok(format!(
+            "تم نقل كل العناصر المختارة للحجر ({moved} من {requested})."
+        ))
+    }
+}
+
 fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
     if !request.trim().eq_ignore_ascii_case("G") {
         return Err("حدد القرص G: لحفظ ملفات الإنقاذ؛ مفيش حفظ على قرص بديل".into());
@@ -2023,6 +2031,54 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use fadda_core::NtfsMetadataBreakdown;
+
+    #[test]
+    fn smart_quarantine_receipt_counts_every_selection_without_exposing_reasons() {
+        let mut report = fadda_exec::DeleteReport {
+            dry_run: false,
+            deleted_items: 0,
+            skipped_items: 0,
+            estimated_bytes: 0,
+            volume_free_before: None,
+            volume_free_after: None,
+            bypassed_quarantine_low_disk: false,
+            skipped_reasons: Vec::new(),
+        };
+        let no_progress = "لم يتم نقل أي عنصر للحجر (0 من 2).";
+        assert_eq!(
+            smart_quarantine_receipt(2, &report),
+            ActionResult::Info(no_progress.into())
+        );
+        report.skipped_items = 1;
+        report.skipped_reasons.push((
+            PathBuf::from(r"G:\Private\fixture.txt"),
+            "synthetic I/O error, not a protection diagnosis".into(),
+        ));
+        assert_eq!(
+            smart_quarantine_receipt(2, &report),
+            ActionResult::Err(no_progress.into())
+        );
+
+        let partial = "تم نقل 1 من 2 عنصر مختار للحجر؛ لم يتم نقل 1.";
+        report.deleted_items = 1;
+        assert_eq!(
+            smart_quarantine_receipt(2, &report),
+            ActionResult::Info(partial.into())
+        );
+
+        // The missing item did not appear in the executor's skip counters.
+        report.skipped_items = 0;
+        report.skipped_reasons.clear();
+        assert_eq!(
+            smart_quarantine_receipt(2, &report),
+            ActionResult::Info(partial.into())
+        );
+        report.deleted_items = 2;
+        assert_eq!(
+            smart_quarantine_receipt(2, &report),
+            ActionResult::Ok("تم نقل كل العناصر المختارة للحجر (2 من 2).".into())
+        );
+    }
 
     #[test]
     fn rescue_destination_cannot_fall_back_to_another_path() {
