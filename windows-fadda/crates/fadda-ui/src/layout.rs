@@ -1332,13 +1332,13 @@ const HOME_SPACE: [HomeRow; 2] = [
         HomeGoal::Clean,
         IconKind::Cleaner,
         "فضّي مساحة",
-        "راجع اقتراحات التنظيف قبل ما تختار أي حاجة.",
+        "راجع الترشيحات قبل التنظيف.",
     ),
     HomeRow::new(
         HomeGoal::InspectDrives,
         IconKind::Folder,
         "استعرض الأقراص",
-        "جرّب حصر أسماء الملفات على الأقراص المحلية.",
+        "شوف أسماء الملفات على الأقراص.",
     ),
 ];
 const HOME_FILES: [HomeRow; 3] = [
@@ -1346,19 +1346,19 @@ const HOME_FILES: [HomeRow; 3] = [
         HomeGoal::RecoverDeleted,
         IconKind::Undelete,
         "دوّر على ملفات اتحذفت",
-        "اختار قرص الفحص ومجلد الحفظ، وبعدين راجع النتائج.",
+        "اختار قرص الفحص ومجلد الحفظ.",
     ),
     HomeRow::new(
         HomeGoal::ArchiveFiles,
         IconKind::Shield,
         "اعمل نسخة أو استعد منها",
-        "احفظ ملفاتك الشخصية في أرشيف، أو استعد من نسخة موجودة.",
+        "أرشيف للملفات الشخصية.",
     ),
     HomeRow::new(
         HomeGoal::MoveApps,
         IconKind::AppMove,
         "انقل برنامج لقرص تاني",
-        "شوف البرامج اللي ينفع تنقلها قبل تأكيد النقل.",
+        "شوف البرامج اللي ينفع تنقلها.",
     ),
 ];
 const HOME_MORE: [HomeRow; 8] = [
@@ -1366,13 +1366,13 @@ const HOME_MORE: [HomeRow; 8] = [
         HomeGoal::BrowseIndexedFiles,
         IconKind::Folder,
         "افتح شجرة الملفات",
-        "استعرض المجلدات وأحجام الملفات المفهرسة.",
+        "شوف أحجام الملفات المفهرسة.",
     ),
     HomeRow::new(
         HomeGoal::VerifyDuplicates,
         IconKind::Check,
         "تحقّق من الملفات المتكررة",
-        "اختار الملفات بنفسك وقارنها من غير تنظيف.",
+        "قارن ملفات تختارها بنفسك.",
     ),
     HomeRow::new(
         HomeGoal::MoveFolders,
@@ -1396,13 +1396,13 @@ const HOME_MORE: [HomeRow; 8] = [
         HomeGoal::CopyFromOfflineDisk,
         IconKind::Folder,
         "انسخ ملفات من قرص موصّل",
-        "راجع مجلدات المستخدمين على قرص الجهاز التاني.",
+        "راجع ملفات الجهاز التاني.",
     ),
     HomeRow::new(
         HomeGoal::ProductKeys,
         IconKind::Settings,
         "افتح صفحة مفاتيح المنتجات",
-        "عرض أو تصدير المفاتيح المتاحة على الجهاز.",
+        "عرض وتصدير المفاتيح المتاحة.",
     ),
     HomeRow::new(
         HomeGoal::Settings,
@@ -1426,7 +1426,7 @@ fn build_home_tab(b: &mut Builder<'_>, show_more: bool, x: f32, y: f32, w: f32) 
         false,
     );
     b.text(
-        "اختار اللي محتاجه. فضّي هيفتح الصفحة من غير ما يبدأ المهمة.",
+        "افتح صفحة المهمة من غير ما تبدأها.",
         Rect::new(x + 6.0, y + 39.0, w - 12.0, 36.0),
         13.5,
         TextWeight::Regular,
@@ -1473,7 +1473,7 @@ fn build_home_tab(b: &mut Builder<'_>, show_more: bool, x: f32, y: f32, w: f32) 
         false,
     );
     b.text(
-        "اختصارات للملفات والأقراص والإعدادات.",
+        "الملفات والأقراص والإعدادات.",
         Rect::new(x + 36.0, y + 29.0, w - 50.0, 19.0),
         12.0,
         TextWeight::Regular,

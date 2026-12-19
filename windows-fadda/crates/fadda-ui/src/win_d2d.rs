@@ -2477,6 +2477,7 @@ mod tests {
         unsafe {
             let mut d2d = D2dResources::new().expect("native renderer");
             let mut measured = 0;
+            let mut clipped = Vec::new();
             for cmd in &scene.cmds {
                 let DrawCmd::Text {
                     text,
@@ -2515,21 +2516,31 @@ mod tests {
                     .GetMetrics(&mut metrics)
                     .expect("Arabic text metrics");
                 let overhang = layout.GetOverhangMetrics().expect("Arabic ink extents");
-                assert!(
-                    metrics.lineCount > 0
-                        && metrics.height <= rect.h + 0.75
-                        && metrics.width <= rect.w + 0.75
-                        && [overhang.left, overhang.top, overhang.right, overhang.bottom]
-                            .iter()
-                            .all(|edge| *edge <= 0.75),
-                    "clipped Home text: {text}"
-                );
-                assert!(rect.bottom() <= scene.content_viewport.bottom());
+                let fits = metrics.lineCount > 0
+                    && metrics.height <= rect.h + 0.75
+                    && metrics.width <= rect.w + 0.75
+                    && [overhang.left, overhang.top, overhang.right, overhang.bottom]
+                        .iter()
+                        .all(|edge| *edge <= 0.75)
+                    && rect.bottom() <= scene.content_viewport.bottom();
+                if !fits {
+                    clipped.push(format!(
+                        "{text}: {} lines, {}×{} in {}×{}, ink overhang [left {}, top {}, right {}, bottom {}]",
+                        metrics.lineCount, metrics.width, metrics.height, rect.w, rect.h,
+                        overhang.left, overhang.top, overhang.right, overhang.bottom,
+                    ));
+                }
                 measured += 1;
             }
             assert_eq!(
                 measured, 16,
                 "heading, two group labels, and task/disclosure copy"
+            );
+
+            assert!(
+                clipped.is_empty(),
+                "clipped Home text:\n{}",
+                clipped.join("\n")
             );
 
             let wic: IWICImagingFactory =
@@ -2635,6 +2646,7 @@ mod tests {
         }
 
         let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
         state.cleaner_subtab = CleanerSubTab::Duplicates;
         state.drives_busy = false;
         assert!(state.duplicate_review.select(vec![
