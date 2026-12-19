@@ -614,4 +614,80 @@ mod tests {
         assert!(s.apply(evt(&next, OverviewUpdate::End(OverviewEnd::Complete))));
         assert_eq!(s.end(), Some(OverviewEnd::Incomplete));
     }
+
+    #[test]
+    fn no_eligible_fixed_volumes_is_distinct_from_unsupported_fixed_volume() {
+        use crate::layout::{build_scene, DrawCmd};
+        use crate::state::{ActiveTab, AppState};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Overview;
+        let texts = |state: &AppState| {
+            build_scene(state, 820.0, 460.0, None, None)
+                .cmds
+                .into_iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::Text { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let no_fixed_message = "لم يُعثر على أقراص محلية ثابتة بحروف";
+
+        // The Windows adapter emits NoVolumes without a Discovered event for an empty eligible set.
+        let job = state.fast_overview.begin().unwrap();
+        assert!(state
+            .fast_overview
+            .apply(evt(&job, OverviewUpdate::End(OverviewEnd::NoVolumes))));
+        assert_eq!(state.fast_overview.end(), Some(OverviewEnd::NoVolumes));
+        assert_eq!(state.fast_overview.rows().count(), 0);
+        assert!(!state.fast_overview.busy());
+        assert!(texts(&state).iter().any(|text| text == no_fixed_message));
+
+        let job = state.fast_overview.begin().unwrap();
+        for update in [
+            OverviewUpdate::Discovered(vec![b'X']),
+            OverviewUpdate::Started(b'X'),
+        ] {
+            assert!(state.fast_overview.apply(evt(&job, update)));
+        }
+        assert!(!state.fast_overview.apply(evt(
+            &job,
+            OverviewUpdate::VolumeDone(
+                b'X',
+                VolumeResult::Complete {
+                    identity_name_rows: 0,
+                    elapsed_ms: 0,
+                },
+            ),
+        )));
+        let unavailable = VolumeResult::Unavailable {
+            reason: UnavailableReason::Unsupported,
+            elapsed_ms: 25,
+        };
+        for update in [
+            OverviewUpdate::VolumeDone(b'X', unavailable),
+            OverviewUpdate::End(OverviewEnd::Incomplete),
+        ] {
+            assert!(state.fast_overview.apply(evt(&job, update)));
+        }
+        assert_eq!(state.fast_overview.end(), Some(OverviewEnd::Incomplete));
+        assert!(!state.fast_overview.busy());
+        assert_eq!(
+            state
+                .fast_overview
+                .rows()
+                .map(|row| (row.letter, row.status))
+                .collect::<Vec<_>>(),
+            [(b'X', VolumeStatus::Done(unavailable))]
+        );
+
+        let unsupported_text = texts(&state);
+        assert!(unsupported_text
+            .iter()
+            .any(|text| text.starts_with("غير متاح: غير مدعوم على وحدة التخزين دي")));
+        assert!(!unsupported_text.iter().any(|text| text == no_fixed_message
+            || text.starts_with("0 سجل")
+            || text.starts_with("اكتمل التحقق")));
+    }
 }

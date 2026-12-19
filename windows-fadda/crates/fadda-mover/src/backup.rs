@@ -202,7 +202,8 @@ pub fn create_backup_archive(
 }
 
 /// Restores all files from a `.faddabak` archive into `dest_dir` (must NOT be on `C:`),
-/// verifying SHA-256 on every extracted file.
+/// verifying SHA-256 on every extracted file. Existing outputs are not replaced.
+/// Earlier files may remain when a later entry fails; this is not an atomic import.
 pub fn restore_backup_archive(
     archive_path: &Path,
     dest_dir: &Path,
@@ -268,7 +269,18 @@ pub fn restore_backup_archive(
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد فرعي: {e}"))?;
         }
-        fs::write(&target, &data).map_err(|e| format!("تعذّر استخراج {rel}: {e}"))?;
+        // The kernel must decide whether the leaf is new; do not check existence
+        // and then open it in a mode that can truncate an existing file.
+        let mut output = File::create_new(&target).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                format!("المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات سابقة قد استُخرجت.")
+            } else {
+                format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}")
+            }
+        })?;
+        output
+            .write_all(&data)
+            .map_err(|e| format!("تعذّرت كتابة الملف المستخرج {rel}: {e}"))?;
         total_bytes += file_len;
     }
 
@@ -371,6 +383,44 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn archive_import_stops_at_an_occupied_leaf_without_replacing_it() {
+        let base = non_c_test_dir("fadda_import_conflict");
+        let source = base.join("source");
+        let dest = base.join("restore");
+        let archive = base.join("selected.faddabak");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(dest.join("Selected")).unwrap();
+
+        let first = source.join("fresh.txt");
+        let second = source.join("existing.txt");
+        fs::write(&first, b"new from archive").unwrap();
+        fs::write(&second, b"archive copy").unwrap();
+        let occupied = dest.join("Selected/existing.txt");
+        fs::write(&occupied, b"existing destination contents").unwrap();
+
+        create_backup_archive(
+            &[("Selected".into(), first), ("Selected".into(), second)],
+            &archive,
+            "conflict-only fixture",
+        )
+        .unwrap();
+
+        let error = restore_backup_archive(&archive, &dest).unwrap_err();
+        assert!(error.contains("لم يُستبدل"));
+        assert!(error.contains("قد تكون"));
+        assert_eq!(
+            fs::read(&occupied).unwrap(),
+            b"existing destination contents"
+        );
+        assert_eq!(
+            fs::read(dest.join("Selected/fresh.txt")).unwrap(),
+            b"new from archive"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

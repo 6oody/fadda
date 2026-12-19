@@ -343,6 +343,14 @@ fn hash_file_full(mut file: File, expected_size: u64) -> std::io::Result<String>
     Ok(sha256_hex(&bytes))
 }
 
+fn indexed_share_pct(row_bytes: u64, indexed_total_bytes: Option<u64>) -> Option<f32> {
+    let total = indexed_total_bytes?;
+    if total == 0 || row_bytes > total {
+        return None;
+    }
+    Some((100.0 * (row_bytes as f64 / total as f64)) as f32)
+}
+
 impl PersistentIndex {
     /// Returns the root FRN of this index (self-parented node or node with shortest path).
     pub fn root_frn(&self) -> Option<u64> {
@@ -356,12 +364,11 @@ impl PersistentIndex {
 
     /// Instant WizTree-style folder + file children listing for any directory FRN, sorted largest first.
     pub fn children_of(&self, parent_frn: u64, total_drive_bytes: u64) -> Vec<TreeNodeSummary> {
-        let denom = total_drive_bytes.max(1) as f64;
+        let indexed_total_bytes = (total_drive_bytes != 0).then_some(total_drive_bytes);
         let mut out: Vec<TreeNodeSummary> = Vec::new();
 
         for n in self.nodes.values() {
             if n.parent_frn == parent_frn && n.frn != parent_frn && n.subtree_bytes > 0 {
-                let pct = ((n.subtree_bytes as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32;
                 out.push(TreeNodeSummary {
                     frn: n.frn,
                     parent_frn: n.parent_frn,
@@ -372,7 +379,7 @@ impl PersistentIndex {
                     },
                     full_path: n.full_path.clone(),
                     size_bytes: n.subtree_bytes,
-                    pct_of_drive: pct,
+                    pct_of_drive: indexed_share_pct(n.subtree_bytes, indexed_total_bytes),
                     file_count: n.subtree_files,
                     is_dir: true,
                     mtime_secs: n.newest_mtime_secs,
@@ -383,14 +390,13 @@ impl PersistentIndex {
         // Include direct tracked files inside this folder too (just like WizTree!)
         for f in &self.indexed_files {
             if f.parent_frn == parent_frn && f.size_bytes > 0 {
-                let pct = ((f.size_bytes as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32;
                 out.push(TreeNodeSummary {
                     frn: 0,
                     parent_frn,
                     name: f.name.clone(),
                     full_path: f.path.clone(),
                     size_bytes: f.size_bytes,
-                    pct_of_drive: pct,
+                    pct_of_drive: indexed_share_pct(f.size_bytes, indexed_total_bytes),
                     file_count: 1,
                     is_dir: false,
                     mtime_secs: f.mtime_secs,
@@ -450,7 +456,12 @@ impl PersistentIndex {
                 if !seen_paths.insert(key) {
                     continue;
                 }
+                // The Smart projection does not carry tag proof/time-of-action evidence.
+                // An unmatched model result or ruleless review is useful only as an observation.
+                let observation_only = item.tier == VerdictTier::FoundByAi
+                    || item.rule_id.as_deref().is_none_or(str::is_empty);
                 let cat = match item.ai.as_ref().map(|a| a.top_class) {
+                    _ if observation_only => SmartFileCategory::ObservationOnly,
                     Some(FolderClass::DeadLeftover) => SmartFileCategory::DeadLeftover,
                     Some(FolderClass::InstallerArchive) => SmartFileCategory::OldInstaller,
                     Some(FolderClass::BigBackupVm) => SmartFileCategory::ArchiveOrBackup,
@@ -477,7 +488,11 @@ impl PersistentIndex {
                     file_count: item.file_count,
                     age_days: 0,
                     category: cat,
-                    reason_ar: item.reason_ar.clone(),
+                    reason_ar: if observation_only {
+                        "الأدلة المتاحة لا تكفي للتنظيف الآمن؛ للعرض فقط".into()
+                    } else {
+                        item.reason_ar.clone()
+                    },
                     is_dir: true,
                     selected: false, // Always unticked by default for transparent user control
                 });
@@ -608,6 +623,58 @@ mod tests {
     }
 
     #[test]
+    fn indexed_share_pct_does_not_invent_a_ratio() {
+        assert_eq!(indexed_share_pct(4_096, None), None);
+        assert_eq!(indexed_share_pct(4_096, Some(0)), None);
+        assert_eq!(indexed_share_pct(4_097, Some(4_096)), None);
+        assert_eq!(indexed_share_pct(0, Some(4_096)), Some(0.0));
+        assert_eq!(indexed_share_pct(1_024, Some(4_096)), Some(25.0));
+        assert_eq!(indexed_share_pct(u64::MAX, Some(u64::MAX)), Some(100.0));
+    }
+
+    #[test]
+    fn tree_children_preserve_observed_sizes_without_a_denominator() {
+        let mut idx = PersistentIndex::new(1, 0, 0);
+        idx.nodes.insert(
+            11,
+            fadda_core::DirAggregate {
+                frn: 11,
+                parent_frn: 10,
+                name: "child".into(),
+                full_path: PathBuf::from(r"G:\fixture\child"),
+                own_bytes: 3_072,
+                own_files: 1,
+                subtree_bytes: 3_072,
+                subtree_files: 1,
+                newest_mtime_secs: 0,
+                oldest_mtime_secs: 0,
+                ext_hist: [0; 16],
+                has_cache_tag: false,
+                has_executables: false,
+                dirty: false,
+                cached_ai: None,
+            },
+        );
+        idx.indexed_files.push(IndexedFileEntry {
+            path: PathBuf::from(r"G:\fixture\tracked.bin"),
+            name: "tracked.bin".into(),
+            size_bytes: 1_024,
+            mtime_secs: 0,
+            parent_frn: 10,
+            category: SmartFileCategory::LargeForgotten,
+        });
+
+        let shares = |total| {
+            idx.children_of(10, total)
+                .into_iter()
+                .map(|row| (row.size_bytes, row.pct_of_drive))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shares(0), [(3_072, None), (1_024, None)]);
+        assert_eq!(shares(4_096), [(3_072, Some(75.0)), (1_024, Some(25.0))]);
+    }
+
+    #[test]
     fn duplicate_detector_finds_exact_byte_duplicates_and_preserves_shortest_original() {
         let fixture = Fixture::new("smart_dup_test");
         let base = &fixture.0;
@@ -720,6 +787,92 @@ mod tests {
         assert!(groups.is_empty());
         assert_eq!(coverage.large_candidates_skipped, 2);
         assert!(!coverage.limit_reached);
+    }
+
+    #[test]
+    fn smart_report_keeps_unproven_folder_suggestions_observation_only() {
+        use fadda_core::{AiSuggestion, NetRefLabel};
+
+        let item = |name: &str, tier, rule_id: Option<&str>, ai| AnalyzedItem {
+            path: PathBuf::from(name),
+            size_bytes: 2 * 1024 * 1024,
+            file_count: 2,
+            tier,
+            rule_id: rule_id.map(str::to_owned),
+            owner_app: None,
+            reason_ar: "سبب الترشيح الأصلي".into(),
+            reason_en: "original reasoning".into(),
+            ai,
+            netref: Default::default(),
+            selected: false,
+        };
+        let ai = |abstained, junk_confidence| AiSuggestion {
+            top_class: FolderClass::Cache,
+            top_confidence: junk_confidence,
+            junk_confidence,
+            abstained,
+            veto_confidence: 0.0,
+            probs: [0.0; 10],
+            explanation_ar: String::new(),
+            explanation_en: String::new(),
+        };
+        let mut reference_only = item("reference-only", VerdictTier::Review, None, None);
+        reference_only.netref.label = NetRefLabel::KnownCache;
+        let mut abstained = item("abstained", VerdictTier::Review, None, Some(ai(true, 0.99)));
+        abstained.netref.label = NetRefLabel::KnownCache;
+        let items = [
+            reference_only,
+            abstained,
+            item(
+                "model-only",
+                VerdictTier::FoundByAi,
+                None,
+                Some(ai(false, 0.99)),
+            ),
+            item(
+                "proof-not-carried",
+                VerdictTier::Review,
+                None,
+                Some(ai(false, 0.84)),
+            ),
+            item(
+                "rule-review",
+                VerdictTier::Review,
+                Some("sys_review_fixture"),
+                None,
+            ),
+            item("protected", VerdictTier::ProtectedOrUnknown, None, None),
+            item("safe", VerdictTier::Safe, Some("existing_rule"), None),
+        ];
+        let report = PersistentIndex::new(1, 0, 0).build_inventory_report("G", 0, 0, &items);
+        assert_eq!(report.smart_findings.len(), 5);
+        let find = |name: &str| {
+            report
+                .smart_findings
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap()
+        };
+        for name in [
+            "reference-only",
+            "abstained",
+            "model-only",
+            "proof-not-carried",
+        ] {
+            let finding = find(name);
+            assert_eq!(finding.category, SmartFileCategory::ObservationOnly);
+            assert_eq!(finding.category.label_ar(), "ملاحظة فقط");
+            assert_eq!(finding.size_bytes, 2 * 1024 * 1024);
+            assert!(finding.reason_ar.contains("للعرض فقط"));
+            assert!(!finding.offers_manual_quarantine());
+            assert!(!finding.selected);
+        }
+
+        let rule = find("rule-review");
+        assert_eq!(rule.category, SmartFileCategory::SystemReview);
+        assert_eq!(rule.reason_ar, "سبب الترشيح الأصلي");
+        assert!(rule.offers_manual_quarantine());
+        assert!(!rule.selected);
     }
 
     #[test]

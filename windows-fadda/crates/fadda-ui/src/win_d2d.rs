@@ -19,7 +19,6 @@ use crate::state::{
     spawn_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend, StatusBanner, StatusTone,
     ThemeMode, UndeleteActivity, WorkerCmd, WorkerEvent,
 };
-use fadda_undelete::DeletedFileEntry;
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -1606,16 +1605,8 @@ impl WindowHost {
                     self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
                 }
             }
-            UiAction::SetUndeleteFilter(f) => {
-                self.state.undelete_filter = f;
-            }
-            UiAction::ToggleUndeletePreview(id) => {
-                if self.state.undelete_preview_id.as_deref() == Some(id.as_str()) {
-                    self.state.undelete_preview_id = None;
-                } else {
-                    self.state.undelete_preview_id = Some(id);
-                }
-            }
+            UiAction::SetUndeleteFilter(f) => self.state.set_undelete_filter(f),
+            UiAction::ToggleUndeletePreview(id) => self.state.toggle_undelete_preview(id),
             UiAction::RefreshDiskHealth => {
                 if !self.state.undelete_busy() {
                     self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
@@ -1675,46 +1666,18 @@ impl WindowHost {
                     );
                 }
             }
-            UiAction::ToggleUndeleteSelect(id) => {
-                if !self.state.selected_undelete_ids.remove(&id) {
-                    self.state.selected_undelete_ids.insert(id);
-                }
-            }
-            UiAction::ToggleUndeleteSelectAll => {
-                if let Some(ref rep) = self.state.undelete_report {
-                    let all_sel = !rep.files.is_empty()
-                        && self.state.selected_undelete_ids.len() >= rep.files.len();
-                    if all_sel {
-                        self.state.selected_undelete_ids.clear();
-                    } else {
-                        self.state.selected_undelete_ids =
-                            rep.files.iter().map(|f| f.id.clone()).collect();
-                    }
-                }
-            }
+            UiAction::ToggleUndeleteSelect(id) => self.state.toggle_undelete_entry(id),
+            UiAction::ToggleUndeleteSelectAll => self.state.toggle_visible_undelete_entries(),
             UiAction::RunUndeleteRecover => {
-                if !self.state.undelete_busy() && !self.state.selected_undelete_ids.is_empty() {
+                let entries = self.state.undelete_entries_to_recover();
+                if !entries.is_empty() {
                     let dest_dir = PathBuf::from(&self.state.undelete_dest_dir);
-                    let entries: Vec<DeletedFileEntry> = self
-                        .state
-                        .undelete_report
-                        .as_ref()
-                        .map(|r| {
-                            r.files
-                                .iter()
-                                .filter(|f| self.state.selected_undelete_ids.contains(&f.id))
-                                .cloned()
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !entries.is_empty() {
-                        self.queue_undelete(
-                            UndeleteActivity::Save {
-                                destination: dest_dir.clone(),
-                            },
-                            WorkerCmd::UndeleteRecover { entries, dest_dir },
-                        );
-                    }
+                    self.queue_undelete(
+                        UndeleteActivity::Save {
+                            destination: dest_dir.clone(),
+                        },
+                        WorkerCmd::UndeleteRecover { entries, dest_dir },
+                    );
                 }
             }
             UiAction::ToggleRefpack => {

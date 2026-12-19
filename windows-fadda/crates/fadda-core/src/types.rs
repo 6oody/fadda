@@ -1076,6 +1076,8 @@ pub enum SmartFileCategory {
     LogOrDump,
     SystemReview,
     TempOrCache,
+    /// A suggestion without enough carried evidence to offer a cleanup action.
+    ObservationOnly,
 }
 
 impl SmartFileCategory {
@@ -1089,6 +1091,7 @@ impl SmartFileCategory {
             Self::LogOrDump => "سجلات وأعطال",
             Self::SystemReview => "مراجعة نظام",
             Self::TempOrCache => "كاش / مؤقت",
+            Self::ObservationOnly => "ملاحظة فقط",
         }
     }
 }
@@ -1120,9 +1123,12 @@ pub struct SmartFinding {
 }
 
 impl SmartFinding {
-    /// A digest match alone is not authorization or a deletion-safety proof.
+    /// Duplicate matches and uncertain suggestions are observations, not cleanup authority.
     pub fn offers_manual_quarantine(&self) -> bool {
-        self.category != SmartFileCategory::DuplicateCopy
+        !matches!(
+            self.category,
+            SmartFileCategory::DuplicateCopy | SmartFileCategory::ObservationOnly
+        )
     }
 }
 
@@ -1134,7 +1140,8 @@ pub struct TreeNodeSummary {
     pub name: String,
     pub full_path: PathBuf,
     pub size_bytes: u64,
-    pub pct_of_drive: f32,
+    /// Share of observed indexed logical bytes, not physical volume capacity.
+    pub pct_of_drive: Option<f32>,
     pub file_count: u32,
     pub is_dir: bool,
     pub mtime_secs: u64,

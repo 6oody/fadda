@@ -1999,4 +1999,61 @@ mod tests {
             "ee952d71975bbc52d2059adb5a00bbba6d57826506d544c53a0a0c9a8fae94ba"
         );
     }
+
+    #[test]
+    fn resident_recovery_exhausts_name_reservations_without_replacing_files() {
+        let temp = std::env::temp_dir();
+        let source_drive = if extract_drive_letter_opt(&temp).as_deref() == Some("X") {
+            "Y"
+        } else {
+            "X"
+        };
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let out_dir = temp.join(format!(
+            "fadda-reserve-exhaust-{}-{}",
+            std::process::id(),
+            nonce.as_nanos()
+        ));
+        fs::create_dir(&out_dir).expect("fresh test output directory");
+
+        let entry = DeletedFileEntry {
+            id: "resident-fixture".into(),
+            source_drive: source_drive.into(),
+            mft_record: None,
+            name: "تقرير.txt".into(),
+            original_path: None,
+            extension: "txt".into(),
+            category: "document".into(),
+            size_bytes: 3,
+            modified_unix_secs: 0,
+            scan_source: ScanSource::QuickMft,
+            recoverability: Recoverability::Recoverable,
+            total_clusters: 1,
+            overwritten_clusters: 0,
+            note_ar: String::new(),
+            payload: PayloadLocation::Resident(b"new".to_vec()),
+        };
+        let reservations: Vec<_> = std::iter::once(out_dir.join(&entry.name))
+            .chain((1..1000).map(|n| out_dir.join(format!("تقرير_{n}.txt"))))
+            .collect();
+        for (index, path) in reservations.iter().enumerate() {
+            File::create_new(path)
+                .unwrap()
+                .write_all(&(index as u16).to_le_bytes())
+                .unwrap();
+        }
+
+        let error = recover_entry_from_drive(&entry, &out_dir)
+            .expect_err("occupied basename and all 999 suffixes must exhaust reservation");
+        let count = fs::read_dir(&out_dir).unwrap().count();
+        for (index, path) in reservations.iter().enumerate() {
+            assert_eq!(fs::read(path).unwrap(), (index as u16).to_le_bytes());
+            fs::remove_file(path).unwrap();
+        }
+        assert!(!out_dir.join("تقرير_1000.txt").try_exists().unwrap());
+        fs::remove_dir(&out_dir).unwrap();
+
+        assert!(error.contains("لم نجد اسمًا متاحًا"), "{error}");
+        assert_eq!(count, 1000);
+    }
 }

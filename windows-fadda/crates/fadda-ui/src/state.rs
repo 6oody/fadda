@@ -425,6 +425,7 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 }
 
 pub const SAFE_PAGE_SIZE: usize = 40;
+const UNDELETE_VISIBLE_CAP: usize = 250;
 
 /// A frozen, explicit selection from one completed GUI scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1193,6 +1194,8 @@ impl AppState {
             self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
+            self.clear_undelete_results();
+            self.undelete_status = None;
             return;
         }
         let has_letter = |l: &str| self.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(l));
@@ -1216,7 +1219,7 @@ impl AppState {
             self.cleaner_drive = sys_letter.clone();
         }
         if reset_undelete {
-            self.undelete_source_drive = sys_letter;
+            self.replace_undelete_source(sys_letter);
         }
         if reset_appmove {
             self.appmove_target_drive = default_non_c_drive(&self.drives, &self.cleaner_drive);
@@ -1430,10 +1433,21 @@ impl AppState {
                 });
             }
             WorkerEvent::UndeleteScanned(res) => {
+                let Some(UndeleteActivity::Scan { source_drive }) = &self.undelete_activity else {
+                    return;
+                };
+                let is_current = source_drive.eq_ignore_ascii_case(&self.undelete_source_drive);
                 self.undelete_activity = None;
-                self.selected_undelete_ids.clear();
+                self.clear_undelete_results();
+                if !is_current {
+                    return;
+                }
                 match res {
-                    Ok(rep) => {
+                    Ok(rep)
+                        if rep
+                            .drive_letter
+                            .eq_ignore_ascii_case(&self.undelete_source_drive) =>
+                    {
                         self.undelete_status = Some(StatusBanner {
                             tone: StatusTone::Info,
                             text: format!(
@@ -1442,6 +1456,12 @@ impl AppState {
                             ),
                         });
                         self.undelete_report = Some(rep);
+                    }
+                    Ok(_) => {
+                        self.undelete_status = Some(StatusBanner {
+                            tone: StatusTone::Error,
+                            text: "نتيجة الفحص مش للقرص المختار. افحص القرص تاني.".into(),
+                        });
                     }
                     Err(e) => {
                         self.undelete_status = Some(StatusBanner {
@@ -1637,8 +1657,112 @@ impl AppState {
         self.undelete_activity.is_some()
     }
 
+    fn clear_undelete_results(&mut self) {
+        self.undelete_report = None;
+        self.selected_undelete_ids.clear();
+        self.undelete_preview_id = None;
+    }
+
+    fn replace_undelete_source(&mut self, drive: String) {
+        if !self.undelete_source_drive.eq_ignore_ascii_case(&drive) {
+            self.clear_undelete_results();
+            self.undelete_status = None;
+        }
+        self.undelete_source_drive = drive;
+    }
+
+    pub(crate) fn scoped_undelete_report(&self) -> Option<&UndeleteScanReport> {
+        self.undelete_report.as_ref().filter(|report| {
+            report
+                .drive_letter
+                .eq_ignore_ascii_case(&self.undelete_source_drive)
+        })
+    }
+
+    /// The same capped projection feeds the scene, selection and dispatch.
+    pub(crate) fn visible_undelete_entries(&self) -> impl Iterator<Item = &DeletedFileEntry> {
+        let mut seen = HashSet::new();
+        self.scoped_undelete_report()
+            .into_iter()
+            .flat_map(|report| report.files.iter())
+            .filter(move |entry| {
+                entry
+                    .source_drive
+                    .eq_ignore_ascii_case(&self.undelete_source_drive)
+                    && entry.recoverability != Recoverability::Unrecoverable
+                    && self.undelete_filter.matches(&entry.category)
+                    && seen.insert(entry.id.clone())
+            })
+            .take(UNDELETE_VISIBLE_CAP)
+    }
+
+    #[cfg(any(windows, test))]
+    fn can_select_undelete(&self) -> bool {
+        self.tab == ActiveTab::Undelete
+            && self.undelete_subtab == UndeleteSubTab::Recovery
+            && !self.undelete_busy()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_undelete_filter(&mut self, filter: UndeleteCategoryFilter) {
+        if self.undelete_filter != filter {
+            self.undelete_filter = filter;
+            self.selected_undelete_ids.clear();
+            self.undelete_preview_id = None;
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn toggle_undelete_entry(&mut self, id: String) {
+        if !self.can_select_undelete() || !self.visible_undelete_entries().any(|file| file.id == id)
+        {
+            return;
+        }
+        if !self.selected_undelete_ids.remove(&id) {
+            self.selected_undelete_ids.insert(id);
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn toggle_visible_undelete_entries(&mut self) {
+        if !self.can_select_undelete() {
+            return;
+        }
+        let ids: HashSet<_> = self
+            .visible_undelete_entries()
+            .map(|file| file.id.clone())
+            .collect();
+        if ids.is_subset(&self.selected_undelete_ids) {
+            self.selected_undelete_ids.clear();
+        } else {
+            self.selected_undelete_ids = ids;
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn toggle_undelete_preview(&mut self, id: String) {
+        if self.undelete_preview_id.as_deref() == Some(id.as_str()) {
+            self.undelete_preview_id = None;
+        } else if self.can_select_undelete()
+            && self.visible_undelete_entries().any(|file| file.id == id)
+        {
+            self.undelete_preview_id = Some(id);
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn undelete_entries_to_recover(&self) -> Vec<DeletedFileEntry> {
+        if !self.can_select_undelete() {
+            return Vec::new();
+        }
+        self.visible_undelete_entries()
+            .filter(|entry| self.selected_undelete_ids.contains(&entry.id))
+            .cloned()
+            .collect()
+    }
+
     pub fn set_undelete_source_drive(&mut self, drive: String) {
-        self.undelete_source_drive = drive.clone();
+        self.replace_undelete_source(drive.clone());
         // Keep destination safely on another drive if currently pointing at the newly selected source.
         if self
             .undelete_dest_dir
@@ -2043,6 +2167,108 @@ mod tests {
             st.cleaner_status.as_ref().map(|b| b.tone),
             Some(StatusTone::Error)
         );
+    }
+
+    #[test]
+    fn undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report() {
+        use crate::layout::{build_scene, DrawCmd, UiAction};
+
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.tab = ActiveTab::Undelete;
+        let report = st.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        let make = |id: String, category: &str, source_drive: &str| DeletedFileEntry {
+            name: id.clone(),
+            id,
+            category: category.into(),
+            source_drive: source_drive.into(),
+            ..seed.clone()
+        };
+        report.files = (0..=UNDELETE_VISIBLE_CAP)
+            .map(|index| make(format!("document-{index:03}"), "Documents", "C"))
+            .collect();
+        report
+            .files
+            .insert(0, make("wrong-drive".into(), "Documents", "X"));
+        report.files.push(make("image".into(), "Images", "C"));
+
+        st.set_undelete_filter(UndeleteCategoryFilter::Documents);
+        st.toggle_undelete_entry("document-250".into());
+        st.toggle_undelete_entry("wrong-drive".into());
+        assert!(st.selected_undelete_ids.is_empty());
+        st.toggle_visible_undelete_entries();
+        assert_eq!(st.selected_undelete_ids.len(), UNDELETE_VISIBLE_CAP);
+        // Even stale internal IDs cannot make anything outside the scene actionable.
+        st.selected_undelete_ids.extend([
+            "document-250".into(),
+            "wrong-drive".into(),
+            "image".into(),
+        ]);
+        let selected = st.undelete_entries_to_recover();
+        assert_eq!(selected.len(), UNDELETE_VISIBLE_CAP);
+        assert_eq!(selected.first().unwrap().id, "document-000");
+        assert_eq!(selected.last().unwrap().id, "document-249");
+        assert!(selected.iter().all(|entry| entry.source_drive == "C"));
+
+        let scene = build_scene(&st, 1060.0, 720.0, None, None);
+        let drawn = |needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
+        };
+        assert!(drawn("250 من 253"));
+        assert!(drawn("استعادة (250)"));
+        assert!(drawn("document-249"));
+        assert!(!drawn("document-250"));
+        assert!(!drawn("wrong-drive"));
+
+        st.undelete_preview_id = Some("document-000".into());
+        st.set_undelete_filter(UndeleteCategoryFilter::Images);
+        assert!(st.undelete_preview_id.is_none());
+        assert!(st.undelete_entries_to_recover().is_empty());
+        st.toggle_visible_undelete_entries();
+        let selected = st.undelete_entries_to_recover();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, "image");
+        st.toggle_visible_undelete_entries();
+        assert!(st.undelete_entries_to_recover().is_empty());
+
+        st.undelete_report.as_mut().unwrap().drive_letter = "X".into();
+        st.selected_undelete_ids.insert("image".into());
+        let mismatched = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(!mismatched
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+        assert!(st.undelete_entries_to_recover().is_empty());
+    }
+
+    #[test]
+    fn undelete_discards_a_stale_source_or_mismatched_scan_response() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.tab = ActiveTab::Undelete;
+        let old_report = st.undelete_report.as_ref().unwrap().clone();
+        st.undelete_preview_id = Some("mft-1042".into());
+        st.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+
+        st.set_undelete_source_drive("X".into());
+        assert!(st.selected_undelete_ids.is_empty());
+        assert!(st.undelete_preview_id.is_none());
+        st.apply_event(WorkerEvent::UndeleteScanned(Ok(old_report.clone())));
+        assert!(!st.undelete_busy());
+        assert!(st.undelete_report.is_none());
+        assert!(st.undelete_entries_to_recover().is_empty());
+
+        st.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "X".into(),
+        });
+        st.apply_event(WorkerEvent::UndeleteScanned(Ok(old_report)));
+        assert!(!st.undelete_busy());
+        assert!(st.undelete_report.is_none());
+        assert_eq!(st.undelete_status.as_ref().unwrap().tone, StatusTone::Error);
     }
 
     #[test]

@@ -2843,18 +2843,18 @@ fn build_cleaner_tree_panel(
     w: f32,
 ) -> f32 {
     let p = b.p;
-    let bar = Rect::new(x, y, w, 54.0);
+    let bar = Rect::new(x, y, w, 74.0);
     b.card(bar);
 
-    let speed_info = match state.inventory.as_ref() {
+    let index_info = match state.inventory.as_ref() {
         Some(inv) => format!(
-            "فهرس WizTree الفوري ({:.2} ث) • {} ملف • {} مجلد • إجمالي {}",
+            "فهرس الملفات ({:.2} ث) • {} ملف • {} مجلد • الإجمالي {}",
             inv.elapsed_ms as f64 / 1000.0,
             inv.total_files,
             inv.total_dirs,
             format_bytes_human(inv.total_bytes)
         ),
-        None => "اضغط «فحص الآن» لبناء خريطة المساحة الكاملة للقرص".into(),
+        None => "اضغط «فحص الآن» عشان تبني فهرس الملفات".into(),
     };
 
     let crumb = if state.tree_stack.is_empty() {
@@ -2888,8 +2888,19 @@ fn build_cleaner_tree_panel(
     };
     let text_w = (bar.right() - 14.0 - text_x).max(120.0);
     b.text(
-        speed_info,
-        Rect::new(text_x, bar.y + 6.0, text_w, 22.0),
+        "الحجم الظاهر للملفات اللي اتفهرست، مش استخدام القرص",
+        Rect::new(text_x, bar.y + 5.0, text_w, 22.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        index_info,
+        Rect::new(text_x, bar.y + 27.0, text_w, 20.0),
         12.0,
         TextWeight::SemiBold,
         p.ink,
@@ -2900,7 +2911,7 @@ fn build_cleaner_tree_panel(
     );
     b.text(
         crumb,
-        Rect::new(text_x, bar.y + 28.0, text_w, 18.0),
+        Rect::new(text_x, bar.y + 49.0, text_w, 18.0),
         11.0,
         TextWeight::Regular,
         p.muted,
@@ -2909,7 +2920,7 @@ fn build_cleaner_tree_panel(
         VAlign::Center,
         false,
     );
-    y += 66.0;
+    y += bar.h + 12.0;
 
     let count = state.tree_nodes.len().min(120);
     let row_h = 54.0;
@@ -2991,13 +3002,14 @@ fn build_cleaner_tree_panel(
             VAlign::Center,
             false,
         );
+        let indexed_share = node.pct_of_drive;
         b.text(
-            format!("{:.1}%", node.pct_of_drive),
+            indexed_share.map_or_else(|| "غير متاح".into(), |pct| format!("{pct:.1}%")),
             Rect::new(row_rect.x + 92.0, ry + 28.0, 88.0, 18.0),
             11.0,
             TextWeight::Regular,
             p.muted,
-            false,
+            indexed_share.is_none(),
             TextAlign::Left,
             VAlign::Center,
             false,
@@ -3023,16 +3035,14 @@ fn build_cleaner_tree_panel(
         );
         let bar_rect = Rect::new(mid_x, ry + 34.0, mid_w, 7.0);
         b.fill_rounded(bar_rect, 3.5, p.track);
-        let fill_w = (bar_rect.w * (node.pct_of_drive / 100.0)).clamp(4.0, bar_rect.w);
-        b.fill_rounded(
-            Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
-            3.5,
-            if node.pct_of_drive >= 25.0 {
-                p.warning_fg
-            } else {
-                p.accent
-            },
-        );
+        if let Some(pct) = indexed_share.filter(|pct| *pct > 0.0) {
+            let fill_w = (bar_rect.w * (pct / 100.0)).clamp(4.0, bar_rect.w);
+            b.fill_rounded(
+                Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
+                3.5,
+                if pct >= 25.0 { p.warning_fg } else { p.accent },
+            );
+        }
 
         if node.is_dir && node.frn > 0 {
             let hit = Rect::new(mid_x, ry, row_rect.right() - mid_x, row_h);
@@ -4775,7 +4785,12 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         UiAction::RunUndeleteDeep,
     );
 
-    let sel_count = state.selected_undelete_ids.len();
+    let visible_files: Vec<_> = state.visible_undelete_entries().collect();
+    let files_count = visible_files.len();
+    let sel_count = visible_files
+        .iter()
+        .filter(|file| state.selected_undelete_ids.contains(&file.id))
+        .count();
     if sel_count > 0 {
         let rec_w = 158.0;
         bx -= 10.0 + rec_w;
@@ -4824,8 +4839,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y += 54.0;
     }
 
+    let scoped_report = state.scoped_undelete_report();
     // Category filter bar (Images / Documents / Video / Audio / Archives)
-    if state.undelete_report.is_some() {
+    if scoped_report.is_some() {
         let fbar = Rect::new(x, y, w, 44.0);
         b.card(fbar);
         let mut fx = fbar.right() - 12.0;
@@ -4853,8 +4869,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Live Hex / Metadata preview card when user clicks preview on any row
-    if let (Some(pid), Some(rep)) = (&state.undelete_preview_id, &state.undelete_report) {
-        if let Some(entry) = rep.files.iter().find(|f| &f.id == pid) {
+    if let Some(pid) = &state.undelete_preview_id {
+        if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
             let pcard = Rect::new(x, y, w, 134.0);
             b.card(pcard);
             b.text(
@@ -4904,19 +4920,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Results card
-    let filtered_files: Vec<&fadda_undelete::DeletedFileEntry> = state
-        .undelete_report
-        .as_ref()
-        .map(|r| {
-            r.files
-                .iter()
-                .filter(|f| state.undelete_filter.matches(&f.category))
-                .take(250)
-                .collect()
-        })
-        .unwrap_or_default();
     let header_h = 46.0;
-    let files_count = filtered_files.len();
     let recovery_pending = match state.undelete_activity.as_ref() {
         Some(UndeleteActivity::Scan { source_drive }) => Some((
             "طلب فحص القرص للقراءة فقط قيد المعالجة",
@@ -4936,12 +4940,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     let res_rect = Rect::new(x, y, w, header_h + body_h);
     b.card(res_rect);
 
-    let title_str = match state.undelete_report.as_ref() {
+    let title_str = match scoped_report {
         Some(rep) => format!(
-            "الملفات القابلة للاستعادة ({}) • قابل: {} • جزئي: {}",
-            rep.files.len(),
-            rep.recoverable_count,
-            rep.partial_count
+            "المعروض: {files_count} من {} نتيجة في التقرير",
+            rep.files.len()
         ),
         None => "نتائج الفحص".into(),
     };
@@ -4957,15 +4959,13 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         false,
     );
     if files_count > 0 {
-        let all_selected = state.undelete_report.as_ref().is_some_and(|r| {
-            !r.files.is_empty() && state.selected_undelete_ids.len() >= r.files.len()
-        });
+        let all_selected = sel_count == files_count;
         b.button(
             Rect::new(res_rect.x + 14.0, res_rect.y + 8.0, 114.0, 30.0),
             if all_selected {
                 "إلغاء التحديد"
             } else {
-                "تحديد الكل"
+                "حدد المعروض"
             },
             p.ghost_bg,
             p.ghost_hover,
@@ -5006,8 +5006,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Center,
             false,
         );
-    } else if state.undelete_report.is_some() {
-        if filtered_files.is_empty() {
+    } else if scoped_report.is_some() {
+        if visible_files.is_empty() {
             b.text(
                 "لم يتم العثور على ملفات مطابقة لهذا التصنيف في نتائج الفحص",
                 Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
@@ -5020,7 +5020,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
         } else {
-            for (idx, file) in filtered_files.iter().enumerate() {
+            for (idx, file) in visible_files.iter().enumerate() {
                 if idx > 0 {
                     b.hairline(res_rect.x + 16.0, res_rect.right() - 16.0, ry);
                 }
@@ -5431,6 +5431,92 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage() {
+        use fadda_core::DriveInventoryReport;
+
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.cleaner_drive = "G".into();
+        st.inventory = Some(DriveInventoryReport {
+            total_bytes: 2 * 1024 * 1024 * 1024,
+            total_files: 123,
+            total_dirs: 7,
+            elapsed_ms: 456,
+            ..Default::default()
+        });
+
+        // Conservative content width for a small client minus the sidebar and padding.
+        let width = 800.0 - SIDEBAR_WIDTH - 2.0 * CONTENT_PAD_X;
+        for nested in [false, true] {
+            let path = if nested {
+                st.tree_stack.push((1, "ليلى".into()));
+                r"G:\ليلى\"
+            } else {
+                r"G:\"
+            };
+            let mut b = Builder::new(Palette::for_theme(st.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &st, 0.0, 0.0, width);
+            let scope = b
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == "الحجم الظاهر للملفات اللي اتفهرست، مش استخدام القرص" => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("Arabic metric scope");
+            let total = b
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text.contains("123 ملف")
+                        && text.contains(&format_bytes_human(2 * 1024 * 1024 * 1024)) =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("unchanged indexed total");
+            let crumb = b
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: false,
+                        ..
+                    } if text == path => Some(*rect),
+                    _ => None,
+                })
+                .expect("separate left-to-right path");
+            assert!(scope.x >= if nested { 132.0 } else { 14.0 });
+            assert!(scope.right() <= width && scope.w > 340.0);
+            assert!(scope.bottom() <= total.y && total.bottom() <= crumb.y);
+        }
+
+        st.inventory = None;
+        let mut b = Builder::new(Palette::for_theme(st.theme), None, None);
+        build_cleaner_tree_panel(&mut b, &st, 0.0, 0.0, width);
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "اضغط «فحص الآن» عشان تبني فهرس الملفات"
+        )));
+        assert!(!b.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text.contains("خريطة المساحة الكاملة")
+        )));
     }
 
     #[test]
