@@ -15,8 +15,8 @@ function New-FaddaAnalyzePhaseProvenance([string]$Checkout, [string]$Source, [st
     }
 }
 
-function ConvertFrom-FaddaSmokeAnalyzePhases([string]$Json, [string[]]$StdoutLines,
-    [string]$FixtureRoot, [string]$FixtureCache) {
+function ConvertFrom-FaddaAnalyzePhases([string]$Json, [string[]]$StdoutLines,
+    [string]$FixtureRoot, [string]$FixtureCache, [ValidateSet('5', '50005')][int]$ExpectedFiles = 5) {
     # Parse strictly without ConvertFrom-Json silently retaining only the last duplicate key.
     $document = [System.Text.Json.JsonDocument]::Parse($Json)
     try {
@@ -54,14 +54,16 @@ function ConvertFrom-FaddaSmokeAnalyzePhases([string]$Json, [string[]]$StdoutLin
     $completeness = @($StdoutLines | Where-Object { $_.StartsWith('[Completeness] scan_mode=', [StringComparison]::Ordinal) })
     $indexed = @($StdoutLines | Where-Object { $_.StartsWith('[Completeness] indexed:', [StringComparison]::Ordinal) })
     $terminal = @($StdoutLines | Where-Object { $_.StartsWith('[Completeness] persisted_record=', [StringComparison]::Ordinal) })
+    $expectedIndexed = '^\[Completeness\] indexed: dirs=[0-9]+ files=' + $ExpectedFiles +
+        ' logical=[0-9]+\.[0-9]{2} GB allocated=[0-9]+\.[0-9]{2} GB \(index\.db=0 B, schema=v[0-9]+\)$'
     $expectedTerminal = "[Completeness] persisted_record=$FixtureCache\last_scan_completeness.json cold_proof=$FixtureCache\last_cold_completeness.json"
     if ($completeness.Count -ne 1 -or
         $completeness[0] -cne "[Completeness] scan_mode=WALK_FALLBACK (base_index=WALK_FALLBACK) fs=NTFS root=$FixtureRoot" -or
         $indexed.Count -ne 1 -or
-        $indexed[0] -cnotmatch '^\[Completeness\] indexed: dirs=[0-9]+ files=5 logical=[0-9]+\.[0-9]{2} GB allocated=[0-9]+\.[0-9]{2} GB \(index\.db=0 B, schema=v[0-9]+\)$' -or
+        $indexed[0] -cnotmatch $expectedIndexed -or
         $terminal.Count -ne 1 -or $terminal[0] -cne $expectedTerminal -or
         $StdoutLines[-1] -cne $expectedTerminal) {
-        throw 'Analyze phase stdout did not match the scoped five-file terminal receipt'
+        throw 'Analyze phase stdout did not match the scoped terminal receipt'
     }
     return [ordered]@{
         inventory_return_ns = $values.inventory_return_ns
@@ -74,9 +76,12 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke', [switch]$WalkProfile, [switch]$WalkAb, [switch]$WalkRepeat,
     [System.Collections.IDictionary]$AnalyzePhaseProvenance) {
     $scaled = $RecommendationProfile -eq 'scale50k'
-    if ($null -ne $AnalyzePhaseProvenance -and ($scaled -or $WalkProfile -or $WalkAb -or $WalkRepeat)) {
-        throw 'Analyze phase evidence is restricted to hosted recommendation smoke'
+    if ($null -ne $AnalyzePhaseProvenance -and ($WalkProfile -or $WalkAb -or $WalkRepeat)) {
+        throw 'Analyze phase evidence is restricted to the ordinary hosted recommendation walk'
     }
+    # Only A contributes one phase receipt; existing two-source acceptance stays intact.
+    $phaseFiles = if ($scaled) { 50005 } else { 5 }
+    $phaseLogicalBytes = if ($scaled) { 51243008 } else { 43008 }
     $phaseSample = $null
     if ($scaled) { . (Join-Path $PSScriptRoot 'assert_recommendations_scale_ci.ps1') }
     $nonce = [guid]::NewGuid().ToString('N')
@@ -429,8 +434,8 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         $verifyPhases = $null -ne $AnalyzePhaseProvenance -and $profile.Id -ceq 'a'
         if ($verifyPhases) {
             $report.stage = 'verify-analyze-phase-a'
-            if ($expectedFiles -ne 5 -or $expectedBytes -ne 43008) {
-                throw 'Analyze phase smoke manifest changed'
+            if ($expectedFiles -ne $phaseFiles -or $expectedBytes -ne $phaseLogicalBytes) {
+                throw 'Analyze phase manifest changed'
             }
             $metricsLength = (Get-Item -LiteralPath $metricsPath).Length
             if ($metricsLength -le 0 -or $metricsLength -gt 1024) {
@@ -458,7 +463,7 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
             if ($stdoutLength -le 0 -or $stdoutLength -gt 16384) {
                 throw 'Analyze phase stdout was not bounded'
             }
-            $phaseSample = ConvertFrom-FaddaSmokeAnalyzePhases $metricsJson @(Get-Content -LiteralPath $result.Stdout) $profile.Root $cache
+            $phaseSample = ConvertFrom-FaddaAnalyzePhases $metricsJson @(Get-Content -LiteralPath $result.Stdout) $profile.Root $cache -ExpectedFiles $phaseFiles
         }
         $profile.Evidence = [ordered]@{
             source = $profile.Id
@@ -711,13 +716,22 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
     }
     if ($null -ne $AnalyzePhaseProvenance) {
         $report.stage = 'verify-analyze-phase-a'
-        if ($null -eq $phaseSample) { throw 'No verified five-file Analyze phase sample' }
-        $report.analyze_phases = [ordered]@{
+        if ($null -eq $phaseSample) { throw 'No verified scoped Analyze phase sample' }
+        $phaseReceipt = [ordered]@{
             provenance = $AnalyzePhaseProvenance
-            files = 5
-            logical_bytes = 43008
+            files = $phaseFiles
+            logical_bytes = $phaseLogicalBytes
             offsets = $phaseSample
-            limitations = 'One owned hosted smoke subtree; OS cache uncontrolled. Analyze call offsets only, not model CPU, first paint, or real-drive speed.'
+            limitations = if ($scaled) {
+                'One owned hosted scale50k subtree (source A); OS cache uncontrolled. Analyze call offsets only, not model CPU, first paint, or real-drive speed.'
+            } else {
+                'One owned hosted smoke subtree; OS cache uncontrolled. Analyze call offsets only, not model CPU, first paint, or real-drive speed.'
+            }
+        }
+        if ($scaled) {
+            $report.scale50k.analyze_phases_a = $phaseReceipt
+        } else {
+            $report.analyze_phases = $phaseReceipt
         }
     }
     $report.stage = 'passed'

@@ -248,3 +248,7 @@ mod drive_discovery_tests {
         assert_eq!(logical_drive_letters(0, &roots).collect::<String>(), "CGZ");
     }
 }
+
+#[cfg(test)]
+#[path = "disk_space_sample_contract.rs"]
+mod disk_space_sample_contract;

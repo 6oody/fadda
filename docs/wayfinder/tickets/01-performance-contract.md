@@ -15,6 +15,12 @@ Acceptance detail: compare time from Analyze click to scope/progress, first fres
 One [Windows hosted run](https://github.com/6oody/fadda/actions/runs/50298828626/job/155147362218) enumerated 100,000 synthetic file names/identities on one disposable NTFS image in 453 ms, reached explicit end-of-enumeration and cross-checked its inventory. The timed call excluded fixture setup and independent verification, read no file payloads, and did not control OS cache. This does **not** measure logical-size aggregation, recommendation generation, desktop interaction, or multiple real drives. The independent two-source recommendation fixture is a separate acceptance lane.
 
 
+## First verified phase timing, one scoped five-file Analyze
+
+[Exact `d532f97` hosted recommendation smoke, attempt 1](https://github.com/6oody/fadda/actions/runs/50521200841/job/155886738567) recorded inventory return at 2.5313 ms and Analyze return at 3.7938 ms from the same call. It verified 5 files, 43,008 logical bytes, `WALK_FALLBACK` on one owned NTFS subtree, unchanged fixtures and the expected private stdout. The 1.2625 ms remainder is all downstream Analyze work, not model CPU. Initial Engine/model startup and first paint are outside the clock; Windows cache was uncontrolled. One small fixture is neither a percentile nor a whole-drive performance result.
+
+The [separate informational job on the same commit](https://github.com/6oody/fadda/actions/runs/50521200917/job/155886738687) seeded 8,192 files on one disposable volume. Its Fadda-cache-empty `MFT_DIRECT` process took 216 ms wall (158 ms inside Analyze); three unchanged-cache `USN_INCREMENTAL` runs took 22, 22 and 25 ms wall (1 ms inside Analyze each, with no USN records applied). OS cache was not controlled; the scan observed 8,193 entries, and the additional entry was not attributed to the seeded fixture. Do not treat either job as a timing control for the other, as unchanged-cache proof for changed journals, or as the two-second all-drive target.
+
 ## Single-handle walk: repeat and promotion are separate
 
 The [hosted two-source diagnostic A/B](https://github.com/6oody/fadda/actions/runs/50360578205/job/155361270863) matched independent scoped counts, one real hardlink dedup per source, and directory/mtime digests on the owned fixtures. Process wall was 2,189/2,215 ms control and 1,183/1,168 ms candidate. This is one profiled pair on each profile, not a distribution, whole-drive result, or offline/provider claim.

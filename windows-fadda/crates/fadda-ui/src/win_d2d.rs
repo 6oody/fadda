@@ -3775,6 +3775,72 @@ mod tests {
     }
 
     #[test]
+    fn compact_cleaner_unmeasured_usage_caption_fits_without_trimming() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const CAPTION: &str = "الاستخدام غير مقاس";
+        const EPS: f32 = 0.75;
+        let mut state = AppState::demo_preview("اختبار صناعي".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.drives.truncate(1);
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        let (rect, key) = scene
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    size,
+                    weight,
+                    rtl: true,
+                    align,
+                    valign,
+                    wrap: false,
+                    ..
+                } if text == CAPTION => Some((
+                    *rect,
+                    TextFormatKey {
+                        size_tenths: (*size * 10.0).round() as u32,
+                        weight: *weight,
+                        rtl: true,
+                        align: *align,
+                        valign: *valign,
+                        wrap: false,
+                    },
+                )),
+                _ => None,
+            })
+            .expect("static Arabic unknown-usage caption");
+        assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless DirectWrite resources");
+        let format = d2d
+            .text_format(key)
+            .expect("production capacity caption format");
+        let utf16 = to_utf16(CAPTION);
+        unsafe {
+            let layout = d2d
+                .dwrite_factory
+                .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                .expect("capacity caption text layout");
+            let mut line = [DWRITE_LINE_METRICS::default()];
+            let mut count = 0;
+            layout.GetLineMetrics(Some(&mut line), &mut count).unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(line[0].length as usize, utf16.len());
+            assert!(!line[0].isTrimmed.as_bool());
+            let ink = layout.GetOverhangMetrics().expect("capacity caption ink");
+            assert!(
+                [ink.left, ink.top, ink.right, ink.bottom]
+                    .iter()
+                    .all(|edge| *edge <= EPS),
+                "640-DIP caption ink outside {rect:?}: {ink:?}"
+            );
+        }
+    }
+
+    #[test]
     fn compact_data_rescue_receipt_and_arabic_destination_fit_separately() {
         use crate::state::TransferSubTab;
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;

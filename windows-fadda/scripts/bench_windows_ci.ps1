@@ -21,9 +21,10 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 if ($VerifyUsnMutations -and $VerifyRecommendations) {
     throw 'Choose one acceptance fixture per invocation'
 }
-if ($VerifyAnalyzePhases -and (-not $VerifyRecommendations -or $RecommendationProfile -cne 'smoke' -or
+# Existing phase opt-in plus ordinary scale50k selects one A receipt; no profiler is allowed.
+if ($VerifyAnalyzePhases -and (-not $VerifyRecommendations -or
     $WalkProfile -or $WalkAb -or $WalkRepeat -or $LocalMigrationRole -cne 'none')) {
-    throw 'Analyze phase evidence is restricted to hosted recommendation smoke'
+    throw 'Analyze phase evidence is restricted to the ordinary hosted recommendation walk'
 }
 if ($WalkRepeat -and -not $WalkAb) {
     throw 'Walk repeats require the hosted correctness and A/B controls'
