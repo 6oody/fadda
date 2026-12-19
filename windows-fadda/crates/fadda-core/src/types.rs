@@ -401,6 +401,8 @@ pub struct ScanCompletenessReport {
     pub orphan_records_bytes: u64,
     /// Directory-open failures in the walker; the legacy field name does not prove the cause.
     pub permission_denied_dirs: u64,
+    /// Errors yielded after a directory opened. None means unmeasured or not a walk.
+    pub walk_directory_iteration_errors: Option<u64>,
 
     // Large root OS files (already included in indexed_* when MFT runs; explicitly named for clarity)
     pub pagefile_bytes: u64,
@@ -451,6 +453,15 @@ fn json_get_u64(json: &str, key: &str) -> Option<u64> {
         return None;
     }
     rest[..end].parse::<u64>().ok()
+}
+
+fn json_get_exact_u64(json: &str, key: &str) -> Option<u64> {
+    let raw = json_find_value_start(json, key)?;
+    let token = raw.split([',', '}']).next()?.trim_end();
+    if (token.len() > 1 && token.starts_with('0')) || !token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    token.parse().ok()
 }
 
 fn json_get_i64(json: &str, key: &str) -> Option<i64> {
@@ -611,17 +622,36 @@ impl ScanCompletenessReport {
         self.scan_mode != ScanMode::WalkFallback && self.indexed_allocated_bytes != 0
     }
 
+    fn walk_iteration_errors(&self) -> Option<u64> {
+        if self.scan_mode == ScanMode::WalkFallback {
+            self.walk_directory_iteration_errors
+        } else {
+            None
+        }
+    }
+
     /// Honest, concise Arabic status line for the UI notice bar.
     pub fn arabic_status_line(&self) -> String {
-        if self.permission_denied_dirs != 0 {
-            let allocation = if self.has_indexed_allocation() {
-                ""
-            } else {
-                " | التخصيص غير مقاس"
-            };
+        let iteration_errors = self.walk_iteration_errors().unwrap_or(0);
+        if self.permission_denied_dirs != 0 || iteration_errors != 0 {
+            use std::fmt::Write as _;
+            let mut status = String::from("فحص جزئي");
+            if self.permission_denied_dirs != 0 {
+                let _ = write!(status, " • مجلدات لم تُفحص: {}", self.permission_denied_dirs);
+            }
+            if iteration_errors != 0 {
+                let _ = write!(status, " • أخطاء قراءة مدخلات المجلدات: {iteration_errors}");
+            }
+            let _ = write!(status, " • ملفات مرصودة: {}", self.indexed_files);
+            if !self.has_indexed_allocation() {
+                status.push_str(" | التخصيص غير مقاس");
+            }
+            return status;
+        }
+        if self.scan_mode == ScanMode::WalkFallback && self.walk_iteration_errors().is_none() {
             return format!(
-                "فحص جزئي • مجلدات لم تُفحص: {} • ملفات مرصودة: {}{allocation}",
-                self.permission_denied_dirs, self.indexed_files
+                "تغطية الفحص غير معروفة • ملفات مرصودة: {} | التخصيص غير مقاس",
+                self.indexed_files
             );
         }
         let summary = format!(
@@ -699,12 +729,18 @@ impl ScanCompletenessReport {
             } else {
                 &self.volume_sampling_method
             };
+            let ratio = if self.scan_mode == ScanMode::WalkFallback
+                && (self.permission_denied_dirs != 0 || self.walk_iteration_errors() != Some(0))
+            {
+                String::new()
+            } else {
+                format!(" ({:.2}%)", self.coverage_pct())
+            };
             s.push_str(&format!(
-                "[Completeness] Volume reconciliation ({}): used={:.2} GB accounted={:.2} GB ({:.2}%) gap={:+.1} MB\n",
+                "[Completeness] Volume reconciliation ({}): used={:.2} GB accounted={:.2} GB{ratio} gap={:+.1} MB\n",
                 method,
                 gb(self.volume_used_bytes),
                 gb(self.accounted_bytes()),
-                self.coverage_pct(),
                 gap_mb
             ));
             if self.ntfs_reserved_bytes > 0 || self.os_available_free_bytes > 0 {
@@ -750,6 +786,20 @@ impl ScanCompletenessReport {
             mb(self.orphan_records_bytes),
             self.permission_denied_dirs
         ));
+        if self.scan_mode == ScanMode::WalkFallback {
+            let errors = self.walk_iteration_errors();
+            let count = errors.map_or_else(|| "unknown".into(), |n| n.to_string());
+            let coverage = if self.permission_denied_dirs != 0 || errors.unwrap_or(0) != 0 {
+                "; walk coverage is partial"
+            } else if errors.is_none() {
+                "; walk coverage is unknown"
+            } else {
+                ""
+            };
+            s.push_str(&format!(
+                "[Completeness] Walk directory iteration errors: {count}{coverage}\n"
+            ));
+        }
         if self.pagefile_bytes > 0 || self.hiberfil_bytes > 0 || self.swapfile_bytes > 0 {
             s.push_str(&format!(
                 "[Completeness] Root OS files (included in indexed bytes on MFT): pagefile.sys={:.1} MB | hiberfil.sys={:.1} MB | swapfile.sys={:.1} MB\n",
@@ -842,6 +892,7 @@ impl ScanCompletenessReport {
                 "  \"orphan_records_count\": {},\n",
                 "  \"orphan_records_bytes\": {},\n",
                 "  \"permission_denied_dirs\": {},\n",
+                "  \"walk_directory_iteration_errors\": {},\n",
                 "  \"pagefile_bytes\": {},\n",
                 "  \"hiberfil_bytes\": {},\n",
                 "  \"swapfile_bytes\": {},\n",
@@ -902,6 +953,7 @@ impl ScanCompletenessReport {
             self.orphan_records_count,
             self.orphan_records_bytes,
             self.permission_denied_dirs,
+            self.walk_iteration_errors().map_or_else(|| "null".into(), |n| n.to_string()),
             self.pagefile_bytes,
             self.hiberfil_bytes,
             self.swapfile_bytes,
@@ -991,6 +1043,11 @@ impl ScanCompletenessReport {
             orphan_records_count: json_get_u64(json, "orphan_records_count").unwrap_or(0),
             orphan_records_bytes: json_get_u64(json, "orphan_records_bytes").unwrap_or(0),
             permission_denied_dirs: json_get_u64(json, "permission_denied_dirs").unwrap_or(0),
+            walk_directory_iteration_errors: if scan_mode == ScanMode::WalkFallback {
+                json_get_exact_u64(json, "walk_directory_iteration_errors")
+            } else {
+                None
+            },
             pagefile_bytes: json_get_u64(json, "pagefile_bytes").unwrap_or(0),
             hiberfil_bytes: json_get_u64(json, "hiberfil_bytes").unwrap_or(0),
             swapfile_bytes: json_get_u64(json, "swapfile_bytes").unwrap_or(0),
@@ -1214,6 +1271,7 @@ mod tests {
             scan_mode: ScanMode::WalkFallback,
             indexed_logical_bytes: 160,
             volume_used_bytes: 100,
+            walk_directory_iteration_errors: Some(0),
             ..Default::default()
         };
         let status = rep.arabic_status_line();
@@ -1238,6 +1296,7 @@ mod tests {
             base_index_mode: ScanMode::WalkFallback,
             indexed_dirs: 2, // Root and one directory, with no observed files.
             volume_used_bytes: 4096,
+            walk_directory_iteration_errors: Some(0),
             ..Default::default()
         };
         let denied = ScanCompletenessReport {
@@ -1255,6 +1314,71 @@ mod tests {
         assert!(shown.contains("ملفات مرصودة: 0"));
         assert!(shown.contains("التخصيص غير مقاس"));
         assert!(!shown.contains('%'), "do not suggest whole-volume coverage");
+    }
+
+    #[test]
+    fn walk_iteration_error_receipts_distinguish_unknown_zero_and_partial() {
+        let current = ScanCompletenessReport {
+            scan_mode: ScanMode::WalkFallback,
+            indexed_files: 2,
+            indexed_logical_bytes: 160,
+            volume_used_bytes: 100,
+            walk_directory_iteration_errors: Some(0),
+            ..Default::default()
+        };
+        let field = "  \"walk_directory_iteration_errors\": 0,\n";
+        let json = current.to_json();
+        assert!(json.contains(field));
+        let decoded = ScanCompletenessReport::from_json(&json).unwrap();
+        assert_eq!(decoded.walk_directory_iteration_errors, Some(0));
+        assert!(decoded.arabic_status_line().contains("160.0%"));
+        assert!(decoded
+            .format_cli_report()
+            .contains("Walk directory iteration errors: 0"));
+
+        let absent = json.replace(field, "");
+        let null = json.replace(field, "  \"walk_directory_iteration_errors\": null,\n");
+        let malformed = json.replace(field, "  \"walk_directory_iteration_errors\": 0.5,\n");
+        for legacy in [absent, null, malformed] {
+            let decoded = ScanCompletenessReport::from_json(&legacy).unwrap();
+            assert_eq!(decoded.walk_directory_iteration_errors, None);
+            assert!(decoded
+                .arabic_status_line()
+                .contains("تغطية الفحص غير معروفة"));
+            assert!(!decoded.arabic_status_line().contains('%'));
+            let cli = decoded.format_cli_report();
+            assert!(cli.contains("Walk directory iteration errors: unknown"));
+            assert!(!cli.contains('%'));
+            assert!(decoded
+                .to_json()
+                .contains("\"walk_directory_iteration_errors\": null"));
+        }
+
+        let partial = ScanCompletenessReport {
+            walk_directory_iteration_errors: Some(1),
+            ..current.clone()
+        };
+        for open_errors in [0, 2] {
+            let input = ScanCompletenessReport {
+                permission_denied_dirs: open_errors,
+                ..partial.clone()
+            };
+            let decoded = ScanCompletenessReport::from_json(&input.to_json()).unwrap();
+            assert_eq!(decoded.permission_denied_dirs, open_errors);
+            assert_eq!(decoded.walk_directory_iteration_errors, Some(1));
+            assert_eq!(decoded.indexed_files, current.indexed_files);
+            assert_eq!(decoded.indexed_logical_bytes, current.indexed_logical_bytes);
+            assert_eq!(decoded.coverage_pct(), current.coverage_pct());
+            let status = decoded.arabic_status_line();
+            assert!(status.starts_with("فحص جزئي"));
+            assert!(status.contains("ملفات مرصودة: 2"));
+            assert!(status.contains("أخطاء قراءة مدخلات المجلدات: 1"));
+            assert_eq!(status.contains("مجلدات لم تُفحص: 2"), open_errors == 2);
+            assert!(!status.contains('%'));
+            let cli = decoded.format_cli_report();
+            assert!(cli.contains("Walk directory iteration errors: 1; walk coverage is partial"));
+            assert!(!cli.contains('%'));
+        }
     }
 
     #[test]

@@ -522,9 +522,9 @@ impl PersistentIndex {
         mft::build_from_mft(root, usn_journal_id, last_usn)
     }
 
-    /// Complete recursive directory-walk fallback (non-NTFS / non-admin / subdirectory).
+    /// Recursive directory-walk fallback (non-NTFS / non-admin / subdirectory).
     /// Handles extended-length (`\\?\`) paths, hidden/system files, junction/cycle prevention,
-    /// cloud-placeholder skipping, hardlink deduplication, and explicit permission-denied counting.
+    /// cloud-placeholder skipping, hardlink deduplication, and separate open/iteration error counts.
     pub fn build_from_walk_with_report(
         root: &Path,
         volume_serial: u64,
@@ -633,6 +633,7 @@ impl PersistentIndex {
             cloud_placeholder_logical_bytes: stats.cloud_placeholder_logical_bytes,
             hardlink_extra_names_deduped: stats.hardlink_extra_names_deduped,
             permission_denied_dirs: stats.permission_denied_dirs,
+            walk_directory_iteration_errors: Some(stats.directory_iteration_errors),
             pagefile_bytes: stats.pagefile_bytes,
             hiberfil_bytes: stats.hiberfil_bytes,
             swapfile_bytes: stats.swapfile_bytes,
@@ -1222,6 +1223,7 @@ struct WalkStats {
     cloud_placeholder_logical_bytes: u64,
     hardlink_extra_names_deduped: u64,
     permission_denied_dirs: u64,
+    directory_iteration_errors: u64,
     pagefile_bytes: u64,
     hiberfil_bytes: u64,
     swapfile_bytes: u64,
@@ -1243,6 +1245,21 @@ impl WalkStats {
     fn witnessed_input_errors(&mut self, count: usize) {
         if let Some(probe) = &mut self.walk_path_witness {
             probe.record_input_errors(count);
+        }
+    }
+}
+
+#[inline]
+fn observed_walk_entry<T>(entry: io::Result<T>, stats: &mut Option<&mut WalkStats>) -> Option<T> {
+    match entry {
+        Ok(entry) => Some(entry),
+        Err(_) => {
+            if let Some(st) = stats.as_deref_mut() {
+                st.directory_iteration_errors = st.directory_iteration_errors.saturating_add(1);
+                #[cfg(test)]
+                st.witnessed_input_errors(1);
+            }
+            None
         }
     }
 }
@@ -1370,15 +1387,10 @@ fn stat_single_dir_tracked(
             raw_read_dir.next()
         }
     });
-    #[cfg(test)]
-    let iterator_errors = std::cell::Cell::new(0usize);
-    #[cfg(test)]
-    let rd = rd.inspect(|entry| {
-        if entry.is_err() {
-            iterator_errors.set(iterator_errors.get().saturating_add(1));
-        }
-    });
-    for entry in rd.flatten() {
+    for item in rd {
+        let Some(entry) = observed_walk_entry(item, &mut stats) else {
+            continue;
+        };
         let fname = entry.file_name();
         let canonical_child = dir.join(&fname);
         let open_child = entry.path();
@@ -1546,10 +1558,6 @@ fn stat_single_dir_tracked(
                 agg.has_executables = true;
             }
         }
-    }
-    #[cfg(test)]
-    if let Some(st) = &mut stats {
-        st.witnessed_input_errors(iterator_errors.get());
     }
     #[cfg(all(windows, feature = "ci-walk-profile"))]
     if capture_next {
@@ -1745,6 +1753,30 @@ fn projected_regular(info: ByHandleFileInfo, expected_volume: u32) -> Option<Reg
 mod tests {
     use super::*;
     use fadda_core::{AiSuggestion, FolderClass};
+
+    #[test]
+    fn walk_iteration_error_preserves_observed_entries_and_not_open_failure_count() {
+        let mut clean_stats = WalkStats::default();
+        let mut interrupted_stats = WalkStats::default();
+        let a = ("A", 5u64);
+        let b = ("B", 7u64);
+
+        let clean: Vec<_> = [Ok(a), Ok(b)]
+            .into_iter()
+            .filter_map(|item| observed_walk_entry(item, &mut Some(&mut clean_stats)))
+            .collect();
+        let interrupted: Vec<_> = [Ok(a), Err(io::ErrorKind::PermissionDenied.into()), Ok(b)]
+            .into_iter()
+            .filter_map(|item| observed_walk_entry(item, &mut Some(&mut interrupted_stats)))
+            .collect();
+
+        assert_eq!(clean, vec![a, b]);
+        assert_eq!(interrupted, clean);
+        assert_eq!(clean_stats.directory_iteration_errors, 0);
+        assert_eq!(interrupted_stats.directory_iteration_errors, 1);
+        assert_eq!(clean_stats.permission_denied_dirs, 0);
+        assert_eq!(interrupted_stats.permission_denied_dirs, 0);
+    }
 
     #[test]
     fn schema_v6_persists_scan_mode_topological_paths_sparse_hist_cached_ai_and_detects_corruption()

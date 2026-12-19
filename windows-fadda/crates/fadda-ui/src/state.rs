@@ -632,6 +632,10 @@ pub enum WorkerEvent {
         result: Result<BackupOutcome, String>,
         backups: Vec<BackupArchiveSummary>,
     },
+    BackupRestored {
+        outcome: BackupOutcome,
+        backups: Vec<BackupArchiveSummary>,
+    },
     LanReceiveDone(Result<LanTransferSummary, String>),
     OfflineDriveScanned(Vec<OfflineProfileEntry>),
     RescueDone(Result<RescueOutcome, String>),
@@ -935,7 +939,13 @@ where
                 } => {
                     let result = backend.restore_backup(&archive_path, &target_drive);
                     let backups = backend.list_backups();
-                    Some(WorkerEvent::BackupDone { result, backups })
+                    Some(match result {
+                        Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
+                        Err(error) => WorkerEvent::BackupDone {
+                            result: Err(error),
+                            backups,
+                        },
+                    })
                 }
                 // Keep older queued actions fail-closed until the destination and
                 // a truthful completion receipt are both verified.
@@ -1000,6 +1010,18 @@ struct DataRescueNotice {
     copied_to: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ArchiveRestoreReceipt {
+    pub(crate) files_saved: u64,
+    pub(crate) destination: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+enum ArchiveOutcome {
+    Banner(StatusBanner),
+    Restored(ArchiveRestoreReceipt),
+}
+
 /// Complete UI state rendered by the Direct2D layout engine.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -1057,7 +1079,7 @@ pub struct AppState {
     pub transfer_subtab: TransferSubTab,
     pub transfer_loaded: bool,
     pub transfer_busy: bool,
-    transfer_archive_status: Option<StatusBanner>,
+    transfer_archive_outcome: Option<ArchiveOutcome>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
     data_rescue_notice: Option<DataRescueNotice>,
@@ -1144,7 +1166,7 @@ impl AppState {
             transfer_subtab: TransferSubTab::BackupRestore,
             transfer_loaded: false,
             transfer_busy: false,
-            transfer_archive_status: None,
+            transfer_archive_outcome: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
             data_rescue_notice: None,
@@ -1241,10 +1263,23 @@ impl AppState {
         }
     }
 
+    pub(crate) fn displayed_archive_restore(&self) -> Option<&ArchiveRestoreReceipt> {
+        if self.transfer_busy || self.transfer_subtab != TransferSubTab::BackupRestore {
+            return None;
+        }
+        match self.transfer_archive_outcome.as_ref() {
+            Some(ArchiveOutcome::Restored(receipt)) => Some(receipt),
+            _ => None,
+        }
+    }
+
     pub(crate) fn displayed_transfer_status(&self) -> Option<&StatusBanner> {
         match self.transfer_subtab {
             TransferSubTab::BackupRestore if !self.transfer_busy => {
-                self.transfer_archive_status.as_ref()
+                match self.transfer_archive_outcome.as_ref() {
+                    Some(ArchiveOutcome::Banner(status)) => Some(status),
+                    _ => None,
+                }
             }
             TransferSubTab::LanTransfer if !self.transfer_busy => self.transfer_lan_status.as_ref(),
             // The previous outcome must not announce completion while work is still pending.
@@ -1799,7 +1834,7 @@ impl AppState {
                 self.backups = backups;
                 self.transfer_archive_logical_bytes =
                     result.as_ref().ok().map(|out| out.total_bytes);
-                self.transfer_archive_status = Some(match result {
+                self.transfer_archive_outcome = Some(ArchiveOutcome::Banner(match result {
                     Ok(out) => StatusBanner {
                         tone: StatusTone::Success,
                         text: out.message_ar,
@@ -1808,7 +1843,18 @@ impl AppState {
                         tone: StatusTone::Error,
                         text: e,
                     },
-                });
+                }));
+            }
+            WorkerEvent::BackupRestored { outcome, backups } => {
+                self.transfer_busy = false;
+                self.backups = backups;
+                self.transfer_archive_logical_bytes = Some(outcome.total_bytes);
+                self.transfer_archive_outcome =
+                    Some(ArchiveOutcome::Restored(ArchiveRestoreReceipt {
+                        files_saved: outcome.files_processed,
+                        // The restore backend returns its actual destination in this field.
+                        destination: outcome.archive_path,
+                    }));
             }
             WorkerEvent::LanReceiveDone(res) => {
                 self.transfer_busy = false;
@@ -2475,7 +2521,7 @@ mod tests {
                 assert_eq!(archive, Path::new("existing.faddabak"));
                 assert_eq!(target, "G");
                 Ok(BackupOutcome {
-                    archive_path: archive.to_path_buf(),
+                    archive_path: PathBuf::from("actual-restore-folder"),
                     files_processed: 1,
                     total_bytes: 4,
                     message_ar: "Local restore fixture".into(),
@@ -2516,8 +2562,8 @@ mod tests {
         .unwrap();
         assert!(matches!(
             next(),
-            WorkerEvent::BackupDone { result: Ok(out), .. }
-                if out.archive_path == Path::new("existing.faddabak")
+            WorkerEvent::BackupRestored { outcome, .. }
+                if outcome.archive_path == Path::new("actual-restore-folder")
         ));
     }
 

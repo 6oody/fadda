@@ -4399,7 +4399,42 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
     y += 58.0;
 
-    if let Some(status) = state.displayed_transfer_status() {
+    if let Some(receipt) = state.displayed_archive_restore() {
+        b.status_banner(
+            Rect::new(x, y, w, 38.0),
+            &StatusBanner {
+                tone: StatusTone::Success,
+                text: format!("اتحفظ {} ملف.", receipt.files_saved),
+            },
+        );
+        y += 44.0;
+        for (text, height) in [
+            ("بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.", 34.0),
+            ("الناتج ما اتقراش تاني.", 22.0),
+        ] {
+            b.text(
+                text,
+                Rect::new(x + 12.0, y, w - 24.0, height),
+                12.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+            y += height + 4.0;
+        }
+        y = build_recovery_receipt_detail(
+            b,
+            x,
+            y,
+            w,
+            "مجلد الحفظ",
+            &receipt.destination.to_string_lossy(),
+            false,
+        );
+    } else if let Some(status) = state.displayed_transfer_status() {
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
     }
@@ -7430,6 +7465,86 @@ mod tests {
             backups: vec![listed],
         });
         assert!(measure(&build(&state), PAYLOAD, true).is_none());
+    }
+
+    #[test]
+    fn compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately() {
+        use crate::state::WorkerEvent;
+        use fadda_mover::BackupOutcome;
+
+        const DEST: &str = r"H:\Restored Files\مشروع محلي\Documents\Archive checkpoint";
+        const COUNT: &str = "اتحفظ 2 ملف.";
+        const BEFORE: &str = "بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.";
+        const UNREAD: &str = "الناتج ما اتقراش تاني.";
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_event(WorkerEvent::BackupRestored {
+            outcome: BackupOutcome {
+                archive_path: PathBuf::from(DEST),
+                files_processed: 2,
+                total_bytes: 16,
+                message_ar: "synthetic legacy receipt; do not parse or show".into(),
+            },
+            backups: vec![],
+        });
+        assert_eq!(state.displayed_archive_logical_bytes(), Some(16));
+        let scene = build(&state);
+        let mut previous_bottom = 0.0;
+        for (expected, direction) in [(COUNT, true), (BEFORE, true), (UNREAD, true), (DEST, false)]
+        {
+            let rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl,
+                        wrap: true,
+                        ..
+                    } if text == expected && *rtl == direction => Some(*rect),
+                    _ => None,
+                })
+                .expect("distinct archive receipt run");
+            assert!(
+                rect.y >= previous_bottom,
+                "{expected} overlaps earlier receipt text"
+            );
+            assert_eq!(
+                scene.content_viewport.intersect(rect),
+                Some(rect),
+                "{expected}"
+            );
+            previous_bottom = rect.bottom();
+        }
+        let has_restore = |state: &AppState| {
+            build(state).cmds.iter().any(|cmd| {
+                matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == UNREAD || text == DEST
+                )
+            })
+        };
+        for sub in [
+            TransferSubTab::LanTransfer,
+            TransferSubTab::DataRescue,
+            TransferSubTab::ProductKeys,
+        ] {
+            state.transfer_subtab = sub;
+            assert!(!has_restore(&state));
+        }
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.transfer_busy = true;
+        assert!(!has_restore(&state));
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Err("archive error stays visible".into()),
+            backups: vec![],
+        });
+        assert!(!has_restore(&state));
+        assert_eq!(
+            state.displayed_transfer_status().unwrap().text,
+            "archive error stays visible"
+        );
     }
 
     #[test]
