@@ -5,7 +5,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useListDrives } from "@workspace/api-client-react";
 import { cn } from "@/lib/utils";
 import { bytes } from "@/lib/fmt";
-import { projectDriveStripCapacity } from "@/lib/drive-strip-capacity";
+import { isDriveStripAggregatePartial, projectDriveStripCapacity } from "@/lib/drive-strip-capacity";
 import { Ltr, iconBtn } from "./bits";
 
 const DriveCtx = createContext<{ drive: string; setDrive: (d: string) => void }>({ drive: "ALL", setDrive: () => {} });
@@ -30,7 +30,12 @@ function DriveStrip() {
   const { drive, setDrive } = useDrive();
   const { data } = useListDrives();
   if (!data) return <div className="mx-auto h-12 w-80 animate-pulse rounded-xl bg-muted" />;
-  const item = (key: string, label: ReactNode, capacity: ReturnType<typeof projectDriveStripCapacity>) => (
+  const item = (
+    key: string,
+    label: ReactNode,
+    capacity: ReturnType<typeof projectDriveStripCapacity>,
+    partial = false,
+  ) => (
     <button key={key} data-testid={`button-drive-${key}`} onClick={() => setDrive(key)}
       className={cn("flex w-[88px] shrink-0 flex-col gap-1 rounded-[9px] px-2.5 py-1.5 text-right transition",
         drive === key ? "bg-card shadow-[0_1px_3px_rgba(0,0,0,0.12)] dark:bg-secondary" : "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]")}>
@@ -49,12 +54,22 @@ function DriveStrip() {
       ) : (
         <span className="h-[3px]" aria-hidden />
       )}
+      {partial && (
+        <span dir="rtl" className="whitespace-normal text-[9px] leading-tight text-muted-foreground">
+          السعات المعروفة فقط
+        </span>
+      )}
     </button>
   );
   return (
     <div className="flex justify-center">
       <div className="flex max-w-full gap-0.5 overflow-x-auto rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
-        {item("ALL", "الكل", projectDriveStripCapacity(data.totalCapacityBytes, data.totalUsedBytes, data.totalFreeBytes))}
+        {item(
+          "ALL",
+          "الكل",
+          projectDriveStripCapacity(data.totalCapacityBytes, data.totalUsedBytes, data.totalFreeBytes),
+          isDriveStripAggregatePartial(data.totalCapacityBytes, data.drives),
+        )}
         {data.drives.map((d) => item(d.letter, <Ltr className="font-semibold">{d.letter}:</Ltr>, projectDriveStripCapacity(d.totalBytes, d.usedBytes, d.freeBytes)))}
       </div>
     </div>

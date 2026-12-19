@@ -1384,19 +1384,19 @@ const HOME_FILES: [HomeRow; 3] = [
         HomeGoal::RecoverDeleted,
         IconKind::Undelete,
         "دوّر على ملفات اتحذفت",
-        "اختار قرص الفحص ومجلد الحفظ.",
+        "فحص للمحذوف في ويندوز حتى لو برّه فضّي.",
     ),
     HomeRow::new(
         HomeGoal::ArchiveFiles,
         IconKind::Shield,
         "اعمل نسخة أو استعد منها",
-        "أرشيف للملفات الشخصية.",
+        "أرشيف محلي لملفاتك، مش للبرامج.",
     ),
     HomeRow::new(
         HomeGoal::MoveApps,
         IconKind::AppMove,
         "انقل برنامج لقرص تاني",
-        "شوف البرامج اللي ينفع تنقلها.",
+        "برامج ينفع تتنقل جوّه نفس الجهاز.",
     ),
 ];
 const HOME_MORE: [HomeRow; 8] = [
@@ -4458,7 +4458,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور.",
+                "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
                 right_line(39.0, 36.0),
                 13.0,
                 TextWeight::Regular,
@@ -4538,7 +4538,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 if !state.transfer_loaded && state.transfer_busy {
                     "جارٍ تحميل قائمة النسخ..."
                 } else if count == 0 {
-                    "مفيش نسخ ظاهرة في القائمة. لو معاك نسخة، حطها في المجلد ده وحدّث القائمة."
+                    "مفيش نسخ ظاهرة في القائمة. عالجهاز التاني، حطّ النسخة في المجلد الظاهر وحدّث القائمة."
                 } else {
                     "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
                 },
@@ -6719,6 +6719,55 @@ mod tests {
     }
 
     #[test]
+    fn compact_home_names_local_app_moves_archives_and_windows_undelete_separately() {
+        let fixture = || AppState::new(r"G:\FaddaData".into(), false, false, false);
+        let scene = build_scene(&fixture(), 640.0, 460.0, None, None);
+        use HomeGoal::{ArchiveFiles, MoveApps, RecoverDeleted};
+        for (goal, subtitle, y) in [
+            (
+                RecoverDeleted,
+                "فحص للمحذوف في ويندوز حتى لو برّه فضّي.",
+                284.0,
+            ),
+            (ArchiveFiles, "أرشيف محلي لملفاتك، مش للبرامج.", 342.0),
+            (MoveApps, "برامج ينفع تتنقل جوّه نفس الجهاز.", 400.0),
+        ] {
+            let action = UiAction::OpenHomeGoal(goal);
+            let row = scene.keyboard_target(&action).expect("Home task row").rect;
+            assert_eq!(row, Rect::new(31.0, y, 346.0, 58.0));
+            assert_eq!(
+                scene.keyboard_activation(&action, false).as_ref(),
+                Some(&action)
+            );
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::Text { text, rect, rtl: true, wrap: true, .. }
+                    if text == subtitle
+                        && *rect == Rect::new(63.0, y + 28.0, 271.0, 30.0)
+                        && scene.content_viewport.intersect(*rect) == Some(*rect)
+            )));
+
+            let mut state = fixture();
+            assert!(state.open_home_goal(goal));
+            match goal {
+                RecoverDeleted => {
+                    assert_eq!(state.tab, ActiveTab::Undelete);
+                    assert_eq!(state.undelete_subtab, UndeleteSubTab::Recovery);
+                }
+                ArchiveFiles => {
+                    assert_eq!(state.tab, ActiveTab::Transfer);
+                    assert_eq!(state.transfer_subtab, TransferSubTab::BackupRestore);
+                }
+                MoveApps => {
+                    assert_eq!(state.tab, ActiveTab::AppMove);
+                    assert_eq!(state.app_subtab, AppSubTab::Move);
+                }
+                _ => unreachable!("fixture only uses the three local-file task cards"),
+            }
+        }
+    }
+
+    #[test]
     fn native_home_first_frame_has_only_arabic_navigation_goals() {
         let st = AppState::new("اختبار".into(), false, false, false);
         assert_eq!(st.tab, ActiveTab::Home);
@@ -7550,10 +7599,16 @@ mod tests {
         );
         let heading = text_rect(&empty, "١. اعمل نسخة من ملفاتك", true);
         let source = text_rect(&empty, "المستندات وسطح المكتب والصور", true);
+        let manual_carry = "انقل ملف النسخة بنفسك.";
+        assert_eq!(text_rect(&empty, manual_carry, true), source);
         let disclosure_text = "ملف النسخة غير مشفّر. احفظه في مكان خاص.";
         let disclosure = text_rect(&empty, disclosure_text, true);
         let restore = text_rect(&empty, "٢. استعد من نسخة محفوظة", true);
-        let next = text_rect(&empty, "حطها في المجلد ده وحدّث القائمة.", true);
+        let next = text_rect(
+            &empty,
+            "عالجهاز التاني، حطّ النسخة في المجلد الظاهر وحدّث القائمة.",
+            true,
+        );
         let list_path = Path::new(&state.storage_root_display).join("backups");
         let list_folder = empty
             .cmds
@@ -7598,6 +7653,8 @@ mod tests {
 
         let compact = build_scene(&state, 640.0, 460.0, None, None);
         let compact_disclosure = text_rect(&compact, disclosure_text, true);
+        let compact_manual = text_rect(&compact, manual_carry, true);
+        assert!(compact_manual.bottom() <= compact_disclosure.y);
         let compact_create = pointer_target(&compact, &UiAction::CreatePersonalBackup)
             .expect("creation remains available at the minimum size")
             .rect;
@@ -7625,6 +7682,7 @@ mod tests {
         });
         let ready = build(&state);
         text_rect(&ready, disclosure_text, true);
+        text_rect(&ready, manual_carry, true);
         text_rect(&ready, "3 ملف مُسجّل", true);
         let restore_action = UiAction::RestoreBackup(fake);
         let button = pointer_target(&ready, &restore_action)
@@ -8544,6 +8602,51 @@ mod tests {
         state.cleaner_busy = true;
         let busy = build_scene(&state, 820.0, 720.0, None, None);
         assert!(!busy.hits.iter().any(|hit| smart_layout_action(&hit.action)));
+    }
+
+    #[test]
+    fn smart_zero_move_error_replaces_old_named_results_with_rescan_guidance() {
+        use crate::state::{ActionResult, WorkerEvent};
+
+        const OLD_NAME: &str = "old-smart-fixture.txt";
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        let finding = smart_layout_finding(OLD_NAME, SmartFileCategory::OldInstaller, 1);
+        state.selected_smart_ids.insert(finding.id.clone());
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            smart_findings: vec![finding],
+            ..Default::default()
+        });
+
+        let draws = |scene: &Scene, phrase: &str| {
+            scene.cmds.iter().any(|cmd| {
+                matches!(
+                    cmd, DrawCmd::Text { text, .. } if text.contains(phrase)
+                )
+            })
+        };
+        let before = build_scene(&state, 820.0, 720.0, None, None);
+        assert!(draws(&before, OLD_NAME));
+        assert!(before
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+
+        state.cleaner_busy = true;
+        state.apply_event(WorkerEvent::QuarantinedSmart {
+            result: ActionResult::Err("لم يتم نقل أي عنصر للحجر (0 من 1).".into()),
+            drives: state.drives.clone(),
+            has_quarantine: false,
+        });
+        let after = build_scene(&state, 820.0, 720.0, None, None);
+        assert!(draws(&after, "لم يتم نقل أي عنصر للحجر (0 من 1)"));
+        assert!(draws(&after, "أعد الفحص لتحديث القائمة"));
+        assert!(!draws(&after, OLD_NAME));
+        assert!(!after
+            .hits
+            .iter()
+            .any(|hit| smart_layout_action(&hit.action)));
     }
 
     #[test]
