@@ -9,7 +9,7 @@ use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
     StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
-    UndeleteSubTab,
+    UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
@@ -4621,11 +4621,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += card.h + 12.0;
         }
         TransferSubTab::LanTransfer => {
-            let card = Rect::new(x, y, w, 178.0);
+            let card = Rect::new(x, y, w, 104.0);
             b.card(card);
             b.text(
-                "استقبال ملفات على الشبكة المحلية",
-                Rect::new(card.x + 18.0, card.y + 14.0, card.w - 36.0, 26.0),
+                LAN_RECEIVE_PAUSED_AR,
+                Rect::new(card.x + 18.0, card.y + 14.0, card.w - 36.0, 28.0),
                 14.5,
                 TextWeight::SemiBold,
                 p.ink,
@@ -4635,48 +4635,15 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "ده وضع استقبال ملفات فقط، مش نقل برامج أو استنساخ جهاز.",
-                Rect::new(card.x + 18.0, card.y + 42.0, card.w - 36.0, 20.0),
+                "تقدر تعمل نسخة من ملفاتك أو تستعيدها من تبويب النسخ والاستعادة.",
+                Rect::new(card.x + 18.0, card.y + 48.0, card.w - 36.0, 38.0),
                 12.0,
                 TextWeight::Regular,
                 p.muted,
                 true,
                 TextAlign::Right,
                 VAlign::Center,
-                false,
-            );
-            let info_box = Rect::new(card.x + 18.0, card.y + 72.0, card.w - 36.0, 44.0);
-            b.fill_rounded(info_box, 8.0, p.accent_soft);
-            b.text(
-                format!(
-                    "عنوان هذا الجهاز: {}:{}   |   رمز PIN: {}   |   الحفظ في {}:\\FaddaReceived",
-                    state.lan_local_ip,
-                    fadda_mover::DEFAULT_LAN_PORT,
-                    state.lan_pin,
-                    state.appmove_target_drive
-                ),
-                info_box,
-                13.0,
-                TextWeight::Bold,
-                p.accent,
-                false,
-                TextAlign::Center,
-                VAlign::Center,
-                false,
-            );
-            b.button(
-                Rect::new(card.x + 18.0, card.y + 126.0, 224.0, 38.0),
-                if state.transfer_busy {
-                    "بانتظار اتصال الجهاز الآخر..."
-                } else {
-                    "ابدأ استقبال الملفات"
-                },
-                p.accent,
-                p.accent_hover,
-                Color::WHITE,
-                None,
-                !state.transfer_busy,
-                UiAction::StartLanReceive,
+                true,
             );
             y += card.h + 12.0;
         }
@@ -4749,7 +4716,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                r"G:\FaddaRescue",
+                fadda_mover::RESCUE_DESTINATION_ROOT,
                 Rect::new(bar.x + 14.0, bar.y + 64.0, 148.0, 20.0),
                 11.0,
                 TextWeight::SemiBold,
@@ -4763,6 +4730,24 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
             let count = state.offline_profiles.len();
             let row_h = 62.0;
+            let preview_h = 54.0;
+            let previews: Vec<_> = state
+                .offline_profiles
+                .iter()
+                .map(|entry| {
+                    // Display-only: this does not grant permission to copy or
+                    // promise that the destination can be created.
+                    if !destination_visible
+                        || !entry
+                            .drive_letter
+                            .eq_ignore_ascii_case(&state.rescue_source_drive)
+                    {
+                        return None;
+                    }
+                    fadda_mover::preview_rescue_destination(entry).ok()
+                })
+                .collect();
+            let preview_count = previews.iter().filter(|target| target.is_some()).count();
             let card = Rect::new(
                 x,
                 y,
@@ -4770,7 +4755,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 if count == 0 {
                     94.0
                 } else {
-                    count as f32 * row_h
+                    count as f32 * row_h + preview_count as f32 * preview_h
                 },
             );
             b.card(card);
@@ -4841,6 +4826,31 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         VAlign::Center,
                         false,
                     );
+                    if let Some(target) = &previews[i] {
+                        b.text(
+                            "مسار الحفظ المقصود:",
+                            Rect::new(card.x + 14.0, ry + row_h, card.w - 28.0, 18.0),
+                            11.0,
+                            TextWeight::Regular,
+                            p.muted,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                        b.text(
+                            target.to_string_lossy().as_ref(),
+                            Rect::new(card.x + 14.0, ry + row_h + 19.0, card.w - 28.0, 31.0),
+                            11.0,
+                            TextWeight::SemiBold,
+                            p.ink,
+                            false,
+                            TextAlign::Left,
+                            VAlign::Top,
+                            true,
+                        );
+                        ry += preview_h;
+                    }
                     ry += row_h;
                 }
             }
@@ -5131,6 +5141,27 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             b.status_banner(Rect::new(x, y, w, 42.0), status);
             y += 54.0;
         }
+        let compact = w <= 640.0 - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0;
+        let vault_path = format!(r"{}\recovery_vault", state.storage_root_display);
+        // On the narrowest client, place the limit below each original button
+        // instead of squeezing three lines into the 130-DIP side column.
+        let caption_rect = |card: Rect, compact_top: f32, wide_height: f32| {
+            if compact {
+                Rect::new(
+                    card.x + 16.0,
+                    card.y + compact_top,
+                    card.w - 32.0,
+                    card.h - compact_top - 1.0,
+                )
+            } else {
+                Rect::new(
+                    card.x + 206.0,
+                    card.y + 44.0,
+                    (card.w - 222.0).max(120.0),
+                    wide_height,
+                )
+            }
+        };
         // Card 1: Recovery Vault
         let c1 = Rect::new(x, y, w, 108.0);
         b.card(c1);
@@ -5147,7 +5178,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         b.text(
             "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
-            Rect::new(c1.x + 206.0, c1.y + 44.0, (c1.w - 222.0).max(120.0), 42.0),
+            caption_rect(c1, 76.0, 42.0),
             12.0,
             TextWeight::Regular,
             p.muted,
@@ -5156,17 +5187,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Top,
             true,
         );
-        b.text(
-            format!(r"{}\recovery_vault", state.storage_root_display),
-            Rect::new(c1.x + 16.0, c1.y + 88.0, c1.w - 32.0, 18.0),
-            11.5,
-            TextWeight::Regular,
-            p.muted,
-            false,
-            TextAlign::Right,
-            VAlign::Center,
-            false,
-        );
+        if !compact {
+            b.text(
+                vault_path.as_str(),
+                Rect::new(c1.x + 16.0, c1.y + 88.0, c1.w - 32.0, 18.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
         b.button(
             Rect::new(c1.x + 16.0, c1.y + 34.0, 176.0, 40.0),
             if matches!(
@@ -5202,7 +5235,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         b.text(
             "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
-            Rect::new(c2.x + 206.0, c2.y + 44.0, (c2.w - 222.0).max(120.0), 48.0),
+            caption_rect(c2, 78.0, 48.0),
             12.0,
             TextWeight::Regular,
             p.muted,
@@ -5211,20 +5244,42 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Top,
             true,
         );
-        b.text(
-            format!(
-                "المصدر {}: • حرف الحفظ المطلوب {}:",
-                state.undelete_source_drive, state.appmove_target_drive
-            ),
-            Rect::new(c2.x + 16.0, c2.y + 93.0, c2.w - 32.0, 20.0),
-            11.5,
-            TextWeight::Regular,
-            p.muted,
-            true,
-            TextAlign::Right,
-            VAlign::Center,
-            false,
-        );
+        if compact {
+            for (dy, label) in [
+                (42.0, format!("المصدر {}:", state.undelete_source_drive)),
+                (
+                    59.0,
+                    format!("حرف الحفظ المطلوب {}:", state.appmove_target_drive),
+                ),
+            ] {
+                b.text(
+                    label,
+                    Rect::new(c2.x + 206.0, c2.y + dy, c2.w - 222.0, 16.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+            }
+        } else {
+            b.text(
+                format!(
+                    "المصدر {}: • حرف الحفظ المطلوب {}:",
+                    state.undelete_source_drive, state.appmove_target_drive
+                ),
+                Rect::new(c2.x + 16.0, c2.y + 93.0, c2.w - 32.0, 20.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
         let same_drv = state
             .undelete_source_drive
             .eq_ignore_ascii_case(&state.appmove_target_drive);
@@ -5242,7 +5297,37 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             !state.undelete_busy() && !same_drv,
             UiAction::RunByteBackup,
         );
-        return y + c2.h + 12.0;
+        let end = y + c2.h + 12.0;
+        if compact {
+            // Keep the original vault button and the next action at exactly
+            // their wide-layout coordinates; this footer has no action.
+            let footer = Rect::new(x, end, w, 48.0);
+            b.card(footer);
+            b.text(
+                "مجلد الخزنة",
+                Rect::new(x + 16.0, footer.y + 3.0, w - 32.0, 16.0),
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                vault_path,
+                Rect::new(x + 16.0, footer.y + 21.0, w - 32.0, 25.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                false,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+            return footer.bottom() + 12.0;
+        }
+        return end;
     }
 
     let dest_check = validate_recovery_destination(
@@ -5373,6 +5458,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += summary_h + 10.0;
             if let Some(ref error) = details.first_error {
                 y = build_recovery_receipt_detail(b, x, y, w, "سبب تعذّر الحفظ", error, true);
+            }
+            if let Some(ref name) = details.single_saved_name {
+                y = build_recovery_receipt_detail(b, x, y, w, "اسم النسخة المحفوظة", name, false);
             }
             if let Some(ref destination) = details.destination {
                 y = build_recovery_receipt_detail(
@@ -6545,7 +6633,8 @@ mod tests {
         assert!(st.open_home_goal(HomeGoal::ProtectFiles));
         assert_eq!(st.undelete_subtab, UndeleteSubTab::Protection);
 
-        for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+        let wide = build_scene(&st, 820.0, 560.0, None, None);
+        for (w, h) in [(640.0, 460.0), (641.0, 460.0), (820.0, 560.0)] {
             let scene = build_scene(&st, w, h, None, None);
             let texts: Vec<_> = scene
                 .cmds
@@ -6562,7 +6651,6 @@ mod tests {
                 "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
                 "صورة خام جزئية",
                 "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
-                "المصدر C: • حرف الحفظ المطلوب G:",
                 r"G:\FaddaData\recovery_vault",
             ] {
                 assert!(
@@ -6574,13 +6662,42 @@ mod tests {
                     "missing or out-of-view Protection copy at {w}×{h}: {expected}"
                 );
             }
+            let scopes: &[&str] = if w == 640.0 {
+                &["المصدر C:", "حرف الحفظ المطلوب G:", "مجلد الخزنة"]
+            } else {
+                &["المصدر C: • حرف الحفظ المطلوب G:"]
+            };
+            for scope in scopes {
+                assert!(texts.iter().any(|(text, rect, rtl)| {
+                    text == scope && *rtl && scene.content_viewport.intersect(*rect) == Some(*rect)
+                }));
+            }
+            for caption in [
+                "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
+                "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
+            ] {
+                let (_, rect, _) = texts.iter().find(|(text, _, _)| *text == caption).unwrap();
+                let expected_width =
+                    w - SIDEBAR_WIDTH - 2.0 * CONTENT_PAD_X - if w == 640.0 { 32.0 } else { 222.0 };
+                assert_eq!(rect.w, expected_width);
+                for hit in scene.hits.iter().filter(|hit| {
+                    matches!(
+                        hit.action,
+                        UiAction::RunVaultSnapshot | UiAction::RunByteBackup
+                    )
+                }) {
+                    assert!(rect.intersect(hit.rect).is_none());
+                }
+            }
             assert!(texts.iter().all(|(text, _, _)| {
                 !text.contains("100%")
                     && !text.contains("حماية فورية")
                     && !text.contains("لا يكتب أبداً")
             }));
             for action in [UiAction::RunVaultSnapshot, UiAction::RunByteBackup] {
-                assert!(scene.hits.iter().any(|hit| hit.action == action));
+                let actual = scene.hits.iter().find(|hit| hit.action == action).unwrap();
+                let original = wide.hits.iter().find(|hit| hit.action == action).unwrap();
+                assert_eq!(actual.rect, original.rect, "{action:?} moved at {w}×{h}");
                 assert!(scene.keyboard_target(&action).is_none());
             }
         }
@@ -6633,17 +6750,48 @@ mod tests {
                 drive_letter: "E".into(),
                 username: "أحمد".into(),
                 folder_label_ar: "أحمد / المستندات".into(),
-                source_path: PathBuf::from(r"E:\Users\أحمد\Documents"),
+                source_path: PathBuf::from(r"E:\Users\أحمد").join("Documents"),
                 size_bytes: 6,
                 file_count: 1,
             });
         let action = UiAction::RescueOfflineProfile(0);
-        let layout = |state: &AppState| build_scene(state, 1060.0, 720.0, None, None);
+        let layout = |state: &AppState| build_scene(state, 640.0, 720.0, None, None);
         let scene = layout(&state);
         assert!(scene.hits.iter().any(|hit| hit.action == action));
         assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: true, .. } if text == "نسخ من قرص"
+        )));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, rtl: false, .. } if text == r"G:\FaddaRescue"
         )));
+        let expected_path = Path::new(r"G:\FaddaRescue").join("أحمد").join("Documents");
+        let full_target = expected_path.to_string_lossy();
+        let preview_rect = |scene: &Scene| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: false,
+                    wrap: true,
+                    ..
+                } if text == full_target.as_ref() => Some(*rect),
+                _ => None,
+            })
+        };
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: true, .. } if text == "مسار الحفظ المقصود:"
+        )));
+        let target_rect = preview_rect(&scene).expect("exact intended destination");
+        assert!(scene
+            .content_viewport
+            .contains(target_rect.x, target_rect.y));
+        assert!(scene
+            .content_viewport
+            .contains(target_rect.right(), target_rect.bottom()));
+        assert_eq!(
+            scene.hit_test(target_rect.x + 2.0, target_rect.y + 2.0),
+            None
+        );
         assert_eq!(
             state.rescue_copy_target(&state.offline_profiles[0]),
             Some("G")
@@ -6654,7 +6802,9 @@ mod tests {
         assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
         state.transfer_busy = false;
         state.rescue_source_drive = "D".into(); // One stale result from E:.
-        assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
+        let stale = layout(&state);
+        assert!(!stale.hits.iter().any(|hit| hit.action == action));
+        assert!(preview_rect(&stale).is_none());
         state.rescue_source_drive = "G".into();
         state.offline_profiles[0].drive_letter = "G".into();
         assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
@@ -7085,6 +7235,43 @@ mod tests {
             assert!(!visible(&st, RESTORED));
             assert!(!visible(&st, LAN_TIMEOUT));
         }
+    }
+
+    #[test]
+    fn data_rescue_destination_metadata_error_replaces_previous_receipt() {
+        use crate::state::WorkerEvent;
+
+        const OLD_RECEIPT: &str = "اتنسخ المحتوى الأساسي لـ 1 ملف عادي. ممكن تكون فيه عناصر اتخطّت.";
+        const DESTINATION_ERROR: &str = "ما قدرناش نحدد قرص الحفظ G:؛ مفيش نسخ";
+
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        let visible = |state: &AppState, message: &str| {
+            build_scene(state, 1060.0, 720.0, None, None)
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == message))
+        };
+
+        state.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome {
+            copied_files: 1,
+            copied_bytes: 19,
+            dest_path: PathBuf::from(r"G:\FaddaRescue\Old\Documents"),
+            message_ar: OLD_RECEIPT.into(),
+        })));
+        assert!(visible(&state, OLD_RECEIPT));
+        assert!(!visible(&state, DESTINATION_ERROR));
+
+        state.transfer_busy = true;
+        state.apply_event(WorkerEvent::RescueDone(Err(DESTINATION_ERROR.into())));
+        assert!(!state.transfer_busy);
+        assert_eq!(
+            state.displayed_transfer_status().unwrap().tone,
+            StatusTone::Error
+        );
+        assert!(visible(&state, DESTINATION_ERROR));
+        assert!(!visible(&state, OLD_RECEIPT));
     }
 
     #[test]
@@ -8380,10 +8567,17 @@ mod tests {
             archive
         );
         assert_eq!(lan.keyboard_activation(&archive, false), Some(archive));
-        assert!(lan
+        assert!(!lan
             .hits
             .iter()
             .any(|hit| hit.action == UiAction::StartLanReceive));
+        assert!(lan
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == LAN_RECEIVE_PAUSED_AR)));
+        assert!(!lan.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if
+            text.contains("PIN") || text.contains("FaddaReceived") || text.contains("عنوان هذا الجهاز")
+        )));
         assert!(lan.keyboard_target(&UiAction::StartLanReceive).is_none());
         assert!(!first_screen_read_only_key(
             &st,
@@ -8511,6 +8705,7 @@ mod tests {
                 uncertain_cnt: 1,
                 fail_cnt: 1,
                 first_error: Some(error.into()),
+                single_saved_name: None,
             });
             build_scene(state, 640.0, 460.0, None, None)
         };

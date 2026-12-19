@@ -79,8 +79,11 @@ impl StatusBanner {
 pub(crate) struct RecoverySaveDetails {
     status: StatusBanner,
     pub(crate) destination: Option<PathBuf>,
+    pub(crate) single_saved_name: Option<String>,
     pub(crate) first_error: Option<String>,
 }
+
+pub(crate) const LAN_RECEIVE_PAUSED_AR: &str = "استقبال الملفات عبر الشبكة مش متاح مؤقتًا.";
 
 /// Backend interface connecting the pure-Rust native GUI to the real Rust engines.
 pub trait DesktopGuiBackend: Send {
@@ -145,7 +148,7 @@ pub trait DesktopGuiBackend: Send {
         Err("نقل المجلدات الشخصية غير مدعوم في هذا المحرك".into())
     }
 
-    // Phase 2: PCTrans Pro capabilities (Backup/Restore, LAN PC-to-PC, Data Rescue, Product Keys)
+    // Phase 2: PCTrans Pro capabilities (Backup/Restore, Data Rescue, Product Keys)
     fn list_backups(&mut self) -> Vec<BackupArchiveSummary> {
         Vec::new()
     }
@@ -158,13 +161,6 @@ pub trait DesktopGuiBackend: Send {
         _target_drive: &str,
     ) -> Result<BackupOutcome, String> {
         Err("استعادة النسخة غير مدعومة في هذا المحرك".into())
-    }
-    fn lan_receive_once(
-        &mut self,
-        _pin: &str,
-        _target_drive: &str,
-    ) -> Result<LanTransferSummary, String> {
-        Err("الاستقبال عبر الشبكة غير مدعوم في هذا المحرك".into())
     }
     fn scan_offline_drive(&mut self, _drive_letter: &str) -> Vec<OfflineProfileEntry> {
         Vec::new()
@@ -281,7 +277,7 @@ impl TransferSubTab {
         match self {
             Self::BackupRestore => "نسخ واستعادة",
             Self::LanTransfer => "استقبال ملفات",
-            Self::DataRescue => "إنقاذ ملفات",
+            Self::DataRescue => "نسخ من قرص",
             Self::ProductKeys => "مفاتيح التفعيل",
         }
     }
@@ -626,12 +622,11 @@ pub enum WorkerEvent {
         uncertain_cnt: usize,
         fail_cnt: usize,
         first_error: Option<String>,
+        single_saved_name: Option<String>,
     },
     TransferHubLoaded {
         backups: Vec<BackupArchiveSummary>,
         keys: Vec<DiscoveredProductKey>,
-        local_ip: String,
-        lan_pin: String,
     },
     BackupDone {
         result: Result<BackupOutcome, String>,
@@ -654,10 +649,21 @@ fn summarize_undelete_saves(
     let mut uncertain_cnt = 0;
     let mut fail_cnt = 0;
     let mut first_error = None;
+    let mut single_saved_name = None;
     for outcome in outcomes {
         match outcome {
             Ok(saved) => {
                 ok_cnt += 1;
+                // Keep at most one basename, only from the writer's reported outcome.
+                single_saved_name = if ok_cnt == 1 {
+                    saved
+                        .output_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
                 if saved.recoverability != Recoverability::Recoverable {
                     uncertain_cnt += 1;
                 }
@@ -675,6 +681,7 @@ fn summarize_undelete_saves(
         uncertain_cnt,
         fail_cnt,
         first_error,
+        single_saved_name,
     }
 }
 
@@ -915,14 +922,7 @@ where
                 WorkerCmd::LoadTransferHub => {
                     let backups = backend.list_backups();
                     let keys = backend.discover_product_keys();
-                    let local_ip = fadda_mover::detect_local_ipv4();
-                    let lan_pin = fadda_mover::generate_pin();
-                    Some(WorkerEvent::TransferHubLoaded {
-                        backups,
-                        keys,
-                        local_ip,
-                        lan_pin,
-                    })
+                    Some(WorkerEvent::TransferHubLoaded { backups, keys })
                 }
                 WorkerCmd::CreatePersonalBackup(target_drive) => {
                     let result = backend.create_personal_backup(&target_drive);
@@ -937,9 +937,11 @@ where
                     let backups = backend.list_backups();
                     Some(WorkerEvent::BackupDone { result, backups })
                 }
-                WorkerCmd::StartLanReceive { pin, target_drive } => Some(
-                    WorkerEvent::LanReceiveDone(backend.lan_receive_once(&pin, &target_drive)),
-                ),
+                // Keep older queued actions fail-closed until the destination and
+                // a truthful completion receipt are both verified.
+                WorkerCmd::StartLanReceive { .. } => Some(WorkerEvent::LanReceiveDone(Err(
+                    LAN_RECEIVE_PAUSED_AR.into(),
+                ))),
                 WorkerCmd::ScanOfflineDrive(drv) => Some(WorkerEvent::OfflineDriveScanned(
                     backend.scan_offline_drive(&drv),
                 )),
@@ -1053,8 +1055,6 @@ pub struct AppState {
     // Data Rescue and Product Keys retain their current status path.
     transfer_status: Option<StatusBanner>,
     pub backups: Vec<BackupArchiveSummary>,
-    pub lan_local_ip: String,
-    pub lan_pin: String,
     pub rescue_source_drive: String,
     pub offline_profiles: Vec<OfflineProfileEntry>,
     pub product_keys: Vec<DiscoveredProductKey>,
@@ -1140,8 +1140,6 @@ impl AppState {
             transfer_lan_status: None,
             transfer_status: None,
             backups: Vec::new(),
-            lan_local_ip: "127.0.0.1".into(),
-            lan_pin: "000000".into(),
             rescue_source_drive: "D".into(),
             offline_profiles: Vec::new(),
             product_keys: Vec::new(),
@@ -1687,6 +1685,7 @@ impl AppState {
                 uncertain_cnt,
                 fail_cnt,
                 first_error,
+                single_saved_name,
             } => {
                 let destination = match self.undelete_activity.take() {
                     Some(UndeleteActivity::Save { destination }) => Some(destination),
@@ -1718,6 +1717,11 @@ impl AppState {
                 }
                 self.recovery_save_details = Some(RecoverySaveDetails {
                     status: status.clone(),
+                    single_saved_name: if ok_cnt == 1 && destination.is_some() {
+                        single_saved_name
+                    } else {
+                        None
+                    },
                     destination,
                     first_error: if ok_cnt == 0 {
                         Some(
@@ -1730,18 +1734,11 @@ impl AppState {
                 });
                 self.undelete_status = Some(status);
             }
-            WorkerEvent::TransferHubLoaded {
-                backups,
-                keys,
-                local_ip,
-                lan_pin,
-            } => {
+            WorkerEvent::TransferHubLoaded { backups, keys } => {
                 self.transfer_busy = false;
                 self.transfer_loaded = true;
                 self.backups = backups;
                 self.product_keys = keys;
-                self.lan_local_ip = local_ip;
-                self.lan_pin = lan_pin;
             }
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
@@ -2340,6 +2337,125 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_native_receive_refuses_queued_start_and_keeps_archive_worker_local() {
+        struct ArchiveOnly;
+        impl DesktopGuiBackend for ArchiveOnly {
+            fn list_drives(&mut self) -> Vec<NativeDriveInfo> {
+                unreachable!()
+            }
+            fn storage_root_display(&self) -> String {
+                unreachable!()
+            }
+            fn has_quarantine_items(&self) -> bool {
+                unreachable!()
+            }
+            fn on_analyze(&mut self, _: &str) -> (UiSummary, Vec<AnalyzedItem>) {
+                unreachable!()
+            }
+            fn on_delete_safe(&mut self, _: &CleanupSelection) -> ActionResult {
+                unreachable!()
+            }
+            fn on_undo(&mut self) -> ActionResult {
+                unreachable!()
+            }
+            fn settings(&mut self) -> &mut FaddaSettings {
+                unreachable!()
+            }
+            fn discover_apps(&mut self, _: Option<&str>) -> Vec<DetectedApp> {
+                unreachable!()
+            }
+            fn move_app(&mut self, _: &Path, _: &str, _: &str) -> Result<MoveOutcome, String> {
+                unreachable!()
+            }
+            fn restore_app(&mut self, _: &str) -> Result<MoveOutcome, String> {
+                unreachable!()
+            }
+            fn undelete_quick_scan(&mut self, _: &str) -> Result<UndeleteScanReport, String> {
+                unreachable!()
+            }
+            fn undelete_deep_scan(&mut self, _: &str) -> Result<UndeleteScanReport, String> {
+                unreachable!()
+            }
+            fn undelete_recover(
+                &mut self,
+                _: &DeletedFileEntry,
+                _: &Path,
+            ) -> Result<RecoveryOutcome, String> {
+                unreachable!()
+            }
+            fn list_backups(&mut self) -> Vec<BackupArchiveSummary> {
+                vec![BackupArchiveSummary {
+                    archive_path: PathBuf::from("existing.faddabak"),
+                    label: "Local archive fixture".into(),
+                    created_unix: 1,
+                    entry_count: 1,
+                    archive_bytes: 128,
+                }]
+            }
+            fn create_personal_backup(&mut self, target: &str) -> Result<BackupOutcome, String> {
+                assert_eq!(target, "G");
+                Ok(BackupOutcome {
+                    archive_path: PathBuf::from("new.faddabak"),
+                    files_processed: 1,
+                    total_bytes: 4,
+                    message_ar: "Local archive fixture".into(),
+                })
+            }
+            fn restore_backup(
+                &mut self,
+                archive: &Path,
+                target: &str,
+            ) -> Result<BackupOutcome, String> {
+                assert_eq!(archive, Path::new("existing.faddabak"));
+                assert_eq!(target, "G");
+                Ok(BackupOutcome {
+                    archive_path: archive.to_path_buf(),
+                    files_processed: 1,
+                    total_bytes: 4,
+                    message_ar: "Local restore fixture".into(),
+                })
+            }
+        }
+
+        // Commands reach the actual worker via an in-memory channel. The fake
+        // backend has no filesystem or network implementation.
+        let (tx, rx) = spawn_worker(Box::new(ArchiveOnly), || {});
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        tx.send(WorkerCmd::StartLanReceive {
+            pin: String::new(),
+            target_drive: String::new(),
+        })
+        .unwrap();
+        assert!(matches!(
+            next(),
+            WorkerEvent::LanReceiveDone(Err(message)) if message == LAN_RECEIVE_PAUSED_AR
+        ));
+        tx.send(WorkerCmd::LoadTransferHub).unwrap();
+        assert!(matches!(
+            next(),
+            WorkerEvent::TransferHubLoaded { backups, keys }
+                if backups.len() == 1 && keys.is_empty()
+        ));
+        tx.send(WorkerCmd::CreatePersonalBackup("G".into()))
+            .unwrap();
+        assert!(matches!(
+            next(),
+            WorkerEvent::BackupDone { result: Ok(out), .. }
+                if out.archive_path == Path::new("new.faddabak")
+        ));
+        tx.send(WorkerCmd::RestoreBackup {
+            archive_path: PathBuf::from("existing.faddabak"),
+            target_drive: "G".into(),
+        })
+        .unwrap();
+        assert!(matches!(
+            next(),
+            WorkerEvent::BackupDone { result: Ok(out), .. }
+                if out.archive_path == Path::new("existing.faddabak")
+        ));
+    }
 
     #[test]
     fn rescue_receipt_is_informational_and_partial_write_errors_stay_visible() {
@@ -2957,6 +3073,7 @@ mod tests {
             uncertain_cnt: 0,
             fail_cnt: 0,
             first_error: None,
+            single_saved_name: None,
         });
 
         assert!(!st.undelete_busy());
@@ -2982,6 +3099,7 @@ mod tests {
             uncertain_cnt: 0,
             fail_cnt: 1,
             first_error: Some("synthetic write error".into()),
+            single_saved_name: None,
         });
         let status = st.undelete_status.unwrap();
         assert_eq!(status.tone, StatusTone::Warning);
@@ -3031,6 +3149,72 @@ mod tests {
     }
 
     #[test]
+    fn undelete_saved_name_is_from_the_current_single_success_only() {
+        use crate::layout::{build_scene, DrawCmd};
+
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.tab = ActiveTab::Undelete;
+        let submitted = r"G:\Intended";
+        let save = |entry_id: &str, name: &str| RecoveryOutcome {
+            entry_id: entry_id.into(),
+            output_path: PathBuf::from("unexported-parent").join(name),
+            bytes_written: 19,
+            sha256: String::new(),
+            recoverability: Recoverability::Recoverable,
+            message_ar: "unused synthetic outcome".into(),
+        };
+        let renamed = save("notes.txt", "notes_1.txt");
+        let start = |state: &mut AppState| {
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: PathBuf::from(submitted),
+            });
+        };
+        let rendered = |state: &AppState, expected: &str| {
+            build_scene(state, 640.0, 720.0, None, None)
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == expected))
+        };
+
+        start(&mut st);
+        st.apply_event(summarize_undelete_saves([
+            Ok(renamed.clone()),
+            Err("synthetic write failure".into()),
+        ]));
+        assert!(rendered(&st, "اسم النسخة المحفوظة"));
+        assert!(rendered(&st, "notes_1.txt"));
+        assert!(!rendered(&st, "notes.txt"));
+        assert!(!rendered(&st, &renamed.output_path.to_string_lossy()));
+        assert_eq!(
+            st.undelete_status.as_ref().unwrap().tone,
+            StatusTone::Warning
+        );
+        assert!(rendered(&st, "synthetic write failure"));
+
+        start(&mut st);
+        assert!(!rendered(&st, "notes_1.txt"));
+        st.apply_event(summarize_undelete_saves([
+            Ok(save("other.txt", "other.txt")),
+            Err("another synthetic write failure".into()),
+        ]));
+        assert!(rendered(&st, "other.txt"));
+        assert!(!rendered(&st, "notes_1.txt"));
+
+        start(&mut st);
+        st.apply_event(summarize_undelete_saves([
+            Ok(renamed.clone()),
+            Ok(save("other.txt", "other.txt")),
+        ]));
+        assert!(!rendered(&st, "اسم النسخة المحفوظة"));
+        assert!(!rendered(&st, "notes_1.txt"));
+        assert!(!rendered(&st, "other.txt"));
+
+        // An outcome with no active Save must not reuse a previous name or show one.
+        st.apply_event(summarize_undelete_saves([Ok(renamed)]));
+        assert!(!rendered(&st, "اسم النسخة المحفوظة"));
+    }
+
+    #[test]
     fn undelete_recovery_surfaces_exact_error_detail() {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.apply_event(WorkerEvent::UndeleteRecovered {
@@ -3038,6 +3222,7 @@ mod tests {
             uncertain_cnt: 0,
             fail_cnt: 2,
             first_error: Some("Access denied on \\\\.\\C:".into()),
+            single_saved_name: None,
         });
         let banner = st.undelete_status.as_ref().expect("banner set");
         assert_eq!(banner.tone, StatusTone::Error);

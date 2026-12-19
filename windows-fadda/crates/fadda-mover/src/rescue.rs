@@ -28,6 +28,15 @@ pub struct RescueOutcome {
     pub message_ar: String,
 }
 
+/// Fixed native Data Rescue root. This is a path, not an authorization to write.
+pub const RESCUE_DESTINATION_ROOT: &str = r"G:\FaddaRescue";
+
+/// Purely previews the intended native copy target; it neither checks
+/// writability nor reserves a folder.
+pub fn preview_rescue_destination(entry: &OfflineProfileEntry) -> Result<PathBuf, String> {
+    rescue_target(entry, Path::new(RESCUE_DESTINATION_ROOT))
+}
+
 const SKIP_USERS: &[&str] = &[
     "public",
     "default",

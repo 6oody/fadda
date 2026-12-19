@@ -1600,15 +1600,8 @@ impl WindowHost {
                     });
                 }
             }
-            UiAction::StartLanReceive => {
-                if !self.state.transfer_busy {
-                    self.state.transfer_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::StartLanReceive {
-                        pin: self.state.lan_pin.clone(),
-                        target_drive: self.state.appmove_target_drive.clone(),
-                    });
-                }
-            }
+            // Stale UI actions cannot arm reception during the protective hold.
+            UiAction::StartLanReceive => {}
             UiAction::SelectRescueSourceDrive(drv) => {
                 if !self.state.transfer_busy {
                     self.state.rescue_source_drive = drv;
@@ -2715,11 +2708,14 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
 
         let scene = host.cleaner_keyboard_scene();
-        assert!(scene
+        assert!(!scene
             .hits
             .iter()
             .any(|hit| hit.action == UiAction::StartLanReceive));
         assert!(scene.keyboard_target(&UiAction::StartLanReceive).is_none());
+        host.handle_action(UiAction::StartLanReceive);
+        assert!(!host.state.transfer_busy);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
 
         host.move_cleaner_keyboard_focus(false);
         assert_eq!(host.keyboard_focus, Some(archive));
@@ -3418,6 +3414,126 @@ mod tests {
                     "pending text clipped: {expected}: {m:?} {ink:?}",
                 );
             }
+        }
+    }
+
+    #[test]
+    fn compact_protection_captions_fit_their_production_clip_rectangles() {
+        use crate::state::{HomeGoal, UndeleteSubTab};
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const W: u32 = 640;
+        const H: u32 = 460;
+        const EPS: f32 = 0.75;
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        st.home_more = true;
+        assert!(st.open_home_goal(HomeGoal::ProtectFiles));
+        assert_eq!(st.undelete_subtab, UndeleteSubTab::Protection);
+        let scene = build_scene(&st, W as f32, H as f32, None, None);
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite");
+        let mut clipped = Vec::new();
+
+        for (label, expected) in [
+            ("vault", "حد 16 ميبيبايت للملف. مش ضمان للاستعادة."),
+            (
+                "image",
+                "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
+            ),
+        ] {
+            let (rect, key) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        rtl: true,
+                        align,
+                        valign,
+                        wrap: true,
+                        ..
+                    } if text == expected => Some((
+                        *rect,
+                        TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: true,
+                            align: *align,
+                            valign: *valign,
+                            wrap: true,
+                        },
+                    )),
+                    _ => None,
+                })
+                .expect("wrapped Arabic Protection caption");
+            assert_eq!(
+                scene.content_viewport.intersect(rect),
+                Some(rect),
+                "{label}"
+            );
+            assert_eq!(rect.w, 320.0, "{label} compact caption width");
+            let format = d2d.text_format(key).expect("production DirectWrite format");
+            let measure = |text: &str| unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&to_utf16(text), &format, rect.w.max(1.0), rect.h.max(1.0))
+                    .expect("Protection caption layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("caption layout metrics");
+                assert!(m.lineCount > 0);
+                let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                let mut actual_line_count = 0;
+                layout
+                    .GetLineMetrics(Some(&mut lines), &mut actual_line_count)
+                    .expect("caption line metrics");
+                assert_eq!(actual_line_count, m.lineCount);
+                (
+                    m,
+                    layout.GetOverhangMetrics().expect("caption ink metrics"),
+                    lines.iter().any(|line| line.isTrimmed.as_bool()),
+                )
+            };
+            let fits = |(m, ink, trimmed): (DWRITE_TEXT_METRICS, DWRITE_OVERHANG_METRICS, bool)| {
+                !trimmed
+                    && m.top >= -EPS
+                    && m.top + m.height <= rect.h + EPS
+                    && m.left >= -EPS
+                    && m.left + m.width <= rect.w + EPS
+                    && [ink.left, ink.top, ink.right, ink.bottom]
+                        .iter()
+                        .all(|&extent| extent <= EPS)
+            };
+
+            let real = measure(expected);
+            let fit = fits(real);
+            eprintln!(
+                "Protection fit: {label}, box={}x{}, lines={}, used_height={:.2}, ink_bottom={:.2}, fit={fit}",
+                rect.w, rect.h, real.0.lineCount, real.0.height, real.1.bottom
+            );
+            if !fit {
+                clipped.push((label, rect, real));
+            }
+
+            // Confirm this exact format and clip rectangle can expose a clipped
+            // final line rather than silently treating every measured run as fit.
+            let overflow = measure("سطر عربي\nسطر عربي\nسطر عربي\nسطر عربي\nسطر عربي");
+            assert_eq!(overflow.0.lineCount, 5, "{label} forced overflow");
+            assert!(!fits(overflow), "{label} accepted forced overflow");
+        }
+        assert!(
+            clipped.is_empty(),
+            "{W}x{H} Protection captions clipped: {clipped:?}"
+        );
+
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("headless WIC");
+            render_scene_to_bitmap(&mut d2d, &wic, &scene, W, H)
+                .expect("render synthetic Protection scene in memory");
         }
     }
 

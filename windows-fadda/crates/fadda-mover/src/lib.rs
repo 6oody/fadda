@@ -36,7 +36,8 @@ pub use lan::{
     LanTransferSummary, DEFAULT_LAN_PORT,
 };
 pub use rescue::{
-    rescue_offline_entry, scan_offline_windows_drive, OfflineProfileEntry, RescueOutcome,
+    preview_rescue_destination, rescue_offline_entry, scan_offline_windows_drive,
+    OfflineProfileEntry, RescueOutcome, RESCUE_DESTINATION_ROOT,
 };
 pub use usage::AppUsageStatus;
 

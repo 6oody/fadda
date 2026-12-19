@@ -1570,31 +1570,6 @@ impl DesktopGuiBackend for Engine {
         fadda_mover::restore_backup_archive(archive_path, &dest_dir)
     }
 
-    fn lan_receive_once(
-        &mut self,
-        pin: &str,
-        target_drive: &str,
-    ) -> Result<fadda_mover::LanTransferSummary, String> {
-        let drv = target_drive
-            .trim()
-            .trim_end_matches(&[':', '\\', '/'][..])
-            .to_ascii_uppercase();
-        let dest_dir = if cfg!(windows) && drv.len() == 1 && drv != "C" {
-            PathBuf::from(format!(r"{drv}:\FaddaReceived"))
-        } else {
-            self.storage.root.join("received")
-        };
-        let listener =
-            std::net::TcpListener::bind(format!("0.0.0.0:{}", fadda_mover::DEFAULT_LAN_PORT))
-                .map_err(|e| format!("تعذّر فتح منفذ الشبكة المحلية: {e}"))?;
-        fadda_mover::receive_once_on_listener(
-            &listener,
-            pin,
-            &dest_dir,
-            std::time::Duration::from_secs(120),
-        )
-    }
-
     fn scan_offline_drive(&mut self, drive_letter: &str) -> Vec<fadda_mover::OfflineProfileEntry> {
         let drv = drive_letter
             .trim()
@@ -2041,7 +2016,7 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
     if !request.trim().eq_ignore_ascii_case("G") {
         return Err("حدد القرص G: لحفظ ملفات الإنقاذ؛ مفيش حفظ على قرص بديل".into());
     }
-    Ok(PathBuf::from(r"G:\FaddaRescue"))
+    Ok(PathBuf::from(fadda_mover::RESCUE_DESTINATION_ROOT))
 }
 
 #[cfg(test)]
