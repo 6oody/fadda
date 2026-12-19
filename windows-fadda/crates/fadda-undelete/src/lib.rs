@@ -148,6 +148,34 @@ pub struct UndeleteScanReport {
     pub scope_note_ar: String,
 }
 
+/// A Quick MFT scan stopped before all planned records were examined.
+///
+/// Retrieve this detail via `io::Error::get_ref` and `downcast_ref`. A failed
+/// `read_exact_at` may have filled part of its buffer, but none of that
+/// batch was examined or contributes to `records_scanned`.
+#[derive(Debug)]
+pub struct QuickScanIncomplete {
+    pub records_scanned: u64,
+    pub records_planned: u64,
+    source: io::Error,
+}
+
+impl std::fmt::Display for QuickScanIncomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "فحص غير مكتمل: تم فحص {} من {} سجل MFT قبل تعذّر القراءة: {}",
+            self.records_scanned, self.records_planned, self.source
+        )
+    }
+}
+
+impl std::error::Error for QuickScanIncomplete {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// Result of recovering a single deleted file to a different drive.
 #[derive(Debug, Clone)]
 pub struct RecoveryOutcome {
@@ -533,12 +561,18 @@ pub fn quick_scan_mft(
     while idx < total_records {
         let batch = (total_records - idx).min(chunk_records);
         let mut buf = vec![0u8; (batch as usize) * rec_size];
-        if reader
+        reader
             .read_exact_at(mft_base + idx * rec_size as u64, &mut buf)
-            .is_err()
-        {
-            break;
-        }
+            .map_err(|source| {
+                io::Error::new(
+                    source.kind(),
+                    QuickScanIncomplete {
+                        records_scanned: idx,
+                        records_planned: total_records,
+                        source,
+                    },
+                )
+            })?;
         for b in 0..batch {
             let rec_idx = idx + b;
             let off = (b as usize) * rec_size;
@@ -659,7 +693,7 @@ pub fn quick_scan_mft(
         drive_letter: drive_up,
         scan_source: ScanSource::QuickMft,
         elapsed_ms: t0.elapsed().as_millis() as u64,
-        records_or_clusters_scanned: total_records,
+        records_or_clusters_scanned: idx,
         recoverable_count,
         partial_count,
         unrecoverable_count,
@@ -940,6 +974,83 @@ pub fn deep_scan_carve(
     })
 }
 
+// Accept only a normal Windows leaf, even when exercising the writer on a test host.
+fn supported_recovery_leaf(name: &str) -> bool {
+    if name.trim().is_empty()
+        || name.starts_with(' ')
+        || name.ends_with(' ')
+        || name.ends_with('.')
+        || name.encode_utf16().count() > 255
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+    {
+        return false;
+    }
+
+    // Device names are reserved even with extensions and, for ports, superscript digits.
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_uppercase();
+    let port_number = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"));
+    !matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !matches!(
+        port_number,
+        Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
+}
+
+/// Write only an exclusively created output leaf. Destination scope is still
+/// validated by the caller; this does not verify volume identity or pin parents.
+fn write_recovery_output(dest_dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    if !supported_recovery_leaf(name) {
+        return Err("اسم ملف الاستعادة غير مدعوم؛ لم يُكتب الملف".into());
+    }
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("تعذّر إنشاء مجلد الاستعادة {}: {e}", dest_dir.display()))?;
+
+    let name_path = Path::new(name);
+    let stem = name_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
+    let extension = name_path.extension().and_then(|s| s.to_str());
+    for n in 0..1000 {
+        let candidate = match (n, extension) {
+            (0, _) => name.to_owned(),
+            (_, Some(ext)) => format!("{stem}_{n}.{ext}"),
+            (_, None) => format!("{stem}_{n}"),
+        };
+        if candidate.encode_utf16().count() > 255 {
+            break;
+        }
+
+        let path = dest_dir.join(candidate);
+        match File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes)
+                    .map_err(|e| format!("فشل كتابة الملف المستعاد {}: {e}", path.display()))?;
+                file.flush()
+                    .map_err(|e| format!("فشل حفظ الملف المستعاد {}: {e}", path.display()))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!("تعذّر إنشاء الملف المستعاد {}: {e}", path.display()));
+            }
+        }
+    }
+
+    Err("لم يُكتب الملف المستعاد؛ لم نجد اسمًا متاحًا بدون استبدال ملف موجود".into())
+}
+
 /// Recovers a single `DeletedFileEntry` to `dest_dir` on a DIFFERENT drive.
 /// Refuses same-drive destinations and refuses `Unrecoverable` entries.
 pub fn recover_entry_to_dir(
@@ -1016,53 +1127,7 @@ pub fn recover_entry_to_dir(
         return Err("بيانات الملف غير مكتملة؛ لم يُحفظ أي ملف".into());
     }
 
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("تعذر إنشاء مجلد الاستعادة {}: {}", dest_dir.display(), e))?;
-
-    let safe_name: String = entry
-        .name
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            _ => c,
-        })
-        .collect();
-    let safe_name = if safe_name.trim().is_empty() {
-        format!("{}.bin", entry.id)
-    } else {
-        safe_name
-    };
-
-    let mut out_path = dest_dir.join(&safe_name);
-    if out_path.exists() {
-        let stem = Path::new(&safe_name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("recovered");
-        let ext = Path::new(&safe_name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        for n in 1..1000 {
-            let candidate = if ext.is_empty() {
-                format!("{stem}_{n}")
-            } else {
-                format!("{stem}_{n}.{ext}")
-            };
-            let p = dest_dir.join(candidate);
-            if !p.exists() {
-                out_path = p;
-                break;
-            }
-        }
-    }
-
-    let mut f = File::create(&out_path)
-        .map_err(|e| format!("تعذر إنشاء ملف الاستعادة {}: {}", out_path.display(), e))?;
-    f.write_all(&raw_bytes)
-        .map_err(|e| format!("فشل كتابة الملف المستعاد: {e}"))?;
-    f.flush()
-        .map_err(|e| format!("فشل حفظ الملف المستعاد: {e}"))?;
+    let out_path = write_recovery_output(dest_dir, &entry.name, &raw_bytes)?;
 
     let hash = sha256_hex(&raw_bytes);
     Ok(RecoveryOutcome {
@@ -1371,28 +1436,10 @@ pub fn recover_entry_from_drive(
     validate_recovery_destination(&entry.source_drive, dest_dir)?;
     // Resident / FAT32 / exFAT payloads already carry their bytes directly in memory
     if let PayloadLocation::Resident(bytes) = &entry.payload {
-        fs::create_dir_all(dest_dir).map_err(|e| format!("تعذّر إنشاء مجلد الاستعادة: {e}"))?;
-        let safe_name: String = entry
-            .name
-            .chars()
-            .map(|c| match c {
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-                _ => c,
-            })
-            .collect();
-        let safe_name = if safe_name.trim().is_empty() {
-            format!("{}.bin", entry.id)
-        } else {
-            safe_name
-        };
-        let mut out_path = dest_dir.join(&safe_name);
-        if out_path.exists() {
-            out_path = dest_dir.join(format!("{}_{}", entry.id, safe_name));
+        if u64::try_from(bytes.len()).ok() != Some(entry.size_bytes) {
+            return Err("بيانات الملف غير مكتملة؛ لم يُحفظ أي ملف".into());
         }
-        let mut f =
-            File::create(&out_path).map_err(|e| format!("تعذّر إنشاء الملف المستعاد: {e}"))?;
-        f.write_all(bytes)
-            .map_err(|e| format!("تعذّر كتابة الملف المستعاد: {e}"))?;
+        let out_path = write_recovery_output(dest_dir, &entry.name, bytes)?;
         return Ok(RecoveryOutcome {
             entry_id: entry.id.clone(),
             output_path: out_path.clone(),
@@ -1614,6 +1661,65 @@ mod tests {
         (vol, geom, resident_payload, nonres_payload)
     }
 
+    fn assert_quick_scan_incomplete(error: &io::Error, scanned: u64, planned: u64) {
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        let outcome = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<QuickScanIncomplete>())
+            .expect("Quick scan error should retain structured progress");
+        assert_eq!(outcome.records_scanned, scanned);
+        assert_eq!(outcome.records_planned, planned);
+        let source = std::error::Error::source(outcome)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("Quick scan error should retain the original I/O error");
+        assert_eq!(source.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn quick_scan_read_failure_in_first_batch_is_incomplete_not_empty_success() {
+        let (vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let mft_base = (geom.mft_start_lcn * u64::from(geom.bytes_per_cluster)) as usize;
+        let reader = SliceVolumeReader {
+            data: &vol[..mft_base + 17 * TEST_MFT_REC],
+            geom,
+        };
+
+        let error = quick_scan_mft(&reader, "X", 100).expect_err("truncated first batch");
+        assert_quick_scan_incomplete(&error, 0, 24);
+    }
+
+    #[test]
+    fn quick_scan_read_failure_after_complete_batch_counts_exact_prefix() {
+        let (mut vol, mut geom, _, _) = build_synthetic_ntfs_volume();
+        let mft_base = (geom.mft_start_lcn * u64::from(geom.bytes_per_cluster)) as usize;
+        let chunk_bytes = 4 * 1024 * 1024;
+        let complete_records = (chunk_bytes / TEST_MFT_REC) as u64;
+        let total_records = complete_records + 2;
+        geom.mft_valid_bytes = total_records * TEST_MFT_REC as u64;
+        // Include the first complete batch and only one of two final records.
+        vol.resize(mft_base + chunk_bytes + TEST_MFT_REC, 0);
+        geom.total_clusters = (vol.len() / TEST_CLUSTER) as u64;
+        let reader = SliceVolumeReader { data: &vol, geom };
+
+        let error = quick_scan_mft(&reader, "X", 100).expect_err("truncated second batch");
+        assert_quick_scan_incomplete(&error, complete_records, total_records);
+    }
+
+    #[test]
+    fn quick_scan_completed_without_observations_reports_all_records_examined() {
+        let (mut vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let mft_base = (geom.mft_start_lcn * u64::from(geom.bytes_per_cluster)) as usize;
+        vol[mft_base + 17 * TEST_MFT_REC..mft_base + 21 * TEST_MFT_REC].fill(0);
+        let reader = SliceVolumeReader { data: &vol, geom };
+
+        let report = quick_scan_mft(&reader, "X", 100).expect("complete empty observation set");
+        assert_eq!(report.records_or_clusters_scanned, 24);
+        assert!(report.files.is_empty());
+        assert_eq!(report.recoverable_count, 0);
+        assert_eq!(report.partial_count, 0);
+        assert_eq!(report.unrecoverable_count, 0);
+    }
+
     #[test]
     fn quick_scan_recovers_resident_and_nonresident_files_byte_identical() {
         let (vol, geom, resident_payload, nonres_payload) = build_synthetic_ntfs_volume();
@@ -1654,15 +1760,63 @@ mod tests {
                 .as_nanos()
         ));
 
-        let r1 = recover_entry_to_dir(&reader, notes, &out_dir).expect("recover resident");
+        fs::create_dir(&out_dir).expect("fresh test output directory");
+        let existing = ["notes.txt", "notes_1.txt", "report.pdf", "report_1.pdf"];
+        for name in existing {
+            File::create_new(out_dir.join(name))
+                .unwrap()
+                .write_all(b"keep existing")
+                .unwrap();
+        }
+
+        // The production resident entry point needs no live source; the other uses only slices.
+        let mut short_resident = notes.clone();
+        short_resident.payload = PayloadLocation::Resident(Vec::new());
+        let error = recover_entry_from_drive(&short_resident, &out_dir)
+            .expect_err("a short resident payload must not be exported");
+        assert!(error.contains("بيانات الملف غير مكتملة"), "{error}");
+        assert!(!out_dir.join("notes_2.txt").exists());
+
+        let r1 = recover_entry_from_drive(notes, &out_dir).expect("recover resident");
+        assert_eq!(r1.output_path, out_dir.join("notes_2.txt"));
         assert_eq!(fs::read(&r1.output_path).unwrap(), resident_payload);
         assert_eq!(r1.sha256, sha256_hex(&resident_payload));
 
         let r2 = recover_entry_to_dir(&reader, pdf, &out_dir).expect("recover non-resident");
+        assert_eq!(r2.output_path, out_dir.join("report_2.pdf"));
         assert_eq!(fs::read(&r2.output_path).unwrap(), nonres_payload);
         assert_eq!(r2.sha256, sha256_hex(&nonres_payload));
+        for name in existing {
+            assert_eq!(fs::read(out_dir.join(name)).unwrap(), b"keep existing");
+        }
 
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn recovery_output_name_must_be_an_ordinary_windows_leaf() {
+        for name in ["notes.txt", "ملف.txt", ".config", "COM10.txt"] {
+            assert!(supported_recovery_leaf(name), "{name:?}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            " file.txt",
+            "file.txt ",
+            "file.",
+            r"subdir\file.txt",
+            "subdir/file.txt",
+            "file.txt:stream",
+            "file\t.txt",
+            "NUL.txt",
+            "cOn.tar.gz",
+            "CON .txt",
+            "LPT².log",
+            "CONOUT$",
+        ] {
+            assert!(!supported_recovery_leaf(name), "{name:?}");
+        }
     }
 
     #[test]
@@ -1778,5 +1932,71 @@ mod tests {
 
         assert!(validate_recovery_destination("C", Path::new(r"G:\Recovered")).is_ok());
         assert!(validate_recovery_destination("G", Path::new(r"D:\Recovered")).is_ok());
+    }
+
+    #[test]
+    fn quick_scan_recovers_fragmented_nonresident_stream_in_logical_order() {
+        let (mut vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let runs = [(48, 2), (22, 1), (57, 1)];
+        let logical_size = 3 * TEST_CLUSTER + 137;
+
+        // Lay out distinct bytes in physical order; the second extent goes backwards.
+        for (lcn, byte) in [(22, b'C'), (48, b'A'), (49, b'B'), (57, b'D')] {
+            vol[lcn * TEST_CLUSTER..(lcn + 1) * TEST_CLUSTER].fill(byte);
+        }
+        vol[57 * TEST_CLUSTER + 137..58 * TEST_CLUSTER].fill(b'#');
+        let record = make_mft_record(
+            0,
+            16,
+            "fragmented.bin",
+            None,
+            Some((logical_size as u64, &runs)),
+        );
+        let offset = geom.mft_start_lcn as usize * TEST_CLUSTER + 21 * TEST_MFT_REC;
+        vol[offset..offset + TEST_MFT_REC].copy_from_slice(&record);
+
+        let temp = std::env::temp_dir();
+        let source = if extract_drive_letter_opt(&temp).as_deref() == Some("X") {
+            "Y"
+        } else {
+            "X"
+        };
+        let reader = SliceVolumeReader { data: &vol, geom };
+        let report = quick_scan_mft(&reader, source, 100).unwrap();
+        let entry = report
+            .files
+            .iter()
+            .find(|entry| entry.name == "fragmented.bin")
+            .unwrap();
+        assert_eq!(entry.payload, PayloadLocation::DataRuns(runs.to_vec()));
+        assert_eq!(entry.recoverability, Recoverability::Recoverable);
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let out_dir = temp.join(format!(
+            "fadda-fragment-order-{}-{}",
+            std::process::id(),
+            nonce.as_nanos()
+        ));
+        fs::create_dir(&out_dir).expect("fresh test output directory");
+        let receipt = recover_entry_to_dir(&reader, entry, &out_dir).unwrap();
+        let output = out_dir.join("fragmented.bin");
+        let actual = fs::read(&output).unwrap();
+        fs::remove_file(&output).unwrap();
+        fs::remove_dir(&out_dir).unwrap();
+
+        let expected = [
+            [b'A'; TEST_CLUSTER].as_slice(),
+            [b'B'; TEST_CLUSTER].as_slice(),
+            [b'C'; TEST_CLUSTER].as_slice(),
+            [b'D'; 137].as_slice(),
+        ]
+        .concat();
+        assert_eq!(actual, expected);
+        assert_eq!(receipt.output_path, output);
+        assert_eq!(receipt.bytes_written, logical_size as u64);
+        assert_eq!(
+            receipt.sha256,
+            "ee952d71975bbc52d2059adb5a00bbba6d57826506d544c53a0a0c9a8fae94ba"
+        );
     }
 }

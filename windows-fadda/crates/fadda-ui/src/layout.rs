@@ -8,7 +8,7 @@ use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, StatusBanner, StatusTone,
-    ThemeMode, TransferSubTab, UndeleteCategoryFilter, UndeleteSubTab,
+    ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter, UndeleteSubTab,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::AppUsageStatus;
@@ -4319,7 +4319,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y,
         w,
         "استعادة المحذوف",
-        "بديل Disk Drill Pro المجاني: استعادة NTFS/FAT32/exFAT + 55+ صيغة، معاينة فورية، صحة S.M.A.R.T.، خزنة حماية ونسخ قطاع-بقطاع",
+        "راجع نتائج فحص الملفات المحذوفة واختار اللي عايز تحاول تسترجعه",
         None,
     );
 
@@ -4369,7 +4369,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         b.button(
             Rect::new(bar.x + 14.0, bar.y + 12.0, 136.0, 34.0),
-            if state.undelete_busy {
+            if matches!(state.undelete_activity, Some(UndeleteActivity::DiskHealth)) {
                 "جارٍ الفحص..."
             } else {
                 "فحص S.M.A.R.T."
@@ -4378,7 +4378,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             p.accent_hover,
             Color::WHITE,
             None,
-            !state.undelete_busy,
+            !state.undelete_busy(),
             UiAction::RefreshDiskHealth,
         );
         y += 70.0;
@@ -4505,7 +4505,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         b.button(
             Rect::new(c1.x + 16.0, c1.y + 34.0, 176.0, 40.0),
-            if state.undelete_busy {
+            if matches!(
+                state.undelete_activity,
+                Some(UndeleteActivity::VaultSnapshot)
+            ) {
                 "جارٍ التأمين..."
             } else {
                 "تحديث خزنة الحماية"
@@ -4514,7 +4517,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             Color::rgb(12, 102, 52),
             Color::WHITE,
             None,
-            !state.undelete_busy,
+            !state.undelete_busy(),
             UiAction::RunVaultSnapshot,
         );
         y += 122.0;
@@ -4552,7 +4555,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             .eq_ignore_ascii_case(&state.appmove_target_drive);
         b.button(
             Rect::new(c2.x + 16.0, c2.y + 36.0, 176.0, 40.0),
-            if state.undelete_busy {
+            if matches!(state.undelete_activity, Some(UndeleteActivity::ByteBackup)) {
                 "جارٍ النسخ..."
             } else {
                 "إنشاء صورة خام .img"
@@ -4561,7 +4564,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             p.accent_hover,
             Color::WHITE,
             None,
-            !state.undelete_busy && !same_drv,
+            !state.undelete_busy() && !same_drv,
             UiAction::RunByteBackup,
         );
         return y + c2.h + 12.0;
@@ -4652,7 +4655,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         p.ghost_hover,
         p.ink,
         Some(p.border),
-        !state.undelete_busy,
+        !state.undelete_busy(),
         UiAction::PickUndeleteFolder,
     );
 
@@ -4755,7 +4758,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         p.accent_hover,
         Color::WHITE,
         None,
-        !state.undelete_busy,
+        !state.undelete_busy(),
         UiAction::RunUndeleteQuick,
     );
 
@@ -4768,7 +4771,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         p.ghost_hover,
         p.ink,
         Some(p.border),
-        !state.undelete_busy,
+        !state.undelete_busy(),
         UiAction::RunUndeleteDeep,
     );
 
@@ -4776,14 +4779,20 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     if sel_count > 0 {
         let rec_w = 158.0;
         bx -= 10.0 + rec_w;
+        let recover_label =
+            if matches!(state.undelete_activity, Some(UndeleteActivity::Save { .. })) {
+                "طلب الحفظ قيد المعالجة".into()
+            } else {
+                format!("استعادة ({sel_count})")
+            };
         b.button(
             Rect::new(bx, cy + 4.0, rec_w, 38.0),
-            &format!("استعادة ({sel_count})"),
+            &recover_label,
             p.success_btn,
             Color::rgb(12, 102, 52),
             Color::WHITE,
             None,
-            !state.undelete_busy && dest_check.is_ok(),
+            !state.undelete_busy() && dest_check.is_ok(),
             UiAction::RunUndeleteRecover,
         );
     }
@@ -4801,7 +4810,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 p.ghost_hover,
                 p.muted,
                 Some(p.border),
-                !state.undelete_busy,
+                !state.undelete_busy(),
                 act,
             );
             qx += 76.0;
@@ -4908,7 +4917,18 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .unwrap_or_default();
     let header_h = 46.0;
     let files_count = filtered_files.len();
-    let body_h = if state.undelete_busy || files_count == 0 {
+    let recovery_pending = match state.undelete_activity.as_ref() {
+        Some(UndeleteActivity::Scan { source_drive }) => Some((
+            "طلب فحص القرص للقراءة فقط قيد المعالجة",
+            format!("{source_drive}:"),
+        )),
+        Some(UndeleteActivity::Save { destination }) => Some((
+            "طلب حفظ الملفات المختارة في المجلد ده قيد المعالجة",
+            path_display(&destination.to_string_lossy()),
+        )),
+        _ => None,
+    };
+    let body_h = if recovery_pending.is_some() || files_count == 0 {
         118.0
     } else {
         files_count as f32 * 58.0
@@ -4951,29 +4971,37 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             p.ghost_hover,
             p.ink,
             Some(p.border),
-            !state.undelete_busy,
+            !state.undelete_busy(),
             UiAction::ToggleUndeleteSelectAll,
         );
     }
     b.hairline(res_rect.x, res_rect.right(), res_rect.y + header_h);
 
     let mut ry = res_rect.y + header_h;
-    if state.undelete_busy {
+    if let Some((label, scope)) = recovery_pending {
         b.cmds.push(DrawCmd::Icon {
             kind: IconKind::Spinner(state.anim_tick),
             rect: Rect::new(res_rect.x + res_rect.w * 0.5 - 14.0, ry + 26.0, 28.0, 28.0),
             color: p.accent,
         });
         b.text(
-            format!(
-                "جارٍ فحص القرص {}: للقراءة فقط...",
-                state.undelete_source_drive
-            ),
+            label,
             Rect::new(res_rect.x + 20.0, ry + 64.0, res_rect.w - 40.0, 24.0),
             13.5,
             TextWeight::Regular,
             p.muted,
             true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            scope,
+            Rect::new(res_rect.x + 20.0, ry + 89.0, res_rect.w - 40.0, 22.0),
+            12.0,
+            TextWeight::Regular,
+            p.ink,
+            false,
             TextAlign::Center,
             VAlign::Center,
             false,
@@ -5929,6 +5957,51 @@ mod tests {
                 .any(|h| h.action == UiAction::RunUndo),
             "Undo button must show when can_undo is true"
         );
+    }
+
+    #[test]
+    fn undelete_scene_names_the_pending_operation_and_freezes_its_scope() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_source_drive = "C".into();
+        st.undelete_dest_dir = r"D:\Changed".into();
+        let draws = |scene: &Scene, needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
+        };
+
+        st.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "X".into(),
+        });
+        let scan = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(draws(&scan, "طلب فحص القرص للقراءة فقط"));
+        assert!(scan
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, rtl: false, .. } if text == "X:"),));
+        assert!(!draws(&scan, "طلب حفظ الملفات"));
+
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        let save = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(draws(&save, "طلب الحفظ قيد المعالجة"));
+        assert!(draws(&save, "طلب حفظ الملفات المختارة"));
+        assert!(save.cmds.iter().any(
+            |cmd| matches!(cmd, DrawCmd::Text { text, rtl: false, .. } if text == r"G:\Submitted"),
+        ));
+        assert!(!draws(&save, "طلب فحص القرص للقراءة فقط"));
+        assert!(!save
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+
+        st.undelete_subtab = UndeleteSubTab::Protection;
+        let protection = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(!draws(&protection, "جارٍ التأمين"));
+        assert!(!draws(&protection, "جارٍ النسخ"));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::profile_advisory::{
 };
 use crate::state::{
     spawn_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend, StatusBanner, StatusTone,
-    ThemeMode, WorkerCmd, WorkerEvent,
+    ThemeMode, UndeleteActivity, WorkerCmd, WorkerEvent,
 };
 use fadda_undelete::DeletedFileEntry;
 use std::collections::HashMap;
@@ -1062,6 +1062,19 @@ impl WindowHost {
         }
     }
 
+    fn queue_undelete(&mut self, activity: UndeleteActivity, command: WorkerCmd) {
+        debug_assert!(!self.state.undelete_busy());
+        if self.cmd_tx.send(command).is_ok() {
+            self.state.undelete_activity = Some(activity);
+            self.state.undelete_status = None;
+        } else {
+            self.state.undelete_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "تعذّر بدء العملية".into(),
+            });
+        }
+    }
+
     fn handle_action(&mut self, action: UiAction) {
         match action {
             UiAction::SwitchTab(tab) => {
@@ -1588,10 +1601,9 @@ impl WindowHost {
                 self.state.set_current_scroll(0.0);
                 if sub == crate::state::UndeleteSubTab::DiskHealth
                     && !self.state.disk_health_loaded
-                    && !self.state.undelete_busy
+                    && !self.state.undelete_busy()
                 {
-                    self.state.undelete_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::RefreshDiskHealth);
+                    self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
                 }
             }
             UiAction::SetUndeleteFilter(f) => {
@@ -1605,24 +1617,27 @@ impl WindowHost {
                 }
             }
             UiAction::RefreshDiskHealth => {
-                if !self.state.undelete_busy {
-                    self.state.undelete_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::RefreshDiskHealth);
+                if !self.state.undelete_busy() {
+                    self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
                 }
             }
             UiAction::RunVaultSnapshot => {
-                if !self.state.undelete_busy {
-                    self.state.undelete_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::RunVaultSnapshot);
+                if !self.state.undelete_busy() {
+                    self.queue_undelete(
+                        UndeleteActivity::VaultSnapshot,
+                        WorkerCmd::RunVaultSnapshot,
+                    );
                 }
             }
             UiAction::RunByteBackup => {
-                if !self.state.undelete_busy {
-                    self.state.undelete_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::RunByteBackup {
-                        source_drive: self.state.undelete_source_drive.clone(),
-                        target_drive: self.state.appmove_target_drive.clone(),
-                    });
+                if !self.state.undelete_busy() {
+                    self.queue_undelete(
+                        UndeleteActivity::ByteBackup,
+                        WorkerCmd::RunByteBackup {
+                            source_drive: self.state.undelete_source_drive.clone(),
+                            target_drive: self.state.appmove_target_drive.clone(),
+                        },
+                    );
                 }
             }
             UiAction::SelectUndeleteSource(drv) => {
@@ -1639,21 +1654,25 @@ impl WindowHost {
                 self.state.undelete_dest_dir = format!(r"{drv}:\FaddaRecovered");
             }
             UiAction::RunUndeleteQuick => {
-                if !self.state.undelete_busy {
-                    self.state.undelete_busy = true;
-                    self.state.undelete_status = None;
-                    let _ = self.cmd_tx.send(WorkerCmd::UndeleteQuick(
-                        self.state.undelete_source_drive.clone(),
-                    ));
+                if !self.state.undelete_busy() {
+                    let source_drive = self.state.undelete_source_drive.clone();
+                    self.queue_undelete(
+                        UndeleteActivity::Scan {
+                            source_drive: source_drive.clone(),
+                        },
+                        WorkerCmd::UndeleteQuick(source_drive),
+                    );
                 }
             }
             UiAction::RunUndeleteDeep => {
-                if !self.state.undelete_busy {
-                    self.state.undelete_busy = true;
-                    self.state.undelete_status = None;
-                    let _ = self.cmd_tx.send(WorkerCmd::UndeleteDeep(
-                        self.state.undelete_source_drive.clone(),
-                    ));
+                if !self.state.undelete_busy() {
+                    let source_drive = self.state.undelete_source_drive.clone();
+                    self.queue_undelete(
+                        UndeleteActivity::Scan {
+                            source_drive: source_drive.clone(),
+                        },
+                        WorkerCmd::UndeleteDeep(source_drive),
+                    );
                 }
             }
             UiAction::ToggleUndeleteSelect(id) => {
@@ -1674,7 +1693,7 @@ impl WindowHost {
                 }
             }
             UiAction::RunUndeleteRecover => {
-                if !self.state.undelete_busy && !self.state.selected_undelete_ids.is_empty() {
+                if !self.state.undelete_busy() && !self.state.selected_undelete_ids.is_empty() {
                     let dest_dir = PathBuf::from(&self.state.undelete_dest_dir);
                     let entries: Vec<DeletedFileEntry> = self
                         .state
@@ -1689,10 +1708,12 @@ impl WindowHost {
                         })
                         .unwrap_or_default();
                     if !entries.is_empty() {
-                        self.state.undelete_busy = true;
-                        let _ = self
-                            .cmd_tx
-                            .send(WorkerCmd::UndeleteRecover { entries, dest_dir });
+                        self.queue_undelete(
+                            UndeleteActivity::Save {
+                                destination: dest_dir.clone(),
+                            },
+                            WorkerCmd::UndeleteRecover { entries, dest_dir },
+                        );
                     }
                 }
             }

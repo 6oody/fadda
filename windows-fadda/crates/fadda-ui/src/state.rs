@@ -913,6 +913,17 @@ where
     (cmd_tx, evt_rx)
 }
 
+/// Presentation context for the one pending Undelete command.
+#[cfg_attr(not(windows), allow(dead_code))] // Production dispatch is Windows-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UndeleteActivity {
+    Scan { source_drive: String },
+    Save { destination: PathBuf },
+    DiskHealth,
+    VaultSnapshot,
+    ByteBackup,
+}
+
 /// Complete UI state rendered by the Direct2D layout engine.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -982,7 +993,7 @@ pub struct AppState {
     pub disk_health_loaded: bool,
     pub undelete_source_drive: String,
     pub undelete_dest_dir: String,
-    pub undelete_busy: bool,
+    pub(crate) undelete_activity: Option<UndeleteActivity>,
     pub undelete_report: Option<UndeleteScanReport>,
     pub selected_undelete_ids: HashSet<String>,
     pub undelete_status: Option<StatusBanner>,
@@ -1058,7 +1069,7 @@ impl AppState {
             disk_health_loaded: false,
             undelete_source_drive: "C".into(),
             undelete_dest_dir: r"G:\FaddaRecovered".into(),
-            undelete_busy: false,
+            undelete_activity: None,
             undelete_report: None,
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
@@ -1076,7 +1087,7 @@ impl AppState {
             || self.duplicate_review.pending()
             || self.apps_busy
             || self.transfer_busy
-            || self.undelete_busy
+            || self.undelete_busy()
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -1419,7 +1430,7 @@ impl AppState {
                 });
             }
             WorkerEvent::UndeleteScanned(res) => {
-                self.undelete_busy = false;
+                self.undelete_activity = None;
                 self.selected_undelete_ids.clear();
                 match res {
                     Ok(rep) => {
@@ -1445,15 +1456,18 @@ impl AppState {
                 fail_cnt,
                 first_error,
             } => {
-                self.undelete_busy = false;
+                let activity = self.undelete_activity.take();
                 if ok_cnt > 0 && fail_cnt == 0 {
                     self.selected_undelete_ids.clear();
                     self.undelete_status = Some(StatusBanner {
                         tone: StatusTone::Success,
-                        text: format!(
-                            "تمت استعادة {ok_cnt} ملف بنجاح إلى {}",
-                            self.undelete_dest_dir
-                        ),
+                        text: match activity {
+                            Some(UndeleteActivity::Save { destination }) => format!(
+                                "اتحفظ {ok_cnt} ملف في {}. سلامة المحتوى مش مؤكدة.",
+                                destination.display()
+                            ),
+                            _ => format!("اتحفظ {ok_cnt} ملف. سلامة المحتوى مش مؤكدة."),
+                        },
                     });
                 } else if ok_cnt > 0 && fail_cnt > 0 {
                     let detail = first_error
@@ -1462,7 +1476,7 @@ impl AppState {
                         .unwrap_or_default();
                     self.undelete_status = Some(StatusBanner {
                         tone: StatusTone::Warning,
-                        text: format!("تمت استعادة {ok_cnt} ملف وتعذّر {fail_cnt}{detail}"),
+                        text: format!("اتحفظ {ok_cnt} ملف وتعذّر حفظ {fail_cnt}{detail}"),
                     });
                 } else {
                     let detail =
@@ -1572,7 +1586,7 @@ impl AppState {
                 });
             }
             WorkerEvent::DiskHealthLoaded(disks) => {
-                self.undelete_busy = false;
+                self.undelete_activity = None;
                 self.disk_health_loaded = true;
                 let any_warn = disks.iter().any(|d| d.predict_failure);
                 let cnt = disks.len();
@@ -1591,7 +1605,7 @@ impl AppState {
                 });
             }
             WorkerEvent::VaultSnapshotDone(res) => {
-                self.undelete_busy = false;
+                self.undelete_activity = None;
                 self.undelete_status = Some(match res {
                     Ok(v) => StatusBanner {
                         tone: StatusTone::Success,
@@ -1604,7 +1618,7 @@ impl AppState {
                 });
             }
             WorkerEvent::ByteBackupDone(res) => {
-                self.undelete_busy = false;
+                self.undelete_activity = None;
                 self.undelete_status = Some(match res {
                     Ok(b) => StatusBanner {
                         tone: StatusTone::Success,
@@ -1617,6 +1631,10 @@ impl AppState {
                 });
             }
         }
+    }
+
+    pub(crate) fn undelete_busy(&self) -> bool {
+        self.undelete_activity.is_some()
     }
 
     pub fn set_undelete_source_drive(&mut self, drive: String) {
@@ -2025,6 +2043,27 @@ mod tests {
             st.cleaner_status.as_ref().map(|b| b.tone),
             Some(StatusTone::Error)
         );
+    }
+
+    #[test]
+    fn undelete_save_reports_the_submitted_destination_without_claiming_integrity() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        st.undelete_dest_dir = r"D:\Different".into();
+
+        st.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            fail_cnt: 0,
+            first_error: None,
+        });
+
+        assert!(!st.undelete_busy());
+        let text = &st.undelete_status.as_ref().unwrap().text;
+        assert!(text.contains(r"G:\Submitted"));
+        assert!(!text.contains(r"D:\Different"));
+        assert!(text.contains("سلامة المحتوى مش مؤكدة"));
     }
 
     #[test]
