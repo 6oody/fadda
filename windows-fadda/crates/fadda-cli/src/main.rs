@@ -153,6 +153,29 @@ struct Engine {
     last_cold_completeness: Option<(CacheScope, ScanCompletenessReport)>,
 }
 
+mod inventory_order {
+    use super::{AiSuggestion, PersistentIndex};
+
+    /// Marks acquisition's return, not completeness or permission to act.
+    #[derive(Clone, Copy)]
+    pub(super) struct InventoryReturned(());
+
+    impl InventoryReturned {
+        pub(super) fn acquire(
+            acquire: impl FnOnce() -> PersistentIndex,
+            observe: impl FnOnce(&PersistentIndex),
+        ) -> (PersistentIndex, Self) {
+            let index = acquire();
+            observe(&index);
+            (index, Self(()))
+        }
+
+        pub(super) fn infer(self, infer: impl FnOnce() -> AiSuggestion) -> AiSuggestion {
+            infer()
+        }
+    }
+}
+
 /// Properly escape a string for embedding inside a JSON double-quoted string literal.
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -619,7 +642,7 @@ impl Engine {
             _ => Err("No verified volume scope for this scan root".into()),
         };
 
-        let mut index = match loaded_opt {
+        let acquire = || match loaded_opt {
             Ok(mut loaded) => match self.try_usn_incremental(&mut loaded).and_then(|records| {
                 if CacheScope::for_root(&self.target_root) == scope {
                     Ok(records)
@@ -656,6 +679,8 @@ impl Engine {
                 cold_idx
             }
         };
+        let (mut index, inventory_returned) =
+            inventory_order::InventoryReturned::acquire(acquire, |_| {});
 
         // Invalidate cached AI verdicts automatically if the embedded model changed
         let model_changed = index.sync_model_sha(EMBEDDED_MODEL_SHA256);
@@ -736,7 +761,8 @@ impl Engine {
                             .iter()
                             .filter_map(|&frn| {
                                 let agg = index.nodes.get(&frn)?;
-                                let sug = judge.judge_dir(agg, now_secs, true);
+                                let sug = inventory_returned
+                                    .infer(|| judge.judge_dir(agg, now_secs, true));
                                 Some((frn, CachedAiVerdict::from_suggestion(agg, &sug)))
                             })
                             .collect()
@@ -750,7 +776,8 @@ impl Engine {
                                     let mut local = Vec::with_capacity(chunk.len());
                                     for &frn in chunk {
                                         if let Some(agg) = nodes_ref.get(&frn) {
-                                            let sug = judge.judge_dir(agg, now_secs, true);
+                                            let sug = inventory_returned
+                                                .infer(|| judge.judge_dir(agg, now_secs, true));
                                             local.push((
                                                 frn,
                                                 CachedAiVerdict::from_suggestion(agg, &sug),
@@ -2078,6 +2105,94 @@ mod tests {
             smart_quarantine_receipt(2, &report),
             ActionResult::Ok("تم نقل كل العناصر المختارة للحجر (2 من 2).".into())
         );
+    }
+
+    #[test]
+    fn pre_inference_boundary_reports_fake_inventory_before_matcher_returns() {
+        use fadda_core::DirAggregate;
+        use std::{
+            sync::mpsc::{self, TryRecvError},
+            time::Duration,
+        };
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Stage {
+            Inventory(ScanMode, u32, u64),
+            MatcherEntered,
+            MatcherFinished,
+        }
+
+        let deadline = Duration::from_secs(5); // Deadlock guard, not a speed assertion.
+        let (stage_tx, stage_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let fake_worker = std::thread::spawn(move || {
+            let (index, inventory_returned) = inventory_order::InventoryReturned::acquire(
+                || {
+                    let mut index = PersistentIndex::new(1, 0, 0);
+                    index.nodes.insert(
+                        42,
+                        DirAggregate {
+                            frn: 42,
+                            parent_frn: 0,
+                            name: "Synthetic".into(),
+                            full_path: PathBuf::from("Synthetic"),
+                            own_bytes: 43_008,
+                            own_files: 5,
+                            subtree_bytes: 43_008,
+                            subtree_files: 5,
+                            newest_mtime_secs: 0,
+                            oldest_mtime_secs: 0,
+                            ext_hist: [0; 16],
+                            has_cache_tag: false,
+                            has_executables: false,
+                            dirty: true,
+                            cached_ai: None,
+                        },
+                    );
+                    index
+                },
+                |index| {
+                    let dir = &index.nodes[&42];
+                    stage_tx
+                        .send(Stage::Inventory(
+                            index.base_scan_mode,
+                            dir.own_files,
+                            dir.own_bytes,
+                        ))
+                        .unwrap();
+                },
+            );
+            let dir = &index.nodes[&42];
+            let suggestion = inventory_returned.infer(|| {
+                stage_tx.send(Stage::MatcherEntered).unwrap();
+                release_rx
+                    .recv_timeout(deadline)
+                    .expect("release fake matcher");
+                CachedAiVerdict {
+                    flags: CachedAiVerdict::FLAG_ABSTAINED,
+                    ..Default::default()
+                }
+                .to_suggestion(dir)
+            });
+            assert!(suggestion.abstained);
+            stage_tx.send(Stage::MatcherFinished).unwrap();
+        });
+
+        assert_eq!(
+            stage_rx.recv_timeout(deadline).unwrap(),
+            Stage::Inventory(ScanMode::WalkFallback, 5, 43_008)
+        );
+        assert_eq!(
+            stage_rx.recv_timeout(deadline).unwrap(),
+            Stage::MatcherEntered
+        );
+        assert_eq!(stage_rx.try_recv(), Err(TryRecvError::Empty));
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            stage_rx.recv_timeout(deadline).unwrap(),
+            Stage::MatcherFinished
+        );
+        fake_worker.join().unwrap();
     }
 
     #[test]

@@ -91,7 +91,7 @@ export default function Cleaner() {
         {analyze.isPending && <div className="scan-sweep absolute inset-y-0 w-1/3 bg-gradient-to-l from-transparent via-primary/[0.07] to-transparent" />}
         <div className="relative flex flex-col items-center gap-3 px-6 py-8 text-center">
           <div>
-            <div className="text-xs text-muted-foreground">قابل للتحرير</div>
+            <div className="text-xs text-muted-foreground">حجم العناصر المرشحة للحجر · مش تقدير للمساحة اللي هتتحرر</div>
             <Ltr className="block text-5xl font-semibold tracking-tight">{a ? bytes(safeLeft) : "—"}</Ltr>
           </div>
           <div className="mt-1 flex items-center gap-2">

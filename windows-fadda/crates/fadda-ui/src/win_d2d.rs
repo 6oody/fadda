@@ -3070,17 +3070,72 @@ mod tests {
 
     #[test]
     fn native_home_startup_scene_renders_arabic_in_small_client() {
+        use crate::state::HomeGoal;
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
         const W: u32 = 640;
         const H: u32 = 560;
         let state = AppState::new("اختبار صناعي".into(), false, false, false);
         let scene = build_scene(&state, W as f32, H as f32, None, None);
         assert_eq!(state.tab, ActiveTab::Home);
+        let compact = build_scene(&state, W as f32, 460.0, None, None);
+        let compact_runs = [
+            HomeGoal::Clean,
+            HomeGoal::InspectDrives,
+            HomeGoal::RecoverDeleted,
+            HomeGoal::ArchiveFiles,
+            HomeGoal::MoveApps,
+        ]
+        .into_iter()
+        .flat_map(|goal| {
+            let row = compact
+                .keyboard_target(&UiAction::OpenHomeGoal(goal))
+                .expect("compact Home task")
+                .rect;
+            let mut runs = compact.cmds.iter().filter(|cmd| {
+                matches!(
+                    cmd, DrawCmd::Text { rect, .. } if row.intersect(*rect) == Some(*rect)
+                )
+            });
+            let title = runs.next().expect("compact card title");
+            let subtitle = runs.next().expect("compact card subtitle");
+            assert!(
+                matches!(
+                    title,
+                    DrawCmd::Text {
+                        rtl: true,
+                        wrap: false,
+                        ..
+                    }
+                ),
+                "{goal:?}"
+            );
+            assert!(
+                matches!(
+                    subtitle,
+                    DrawCmd::Text {
+                        rtl: true,
+                        wrap: true,
+                        ..
+                    }
+                ),
+                "{goal:?}"
+            );
+            assert!(runs.next().is_none(), "unexpected text inside {goal:?}");
+            [title, subtitle].map(|cmd| (cmd, compact.content_viewport, true))
+        });
+        let original_runs = scene
+            .cmds
+            .iter()
+            .map(|cmd| (cmd, scene.content_viewport, false));
+
         let _com = init_com();
         unsafe {
             let mut d2d = D2dResources::new().expect("native renderer");
             let mut measured = 0;
+            let mut compact_measured = 0;
             let mut clipped = Vec::new();
-            for cmd in &scene.cmds {
+            for (cmd, viewport, compact_card) in original_runs.chain(compact_runs) {
                 let DrawCmd::Text {
                     text,
                     rect,
@@ -3095,7 +3150,7 @@ mod tests {
                 else {
                     continue;
                 };
-                if !rtl || rect.right() > scene.content_viewport.right() {
+                if !rtl || rect.right() > viewport.right() {
                     continue; // Sidebar and version are not Home content.
                 }
                 let format = d2d
@@ -3118,22 +3173,51 @@ mod tests {
                     .GetMetrics(&mut metrics)
                     .expect("Arabic text metrics");
                 let overhang = layout.GetOverhangMetrics().expect("Arabic ink extents");
-                let fits = metrics.lineCount > 0
+                let intact = if compact_card && metrics.lineCount > 0 {
+                    let mut lines =
+                        vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+                    let mut line_count = 0;
+                    layout
+                        .GetLineMetrics(Some(&mut lines), &mut line_count)
+                        .expect("compact card line metrics");
+                    line_count == metrics.lineCount
+                        && lines.iter().all(|line| !line.isTrimmed.as_bool())
+                        && lines.iter().map(|line| line.length as usize).sum::<usize>()
+                            == utf16.len()
+                        && metrics.left >= -0.75
+                        && metrics.left + metrics.width <= rect.w + 0.75
+                        && metrics.top >= -0.75
+                        && metrics.top + metrics.height <= rect.h + 0.75
+                        && viewport.intersect(*rect) == Some(*rect)
+                } else {
+                    true
+                };
+                let fits = intact
+                    && metrics.lineCount > 0
                     && metrics.height <= rect.h + 0.75
                     && metrics.width <= rect.w + 0.75
                     && [overhang.left, overhang.top, overhang.right, overhang.bottom]
                         .iter()
                         .all(|edge| *edge <= 0.75)
-                    && rect.bottom() <= scene.content_viewport.bottom();
+                    && rect.bottom() <= viewport.bottom();
                 if !fits {
                     clipped.push(format!(
-                        "{text}: {} lines, {}×{} in {}×{}, ink overhang [left {}, top {}, right {}, bottom {}]",
+                        "{text} (client height {}, intact={intact}): {} lines, {}×{} in {}×{}, ink overhang [left {}, top {}, right {}, bottom {}]",
+                        viewport.h,
                         metrics.lineCount, metrics.width, metrics.height, rect.w, rect.h,
                         overhang.left, overhang.top, overhang.right, overhang.bottom,
                     ));
                 }
-                measured += 1;
+                if compact_card {
+                    compact_measured += 1;
+                } else {
+                    measured += 1;
+                }
             }
+            assert_eq!(
+                compact_measured, 10,
+                "title and subtitle for each compact card"
+            );
             assert_eq!(
                 measured, 16,
                 "heading, two group labels, and task/disclosure copy"
