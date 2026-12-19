@@ -4758,7 +4758,23 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 );
                 y += detail.h + 12.0;
             }
-            let bar = Rect::new(x, y, w, 88.0);
+            let scan_rect = Rect::new(x + 14.0, y + 14.0, 136.0, 36.0);
+            let chip_w = 46.0;
+            let chip_gap = 6.0;
+            let chip_pitch = chip_w + chip_gap;
+            let chip_right = x + w - 16.0;
+            let drive_count = state.drives.len();
+            // Keep the one-row arrangement only when every source target clears Scan.
+            let inline_sources = chip_right - drive_count as f32 * chip_pitch >= scan_rect.right();
+            let (columns, source_y, extra_height) = if inline_sources {
+                (drive_count.max(1), 32.0, 0.0)
+            } else {
+                let columns = (((w - 32.0 + chip_gap) / chip_pitch).floor() as usize).max(1);
+                let extra_rows = drive_count.div_ceil(columns).saturating_sub(1);
+                (columns, 56.0, 24.0 + extra_rows as f32 * 30.0)
+            };
+            let destination_y = y + 64.0 + extra_height;
+            let bar = Rect::new(x, y, w, 88.0 + extra_height);
             b.card(bar);
             b.text(
                 "اختار قرص موصّل واقرأ الملفات المتاحة عليه:",
@@ -4771,13 +4787,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
-            let mut px = bar.right() - 16.0;
-            for d in &state.drives {
-                let pw = 46.0;
-                px -= pw;
+            for (idx, d) in state.drives.iter().enumerate() {
+                let chip_x = chip_right - chip_w - (idx % columns) as f32 * chip_pitch;
+                let chip_y = y + source_y + (idx / columns) as f32 * 30.0;
                 let active = state.rescue_source_drive.eq_ignore_ascii_case(&d.letter);
                 b.button(
-                    Rect::new(px, bar.y + 32.0, pw, 24.0),
+                    Rect::new(chip_x, chip_y, chip_w, 24.0),
                     &format!("{}:", d.letter),
                     if active { p.accent } else { p.ghost_bg },
                     if active {
@@ -4790,10 +4805,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     !state.transfer_busy,
                     UiAction::SelectRescueSourceDrive(d.letter.clone()),
                 );
-                px -= 6.0;
             }
             b.button(
-                Rect::new(bar.x + 14.0, bar.y + 14.0, 136.0, 36.0),
+                scan_rect,
                 if state.transfer_busy {
                     "العملية جارية…"
                 } else {
@@ -4816,7 +4830,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 } else {
                     "الحفظ في مجلد جديد:"
                 },
-                Rect::new(bar.x + 170.0, bar.y + 64.0, (bar.w - 186.0).max(0.0), 20.0),
+                Rect::new(bar.x + 170.0, destination_y, (bar.w - 186.0).max(0.0), 20.0),
                 11.0,
                 TextWeight::Regular,
                 p.muted,
@@ -4827,7 +4841,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             b.text(
                 fadda_mover::RESCUE_DESTINATION_ROOT,
-                Rect::new(bar.x + 14.0, bar.y + 64.0, 148.0, 20.0),
+                Rect::new(bar.x + 14.0, destination_y, 148.0, 20.0),
                 11.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -7023,6 +7037,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rescue_source_centers_select_their_own_drive_without_starting_a_scan() {
+        let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        let template = AppState::demo_preview(r"G:\FaddaData".into(), false).drives[0].clone();
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.rescue_source_drive = "E".into();
+        // Exercise the six-drive collision first, then the unwrapped and second-row limits.
+        for (width, count) in [(640.0, 6), (640.0, 3), (640.0, 7), (1080.0, 6)] {
+            state.drives = ('C'..)
+                .take(count)
+                .map(|letter| {
+                    let mut drive = template.clone();
+                    drive.letter = letter.to_string();
+                    drive
+                })
+                .collect();
+            let scene = build_scene(&state, width, 460.0, None, None);
+            let scan = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == UiAction::ScanOfflineDrive)
+                .expect("explicit scan button")
+                .rect;
+            let sources: Vec<_> = state
+                .drives
+                .iter()
+                .map(|d| {
+                    let action = UiAction::SelectRescueSourceDrive(d.letter.clone());
+                    let hit = scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == action)
+                        .expect("every drive has a visible source selector");
+                    let rect = hit.rect;
+                    assert_eq!((rect.w, rect.h), (46.0, 24.0));
+                    assert_eq!(
+                        scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                        Some(&action),
+                        "source center at width {width} with {count} drives"
+                    );
+                    rect
+                })
+                .collect();
+            for (i, &source) in sources.iter().enumerate() {
+                assert_eq!(scene.content_viewport.intersect(source), Some(source));
+                assert!(source.intersect(scan).is_none());
+                assert!(sources[..i]
+                    .iter()
+                    .all(|&other| source.intersect(other).is_none()));
+            }
+            assert_eq!(
+                scene.hit_test(scan.x + scan.w / 2.0, scan.y + scan.h / 2.0),
+                Some(&UiAction::ScanOfflineDrive)
+            );
+            assert!(!scene
+                .hits
+                .iter()
+                .any(|hit| matches!(hit.action, UiAction::RescueOfflineProfile(_))));
+        }
+        assert_eq!(state.rescue_source_drive, "E");
+        assert!(!state.transfer_busy);
     }
 
     #[test]

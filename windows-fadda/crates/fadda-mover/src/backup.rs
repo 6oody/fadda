@@ -396,23 +396,31 @@ mod tests {
         let source = base.join("source");
         let dest = base.join("restore");
         let archive = base.join("selected.faddabak");
+        let fresh = base.join("fresh-retry");
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(dest.join("Selected")).unwrap();
 
         let first = source.join("fresh.txt");
         let second = source.join("existing.txt");
+        let third = source.join("later.txt");
         fs::write(&first, b"new from archive").unwrap();
         fs::write(&second, b"archive copy").unwrap();
+        fs::write(&third, b"later archive data").unwrap();
         let occupied = dest.join("Selected/existing.txt");
         fs::write(&occupied, b"existing destination contents").unwrap();
 
         create_backup_archive(
-            &[("Selected".into(), first), ("Selected".into(), second)],
+            &[
+                ("Selected".into(), first),
+                ("Selected".into(), second),
+                ("Selected".into(), third),
+            ],
             &archive,
             "conflict-only fixture",
         )
         .unwrap();
 
+        let archive_before = fs::read(&archive).unwrap();
         let error = restore_backup_archive(&archive, &dest).unwrap_err();
         assert_eq!(
             error,
@@ -426,6 +434,30 @@ mod tests {
             fs::read(dest.join("Selected/fresh.txt")).unwrap(),
             b"new from archive"
         );
+
+        assert!(!dest.join("Selected/later.txt").exists());
+
+        assert!(!fresh.exists());
+        let restored = restore_backup_archive(&archive, &fresh).unwrap();
+        assert_eq!(restored.files_processed, 3);
+        assert_eq!(restored.archive_path, fresh);
+        assert!(restored.message_ar.contains("الناتج ما اتقراش تاني."));
+        for (leaf, expected) in [
+            ("fresh.txt", b"new from archive".as_slice()),
+            ("existing.txt", b"archive copy".as_slice()),
+            ("later.txt", b"later archive data".as_slice()),
+        ] {
+            assert_eq!(
+                fs::read(fresh.join("Selected").join(leaf)).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            fs::read(&occupied).unwrap(),
+            b"existing destination contents"
+        );
+        assert!(!dest.join("Selected/later.txt").exists());
+        assert_eq!(fs::read(&archive).unwrap(), archive_before);
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -1092,7 +1092,7 @@ impl RebuildProof {
             );
         }
 
-        // 3. Windows.old — previous Windows installation; requires user consent via Disk Cleanup
+        // 3. Windows.old — previous installation; explain the rollback consequence.
         let win_old = target_root.join("Windows.old");
         let win_old_sz = indexed_sizes.windows_old;
         if win_old_sz >= MIN_REPORT_BYTES || win_old.exists() {
@@ -1106,8 +1106,8 @@ impl RebuildProof {
                 sz,
                 "sys_review_windows_old",
                 "Windows Upgrade Backup",
-                "نسخة ويندوز السابقة (Windows.old) — تحتاج موافقتك وتمسحها بأمان من «تنظيف القرص» (Disk Cleanup)",
-                "Previous Windows installation (Windows.old) — forfeits rollback; remove with consent via Disk Cleanup",
+                "ملفات الرجوع لإصدار ويندوز السابق (Windows.old). حذفها يلغي خيار الرجوع.",
+                "Windows.old contains rollback files. Removing it takes away the Go back option.",
             );
         }
 
@@ -1760,6 +1760,20 @@ mod tests {
         };
         let items = RebuildProof::probe_system_review_items(&dir, &sizes);
         assert_eq!(items.len(), 8);
+        let windows_old = items
+            .iter()
+            .find(|item| item.rule_id.as_deref() == Some("sys_review_windows_old"))
+            .expect("Windows.old system review from synthetic indexed bytes");
+        assert_eq!(windows_old.path, dir.join("Windows.old"));
+        assert_eq!(windows_old.size_bytes, sizes.windows_old);
+        assert_eq!(
+            windows_old.reason_ar,
+            "ملفات الرجوع لإصدار ويندوز السابق (Windows.old). حذفها يلغي خيار الرجوع."
+        );
+        assert_eq!(
+            windows_old.reason_en,
+            "Windows.old contains rollback files. Removing it takes away the Go back option."
+        );
         for it in &items {
             assert_eq!(it.tier, VerdictTier::Review);
             assert!(

@@ -907,6 +907,97 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_overview_keeps_confirmed_record_counts_on_their_own_rows() {
+        use crate::layout::{build_scene, DrawCmd};
+        use crate::state::{ActiveTab, AppState, WorkerEvent};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Overview;
+        let job = state.fast_overview.begin().unwrap();
+
+        let complete = |letter, identity_name_rows| {
+            OverviewUpdate::VolumeDone(
+                letter,
+                VolumeResult::Complete {
+                    identity_name_rows,
+                    elapsed_ms: 20,
+                },
+            )
+        };
+        for update in [
+            OverviewUpdate::Discovered(vec![b'X', b'Y', b'Z']),
+            OverviewUpdate::Started(b'X'),
+            complete(b'X', 11),
+            OverviewUpdate::Started(b'Y'),
+            complete(b'Y', 31),
+            OverviewUpdate::Started(b'Z'),
+            OverviewUpdate::VolumeDone(
+                b'Z',
+                VolumeResult::Unavailable {
+                    reason: UnavailableReason::Permission,
+                    elapsed_ms: 20,
+                },
+            ),
+            OverviewUpdate::End(OverviewEnd::Incomplete),
+        ] {
+            state.apply_event(WorkerEvent::FastOverview(evt(&job, update)));
+        }
+        assert_eq!(state.fast_overview.end(), Some(OverviewEnd::Incomplete));
+
+        let scene = build_scene(&state, 640.0, 720.0, None, None);
+        let text_runs = scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } => Some((text.as_str(), *rect)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let (_, summary) = text_runs
+            .iter()
+            .find(|(text, _)| {
+                text.contains("لا يوجد إجمالي لكل الأقراص")
+                    && text.contains("أقراص تأكد فحصها: 2")
+                    && text.contains("بلا نتيجة مؤكدة: 1")
+            })
+            .expect("partial coverage, not an all-drive total");
+        let mut last_row_bottom = summary.bottom();
+        for (drive, expected) in [
+            ("X:", "11 سجل اسم وهوية"),
+            ("Y:", "31 سجل اسم وهوية"),
+            ("Z:", "غير متاح: Windows لم يسمح بالقراءة"),
+        ] {
+            let (_, badge) = text_runs
+                .iter()
+                .find(|(text, _)| *text == drive)
+                .expect("drive row");
+            let (_, row_status) = text_runs
+                .iter()
+                .find(|(text, rect)| {
+                    text.starts_with(expected) && rect.y > badge.y && rect.y < badge.bottom()
+                })
+                .expect("result belongs to the displayed drive");
+            last_row_bottom = last_row_bottom.max(row_status.bottom());
+        }
+
+        let overview_runs = text_runs
+            .iter()
+            .filter(|(_, rect)| rect.y >= summary.y && rect.y <= last_row_bottom);
+        assert_eq!(
+            overview_runs
+                .clone()
+                .filter(|(text, _)| text.contains("سجل اسم وهوية"))
+                .count(),
+            2
+        );
+        assert!(!overview_runs
+            .map(|(text, _)| *text)
+            .flat_map(|text| text.split_whitespace())
+            .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
+            .any(|number| matches!(number, "42" | "0")));
+    }
+
+    #[test]
     fn no_eligible_fixed_volumes_is_distinct_from_unsupported_fixed_volume() {
         use crate::layout::{build_scene, DrawCmd};
         use crate::state::{ActiveTab, AppState};
