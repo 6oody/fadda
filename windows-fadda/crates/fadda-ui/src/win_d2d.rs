@@ -3840,6 +3840,115 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compact_nested_cleaner_tree_keeps_the_not_disk_usage_qualifier() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const SCOPE: &str = "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص";
+        const EPS: f32 = 0.75;
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_drive = "G".into();
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.drives.retain(|drive| drive.letter == "G");
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            drive_letter: "G".into(),
+            total_files: 2,
+            total_dirs: 1,
+            total_bytes: 4096,
+            ..Default::default()
+        });
+        state.tree_stack.push((42, "ليلى".into()));
+
+        let scope_run = |scene: &Scene| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        rtl,
+                        align,
+                        valign,
+                        wrap,
+                        ..
+                    } if text == SCOPE => Some((
+                        *rect,
+                        TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: *wrap,
+                        },
+                    )),
+                    _ => None,
+                })
+                .expect("actual Tree qualifier")
+        };
+        let initial = build_scene(&state, 640.0, 720.0, None, None);
+        let (initial_rect, _) = scope_run(&initial);
+        let scroll = (initial_rect.bottom() + 8.0 - initial.content_viewport.bottom())
+            .clamp(0.0, initial.max_scroll);
+        state.set_current_scroll(scroll);
+        let scene = build_scene(&state, 640.0, 720.0, None, None);
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: false, .. } if text == r"G:\ليلى\"
+        )));
+        let (rect, key) = scope_run(&scene);
+        assert!(key.rtl && key.wrap);
+        assert!(rect.w >= 324.0 && rect.h >= 40.0);
+        assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless DirectWrite resources");
+        let format = d2d
+            .text_format(key)
+            .expect("production Tree qualifier format");
+        let utf16 = to_utf16(SCOPE);
+        unsafe {
+            let layout = d2d
+                .dwrite_factory
+                .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                .expect("Tree qualifier text layout");
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout
+                .GetMetrics(&mut metrics)
+                .expect("Tree qualifier metrics");
+            assert!(
+                (1..=2).contains(&metrics.lineCount),
+                "compact Tree qualifier should use at most two lines: {metrics:?}"
+            );
+            let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+            let mut count = 0;
+            layout
+                .GetLineMetrics(Some(&mut lines), &mut count)
+                .expect("Tree qualifier line metrics");
+            assert_eq!(count, metrics.lineCount);
+            assert_eq!(
+                lines.iter().map(|line| line.length as usize).sum::<usize>(),
+                utf16.len()
+            );
+            let ink = layout.GetOverhangMetrics().expect("Tree qualifier ink");
+            assert!(
+                lines.iter().all(|line| !line.isTrimmed.as_bool())
+                    && metrics.left >= -EPS
+                    && metrics.left + metrics.width <= rect.w + EPS
+                    && metrics.top >= -EPS
+                    && metrics.top + metrics.height <= rect.h + EPS
+                    && [ink.left, ink.top, ink.right, ink.bottom]
+                        .iter()
+                        .all(|edge| *edge <= EPS),
+                "nested Tree clipped its scope at 640 DIP, risking loss of the disk-usage caveat: \
+                 {rect:?} {metrics:?} {ink:?} {lines:?}"
+            );
+        }
+    }
+
     fn assert_receipt_text_fits(scene: &Scene, receipt: &str, runs: &[(&str, bool)]) {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
         const EPS: f32 = 0.75;
@@ -3912,6 +4021,100 @@ mod tests {
                     "{receipt} receipt overflows {}×{} DIP: {expected}: {m:?} {ink:?} {lines:?}",
                     rect.w,
                     rect.h,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_data_rescue_source_title_fits_one_untrimmed_rtl_line() {
+        use crate::state::TransferSubTab;
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const TITLE: &str = "اختار قرص موصّل وافحصه";
+        const EPS: f32 = 0.75;
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        let template = AppState::demo_preview("اختبار صناعي".into(), false).drives[0].clone();
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.rescue_source_drive = "E".into();
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let title = to_utf16(TITLE);
+        for drive_count in [6, 7] {
+            state.drives = ('C'..='I')
+                .take(drive_count)
+                .map(|letter| {
+                    let mut drive = template.clone();
+                    drive.letter = letter.to_string();
+                    drive
+                })
+                .collect();
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let (rect, key) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        rtl: true,
+                        align: TextAlign::Right,
+                        valign,
+                        wrap: false,
+                        ..
+                    } if text == TITLE => Some((
+                        *rect,
+                        TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: true,
+                            align: TextAlign::Right,
+                            valign: *valign,
+                            wrap: false,
+                        },
+                    )),
+                    _ => None,
+                })
+                .expect("distinct Arabic Data Rescue source title");
+            assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            assert!(scene.hits.iter().all(|hit| {
+                !matches!(
+                    hit.action,
+                    UiAction::ScanOfflineDrive | UiAction::SelectRescueSourceDrive(_)
+                ) || rect.intersect(hit.rect).is_none()
+            }));
+
+            let format = d2d
+                .text_format(key)
+                .expect("production source title format");
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&title, &format, rect.w, rect.h)
+                    .expect("production source title layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("title metrics");
+                let mut lines = [DWRITE_LINE_METRICS::default()];
+                let mut count = 0;
+                layout
+                    .GetLineMetrics(Some(&mut lines), &mut count)
+                    .expect("title fits on one line");
+                assert_eq!((m.lineCount, count), (1, 1));
+                assert_eq!(lines[0].length as usize, title.len());
+                let ink = layout.GetOverhangMetrics().expect("title ink metrics");
+                assert!(
+                    !lines[0].isTrimmed.as_bool()
+                        && m.top >= -EPS
+                        && m.top + m.height <= rect.h + EPS
+                        && m.left >= -EPS
+                        && m.left + m.width <= rect.w + EPS
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|edge| *edge <= EPS),
+                    "Data Rescue title overflows at compact size with {drive_count} drives: {rect:?} {m:?} {ink:?}"
                 );
             }
         }

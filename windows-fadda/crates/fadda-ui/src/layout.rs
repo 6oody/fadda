@@ -3067,7 +3067,10 @@ fn build_cleaner_smart_panel(
         b.button(
             Rect::new(bar.x + 14.0, bar.y + 14.0, 174.0, 34.0),
             &if sel_cnt > 0 {
-                format!("حجر آمن ({sel_cnt} • {})", format_bytes_human(sel_bytes))
+                format!(
+                    "حجر المختار ({sel_cnt} • {})",
+                    format_bytes_human(sel_bytes)
+                )
             } else {
                 "حدد عناصر للحجر".into()
             },
@@ -3228,7 +3231,12 @@ fn build_cleaner_tree_panel(
     let tracked_count = state
         .tree_tracked_count
         .filter(|&n| n >= state.tree_nodes.len());
-    let bar = Rect::new(x, y, w, if tracked_count.is_some() { 96.0 } else { 74.0 });
+    // Keep the caveat independent of the nested Back button and path.
+    let scope_h = if w < 400.0 { 40.0 } else { 22.0 };
+    let base_h = if tracked_count.is_some() { 96.0 } else { 74.0 };
+    let bar = Rect::new(x, y, w, base_h + scope_h - 22.0);
+    let scope = Rect::new(bar.x + 14.0, bar.y + 5.0, bar.w - 28.0, scope_h);
+    let detail_y = scope.bottom();
     b.card(bar);
 
     let index_info = match state.inventory.as_ref() {
@@ -3255,7 +3263,7 @@ fn build_cleaner_tree_panel(
 
     if !state.tree_stack.is_empty() {
         b.button(
-            Rect::new(bar.x + 12.0, bar.y + 10.0, 110.0, 34.0),
+            Rect::new(bar.x + 12.0, detail_y + 2.0, 110.0, 34.0),
             "رجوع للأعلى ↑",
             p.ghost_bg,
             p.ghost_hover,
@@ -3273,19 +3281,19 @@ fn build_cleaner_tree_panel(
     };
     let text_w = (bar.right() - 14.0 - text_x).max(120.0);
     b.text(
-        "الحجم الظاهر للملفات اللي اتفهرست، مش استخدام القرص",
-        Rect::new(text_x, bar.y + 5.0, text_w, 22.0),
+        "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص",
+        scope,
         12.0,
         TextWeight::SemiBold,
         p.ink,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        true,
     );
     b.text(
         index_info,
-        Rect::new(text_x, bar.y + 27.0, text_w, 20.0),
+        Rect::new(text_x, detail_y, text_w, 20.0),
         12.0,
         TextWeight::SemiBold,
         p.ink,
@@ -3296,7 +3304,7 @@ fn build_cleaner_tree_panel(
     );
     b.text(
         crumb,
-        Rect::new(text_x, bar.y + 49.0, text_w, 18.0),
+        Rect::new(text_x, detail_y + 22.0, text_w, 18.0),
         11.0,
         TextWeight::Regular,
         p.muted,
@@ -3308,7 +3316,7 @@ fn build_cleaner_tree_panel(
     if let Some(tracked) = tracked_count {
         b.text(
             format!("المعروض: {count} من {tracked} عنصر مسجّل هنا"),
-            Rect::new(bar.x + 14.0, bar.y + 69.0, bar.w - 28.0, 20.0),
+            Rect::new(bar.x + 14.0, detail_y + 42.0, bar.w - 28.0, 20.0),
             11.5,
             TextWeight::SemiBold,
             p.muted,
@@ -4777,7 +4785,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let bar = Rect::new(x, y, w, 88.0 + extra_height);
             b.card(bar);
             b.text(
-                "اختار قرص موصّل واقرأ الملفات المتاحة عليه:",
+                "اختار قرص موصّل وافحصه",
                 Rect::new(bar.x + 160.0, bar.y + 8.0, (bar.w - 176.0).max(120.0), 22.0),
                 12.5,
                 TextWeight::SemiBold,
@@ -7977,9 +7985,15 @@ mod tests {
             ..Default::default()
         });
 
-        // Conservative content width for a small client minus the sidebar and padding.
         let width = 800.0 - SIDEBAR_WIDTH - 2.0 * CONTENT_PAD_X;
-        for nested in [false, true] {
+        let compact = 640.0 - SIDEBAR_WIDTH - 2.0 * CONTENT_PAD_X;
+        for (width, nested) in [
+            (compact, false),
+            (compact, true),
+            (width, false),
+            (width, true),
+        ] {
+            st.tree_stack.clear();
             let path = if nested {
                 st.tree_stack.push((1, "ليلى".into()));
                 r"G:\ليلى\"
@@ -7996,8 +8010,9 @@ mod tests {
                         text,
                         rect,
                         rtl: true,
+                        wrap: true,
                         ..
-                    } if text == "الحجم الظاهر للملفات اللي اتفهرست، مش استخدام القرص" => {
+                    } if text == "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص" => {
                         Some(*rect)
                     }
                     _ => None,
@@ -8033,9 +8048,17 @@ mod tests {
                     _ => None,
                 })
                 .expect("separate left-to-right path");
-            assert!(scope.x >= if nested { 132.0 } else { 14.0 });
-            assert!(scope.right() <= width && scope.w > 340.0);
+            assert_eq!(scope.x, 14.0);
+            assert_eq!(scope.right(), width - 14.0);
+            assert_eq!(scope.h, if width == compact { 40.0 } else { 22.0 });
             assert!(scope.bottom() <= total.y && total.bottom() <= crumb.y);
+            let back = b.hits.iter().find(|hit| hit.action == UiAction::TreeGoUp);
+            assert_eq!(back.is_some(), nested);
+            if let Some(back) = back {
+                assert_eq!((back.rect.w, back.rect.h), (110.0, 34.0));
+                assert!(scope.bottom() <= back.rect.y && back.rect.right() < total.x);
+                assert!(back.rect.right() < crumb.x);
+            }
         }
 
         st.inventory = None;
@@ -8807,7 +8830,10 @@ mod tests {
         assert!(has_target(&UiAction::ToggleSmartSelectAll));
         assert!(!has_target(&observation_action));
         assert!(ready.cmds.iter().any(|cmd| matches!(
-            cmd, DrawCmd::Text { text, .. } if text == "حجر آمن (1 • 2.0 MB)"
+            cmd, DrawCmd::Text { text, .. } if text == "حجر المختار (1 • 2.0 MB)"
+        )));
+        assert!(!ready.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text.starts_with("حجر آمن")
         )));
 
         state.cleaner_busy = true;

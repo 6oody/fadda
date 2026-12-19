@@ -673,6 +673,61 @@ mod tests {
     }
 
     #[test]
+    fn two_scope_receipt_requires_matching_bindings_and_single_terminal() {
+        use fadda_ui::batch_scan::{BatchPlan, ScanEpoch, ScanEvent, Update};
+        use std::sync::Arc;
+
+        let (x, y) = (fake_volume('X'), fake_volume('Y'));
+        let wrong_y = VolumeKey {
+            mount: y.mount.clone(),
+            identity: x.identity.clone(),
+        };
+        let epoch = ScanEpoch(4);
+        let plan = BatchPlan::new(epoch, vec![x.clone(), y.clone()]).unwrap();
+        let mut results = BatchView::new(&plan);
+        let mut apply = |update| results.apply(ScanEvent { epoch, update });
+        let counts = |files, logical_bytes| {
+            Arc::new(walk::Counts {
+                files,
+                dirs: 1,
+                logical_bytes,
+                ..Default::default()
+            })
+        };
+        let finished = || Update::Finished { cancelled: false };
+
+        assert!(apply(Update::Started(x.clone())));
+        assert!(apply(Update::Completed(x.clone(), counts(5, 43_008))));
+        assert!(apply(Update::Started(y.clone())));
+        // Y's mount with X's identity must not satisfy Y's pending result.
+        assert!(!apply(Update::Completed(wrong_y, counts(8, 151_552))));
+        // A repeat terminal must not replace X, even while Y is active.
+        assert!(!apply(Update::Completed(x.clone(), counts(8, 151_552))));
+        assert!(!apply(finished()));
+        assert!(apply(Update::Completed(y.clone(), counts(8, 151_552))));
+        assert!(apply(finished()));
+        assert!(!apply(finished()));
+
+        assert_eq!(results.finished(), Some(false));
+        assert_receipt(
+            vec![(b'X', Slot::Verified(x)), (b'Y', Slot::Verified(y))],
+            Some(&results),
+            0,
+            &[
+                (
+                    "stdout",
+                    "X: status=complete files=5 dirs=1 logical_bytes=43008 skipped=0 errors=0\n",
+                ),
+                (
+                    "stdout",
+                    "Y: status=complete files=8 dirs=1 logical_bytes=151552 skipped=0 errors=0\n",
+                ),
+                ("stdout", "batch=complete\n"),
+            ],
+        );
+    }
+
+    #[test]
     fn receipt_keeps_skips_and_missing_rows_distinct_from_success() {
         use fadda_ui::batch_scan::{run_batch, BatchPlan, ScanEpoch};
 
