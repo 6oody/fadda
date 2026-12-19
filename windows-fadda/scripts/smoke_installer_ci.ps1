@@ -48,18 +48,119 @@ function Read-FixtureStartShortcutMismatch([string]$Group, [string]$Installed) {
     if ($linkInfo.PSIsContainer -or ($linkInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Expected one plain fixture Start menu shortcut'
     }
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $null
-    try {
-        # Open the existing .lnk only. Do not Save, Resolve, or launch it.
-        $shortcut = $shell.CreateShortcut($linkInfo.FullName)
-        $target = [string]($shortcut.TargetPath)
-        $arguments = [string]($shortcut.Arguments)
-        return (Get-StartShortcutMismatch $Installed $target $arguments)
-    } finally {
-        if ($null -ne $shortcut) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
-        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    if (-not ('FaddaCiNativeShortcut' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Threading;
+
+public static class FaddaCiNativeShortcut
+{
+    private const uint SlgpRawPath = 4;
+    private const int StgmRead = 0;
+
+    [DllImport("ole32.dll")]
+    private static extern int CoInitializeEx(IntPtr reserved, uint apartment);
+
+    [DllImport("ole32.dll")]
+    private static extern void CoUninitialize();
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW
+    {
+        [PreserveSig] int GetPath(IntPtr path, int chars, IntPtr findData, uint flags);
+        [PreserveSig] int GetIDList(out IntPtr idList);
+        [PreserveSig] int SetIDList(IntPtr idList);
+        [PreserveSig] int GetDescription(IntPtr description, int chars);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
+        [PreserveSig] int GetWorkingDirectory(IntPtr directory, int chars);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        [PreserveSig] int GetArguments(IntPtr arguments, int chars);
     }
+
+    private static string ReadText(Func<IntPtr, int, int> read, int capacity, string field)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(checked(capacity * sizeof(char)));
+        try
+        {
+            for (int i = 0; i < capacity; ++i)
+                Marshal.WriteInt16(buffer, i * sizeof(char), -1);
+            int hr = read(buffer, capacity);
+            // S_FALSE from GetPath is not success: no valid path was retrieved.
+            if (hr != 0)
+                throw new COMException(field + " failed (HRESULT 0x" + hr.ToString("X8") + ")", hr);
+            for (int i = 0; i < capacity - 1; ++i)
+                if (Marshal.ReadInt16(buffer, i * sizeof(char)) == 0)
+                    return Marshal.PtrToStringUni(buffer, i);
+            throw new InvalidOperationException(field + " was not terminated within the bounded buffer");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static string[] ReadOnSta(string path)
+    {
+        int hr = CoInitializeEx(IntPtr.Zero, 2); // COINIT_APARTMENTTHREADED
+        if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+        object instance = null;
+        try
+        {
+            var clsid = new Guid("00021401-0000-0000-C000-000000000046");
+            instance = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            ((IPersistFile)instance).Load(path, StgmRead);
+            var link = (IShellLinkW)instance;
+            string target = ReadText((buffer, chars) =>
+                link.GetPath(buffer, chars, IntPtr.Zero, SlgpRawPath), 260, "GetPath(SLGP_RAWPATH)");
+            if (String.IsNullOrEmpty(target))
+                throw new InvalidOperationException("Native Shell Link returned an empty raw target");
+            string arguments = ReadText(link.GetArguments, 32768, "GetArguments");
+            return new[] { target, arguments };
+        }
+        finally
+        {
+            try
+            {
+                if (instance != null) Marshal.FinalReleaseComObject(instance);
+            }
+            finally
+            {
+                CoUninitialize();
+            }
+        }
+    }
+
+    public static string[] Read(string path)
+    {
+        string[] result = null;
+        ExceptionDispatchInfo failure = null;
+        var thread = new Thread(() =>
+        {
+            try { result = ReadOnSta(path); }
+            catch (Exception e) { failure = ExceptionDispatchInfo.Capture(e); }
+        });
+        thread.IsBackground = true;
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(10)))
+            throw new TimeoutException("Native shortcut metadata read did not finish");
+        if (failure != null) failure.Throw();
+        return result;
+    }
+}
+'@
+    }
+    try {
+        # Read only the exact verified file. Never resolve, save, or launch the shortcut.
+        $fields = [FaddaCiNativeShortcut]::Read($linkInfo.FullName)
+    } catch {
+        return "native metadata unavailable: $($_.Exception.Message)"
+    }
+    return (Get-StartShortcutMismatch $Installed $fields[0] $fields[1])
 }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
