@@ -399,6 +399,7 @@ pub struct ScanCompletenessReport {
     pub ads_bytes: u64,
     pub orphan_records_count: u64,
     pub orphan_records_bytes: u64,
+    /// Directory-open failures in the walker; the legacy field name does not prove the cause.
     pub permission_denied_dirs: u64,
 
     // Large root OS files (already included in indexed_* when MFT runs; explicitly named for clarity)
@@ -612,6 +613,17 @@ impl ScanCompletenessReport {
 
     /// Honest, concise Arabic status line for the UI notice bar.
     pub fn arabic_status_line(&self) -> String {
+        if self.permission_denied_dirs != 0 {
+            let allocation = if self.has_indexed_allocation() {
+                ""
+            } else {
+                " | التخصيص غير مقاس"
+            };
+            return format!(
+                "فحص جزئي • مجلدات لم تُفحص: {} • ملفات مرصودة: {}{allocation}",
+                self.permission_denied_dirs, self.indexed_files
+            );
+        }
         let summary = format!(
             "{} — {} ملف ({} مجلد)",
             self.scan_mode.arabic_label(),
@@ -1217,6 +1229,32 @@ mod tests {
         assert!(rep.arabic_status_line().contains("التخصيص غير مقاس"));
         rep.volume_used_bytes = 0;
         assert!(!rep.arabic_status_line().contains('%'));
+    }
+
+    #[test]
+    fn denied_directory_is_not_displayed_as_accessible_empty() {
+        let accessible = ScanCompletenessReport {
+            scan_mode: ScanMode::WalkFallback,
+            base_index_mode: ScanMode::WalkFallback,
+            indexed_dirs: 2, // Root and one directory, with no observed files.
+            volume_used_bytes: 4096,
+            ..Default::default()
+        };
+        let denied = ScanCompletenessReport {
+            permission_denied_dirs: 1,
+            ..accessible.clone()
+        };
+
+        assert!(!accessible.arabic_status_line().contains("فحص جزئي"));
+        assert!(accessible.arabic_status_line().contains("0 ملف"));
+        let persisted = ScanCompletenessReport::from_json(&denied.to_json()).unwrap();
+        assert_eq!(persisted.permission_denied_dirs, 1);
+        let shown = persisted.arabic_status_line();
+        assert!(shown.starts_with("فحص جزئي"));
+        assert!(shown.contains("مجلدات لم تُفحص: 1"));
+        assert!(shown.contains("ملفات مرصودة: 0"));
+        assert!(shown.contains("التخصيص غير مقاس"));
+        assert!(!shown.contains('%'), "do not suggest whole-volume coverage");
     }
 
     #[test]

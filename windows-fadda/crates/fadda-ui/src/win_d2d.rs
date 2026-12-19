@@ -1385,21 +1385,7 @@ impl WindowHost {
                 }
             }
             UiAction::PickDuplicateFiles => {
-                if !self.state.duplicate_review.pending() {
-                    match pick_duplicate_files(self.hwnd) {
-                        Ok(Some(paths)) => {
-                            self.state.duplicate_review.select(paths);
-                            self.state.cleaner_status = None;
-                        }
-                        Ok(None) => {}
-                        Err(text) => {
-                            self.state.cleaner_status = Some(StatusBanner {
-                                tone: StatusTone::Error,
-                                text,
-                            });
-                        }
-                    }
-                }
+                self.pick_duplicate_files_with(|host| pick_duplicate_files(host.hwnd));
             }
             UiAction::VerifyDuplicateFiles => {
                 if !self.state.cleaner_busy {
@@ -1760,6 +1746,48 @@ impl WindowHost {
         }
         self.sync_busy_timer();
         self.invalidate();
+    }
+
+    fn pick_duplicate_files_with(
+        &mut self,
+        pick: impl FnOnce(&mut Self) -> Result<Option<Vec<PathBuf>>, String>,
+    ) {
+        if self.state.duplicate_review.pending() {
+            return;
+        }
+        let picker = UiAction::PickDuplicateFiles;
+        // Mouse down clears logical focus. Snapshot keyboard origin before the
+        // modal dialog receives focus and WM_KILLFOCUS clears it here as well.
+        let opened_with_keyboard = self.keyboard_focus.as_ref() == Some(&picker);
+        match pick(self) {
+            Ok(Some(paths)) => {
+                self.state.duplicate_review.select(paths);
+                self.state.cleaner_status = None;
+            }
+            Ok(None) => {}
+            Err(text) => {
+                self.state.cleaner_status = Some(StatusBanner {
+                    tone: StatusTone::Error,
+                    text,
+                });
+            }
+        }
+        if opened_with_keyboard
+            && self
+                .keyboard_focus
+                .as_ref()
+                .is_none_or(|focus| *focus == picker)
+        {
+            // A fresh scene rejects a different page or a now-disabled picker.
+            // Restore logical focus only: no SetFocus and no action dispatch.
+            if let Some(scroll) = self
+                .cleaner_keyboard_scene()
+                .reveal_keyboard_target(&picker)
+            {
+                self.keyboard_focus = Some(picker);
+                self.state.set_current_scroll(scroll);
+            }
+        }
     }
 
     fn cleaner_keyboard_scene(&self) -> Scene {
@@ -2569,6 +2597,108 @@ mod tests {
         }
     }
 
+    fn synthetic_host(
+        state: AppState,
+        cmd_tx: Sender<WorkerCmd>,
+        evt_rx: Receiver<WorkerEvent>,
+    ) -> WindowHost {
+        WindowHost {
+            hwnd: HWND::default(),
+            dpi: 96,
+            width_dip: 800.0,
+            height_dip: 560.0,
+            state,
+            cmd_tx,
+            evt_rx,
+            d2d: D2dResources::new().expect("synthetic native resources"),
+            render_target: None,
+            brush: None,
+            last_scene: None,
+            hovered: None,
+            pressed: None,
+            keyboard_focus: None,
+            tracking_mouse: false,
+            dragging_scrollbar: false,
+            drag_start_y: 0.0,
+            drag_start_scroll: 0.0,
+            timer_running: false,
+            cursor_arrow: HCURSOR::default(),
+            cursor_hand: HCURSOR::default(),
+        }
+    }
+
+    #[test]
+    fn duplicate_dialog_return_restores_only_eligible_keyboard_origin() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        state.drives_busy = false;
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        let picker = UiAction::PickDuplicateFiles;
+        let verify = UiAction::VerifyDuplicateFiles;
+        let paths = vec![PathBuf::from("one.bin"), PathBuf::from("two.bin")];
+        let outcomes = [
+            Ok(Some(paths.clone())),
+            Ok(None),
+            Err("synthetic dialog failure".into()),
+        ];
+
+        for result in outcomes {
+            host.keyboard_focus = Some(picker.clone());
+            host.pick_duplicate_files_with(|host| {
+                host.keyboard_focus = None; // model WM_KILLFOCUS during the modal dialog
+                result
+            });
+            let scene = host.cleaner_keyboard_scene();
+            assert_eq!(host.keyboard_focus.as_ref(), Some(&picker));
+            assert_eq!(
+                scene.keyboard_activation(&picker, false),
+                Some(picker.clone())
+            );
+            assert_eq!(
+                scene
+                    .next_keyboard_target(Some(&picker), false)
+                    .map(|target| &target.action),
+                Some(&verify)
+            );
+            // Assert repeat suppression without ever opening a real file dialog,
+            // even if the host's key routing regresses.
+            assert_eq!(scene.keyboard_activation(&picker, true), None);
+        }
+        host.keyboard_focus = Some(verify.clone());
+        host.activate_cleaner_keyboard_focus(true); // held Enter cannot verify after Tab
+        assert_eq!(host.state.duplicate_review.paths(), paths.as_slice());
+        assert!(host.state.duplicate_review.can_verify());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.keyboard_focus = None; // pointer-origin activation
+        host.pick_duplicate_files_with(|_| Ok(None));
+        assert_eq!(host.keyboard_focus, None);
+
+        host.keyboard_focus = Some(picker.clone());
+        host.pick_duplicate_files_with(|host| {
+            host.keyboard_focus = None;
+            host.state.tab = ActiveTab::Home;
+            Ok(None)
+        });
+        assert_eq!(host.keyboard_focus, None);
+
+        host.state.tab = ActiveTab::Cleaner;
+        host.keyboard_focus = Some(picker);
+        host.pick_duplicate_files_with(|host| {
+            host.keyboard_focus = None;
+            assert!(host.state.duplicate_review.begin().is_some());
+            Ok(None)
+        });
+        assert_eq!(host.keyboard_focus, None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
     #[test]
     fn synthetic_home_keys_enter_the_production_wndproc() {
         use crate::state::HomeGoal;
@@ -2609,29 +2739,7 @@ mod tests {
             let (_evt_tx, evt_rx) = mpsc::channel();
             let mut state = AppState::new("synthetic".into(), false, false, false);
             state.drives_busy = false;
-            let mut host = Box::new(WindowHost {
-                hwnd: HWND::default(),
-                dpi: 96,
-                width_dip: 800.0,
-                height_dip: 560.0,
-                state,
-                cmd_tx,
-                evt_rx,
-                d2d: D2dResources::new().expect("synthetic native resources"),
-                render_target: None,
-                brush: None,
-                last_scene: None,
-                hovered: None,
-                pressed: None,
-                keyboard_focus: None,
-                tracking_mouse: false,
-                dragging_scrollbar: false,
-                drag_start_y: 0.0,
-                drag_start_scroll: 0.0,
-                timer_running: false,
-                cursor_arrow: HCURSOR::default(),
-                cursor_hand: HCURSOR::default(),
-            });
+            let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
 
             let name = to_wide("FaddaSyntheticHomeKeysTest");
             let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
