@@ -25,7 +25,21 @@ function Invoke-Bounded([string]$Exe, [string[]]$Arguments, [int]$Seconds) {
     } finally { $p.Dispose() }
 }
 
-function Assert-FixtureStartShortcut([string]$Group, [string]$Installed) {
+function Get-StartShortcutMismatch([string]$ExpectedTarget, [string]$ActualTarget, [string]$ActualArguments) {
+    $issues = @(
+        if ($ActualTarget -ine $ExpectedTarget) {
+            $expected = ConvertTo-Json -InputObject $ExpectedTarget -Compress
+            $actual = ConvertTo-Json -InputObject $ActualTarget -Compress
+            "target mismatch: expected $expected; COM returned $actual"
+        }
+        if ($ActualArguments.Length -ne 0) {
+            "arguments mismatch: expected empty; COM returned $($ActualArguments.Length) characters"
+        }
+    )
+    return ($issues -join '; ')
+}
+
+function Read-FixtureStartShortcutMismatch([string]$Group, [string]$Installed) {
     $groupInfo = Get-Item -LiteralPath $Group -Force
     if (-not $groupInfo.PSIsContainer -or ($groupInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Installer did not create a plain fixture Start menu group'
@@ -39,14 +53,13 @@ function Assert-FixtureStartShortcut([string]$Group, [string]$Installed) {
     try {
         # Open the existing .lnk only. Do not Save, Resolve, or launch it.
         $shortcut = $shell.CreateShortcut($linkInfo.FullName)
-        if ($shortcut.TargetPath -ine $Installed -or [string]$shortcut.Arguments -cne '') {
-            throw 'Start menu shortcut must target the fixture executable with no arguments'
-        }
+        $target = [string]($shortcut.TargetPath)
+        $arguments = [string]($shortcut.Arguments)
+        return (Get-StartShortcutMismatch $Installed $target $arguments)
     } finally {
         if ($null -ne $shortcut) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
         [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
     }
-    Write-Output 'Fixture Start menu shortcut metadata passed: exact installed EXE, no arguments (not launched)'
 }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
@@ -87,7 +100,12 @@ if ((Get-FileHash -LiteralPath $release).Hash -ne (Get-FileHash -LiteralPath $in
     throw 'Installed binary does not match the MSVC release build'
 }
 
-Assert-FixtureStartShortcut $startGroup $installed
+$shortcutMismatch = Read-FixtureStartShortcutMismatch $startGroup $installed
+if ($shortcutMismatch) {
+    Write-Warning "Fixture Start menu shortcut $shortcutMismatch (not launched)"
+} else {
+    Write-Output 'Fixture Start menu shortcut metadata passed: exact installed EXE, no arguments (not launched)'
+}
 
 $env:FADDA_DATA_DIR = Join-Path $fixture 'data'
 $previews = Join-Path $fixture 'previews'
@@ -113,5 +131,8 @@ for ($i = 0; $i -lt 40 -and ((Test-Path -LiteralPath $installed) -or (Test-Path 
 }
 if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $uninstallExe)) {
     throw 'Fixture uninstaller left the executable or uninstaller in place'
+}
+if ($shortcutMismatch) {
+    throw "C: rejection, G: install, offscreen render and uninstall passed; Start menu shortcut $shortcutMismatch"
 }
 Write-Output 'Installer smoke passed: C: blocked, G: install, Start shortcut metadata, offscreen installed render and uninstall'
