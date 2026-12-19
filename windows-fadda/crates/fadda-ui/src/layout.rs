@@ -5861,7 +5861,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 // Recoverability pill next to size
                 let (rbg, rfg, rlbl) = match file.recoverability {
                     Recoverability::Recoverable => (p.card_alt, p.muted, "استرجاع محتمل"),
-                    Recoverability::PartiallyOverwritten => (p.warning_bg, p.warning_fg, "جزئي"),
+                    // The same classification includes entries with no allocation evidence.
+                    Recoverability::PartiallyOverwritten => {
+                        (p.warning_bg, p.warning_fg, "غير مؤكد")
+                    }
                     Recoverability::Unrecoverable => (p.danger_bg, p.danger_fg, "غير قابل"),
                 };
                 let evidence_box = if compact {
@@ -8928,6 +8931,44 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn recovery_candidate_badge_does_not_call_unknown_allocation_partial() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        let row = state
+            .undelete_report
+            .as_mut()
+            .unwrap()
+            .files
+            .iter_mut()
+            .find(|row| row.recoverability == Recoverability::PartiallyOverwritten)
+            .expect("synthetic uncertain result");
+        row.overwritten_clusters = 0;
+        row.note_ar = "خريطة التخصيص غير متاحة في العينة التجريبية".into();
+
+        let badge = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    wrap: false,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        for width in [640.0, 820.0] {
+            let scene = build_scene(&state, width, 720.0, None, None);
+            let uncertain = badge(&scene, "غير مؤكد").expect("uncertain scan badge");
+            let possible = badge(&scene, "استرجاع محتمل").expect("candidate badge");
+            assert_eq!((uncertain.w, uncertain.h), (possible.w, possible.h));
+            assert!(uncertain.right() <= scene.content_viewport.right());
+            assert!(badge(&scene, "جزئي").is_none());
+            assert!(badge(&scene, "سليم").is_none());
+        }
     }
 
     #[test]

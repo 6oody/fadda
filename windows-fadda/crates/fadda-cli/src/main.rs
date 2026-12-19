@@ -264,15 +264,74 @@ fn write_usn_fixture_snapshot(engine: &Engine) -> std::io::Result<()> {
     fadda_core::storage::write_guard::write_atomic_replace(&path, snapshot.as_bytes())
 }
 
-/// Opt-in process-lifetime memory peaks for fresh-process Windows benchmarks only.
-#[cfg(windows)]
-fn write_analyze_benchmark(storage: &StorageRoot, elapsed_ms: u128) {
-    if std::env::var_os("FADDA_CAPTURE_ANALYZE_METRICS").as_deref()
-        != Some(std::ffi::OsStr::new("1"))
-    {
-        return;
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AnalyzePhaseTimes {
+    inventory_return_ns: u128,
+    terminal_return_ns: u128,
+}
+
+#[cfg(any(windows, test))]
+struct AnalyzePhaseClock<C> {
+    elapsed_ns: C,
+    inventory_return_ns: Option<u128>,
+}
+
+#[cfg(any(windows, test))]
+impl<C: FnMut() -> u128> AnalyzePhaseClock<C> {
+    fn new(elapsed_ns: C) -> Self {
+        Self {
+            elapsed_ns,
+            inventory_return_ns: None,
+        }
     }
 
+    fn inventory_returned(&mut self) {
+        self.inventory_return_ns = Some((self.elapsed_ns)());
+    }
+
+    fn terminal_returned(mut self) -> Option<AnalyzePhaseTimes> {
+        let terminal_return_ns = (self.elapsed_ns)();
+        self.inventory_return_ns
+            .filter(|&inventory_return_ns| inventory_return_ns <= terminal_return_ns)
+            .map(|inventory_return_ns| AnalyzePhaseTimes {
+                inventory_return_ns,
+                terminal_return_ns,
+            })
+    }
+}
+
+#[cfg(any(windows, test))]
+fn format_analyze_benchmark(
+    elapsed_ms: u128,
+    working_set: Option<usize>,
+    private_commit: Option<usize>,
+    phase_times: Option<AnalyzePhaseTimes>,
+) -> String {
+    fn json_integer(value: Option<impl ToString>) -> String {
+        value.map_or_else(|| "null".into(), |value| value.to_string())
+    }
+    format!(
+        concat!(
+            "{{\"analyze_elapsed_ms\":{},\"peak_working_set_bytes\":{},",
+            "\"peak_private_commit_bytes\":{},\"inventory_return_ns\":{},",
+            "\"terminal_return_ns\":{}}}\n",
+        ),
+        elapsed_ms,
+        json_integer(working_set),
+        json_integer(private_commit),
+        json_integer(phase_times.map(|t| t.inventory_return_ns)),
+        json_integer(phase_times.map(|t| t.terminal_return_ns)),
+    )
+}
+
+/// Opt-in phase timings and process-lifetime memory peaks from one fresh CLI process.
+#[cfg(windows)]
+fn write_analyze_benchmark(
+    storage: &StorageRoot,
+    elapsed_ms: u128,
+    phase_times: Option<AnalyzePhaseTimes>,
+) {
     #[repr(C)]
     #[derive(Default)]
     struct ProcessMemoryCountersEx {
@@ -306,17 +365,15 @@ fn write_analyze_benchmark(storage: &StorageRoot, elapsed_ms: u128) {
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
     let (working_set, private_commit) = if ok != 0 {
         (
-            counters.peak_working_set_size.to_string(),
-            counters.peak_pagefile_usage.to_string(),
+            Some(counters.peak_working_set_size),
+            Some(counters.peak_pagefile_usage),
         )
     } else {
-        ("null".into(), "null".into())
+        (None, None)
     };
     write_text_atomic(
         &storage.root.join("analyze_benchmark.json"),
-        &format!(
-            "{{\"analyze_elapsed_ms\":{elapsed_ms},\"peak_working_set_bytes\":{working_set},\"peak_private_commit_bytes\":{private_commit}}}\n"
-        ),
+        &format_analyze_benchmark(elapsed_ms, working_set, private_commit, phase_times),
     );
 }
 
@@ -620,6 +677,13 @@ impl Engine {
     /// Always runs the completeness self-check, persists `last_scan_completeness.json`, and
     /// preserves the cold proof in `last_cold_completeness.json`.
     fn analyze(&mut self) -> (UiSummary, Vec<AnalyzedItem>) {
+        self.analyze_with_inventory_observer(|_| {})
+    }
+
+    fn analyze_with_inventory_observer(
+        &mut self,
+        observe_inventory: impl FnOnce(&PersistentIndex),
+    ) -> (UiSummary, Vec<AnalyzedItem>) {
         let t0 = Instant::now();
         let scope = CacheScope::for_root(&self.target_root);
         let idx_path = scope.as_ref().map(|s| s.index_path(&self.storage));
@@ -680,7 +744,7 @@ impl Engine {
             }
         };
         let (mut index, inventory_returned) =
-            inventory_order::InventoryReturned::acquire(acquire, |_| {});
+            inventory_order::InventoryReturned::acquire(acquire, observe_inventory);
 
         // Invalidate cached AI verdicts automatically if the embedded model changed
         let model_changed = index.sync_model_sha(EMBEDDED_MODEL_SHA256);
@@ -1949,9 +2013,23 @@ fn main() {
                     eprintln!("{error}");
                     std::process::exit(3);
                 });
-            let (sum, _) = engine.analyze();
             #[cfg(windows)]
-            write_analyze_benchmark(&engine.storage, sum.elapsed_ms);
+            let (sum, _) = if std::env::var_os("FADDA_CAPTURE_ANALYZE_METRICS").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                // A single opt-in clock starts at this call, not at process/model startup.
+                let started = Instant::now();
+                let mut phase_clock = AnalyzePhaseClock::new(|| started.elapsed().as_nanos());
+                let result =
+                    engine.analyze_with_inventory_observer(|_| phase_clock.inventory_returned());
+                let phase_times = phase_clock.terminal_returned();
+                write_analyze_benchmark(&engine.storage, result.0.elapsed_ms, phase_times);
+                result
+            } else {
+                engine.analyze()
+            };
+            #[cfg(not(windows))]
+            let (sum, _) = engine.analyze();
             #[cfg(all(windows, feature = "ci-walk-profile"))]
             if let Some(capture) = walk_capture {
                 let json = capture
@@ -2104,6 +2182,52 @@ mod tests {
         assert_eq!(
             smart_quarantine_receipt(2, &report),
             ActionResult::Ok("تم نقل كل العناصر المختارة للحجر (2 من 2).".into())
+        );
+    }
+
+    #[test]
+    fn analyze_phase_clock_serializes_ordered_samples_without_changing_legacy_fields() {
+        let mut samples = [19, 67].into_iter();
+        let mut clock = AnalyzePhaseClock::new(|| samples.next().unwrap());
+        clock.inventory_returned();
+        let times = clock.terminal_returned();
+        assert_eq!(samples.next(), None);
+        assert_eq!(
+            format_analyze_benchmark(2, Some(401), Some(702), times),
+            concat!(
+                "{\"analyze_elapsed_ms\":2,\"peak_working_set_bytes\":401,",
+                "\"peak_private_commit_bytes\":702,\"inventory_return_ns\":19,",
+                "\"terminal_return_ns\":67}\n",
+            ),
+        );
+    }
+
+    #[test]
+    fn analyze_phase_clock_rejects_missing_or_reversed_samples_but_allows_equal_samples() {
+        assert_eq!(AnalyzePhaseClock::new(|| 12).terminal_returned(), None);
+
+        let mut samples = [12, 11].into_iter();
+        let mut clock = AnalyzePhaseClock::new(|| samples.next().unwrap());
+        clock.inventory_returned();
+        let reversed = clock.terminal_returned();
+        assert_eq!(reversed, None);
+        assert_eq!(
+            format_analyze_benchmark(0, None, None, reversed),
+            concat!(
+                "{\"analyze_elapsed_ms\":0,\"peak_working_set_bytes\":null,",
+                "\"peak_private_commit_bytes\":null,\"inventory_return_ns\":null,",
+                "\"terminal_return_ns\":null}\n",
+            ),
+        );
+
+        let mut equal = AnalyzePhaseClock::new(|| 0);
+        equal.inventory_returned();
+        assert_eq!(
+            equal.terminal_returned(),
+            Some(AnalyzePhaseTimes {
+                inventory_return_ns: 0,
+                terminal_return_ns: 0,
+            })
         );
     }
 
