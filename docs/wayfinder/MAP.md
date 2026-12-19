@@ -14,6 +14,7 @@
 
 ## Decision frontier
 
+- [نقل البيانات والبرامج بين أجهزة ويندوز](tickets/10-windows-pc-migration.md): منافسة EaseUS Todo PCTrans، منفصل عن النقل بين أقسام نفس الجهاز.
 - [استرجاع الملفات المحذوفة من ويندوز](tickets/09-deleted-file-recovery.md): منفصل عن التراجع عن التنظيف؛ أول بوابة استرجاع ملف معروف على ويندوز.
 - [إثبات التكرار قبل عرض الملفات كنسخ متطابقة](tickets/08-duplicate-identity.md)
 - [تعريف هدف الثانية أو الثانيتين](tickets/01-performance-contract.md)
