@@ -1711,7 +1711,7 @@ impl AppState {
                     },
                     text: if cnt > 0 {
                         format!(
-                            "تم العثور على {cnt} مجلد بيانات مستخدم على القرص {}: جاهز للإنقاذ",
+                            "تم العثور على {cnt} مجلد بيانات مستخدم على القرص {}:",
                             self.rescue_source_drive
                         )
                     } else {
@@ -1803,6 +1803,22 @@ impl AppState {
                 });
             }
         }
+    }
+
+    pub(crate) fn rescue_destination_visible(&self) -> bool {
+        self.drives
+            .iter()
+            .any(|drive| drive.letter.eq_ignore_ascii_case("G") && !drive.is_system_drive)
+    }
+
+    pub(crate) fn rescue_copy_target(&self, entry: &OfflineProfileEntry) -> Option<&'static str> {
+        (!self.transfer_busy
+            && self.rescue_destination_visible()
+            && !entry.drive_letter.eq_ignore_ascii_case("G")
+            && entry
+                .drive_letter
+                .eq_ignore_ascii_case(&self.rescue_source_drive))
+        .then_some("G")
     }
 
     pub(crate) fn undelete_busy(&self) -> bool {

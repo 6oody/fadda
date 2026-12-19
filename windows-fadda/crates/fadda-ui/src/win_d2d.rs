@@ -1583,8 +1583,10 @@ impl WindowHost {
                 }
             }
             UiAction::SelectRescueSourceDrive(drv) => {
-                self.state.rescue_source_drive = drv;
-                self.state.offline_profiles.clear();
+                if !self.state.transfer_busy {
+                    self.state.rescue_source_drive = drv;
+                    self.state.offline_profiles.clear();
+                }
             }
             UiAction::ScanOfflineDrive => {
                 if !self.state.transfer_busy {
@@ -1595,12 +1597,12 @@ impl WindowHost {
                 }
             }
             UiAction::RescueOfflineProfile(idx) => {
-                if !self.state.transfer_busy {
-                    if let Some(entry) = self.state.offline_profiles.get(idx).cloned() {
+                if let Some(entry) = self.state.offline_profiles.get(idx).cloned() {
+                    if let Some(target) = self.state.rescue_copy_target(&entry) {
                         self.state.transfer_busy = true;
                         let _ = self.cmd_tx.send(WorkerCmd::RescueOfflineEntry {
                             entry,
-                            target_drive: self.state.appmove_target_drive.clone(),
+                            target_drive: target.into(),
                         });
                     }
                 }

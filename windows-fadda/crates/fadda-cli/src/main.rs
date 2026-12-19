@@ -1613,15 +1613,7 @@ impl DesktopGuiBackend for Engine {
         entry: &fadda_mover::OfflineProfileEntry,
         target_drive: &str,
     ) -> Result<fadda_mover::RescueOutcome, String> {
-        let drv = target_drive
-            .trim()
-            .trim_end_matches(&[':', '\\', '/'][..])
-            .to_ascii_uppercase();
-        let dest = if cfg!(windows) && drv.len() == 1 && drv != "C" {
-            PathBuf::from(format!(r"{drv}:\FaddaRescue"))
-        } else {
-            self.storage.root.join("rescue")
-        };
+        let dest = requested_rescue_destination(target_drive)?;
         fadda_mover::rescue_offline_entry(entry, &dest)
     }
 
@@ -2045,10 +2037,31 @@ fn main() {
     }
 }
 
+fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
+    if !request.trim().eq_ignore_ascii_case("G") {
+        return Err("حدد القرص G: لحفظ ملفات الإنقاذ؛ مفيش حفظ على قرص بديل".into());
+    }
+    Ok(PathBuf::from(r"G:\FaddaRescue"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use fadda_core::NtfsMetadataBreakdown;
+
+    #[test]
+    fn rescue_destination_cannot_fall_back_to_another_path() {
+        for invalid in ["", "C", "D", "H", "G:", r"G:\SomewhereElse"] {
+            assert!(
+                requested_rescue_destination(invalid).is_err(),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(
+            requested_rescue_destination(" g ").unwrap(),
+            Path::new(r"G:\FaddaRescue")
+        );
+    }
 
     #[test]
     fn only_explicit_full_drive_roots_are_cacheable() {

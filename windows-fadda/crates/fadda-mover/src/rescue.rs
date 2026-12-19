@@ -2,10 +2,12 @@
 //!
 //! Scans an attached secondary or external drive (e.g. a drive pulled from a non-booting PC)
 //! for offline Windows user profiles (`<drive>:\Users\<name>\Desktop|Documents|Downloads|...`)
-//! and copies rescued files read-only into a verified non-`C:` destination folder.
+//! and copies ordinary file contents into a new folder on guarded `G:`.
+//! The source is only read; this is not a full metadata-preserving migration.
 
-use std::fs;
+use fadda_core::storage::write_guard;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 #[derive(Debug, Clone)]
 pub struct OfflineProfileEntry {
@@ -88,58 +90,115 @@ pub fn scan_offline_windows_drive(
     out
 }
 
-/// Copies an offline profile folder strictly read-only into `dest_root` (must NOT be on `C:`
-/// and must NOT be on the same drive as `entry.source_path`).
+/// Copies ordinary files to a new folder on guarded `G:` without replacing any prior copy.
+/// Only the destination is opened for writing; an interrupted copy may leave partial output.
 pub fn rescue_offline_entry(
     entry: &OfflineProfileEntry,
     dest_root: &Path,
 ) -> Result<RescueOutcome, String> {
-    let dest_s = dest_root.to_string_lossy();
-    if dest_s
-        .chars()
-        .next()
-        .is_some_and(|c| c.eq_ignore_ascii_case(&'c'))
-        && dest_s.as_bytes().get(1) == Some(&b':')
-    {
-        return Err("ممنوع حفظ الملفات المُنقَذة على القرص C: — اختر قرصاً آخر".into());
-    }
-    if dest_s
-        .chars()
-        .next()
-        .is_some_and(|c| c.to_ascii_uppercase().to_string() == entry.drive_letter)
-        && dest_s.as_bytes().get(1) == Some(&b':')
-    {
-        return Err("اختر قرص حفظ مختلفاً عن القرص الجاري الإنقاذ منه".into());
+    let target = rescue_target(entry, dest_root)?;
+    let g_serial = rescue_destination_serial(&entry.source_path)?;
+    let target_guard = create_rescue_folder(&target)?;
+    // Verify the actual handle returned by the write guard too, before copying payloads.
+    if target_guard.file_id().map(|id| id.0).ok() != Some(g_serial) {
+        return Err("ما قدرناش نأكد قرص الحفظ؛ لم يُنسخ أي محتوى".into());
     }
 
-    let folder_name = entry
-        .source_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Data");
-    let target = dest_root.join(&entry.username).join(folder_name);
-    fs::create_dir_all(&target).map_err(|e| format!("تعذّر إنشاء مجلد الإنقاذ: {e}"))?;
-
-    let mut copied_files = 0u64;
-    let mut copied_bytes = 0u64;
-    copy_dir_readonly(
-        &entry.source_path,
-        &target,
-        &mut copied_files,
-        &mut copied_bytes,
-    )?;
-
+    let (copied_bytes, copied_files) =
+        crate::copy_dir_into_guarded_dir(&entry.source_path, &target_guard)
+            .map_err(|e| format!("النسخ ما اكتملش؛ ممكن تلاقي ملفات ناقصة في مجلد الحفظ: {e}"))?;
+    if copied_files == 0 {
+        return Err("ما اتنسخش أي ملف عادي؛ ممكن يكون مجلد الحفظ اتعمل".into());
+    }
     let mb = copied_bytes as f64 / (1024.0 * 1024.0);
     Ok(RescueOutcome {
         copied_files,
         copied_bytes,
         dest_path: target.clone(),
         message_ar: format!(
-            "تم إنقاذ {} ({copied_files} ملف • {mb:.1} MB) إلى {}",
+            "اتنسخ محتوى {} ({copied_files} ملف عادي • {mb:.1} MB) إلى {}",
             entry.folder_label_ar,
             target.display()
         ),
     })
+}
+
+fn rescue_target(entry: &OfflineProfileEntry, dest: &Path) -> Result<PathBuf, String> {
+    let dest_path = dest.to_str().unwrap_or_default().as_bytes();
+    match dest_path {
+        [b'C' | b'c', b':', ..] => return Err("ممنوع حفظ الملفات المُنقَذة على القرص C:".into()),
+        [b'G' | b'g', b':', b'\\' | b'/', ..] => {}
+        _ => return Err("حفظ ملفات الإنقاذ متاح على القرص المسموح G: فقط".into()),
+    }
+    if entry.drive_letter.eq_ignore_ascii_case("G") {
+        return Err("اختر قرص حفظ مختلفاً عن القرص الجاري الإنقاذ منه".into());
+    }
+
+    let username = write_guard::validate_component(&entry.username)
+        .map_err(|_| "اسم مجلد المستخدم غير مدعوم للحفظ")?;
+    let folder = entry
+        .source_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| write_guard::validate_component(n).ok())
+        .ok_or("اسم مجلد الملفات غير مدعوم للحفظ")?;
+    Ok(dest.join(username).join(folder))
+}
+
+fn create_rescue_folder(target: &Path) -> Result<write_guard::GuardedDir, String> {
+    write_guard::create_dir_exclusive(target).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            "مجلد النسخة موجود بالفعل؛ لم نستبدل أي ملفات فيه".into()
+        } else {
+            format!("تعذّر إنشاء مجلد إنقاذ جديد على G: {err}")
+        }
+    })
+}
+
+#[cfg(windows)]
+fn rescue_destination_serial(source: &Path) -> Result<u32, String> {
+    let source_serial = read_directory_volume_serial(source)
+        .map_err(|_| "ما قدرناش نحدد قرص الملفات الأصلية؛ مفيش نسخ")?;
+    let g_serial = read_directory_volume_serial(Path::new(r"G:\"))
+        .map_err(|_| "ما قدرناش نحدد قرص الحفظ G:؛ مفيش نسخ")?;
+    if source_serial == g_serial {
+        return Err("اختار قرص حفظ مختلف عن القرص الأصلي؛ مفيش نسخ".into());
+    }
+    Ok(g_serial)
+}
+
+#[cfg(not(windows))]
+fn rescue_destination_serial(_source: &Path) -> Result<u32, String> {
+    Err("حفظ ملفات الإنقاذ متاح على ويندوز فقط".into())
+}
+
+#[cfg(windows)]
+fn read_directory_volume_serial(path: &Path) -> io::Result<u32> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let dir = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = dir.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ordinary directory required",
+        ));
+    }
+    let (serial, _, _) = write_guard::handle_file_id(&dir)?;
+    if serial == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing volume serial",
+        ));
+    }
+    Ok(serial)
 }
 
 fn measure_dir_bounded(root: &Path, cap: usize) -> (u64, u64) {
@@ -173,81 +232,119 @@ fn measure_dir_bounded(root: &Path, cap: usize) -> (u64, u64) {
     (total, files)
 }
 
-fn copy_dir_readonly(
-    src: &Path,
-    dst: &Path,
-    copied_files: &mut u64,
-    copied_bytes: &mut u64,
-) -> Result<(), String> {
-    let Ok(rd) = fs::read_dir(src) else {
-        return Ok(());
-    };
-    for e in rd.flatten() {
-        let sp = e.path();
-        let Ok(m) = fs::symlink_metadata(&sp) else {
-            continue;
-        };
-        if m.file_type().is_symlink() {
-            continue;
-        }
-        let dp = dst.join(e.file_name());
-        if m.is_dir() {
-            fs::create_dir_all(&dp).map_err(|err| format!("تعذّر إنشاء مجلد: {err}"))?;
-            copy_dir_readonly(&sp, &dp, copied_files, copied_bytes)?;
-        } else if m.is_file() {
-            if let Ok(n) = fs::copy(&sp, &dp) {
-                *copied_files += 1;
-                *copied_bytes += n;
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn entry(drive: &str) -> OfflineProfileEntry {
+        OfflineProfileEntry {
+            id: "sample".into(),
+            drive_letter: drive.into(),
+            username: "أحمد".into(),
+            folder_label_ar: "أحمد / المستندات".into(),
+            source_path: PathBuf::from("source").join("Documents"),
+            size_bytes: 6,
+            file_count: 1,
+        }
+    }
 
     #[test]
-    fn scans_offline_windows_profile_and_rescues_safely() {
-        let tmp = std::env::temp_dir();
-        let root = if tmp.to_string_lossy().to_ascii_uppercase().starts_with("C:") {
-            std::env::current_dir()
-                .unwrap_or(tmp)
-                .join("target")
-                .join("fadda_test_tmp")
-        } else {
-            tmp
-        };
-        let base = root.join(format!(
-            "fadda_rescue_test_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
+    fn entry_point_refuses_unapproved_destinations_and_same_drive() {
+        // No source or destination fixture is required: these are refused before I/O.
+        for denied in [r"C:\no-write", r"E:\no-write", r"G:no-write", "no-write"] {
+            assert!(rescue_offline_entry(&entry("E"), Path::new(denied)).is_err());
+        }
+        assert!(rescue_offline_entry(&entry("g"), Path::new(r"G:\no-write"))
+            .unwrap_err()
+            .contains("مختلف"));
+        let mut invalid = entry("E");
+        invalid.username = "..".into();
+        assert!(rescue_offline_entry(&invalid, Path::new(r"G:\no-write"))
+            .unwrap_err()
+            .contains("اسم"));
+        assert_eq!(
+            rescue_target(&entry("E"), Path::new(r"G:\FaddaRescue")).unwrap(),
+            Path::new(r"G:\FaddaRescue").join("أحمد").join("Documents")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn scanning_stays_read_only_and_rescue_does_not_fall_back_to_host_storage() {
+        let base = std::env::temp_dir().join(format!(
+            "fadda_rescue_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let fake_drive = base.join("old_pc");
-        let docs = fake_drive.join("Users/Ahmed/Documents");
+        fs::create_dir(&base).unwrap();
+        let docs = base.join("Users").join("أحمد").join("Documents");
         fs::create_dir_all(&docs).unwrap();
-        fs::write(docs.join("thesis.docx"), b"important research data").unwrap();
-
-        let found = scan_offline_windows_drive("E", &fake_drive);
+        fs::write(docs.join("sample.txt"), b"source").unwrap();
+        let found = scan_offline_windows_drive("E", &base);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].username, "Ahmed");
         assert_eq!(found[0].file_count, 1);
+        assert!(rescue_offline_entry(&found[0], &base.join("not-created")).is_err());
+        assert!(rescue_offline_entry(&found[0], Path::new(r"G:\rescue")).is_err());
+        assert!(!base.join("not-created").exists());
+        assert_eq!(fs::read(docs.join("sample.txt")).unwrap(), b"source");
+        fs::remove_dir_all(base).unwrap();
+    }
 
-        let dest = base.join("rescued");
-        let out = rescue_offline_entry(&found[0], &dest).unwrap();
-        assert_eq!(out.copied_files, 1);
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a verified disposable G: fixture"]
+    fn guarded_fixture_copies_ordinary_bytes_and_refuses_to_reuse_a_profile() {
+        use std::io::Write;
+        let base = PathBuf::from(format!(
+            r"G:\FaddaRescueTest_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fixture = write_guard::create_dir_exclusive(&base).unwrap();
+        let source = fixture.create_subdir_exclusive("source").unwrap();
+        let nested = source.create_subdir_exclusive("المستندات").unwrap();
+        nested
+            .create_file_exclusive("sample.txt")
+            .unwrap()
+            .write_all(b"source")
+            .unwrap();
+        let target = base.join("copy");
+        // Exercise the same guarded reserve/copy seams. This one-volume fixture
+        // cannot exercise successful cross-volume rescue.
+        let copy = create_rescue_folder(&target).unwrap();
         assert_eq!(
-            fs::read(dest.join("Ahmed/Documents/thesis.docx")).unwrap(),
-            b"important research data"
+            crate::copy_dir_into_guarded_dir(source.path(), &copy).unwrap(),
+            (6, 1)
         );
-
-        assert!(rescue_offline_entry(&found[0], Path::new(r"C:\bad")).is_err());
-        assert!(rescue_offline_entry(&found[0], Path::new(r"E:\same_drive")).is_err());
-
-        let _ = fs::remove_dir_all(&base);
+        drop(copy);
+        let repeated = create_rescue_folder(&target).err().expect("existing copy");
+        assert!(repeated.contains("موجود بالفعل"));
+        assert_eq!(
+            fs::read(target.join("المستندات").join("sample.txt")).unwrap(),
+            b"source"
+        );
+        assert_eq!(
+            fs::read(nested.path().join("sample.txt")).unwrap(),
+            b"source"
+        );
+        // Public route refuses this fixture across different letters unless actual
+        // source and destination volumes are distinct.
+        let mut same_volume = entry("E");
+        same_volume.source_path = source.path().to_path_buf();
+        let blocked = base.join("must-not-create");
+        assert!(rescue_offline_entry(&same_volume, &blocked)
+            .unwrap_err()
+            .contains("مختلف"));
+        assert!(!blocked.exists());
+        drop(nested);
+        drop(source);
+        drop(fixture);
+        write_guard::remove_tree_guarded(&base).unwrap();
     }
 }

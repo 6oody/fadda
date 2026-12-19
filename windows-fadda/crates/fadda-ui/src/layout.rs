@@ -4608,7 +4608,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += card.h + 12.0;
         }
         TransferSubTab::DataRescue => {
-            let bar = Rect::new(x, y, w, 64.0);
+            let bar = Rect::new(x, y, w, 88.0);
             b.card(bar);
             b.text(
                 "اختار قرص موصّل واقرأ الملفات المتاحة عليه:",
@@ -4637,7 +4637,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     },
                     if active { Color::WHITE } else { p.ink },
                     if active { None } else { Some(p.border) },
-                    true,
+                    !state.transfer_busy,
                     UiAction::SelectRescueSourceDrive(d.letter.clone()),
                 );
                 px -= 6.0;
@@ -4656,7 +4656,37 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 !state.transfer_busy,
                 UiAction::ScanOfflineDrive,
             );
-            y += 76.0;
+            let destination_visible = state.rescue_destination_visible();
+            let source_is_destination = state.rescue_source_drive.eq_ignore_ascii_case("G");
+            b.text(
+                if !destination_visible {
+                    "قرص الحفظ G: غير متاح."
+                } else if source_is_destination {
+                    "اختار مصدر غير G: للحفظ."
+                } else {
+                    "الحفظ في مجلد جديد:"
+                },
+                Rect::new(bar.x + 170.0, bar.y + 64.0, (bar.w - 186.0).max(0.0), 20.0),
+                11.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                r"G:\FaddaRescue",
+                Rect::new(bar.x + 14.0, bar.y + 64.0, 148.0, 20.0),
+                11.0,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            y += bar.h + 12.0;
 
             let count = state.offline_profiles.len();
             let row_h = 62.0;
@@ -4691,12 +4721,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     }
                     b.button(
                         Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
-                        &format!("إنقاذ إلى {}:", state.appmove_target_drive),
+                        "نسخ إلى G:",
                         p.success_btn,
                         Color::rgb(12, 102, 52),
                         Color::WHITE,
                         None,
-                        !state.transfer_busy,
+                        state.rescue_copy_target(entry).is_some(),
                         UiAction::RescueOfflineProfile(i),
                     );
                     b.text(
@@ -6119,6 +6149,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rescue_copy_requires_displayed_g_and_a_current_different_source() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.appmove_target_drive = "H".into();
+        state.rescue_source_drive = "E".into();
+        state
+            .offline_profiles
+            .push(fadda_mover::OfflineProfileEntry {
+                id: "profile".into(),
+                drive_letter: "E".into(),
+                username: "أحمد".into(),
+                folder_label_ar: "أحمد / المستندات".into(),
+                source_path: PathBuf::from(r"E:\Users\أحمد\Documents"),
+                size_bytes: 6,
+                file_count: 1,
+            });
+        let action = UiAction::RescueOfflineProfile(0);
+        let layout = |state: &AppState| build_scene(state, 1060.0, 720.0, None, None);
+        let scene = layout(&state);
+        assert!(scene.hits.iter().any(|hit| hit.action == action));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: false, .. } if text == r"G:\FaddaRescue"
+        )));
+        assert_eq!(
+            state.rescue_copy_target(&state.offline_profiles[0]),
+            Some("G")
+        );
+        assert_eq!(state.appmove_target_drive, "H");
+
+        state.transfer_busy = true;
+        assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
+        state.transfer_busy = false;
+        state.rescue_source_drive = "D".into(); // One stale result from E:.
+        assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
+        state.rescue_source_drive = "G".into();
+        state.offline_profiles[0].drive_letter = "G".into();
+        assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
+
+        state.rescue_source_drive = "E".into();
+        state.offline_profiles[0].drive_letter = "E".into();
+        state.drives.retain(|drive| drive.letter != "G");
+        let scene = layout(&state);
+        assert!(!scene.hits.iter().any(|hit| hit.action == action));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text.contains("غير متاح")
+        )));
     }
 
     #[test]
