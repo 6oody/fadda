@@ -8,6 +8,18 @@ function Get-FaddaMigrationArchiveFacts([string]$Path) {
     return @{ sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash; byte_length = $file.Length }
 }
 
+# An exact invocation must produce one attempted named test and one terminal result.
+function Assert-FaddaMigrationExactTestReceipt([string]$Test, [string[]]$Lines) {
+    $starts = @($Lines | Where-Object { $_ -cmatch '^running [0-9]+ tests?$' })
+    $tests = @($Lines | Where-Object { $_ -cmatch '^test .+ \.\.\. ' })
+    $results = @($Lines | Where-Object { $_ -cmatch '^test result:' })
+    if ($starts.Count -ne 1 -or $starts[0] -cne 'running 1 test' -or
+        $tests.Count -ne 1 -or $tests[0] -cne "test $Test ... ok" -or
+        $results.Count -ne 1 -or $results[0] -cnotmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+        throw "Local migration manifest test did not prove that only the exact ignored test ran: $Test"
+    }
+}
+
 # Only called after the recommendation harness has proved ownership of its disposable G:.
 function Test-FaddaLocalMigrationFixture([string]$Work, [string]$Nonce, $Report,
     [ValidateSet('combined', 'producer', 'consumer')][string]$Role = 'combined') {
@@ -70,61 +82,64 @@ function Test-FaddaLocalMigrationFixture([string]$Work, [string]$Nonce, $Report,
             throw 'Synthetic archive changed during fixture staging'
         }
     }
-    $stdout = Join-Path $Work 'local-migration-manifest.stdout'
-    $stderr = Join-Path $Work 'local-migration-manifest.stderr'
-    $oldNonce = $env:FADDA_CI_LOCAL_MIGRATION_NONCE
-    $Report.stage = 'local-migration-manifest'
-    Assert-OwnedVolumes -CheckNonce
-    try {
-        $env:FADDA_CI_LOCAL_MIGRATION_NONCE = $Nonce
-        $start = @{
-            FilePath = (Get-Command cargo -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-            ArgumentList = @(
-                'test', '--locked', '--offline', '--release', '-p', 'fadda-mover',
-                '--test', 'local_migration_manifest', $test, '--', '--exact', '--ignored'
-            )
-            WorkingDirectory = (Split-Path -Parent $PSScriptRoot)
-            RedirectStandardOutput = $stdout
-            RedirectStandardError = $stderr
-            PassThru = $true
-        }
-        $process = Start-Process @start
+    $conflictTest = 'offline_receiver_refuses_first_file_conflict_then_restores_into_fresh_folder'
+    $cases = @(@{ test = $test; log = 'local-migration-manifest' })
+    # Reuse the proved root, but not the roundtrip's stdout or receipt.
+    if ($Role -eq 'combined') {
+        $cases += @{ test = $conflictTest; log = 'local-migration-offline-conflict' }
+    }
+    foreach ($case in $cases) {
+        $stdout = Join-Path $Work "$($case.log).stdout"
+        $stderr = Join-Path $Work "$($case.log).stderr"
+        $oldNonce = $env:FADDA_CI_LOCAL_MIGRATION_NONCE
+        $Report.stage = $case.log
+        Assert-OwnedVolumes -CheckNonce
         try {
-            if (-not $process.WaitForExit(180000)) {
-                try {
-                    $process.Kill($true)
-                    [void]$process.WaitForExit(10000)
-                } catch { }
-                throw 'Local migration manifest test timed out'
+            $env:FADDA_CI_LOCAL_MIGRATION_NONCE = $Nonce
+            $start = @{
+                FilePath = (Get-Command cargo -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+                ArgumentList = @(
+                    'test', '--locked', '--offline', '--release', '-p', 'fadda-mover',
+                    '--test', 'local_migration_manifest', $case.test, '--', '--exact', '--ignored'
+                )
+                WorkingDirectory = (Split-Path -Parent $PSScriptRoot)
+                RedirectStandardOutput = $stdout
+                RedirectStandardError = $stderr
+                PassThru = $true
             }
-            $exitCode = $process.ExitCode
+            $process = Start-Process @start
+            try {
+                if (-not $process.WaitForExit(180000)) {
+                    try {
+                        $process.Kill($true)
+                        [void]$process.WaitForExit(10000)
+                    } catch { }
+                    throw 'Local migration manifest test timed out'
+                }
+                $exitCode = $process.ExitCode
+            } finally {
+                $process.Dispose()
+            }
         } finally {
-            $process.Dispose()
+            $env:FADDA_CI_LOCAL_MIGRATION_NONCE = $oldNonce
         }
-    } finally {
-        $env:FADDA_CI_LOCAL_MIGRATION_NONCE = $oldNonce
-    }
-    Assert-OwnedVolumes -CheckNonce
-    $rootInfo = Get-Item -LiteralPath $fixtureRoot -Force
-    if (-not $rootInfo.PSIsContainer -or ($rootInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Local migration fixture root changed'
-    }
-    $remaining = @(Get-ChildItem -LiteralPath $fixtureRoot -Force)
-    $expectedNames = @('fadda-migration-owner.txt')
-    if ($Role -ne 'combined') { $expectedNames += 'transfer.faddabak' }
-    if (@(Compare-Object ($remaining.Name | Sort-Object) ($expectedNames | Sort-Object) -CaseSensitive).Count -ne 0 -or
-        @($remaining | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -ne 0 -or
-        [IO.File]::ReadAllText($marker) -cne $Nonce) {
-        throw 'Local migration fixture retained unexpected entries'
-    }
-    if ($exitCode -ne 0 -or (Get-Item -LiteralPath $stdout).Length -gt 16384) {
-        throw 'Local migration manifest test failed'
-    }
-    $lines = @(Get-Content -LiteralPath $stdout)
-    if (@($lines | Where-Object { $_ -ceq 'running 1 test' }).Count -ne 1 -or
-        @($lines | Where-Object { $_ -ceq "test $test ... ok" }).Count -ne 1 -or
-        @($lines | Where-Object { $_ -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored;' }).Count -ne 1) {
-        throw 'Local migration manifest test did not prove the exact ignored test ran'
+        Assert-OwnedVolumes -CheckNonce
+        $rootInfo = Get-Item -LiteralPath $fixtureRoot -Force
+        if (-not $rootInfo.PSIsContainer -or ($rootInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Local migration fixture root changed'
+        }
+        $remaining = @(Get-ChildItem -LiteralPath $fixtureRoot -Force)
+        $expectedNames = @('fadda-migration-owner.txt')
+        if ($Role -ne 'combined') { $expectedNames += 'transfer.faddabak' }
+        if (@(Compare-Object ($remaining.Name | Sort-Object) ($expectedNames | Sort-Object) -CaseSensitive).Count -ne 0 -or
+            @($remaining | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -ne 0 -or
+            [IO.File]::ReadAllText($marker) -cne $Nonce) {
+            throw 'Local migration fixture retained unexpected entries'
+        }
+        if ($exitCode -ne 0 -or (Get-Item -LiteralPath $stdout).Length -gt 16384) {
+            throw "Local migration manifest test failed: $($case.test)"
+        }
+        Assert-FaddaMigrationExactTestReceipt $case.test @(Get-Content -LiteralPath $stdout)
     }
     if ($Role -ne 'combined') {
         $Report.stage = 'local-migration-verify-handoff'
@@ -163,5 +178,17 @@ function Test-FaddaLocalMigrationFixture([string]$Work, [string]$Nonce, $Report,
         device_to_device_tested = $false
         network_transfer_tested = $false
     }
+    $Report.local_migration_offline_conflict = [ordered]@{
+        passed = $true
+        test = $conflictTest
+        exact_test_count = 1
+        scope = 'same owned synthetic NTFS volume'
+        first_entry_conflict_preserved = $true
+        clean_retry_selected_files = 3
+        archive_unchanged = $true
+        device_to_device_tested = $false
+        network_transfer_tested = $false
+    }
     Write-Output "LOCAL_MIGRATION_MANIFEST_PASS: $test (same owned synthetic NTFS volume)"
+    Write-Output "LOCAL_MIGRATION_MANIFEST_PASS: $conflictTest (same owned synthetic NTFS volume)"
 }

@@ -102,7 +102,13 @@ export default function Explorer() {
     onError: () => toast({ title: "فشل الفحص", variant: "destructive" }),
   });
   const deleteItem = (id: string) => del.mutate({ data: { itemId: id, bypassQuarantine: false } }, {
-    onSuccess: (r) => { invalidate(); toast({ title: `حُرّر ${bytes(r.freedBytes)}` }); },
+    onSuccess: (r) => {
+      invalidate();
+      toast({
+        title: r.deletedCount > 0 ? `اتنقل ${r.deletedCount} عنصر للحجر` : "ما اتنقلش أي عنصر للحجر",
+        ...(r.skippedCount > 0 ? { description: `لم يُنقل ${r.skippedCount} عنصر` } : {}),
+      });
+    },
     onError: () => toast({ title: "تعذّر الحذف", variant: "destructive" }),
   });
 

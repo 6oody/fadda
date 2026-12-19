@@ -1033,6 +1033,7 @@ pub struct AppState {
     pub selected_smart_ids: HashSet<String>,
     pub expanded_item_idx: Option<usize>,
     pub clean_scan_id: u64,
+    cleaner_analyze_pending: Option<(u64, String)>,
     pub completed_clean_scan: Option<u64>,
     pub selected_safe_paths: HashSet<PathBuf>,
     pub pending_clean: Option<CleanupSelection>,
@@ -1123,6 +1124,7 @@ impl AppState {
             selected_smart_ids: HashSet::new(),
             expanded_item_idx: None,
             clean_scan_id: 0,
+            cleaner_analyze_pending: None,
             completed_clean_scan: None,
             selected_safe_paths: HashSet::new(),
             pending_clean: None,
@@ -1321,6 +1323,38 @@ impl AppState {
         self.clean_scan_id
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn submit_clean_scan(&mut self, cmd_tx: &Sender<WorkerCmd>) {
+        let scan_id = self.begin_clean_scan();
+        let drive = self.cleaner_drive.clone();
+        self.cleaner_busy = true;
+        self.cleaner_status = None;
+        self.cleaner_analyze_pending = None;
+        if cmd_tx
+            .send(WorkerCmd::Analyze {
+                drive: drive.clone(),
+                scan_id,
+            })
+            .is_ok()
+        {
+            // The queue received the request; it does not tell us when analysis starts.
+            self.cleaner_analyze_pending = Some((scan_id, drive));
+        } else {
+            self.cleaner_busy = false;
+            self.cleaner_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "تعذّر بدء الفحص".into(),
+            });
+        }
+    }
+
+    pub(crate) fn pending_clean_scan_drive(&self) -> Option<&str> {
+        self.cleaner_analyze_pending
+            .as_ref()
+            .filter(|(id, _)| self.cleaner_busy && *id == self.clean_scan_id)
+            .map(|(_, drive)| drive.as_str())
+    }
+
     pub fn safe_page_count(&self) -> usize {
         self.pending_clean
             .as_ref()
@@ -1477,6 +1511,7 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
+                self.cleaner_analyze_pending = None;
                 if scan_id != self.clean_scan_id
                     || !drive.eq_ignore_ascii_case(&self.cleaner_drive)
                     || !self

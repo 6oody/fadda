@@ -27,6 +27,13 @@ function iconFor(it: CleanupItem) {
 type Filter = "ALL" | "SAFE" | "REVIEW" | "PROTECTED";
 const filters: [Filter, string][] = [["ALL", "الكل"], ["SAFE", "آمن"], ["REVIEW", "مراجعة"], ["PROTECTED", "محمي"]];
 
+function quarantineToastCopy(movedCount: number, skippedCount: number) {
+  return {
+    title: movedCount > 0 ? `اتنقل ${movedCount} عنصر للحجر` : "ما اتنقلش أي عنصر للحجر",
+    ...(skippedCount > 0 ? { description: `لم يُنقل ${skippedCount} عنصر` } : {}),
+  };
+}
+
 export default function Cleaner() {
   const { drive } = useDrive();
   const [filter, setFilter] = useState<Filter>("ALL");
@@ -59,7 +66,7 @@ export default function Cleaner() {
   const deleteOne = (it: CleanupItem) => {
     setGone((g) => new Set(g).add(it.id));
     del.mutate({ data: { itemId: it.id, bypassQuarantine: false } }, {
-      onSuccess: (r) => { setCanUndo(true); invalidate(); toast({ title: `حُرّر ${bytes(r.freedBytes)}`, action: undoAction }); },
+      onSuccess: (r) => { setCanUndo(true); invalidate(); toast({ ...quarantineToastCopy(r.deletedCount, r.skippedCount), action: undoAction }); },
       onError: () => {
         setGone((g) => { const n = new Set(g); n.delete(it.id); return n; });
         toast({ title: "تعذّر الحذف", variant: "destructive" });
@@ -69,7 +76,7 @@ export default function Cleaner() {
 
   const deleteAllSafe = () =>
     batch.mutate({ data: { allSafe: true, driveLetter: drive } }, {
-      onSuccess: (r) => { setCanUndo(true); invalidate(); toast({ title: `حُرّر ${bytes(r.freedBytes)}`, action: undoAction }); },
+      onSuccess: (r) => { setCanUndo(true); invalidate(); toast({ ...quarantineToastCopy(r.deletedCount, r.skippedCount), action: undoAction }); },
       onError: () => toast({ title: "تعذّر المسح", variant: "destructive" }),
     });
 

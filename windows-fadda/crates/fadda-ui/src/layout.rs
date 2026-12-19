@@ -1370,13 +1370,13 @@ const HOME_SPACE: [HomeRow; 2] = [
         HomeGoal::Clean,
         IconKind::Cleaner,
         "فضّي مساحة",
-        "راجع الترشيحات قبل التنظيف.",
+        "ترشيحات للقرص اللي تختاره.",
     ),
     HomeRow::new(
         HomeGoal::InspectDrives,
         IconKind::Folder,
         "استعرض الأقراص",
-        "شوف أسماء الملفات على الأقراص.",
+        "حصر الأسماء عبر أقراص NTFS الثابتة.",
     ),
 ];
 const HOME_FILES: [HomeRow; 3] = [
@@ -2198,8 +2198,19 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             rect: Rect::new(hero_rect.right() - pad - 28.0, hy + 6.0, 26.0, 26.0),
             color: p.accent,
         });
+        let (heading, detail) = if let Some(drive) = state.pending_clean_scan_drive() {
+            (
+                format!("في انتظار نتيجة فحص القرص {drive}:"),
+                "النتائج الجديدة لسه مش جاهزة.",
+            )
+        } else {
+            (
+                format!("جارٍ فحص القرص {}: بأمان...", state.cleaner_drive),
+                "يتم التحقق من القواعد الآمنة وفهرس الملفات في الخلفية بدون تجميد الواجهة",
+            )
+        };
         b.text(
-            format!("جارٍ فحص القرص {}: بأمان...", state.cleaner_drive),
+            heading,
             Rect::new(inner_x, hy, inner_w - 38.0, 34.0),
             18.0,
             TextWeight::Bold,
@@ -2210,7 +2221,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
         b.text(
-            "يتم التحقق من القواعد الآمنة وفهرس الملفات في الخلفية بدون تجميد الواجهة",
+            detail,
             Rect::new(inner_x, hy + 38.0, inner_w, 22.0),
             12.5,
             TextWeight::Regular,
@@ -4742,7 +4753,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             b.button(
                 Rect::new(bar.x + 14.0, bar.y + 14.0, 136.0, 36.0),
                 if state.transfer_busy {
-                    "جارٍ الفحص..."
+                    "العملية جارية…"
                 } else {
                     "فحص القرص"
                 },
@@ -6575,7 +6586,7 @@ mod tests {
 
     #[test]
     fn cleaner_first_results_do_not_claim_unverified_scan_coverage() {
-        use crate::state::WorkerEvent;
+        use crate::state::{WorkerCmd, WorkerEvent};
         use crate::UiSummary;
         use fadda_core::{
             drives::NativeDriveInfo, FaddaSettings, ScanCompletenessReport, ScanMode,
@@ -6626,15 +6637,30 @@ mod tests {
             permission_denied_dirs: 1,
             ..Default::default()
         };
+        let (tx, inbox) = std::sync::mpsc::channel();
         for (warm_path, coverage) in [
             (false, None),
             (false, Some(report.arabic_status_line())),
             (true, None),
         ] {
-            let scan_id = state.begin_clean_scan();
-            state.cleaner_busy = true;
+            state.submit_clean_scan(&tx);
+            let WorkerCmd::Analyze { drive, scan_id } = inbox.try_recv().unwrap() else {
+                panic!("expected the inert Analyze request");
+            };
+            assert_eq!(drive, "G");
+            let pending = build(&state);
+            assert!(has_text(&pending, "في انتظار نتيجة فحص القرص G:"));
+            assert!(has_text(&pending, "النتائج الجديدة لسه مش جاهزة."));
+            assert!(!has_text(&pending, "جارٍ فحص القرص"));
+            assert!(!has_text(&pending, "تحديث الفحص") && !has_text(&pending, "فحص جديد"));
+            assert!(pending.keyboard_target(&UiAction::RunAnalyze).is_none());
+            assert!(pending
+                .keyboard_target(&UiAction::RequestConfirmClean)
+                .is_none());
+            assert!(state.completed_clean_scan.is_none());
+
             state.apply_event(WorkerEvent::Analyzed {
-                drive: "G".into(),
+                drive,
                 scan_id,
                 summary: UiSummary::from_items(&[], 75, warm_path, None, None, coverage.clone()),
                 items: vec![],
@@ -6643,6 +6669,7 @@ mod tests {
             });
             assert_eq!(state.completed_clean_scan, Some(scan_id));
             let result = build(&state);
+            assert!(!has_text(&result, "في انتظار نتيجة فحص القرص"));
             assert!(has_text(&result, "قرص الفحص:"));
             assert!(has_text(&result, "ما ظهرش عناصر آمنة للحجر في النتائج دي."));
             assert!(has_text(&result, "لا توجد عناصر معروضة للحجر"));
@@ -6659,6 +6686,35 @@ mod tests {
                 .keyboard_target(&UiAction::RequestConfirmClean)
                 .is_none());
             no_unproved_claims(&result);
+        }
+    }
+
+    #[test]
+    fn compact_home_distinguishes_single_drive_recommendations_from_ntfs_inventory() {
+        let state = AppState::new(r"G:\FaddaData".into(), false, false, false);
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        for (goal, subtitle, y) in [
+            (HomeGoal::Clean, "ترشيحات للقرص اللي تختاره.", 130.0),
+            (
+                HomeGoal::InspectDrives,
+                "حصر الأسماء عبر أقراص NTFS الثابتة.",
+                188.0,
+            ),
+        ] {
+            let action = UiAction::OpenHomeGoal(goal);
+            let row = scene.keyboard_target(&action).expect("Home task row").rect;
+            assert_eq!(row, Rect::new(31.0, y, 346.0, 58.0));
+            assert_eq!(
+                scene.keyboard_activation(&action, false).as_ref(),
+                Some(&action)
+            );
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::Text { text, rect, rtl: true, wrap: true, .. }
+                    if text == subtitle
+                        && row.intersect(*rect) == Some(*rect)
+                        && scene.content_viewport.intersect(*rect) == Some(*rect)
+            )));
         }
     }
 
@@ -6938,7 +6994,18 @@ mod tests {
         assert_eq!(state.appmove_target_drive, "H");
 
         state.transfer_busy = true;
-        assert!(!layout(&state).hits.iter().any(|hit| hit.action == action));
+        let busy = layout(&state);
+        assert!(!busy
+            .hits
+            .iter()
+            .any(|hit| { hit.action == action || hit.action == UiAction::ScanOfflineDrive }));
+        assert!(busy.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: true, .. } if text == "العملية جارية…"
+        )));
+        assert!(!busy.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. }
+                if text.contains("جارٍ الفحص") || text.contains("جارٍ النسخ") || text.contains("اتنسخ")
+        )));
         state.transfer_busy = false;
         state.rescue_source_drive = "D".into(); // One stale result from E:.
         let stale = layout(&state);

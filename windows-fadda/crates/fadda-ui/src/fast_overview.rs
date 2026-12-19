@@ -669,7 +669,38 @@ mod tests {
             assert!(state.fast_overview.busy());
             if stop_requested {
                 state.fast_overview.cancel();
-                assert!(state.fast_overview.cancelling());
+                // A live sender can be waiting on I/O without an End or a disconnect.
+                assert!(!drain_fake_worker(&mut state, &inbox));
+                sender
+                    .send(WorkerEvent::FastOverview(evt(&job, ready(b'Y'))))
+                    .unwrap();
+                assert!(!drain_fake_worker(&mut state, &inbox));
+                let view = &state.fast_overview;
+                assert!(view.busy() && view.cancelling());
+                assert_eq!(view.end(), None);
+                assert_eq!(view.progress_summary().unwrap().confirmed, 1);
+                assert_eq!(view.progress_summary().unwrap().scanning, 1);
+
+                let scene = build_scene(&state, 640.0, 460.0, None, None);
+                let waiting = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, .. }
+                            if text.starts_with("جارٍ الإيقاف بعد انتهاء طلب ويندوز الجاري") =>
+                        {
+                            Some(text)
+                        }
+                        _ => None,
+                    })
+                    .expect("Stop is pending until the worker reports a terminal event");
+                assert!(waiting.contains("أقراص تأكد فحصها: 1"));
+                assert!(waiting.contains("قيد الفحص: 1"));
+                assert!(!waiting.contains('%') && !waiting.contains('٪'));
+                assert!(scene.keyboard_target(&UiAction::RunFastOverview).is_none());
+                assert!(scene
+                    .keyboard_target(&UiAction::CancelFastOverview)
+                    .is_none());
             }
             drop(sender); // No terminal event, and no real worker, I/O or timeout.
             assert!(drain_fake_worker(&mut state, &inbox));

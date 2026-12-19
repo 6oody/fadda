@@ -1388,23 +1388,7 @@ impl WindowHost {
             UiAction::RunAnalyze => {
                 if !self.state.cleaner_busy && !self.state.drives.is_empty() {
                     self.keyboard_focus = None;
-                    let scan_id = self.state.begin_clean_scan();
-                    self.state.cleaner_busy = true;
-                    self.state.cleaner_status = None;
-                    if self
-                        .cmd_tx
-                        .send(WorkerCmd::Analyze {
-                            drive: self.state.cleaner_drive.clone(),
-                            scan_id,
-                        })
-                        .is_err()
-                    {
-                        self.state.cleaner_busy = false;
-                        self.state.cleaner_status = Some(StatusBanner {
-                            tone: StatusTone::Error,
-                            text: "تعذّر بدء الفحص".into(),
-                        });
-                    }
+                    self.state.submit_clean_scan(&self.cmd_tx);
                 }
             }
             UiAction::PickDuplicateFiles => {
