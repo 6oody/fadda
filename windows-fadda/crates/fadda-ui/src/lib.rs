@@ -8,6 +8,8 @@ pub mod duplicate_review;
 pub mod fast_overview;
 pub mod layout;
 pub mod profile_advisory;
+#[cfg(any(windows, test))]
+mod startup_placement;
 pub mod state;
 #[cfg(windows)]
 mod win_d2d;

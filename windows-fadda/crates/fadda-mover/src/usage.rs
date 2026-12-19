@@ -42,7 +42,7 @@ pub struct RegistryAppEntry {
     pub version: String,
     pub install_location: Option<PathBuf>,
     pub install_date_unix: Option<u64>,
-    pub estimated_size_bytes: u64,
+    pub estimated_size_bytes: Option<u64>,
     pub uninstall_cmd: Option<String>,
     pub repair_cmd: Option<String>,
 }
@@ -613,7 +613,7 @@ mod win_usage {
                 let version = read_str(hk, "DisplayVersion").unwrap_or_default();
                 let install_loc = read_str(hk, "InstallLocation");
                 let install_date = read_str(hk, "InstallDate");
-                let est_kb = read_dword(hk, "EstimatedSize").unwrap_or(0) as u64;
+                let est_kb = read_dword(hk, "EstimatedSize");
                 let uninstall_cmd = read_str(hk, "UninstallString");
                 let repair_cmd = read_str(hk, "ModifyPath");
                 let display_icon = read_str(hk, "DisplayIcon");
@@ -654,7 +654,7 @@ mod win_usage {
                     version,
                     install_location: inferred_dir,
                     install_date_unix: install_date.as_deref().and_then(parse_yyyymmdd_to_unix),
-                    estimated_size_bytes: est_kb.saturating_mul(1024),
+                    estimated_size_bytes: est_kb.map(|kb| u64::from(kb) * 1024),
                     uninstall_cmd,
                     repair_cmd,
                 });

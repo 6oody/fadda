@@ -47,6 +47,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Provenance of the application size shown in native inventory rows.
+/// These categories do not measure allocated or reclaimable storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppSizeOrigin {
+    ObservedFolder,
+    InstallerEstimate,
+    MoveRecord,
+    Unavailable,
+}
+
 #[derive(Debug, Clone)]
 pub struct DetectedApp {
     pub id: String,
@@ -58,6 +68,7 @@ pub struct DetectedApp {
     pub original_drive_letter: String,
     pub install_path: PathBuf,
     pub size_bytes: u64,
+    pub size_origin: AppSizeOrigin,
     pub file_count: u64,
     pub is_movable: bool,
     pub block_reason_ar: Option<String>,
@@ -1898,6 +1909,7 @@ impl AppMover {
                 original_drive_letter: r.original_drive.clone(),
                 install_path: orig,
                 size_bytes: r.size_bytes,
+                size_origin: AppSizeOrigin::MoveRecord,
                 file_count: r.file_count,
                 is_movable: true,
                 block_reason_ar: None,
@@ -2043,6 +2055,7 @@ impl AppMover {
                     original_drive_letter: drive_letter,
                     install_path: p,
                     size_bytes,
+                    size_origin: AppSizeOrigin::ObservedFolder,
                     file_count,
                     is_movable,
                     block_reason_ar,
@@ -2099,6 +2112,7 @@ impl AppMover {
                 "reg-{:x}",
                 fnv1a_64(ra.display_name.to_ascii_lowercase().as_bytes())
             );
+            let (size_bytes, size_origin) = registry_app_size(ra.estimated_size_bytes);
             apps.push(DetectedApp {
                 id,
                 name: ra.display_name,
@@ -2108,7 +2122,8 @@ impl AppMover {
                 drive_letter: drive_letter.clone(),
                 original_drive_letter: drive_letter,
                 install_path,
-                size_bytes: ra.estimated_size_bytes,
+                size_bytes,
+                size_origin,
                 file_count: 0,
                 is_movable,
                 block_reason_ar,
@@ -2605,6 +2620,15 @@ impl AppMover {
     }
 }
 
+// Keep the legacy numeric zero only for sorting and existing serialization
+// when there is no installer estimate; native presentation uses the origin.
+fn registry_app_size(estimated_bytes: Option<u64>) -> (u64, AppSizeOrigin) {
+    match estimated_bytes {
+        Some(bytes) => (bytes, AppSizeOrigin::InstallerEstimate),
+        None => (0, AppSizeOrigin::Unavailable),
+    }
+}
+
 fn app_move_source_cleanup_label(source_drive: &str) -> String {
     format!(
         "محاولة إزالة النسخة الاحتياطية من المصدر {source_drive}: (المساحة اللي اتوفّرت مش مقاسة)"
@@ -2668,6 +2692,19 @@ mod tests {
     }
 
     #[test]
+    fn registry_size_preserves_zero_and_missing_with_unchanged_numeric_values() {
+        assert_eq!(
+            registry_app_size(Some(4096)),
+            (4096, AppSizeOrigin::InstallerEstimate)
+        );
+        assert_eq!(
+            registry_app_size(Some(0)),
+            (0, AppSizeOrigin::InstallerEstimate)
+        );
+        assert_eq!(registry_app_size(None), (0, AppSizeOrigin::Unavailable));
+    }
+
+    #[test]
     fn app_move_cleanup_receipt_reports_attempt_and_unmeasured_source_space() {
         for (source, expected) in [
             (
@@ -2711,6 +2748,7 @@ mod tests {
             original_drive_letter: "C".into(),
             install_path: PathBuf::from(r"C:\Program Files\Dummy"),
             size_bytes: 0,
+            size_origin: AppSizeOrigin::Unavailable,
             file_count: 0,
             is_movable: false,
             block_reason_ar: None,

@@ -159,6 +159,87 @@ mod walk {
     }
 }
 
+#[cfg(any(windows, test))]
+use fadda_ui::batch_scan::{BatchView, VolumeKey, VolumeState};
+#[cfg(any(windows, test))]
+use std::fmt::Arguments;
+
+#[cfg(any(windows, test))]
+enum Slot {
+    Verified(VolumeKey),
+    Skip(&'static str),
+    Unavailable(String),
+}
+
+/// Emit the existing terminal receipt after the worker drains. The sinks add
+/// exactly one newline per record and preserve stdout/stderr separation.
+#[cfg(any(windows, test))]
+fn emit_receipt(
+    slots: Vec<(u8, Slot)>,
+    results: Option<&BatchView<walk::Counts>>,
+    was_cancelled: bool,
+    mut stdout: impl FnMut(Arguments<'_>),
+    mut stderr: impl FnMut(Arguments<'_>),
+) -> i32 {
+    let mut failed = !slots
+        .iter()
+        .any(|(_, slot)| matches!(slot, Slot::Verified(_)));
+    for (letter, slot) in slots {
+        let drive = char::from(letter);
+        match slot {
+            Slot::Verified(key) => match results.and_then(|view| view.volume(&key)) {
+                Some(VolumeState::Complete(counts)) => {
+                    let errors = counts.errors();
+                    let partial = counts.is_partial();
+                    failed |= partial;
+                    let status = if partial { "partial" } else { "complete" };
+                    stdout(format_args!(
+                        "{drive}: status={status} files={} dirs={} logical_bytes={} skipped={} errors={}",
+                        counts.files, counts.dirs, counts.logical_bytes, counts.skipped, errors,
+                    ));
+                    if errors > 0 {
+                        stderr(format_args!(
+                            "{drive}: inventory_error_detail enumeration={} metadata={} directory_open={}",
+                            counts.enumeration_errors,
+                            counts.metadata_errors,
+                            counts.directory_open_errors,
+                        ));
+                    }
+                }
+                Some(VolumeState::Failed(error)) => {
+                    failed = true;
+                    stdout(format_args!("{drive}: status=unavailable detail={error}"));
+                }
+                Some(VolumeState::Interrupted) => {
+                    stdout(format_args!("{drive}: status=interrupted"))
+                }
+                Some(VolumeState::NotScanned) => {
+                    stdout(format_args!("{drive}: status=not_scanned"))
+                }
+                _ => {
+                    failed = true;
+                    stdout(format_args!("{drive}: status=not_scanned"));
+                }
+            },
+            Slot::Skip(reason) => stdout(format_args!("{drive}: status=skipped reason={reason}")),
+            Slot::Unavailable(error) => {
+                failed = true;
+                stdout(format_args!("{drive}: status=unavailable detail={error}"));
+            }
+        }
+    }
+    if was_cancelled {
+        stdout(format_args!("batch=cancelled"));
+        130
+    } else if failed {
+        stdout(format_args!("batch=incomplete"));
+        1
+    } else {
+        stdout(format_args!("batch=complete"));
+        0
+    }
+}
+
 #[cfg(windows)]
 pub(crate) use windows::{fixed_guid, inventory_drive_mask, inventory_stopped, ConsoleGuard};
 
@@ -169,10 +250,10 @@ pub(crate) fn run() -> i32 {
 
 #[cfg(windows)]
 mod windows {
-    use super::walk;
+    use super::{emit_receipt, walk, Slot};
     use fadda_ui::batch_scan::{
         run_batch, BatchPlan, BatchView, Progress, ScanCancel, ScanEpoch, ScanPhase, Update,
-        VolumeKey, VolumeState,
+        VolumeKey,
     };
     use std::collections::BTreeSet;
     use std::io;
@@ -270,12 +351,6 @@ mod windows {
             return Ok(None);
         }
         query_guid(letter).map(Some)
-    }
-
-    enum Slot {
-        Verified(VolumeKey),
-        Skip(&'static str),
-        Unavailable(String),
     }
 
     fn discover(mask: u32) -> Vec<(u8, Slot)> {
@@ -376,7 +451,6 @@ mod windows {
             .collect();
 
         println!("mode=metadata_walk scope=fixed_local_drive_letters report=read_only");
-        let mut failed = volumes.is_empty();
         let mut was_cancelled = STOP.load(Ordering::Relaxed);
         let mut results = None;
         if !volumes.is_empty() {
@@ -413,56 +487,13 @@ mod windows {
             results = Some(view);
         }
 
-        for (letter, slot) in slots {
-            let drive = char::from(letter);
-            match slot {
-                Slot::Verified(key) => match results.as_ref().and_then(|view| view.volume(&key)) {
-                    Some(VolumeState::Complete(counts)) => {
-                        let errors = counts.errors();
-                        let partial = counts.is_partial();
-                        failed |= partial;
-                        let status = if partial { "partial" } else { "complete" };
-                        println!(
-                            "{drive}: status={status} files={} dirs={} logical_bytes={} skipped={} errors={}",
-                            counts.files, counts.dirs, counts.logical_bytes, counts.skipped, errors,
-                        );
-                        if errors > 0 {
-                            eprintln!(
-                                "{drive}: inventory_error_detail enumeration={} metadata={} directory_open={}",
-                                counts.enumeration_errors,
-                                counts.metadata_errors,
-                                counts.directory_open_errors,
-                            );
-                        }
-                    }
-                    Some(VolumeState::Failed(error)) => {
-                        failed = true;
-                        println!("{drive}: status=unavailable detail={error}");
-                    }
-                    Some(VolumeState::Interrupted) => println!("{drive}: status=interrupted"),
-                    Some(VolumeState::NotScanned) => println!("{drive}: status=not_scanned"),
-                    _ => {
-                        failed = true;
-                        println!("{drive}: status=not_scanned");
-                    }
-                },
-                Slot::Skip(reason) => println!("{drive}: status=skipped reason={reason}"),
-                Slot::Unavailable(error) => {
-                    failed = true;
-                    println!("{drive}: status=unavailable detail={error}");
-                }
-            }
-        }
-        if was_cancelled {
-            println!("batch=cancelled");
-            130
-        } else if failed {
-            println!("batch=incomplete");
-            1
-        } else {
-            println!("batch=complete");
-            0
-        }
+        emit_receipt(
+            slots,
+            results.as_ref(),
+            was_cancelled,
+            |line| println!("{line}"),
+            |line| eprintln!("{line}"),
+        )
     }
 }
 
@@ -564,6 +595,164 @@ mod tests {
         };
         assert_eq!(multiple.errors(), 9);
         assert!(multiple.is_partial());
+    }
+
+    fn fake_volume(letter: char) -> VolumeKey {
+        VolumeKey {
+            mount: PathBuf::from(format!("{letter}:\\")),
+            identity: format!("fixture-{letter}"),
+        }
+    }
+
+    fn assert_receipt(
+        slots: Vec<(u8, Slot)>,
+        results: Option<&BatchView<walk::Counts>>,
+        expected_exit: i32,
+        expected_lines: &[(&str, &str)],
+    ) {
+        use std::cell::RefCell;
+
+        let lines = RefCell::new(Vec::new());
+        let code = emit_receipt(
+            slots,
+            results,
+            results.is_some_and(|view| view.finished() == Some(true)),
+            |line| lines.borrow_mut().push(("stdout", format!("{line}\n"))),
+            |line| lines.borrow_mut().push(("stderr", format!("{line}\n"))),
+        );
+        assert_eq!(code, expected_exit);
+        let lines = lines.into_inner();
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|(sink, line)| (*sink, line.as_str()))
+            .collect();
+        assert_eq!(lines, expected_lines);
+    }
+
+    #[test]
+    fn mixed_receipt_keeps_complete_volume_and_reports_partial_sibling() {
+        use fadda_ui::batch_scan::{run_batch, BatchPlan, ScanEpoch};
+
+        let (x, y) = (fake_volume('X'), fake_volume('Y'));
+        let plan = BatchPlan::new(ScanEpoch(1), vec![x.clone(), y.clone()]).unwrap();
+        let mut results = BatchView::new(&plan);
+        run_batch(
+            &plan,
+            |key, _, _| {
+                Ok(walk::Counts {
+                    files: 2,
+                    dirs: 1,
+                    logical_bytes: 128,
+                    directory_open_errors: if *key == y { 1 } else { 0 },
+                    ..Default::default()
+                })
+            },
+            |event| assert!(results.apply(event)),
+        );
+        assert_eq!(results.finished(), Some(false));
+        assert_receipt(
+            vec![(b'X', Slot::Verified(x)), (b'Y', Slot::Verified(y))],
+            Some(&results),
+            1,
+            &[
+                (
+                    "stdout",
+                    "X: status=complete files=2 dirs=1 logical_bytes=128 skipped=0 errors=0\n",
+                ),
+                (
+                    "stdout",
+                    "Y: status=partial files=2 dirs=1 logical_bytes=128 skipped=0 errors=1\n",
+                ),
+                (
+                    "stderr",
+                    "Y: inventory_error_detail enumeration=0 metadata=0 directory_open=1\n",
+                ),
+                ("stdout", "batch=incomplete\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn receipt_keeps_skips_and_missing_rows_distinct_from_success() {
+        use fadda_ui::batch_scan::{run_batch, BatchPlan, ScanEpoch};
+
+        let x = fake_volume('X');
+        let skip = || (b'R', Slot::Skip("not_fixed_local"));
+        let discovery_failure = || (b'S', Slot::Unavailable("fixture discovery failed".into()));
+        let skipped = ("stdout", "R: status=skipped reason=not_fixed_local\n");
+        let unavailable = (
+            "stdout",
+            "S: status=unavailable detail=fixture discovery failed\n",
+        );
+        let incomplete = ("stdout", "batch=incomplete\n");
+        assert_receipt(vec![skip()], None, 1, &[skipped, incomplete]);
+        assert_receipt(
+            vec![discovery_failure(), (b'X', Slot::Verified(x.clone()))],
+            None,
+            1,
+            &[
+                unavailable,
+                ("stdout", "X: status=not_scanned\n"),
+                incomplete,
+            ],
+        );
+
+        let plan = BatchPlan::new(ScanEpoch(2), vec![x.clone()]).unwrap();
+        let mut results = BatchView::new(&plan);
+        run_batch(
+            &plan,
+            |_, _, _| Ok(walk::Counts::default()),
+            |ev| assert!(results.apply(ev)),
+        );
+        assert_receipt(
+            vec![skip(), (b'X', Slot::Verified(x))],
+            Some(&results),
+            0,
+            &[
+                skipped,
+                (
+                    "stdout",
+                    "X: status=complete files=0 dirs=0 logical_bytes=0 skipped=0 errors=0\n",
+                ),
+                ("stdout", "batch=complete\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn cancelled_receipt_keeps_worker_failure_interruption_and_waiting_rows() {
+        use fadda_ui::batch_scan::{BatchPlan, ScanEpoch, ScanEvent, Update};
+
+        let (x, y, z) = (fake_volume('X'), fake_volume('Y'), fake_volume('Z'));
+        let epoch = ScanEpoch(3);
+        let plan = BatchPlan::new(epoch, vec![x.clone(), y.clone(), z.clone()]).unwrap();
+        let mut results = BatchView::<walk::Counts>::new(&plan);
+        for update in [
+            Update::Started(x.clone()),
+            Update::Failed(x.clone(), "fixture worker failed".into()),
+            Update::Started(y.clone()),
+            Update::Finished { cancelled: true },
+        ] {
+            assert!(results.apply(ScanEvent { epoch, update }));
+        }
+        assert_receipt(
+            vec![
+                (b'X', Slot::Verified(x)),
+                (b'Y', Slot::Verified(y)),
+                (b'Z', Slot::Verified(z)),
+            ],
+            Some(&results),
+            130,
+            &[
+                (
+                    "stdout",
+                    "X: status=unavailable detail=fixture worker failed\n",
+                ),
+                ("stdout", "Y: status=interrupted\n"),
+                ("stdout", "Z: status=not_scanned\n"),
+                ("stdout", "batch=cancelled\n"),
+            ],
+        );
     }
 
     #[test]

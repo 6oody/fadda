@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$RunnerEnvironment)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$fixtureStartShortcut = 'فضّي — نضّف جهازك بأمان.lnk'
 
 if ($RunnerEnvironment -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Installer smoke test is restricted to a disposable GitHub-hosted Windows runner'
@@ -44,7 +45,7 @@ function Read-FixtureStartShortcutMismatch([string]$Group, [string]$Installed) {
     if (-not $groupInfo.PSIsContainer -or ($groupInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Installer did not create a plain fixture Start menu group'
     }
-    $linkInfo = Get-Item -LiteralPath (Join-Path $Group 'فضّي — نضّف جهازك بأمان.lnk') -Force
+    $linkInfo = Get-Item -LiteralPath (Join-Path $Group $fixtureStartShortcut) -Force
     if ($linkInfo.PSIsContainer -or ($linkInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Expected one plain fixture Start menu shortcut'
     }
@@ -163,6 +164,20 @@ public static class FaddaCiNativeShortcut
     return (Get-StartShortcutMismatch $Installed $fields[0] $fields[1])
 }
 
+function Test-FixtureStartShortcutPresent([string]$Group) {
+    try {
+        $groupInfo = Get-Item -LiteralPath $Group -Force -ErrorAction Stop
+        if (-not $groupInfo.PSIsContainer -or ($groupInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Refusing to inspect a changed fixture Start menu group after uninstall'
+        }
+        # Check the exact directory entry, not whether its target can be resolved.
+        return (@(Get-ChildItem -LiteralPath $Group -Filter $fixtureStartShortcut -Name -Force -ErrorAction Stop |
+            Where-Object { $_ -ieq $fixtureStartShortcut }).Count -ne 0)
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        return $false
+    }
+}
+
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $setup = @(Get-ChildItem -LiteralPath (Join-Path $root 'installer\Output') -Filter 'Fadda-Setup-*-UNSIGNED.exe' -File)
 if ($setup.Count -ne 1) { throw 'Expected one compiled unsigned installer' }
@@ -227,13 +242,18 @@ foreach ($path in @($fixture, $app, $uninstaller[0].FullName)) {
 $uninstallExe = $uninstaller[0].FullName
 $code = Invoke-Bounded $uninstallExe @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$uninstallLog") 60
 if ($code -ne 0) { throw "Fixture uninstall failed (exit $code)" }
-for ($i = 0; $i -lt 40 -and ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $uninstallExe)); $i++) {
+for ($i = 0; $i -lt 40 -and ((Test-Path -LiteralPath $installed) -or
+    (Test-Path -LiteralPath $uninstallExe) -or (Test-FixtureStartShortcutPresent $startGroup)); $i++) {
     Start-Sleep -Milliseconds 250
 }
 if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $uninstallExe)) {
     throw 'Fixture uninstaller left the executable or uninstaller in place'
 }
+if (Test-FixtureStartShortcutPresent $startGroup) {
+    throw 'Fixture uninstaller left its Start menu shortcut in place'
+}
+Write-Output 'Fixture Start menu shortcut removal passed: exact shortcut entry absent'
 if ($shortcutMismatch) {
     throw "C: rejection, G: install, offscreen render and uninstall passed; Start menu shortcut $shortcutMismatch"
 }
-Write-Output 'Installer smoke passed: C: blocked, G: install, Start shortcut metadata, offscreen installed render and uninstall'
+Write-Output 'Installer smoke passed: C: blocked, G: install, Start shortcut metadata and removal, offscreen installed render and uninstall'

@@ -12,7 +12,7 @@ use crate::state::{
     UndeleteSubTab,
 };
 use fadda_core::SmartFileCategory;
-use fadda_mover::AppUsageStatus;
+use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
 use fadda_undelete::{validate_recovery_destination, Recoverability};
 use std::path::{Path, PathBuf};
 
@@ -3651,18 +3651,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
 
-            // Size
-            b.text(
-                format_bytes_human(app.size_bytes),
-                Rect::new(x + 112.0, ry, 73.0, row_h),
-                13.0,
-                TextWeight::SemiBold,
-                p.ink,
-                false,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
+            build_app_size(b, Rect::new(x + 112.0, ry, 73.0, row_h), app);
 
             // Action button
             let act_rect = Rect::new(x + 14.0, ry + 15.0, 88.0, 32.0);
@@ -3919,6 +3908,50 @@ fn build_appmove_confirmation(
     y + card.h
 }
 
+fn build_app_size(b: &mut Builder<'_>, rect: Rect, app: &DetectedApp) {
+    let middle = rect.y + rect.h / 2.0;
+    let origin = match app.size_origin {
+        AppSizeOrigin::ObservedFolder => "مرصود بالمجلد",
+        AppSizeOrigin::InstallerEstimate => "تقدير المُثبّت",
+        AppSizeOrigin::MoveRecord => "من سجل النقل",
+        AppSizeOrigin::Unavailable => "الحجم غير متاح",
+    };
+    let has_bytes = app.size_origin != AppSizeOrigin::Unavailable;
+    if has_bytes {
+        b.text(
+            format_bytes_human(app.size_bytes),
+            Rect::new(rect.x, middle - 19.0, rect.w, 21.0),
+            12.5,
+            TextWeight::SemiBold,
+            b.p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+    }
+    b.text(
+        origin,
+        Rect::new(
+            rect.x,
+            if has_bytes {
+                middle + 3.0
+            } else {
+                middle - 9.0
+            },
+            rect.w,
+            18.0,
+        ),
+        10.0,
+        TextWeight::Regular,
+        b.p.muted,
+        true,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+}
+
 fn build_unused_apps_panel(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -4056,21 +4089,14 @@ fn build_unused_apps_panel(
             UiAction::RepairApp(orig_idx),
         );
 
-        // Size
-        b.text(
-            format_bytes_human(app.size_bytes),
+        build_app_size(
+            b,
             if narrow {
-                Rect::new(card.x + 14.0, ry + 10.0, 76.0, 22.0)
+                Rect::new(card.x + 14.0, ry + 5.0, 76.0, 44.0)
             } else {
                 Rect::new(card.x + 164.0, ry, 76.0, row_h)
             },
-            12.5,
-            TextWeight::SemiBold,
-            p.ink,
-            false,
-            TextAlign::Left,
-            VAlign::Center,
-            false,
+            app,
         );
 
         // Usage status badge
@@ -6517,6 +6543,73 @@ mod tests {
     }
 
     #[test]
+    fn installed_app_size_preserves_source_in_both_native_rows() {
+        for width in [640.0, 1060.0] {
+            for subtab in [AppSubTab::Move, AppSubTab::UnusedAndManage] {
+                for (origin, bytes, label, has_bytes) in [
+                    (AppSizeOrigin::ObservedFolder, 4096, "مرصود بالمجلد", true),
+                    (AppSizeOrigin::InstallerEstimate, 4096, "تقدير المُثبّت", true),
+                    (AppSizeOrigin::MoveRecord, 4096, "من سجل النقل", true),
+                    (AppSizeOrigin::InstallerEstimate, 0, "تقدير المُثبّت", true),
+                    (AppSizeOrigin::Unavailable, 0, "الحجم غير متاح", false),
+                ] {
+                    let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+                    state.tab = ActiveTab::AppMove;
+                    state.app_subtab = subtab;
+                    let mut app = state.apps[0].clone();
+                    app.size_bytes = bytes;
+                    app.size_origin = origin;
+                    app.is_moved = origin == AppSizeOrigin::MoveRecord;
+                    // The label reports the stored observation, not a fresh
+                    // measurement or an inference from the recorded file count.
+                    app.file_count = 0;
+                    state.apps = vec![app.clone()];
+                    state.all_apps = vec![app];
+
+                    let scene = build_scene(&state, width, 720.0, None, None);
+                    let label_rect = scene
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                rtl: true,
+                                ..
+                            } if text == label => Some(*rect),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {label}, {subtab:?}, {width} DIP"));
+                    assert!(scene.content_viewport.contains(label_rect.x, label_rect.y));
+                    assert!(scene
+                        .content_viewport
+                        .contains(label_rect.right(), label_rect.bottom()));
+
+                    let rendered_value = format_bytes_human(bytes);
+                    let value_rect = scene.cmds.iter().find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            rtl: false,
+                            ..
+                        } if text == &rendered_value
+                            && rect.x == label_rect.x
+                            && rect.w == label_rect.w =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    });
+                    assert_eq!(value_rect.is_some(), has_bytes);
+                    if let Some(value_rect) = value_rect {
+                        assert!(value_rect.bottom() <= label_rect.y);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn appmove_personal_folders_keep_direct_action_and_manage_stays_disabled() {
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
         state.tab = ActiveTab::AppMove;
@@ -6628,7 +6721,8 @@ mod tests {
     #[test]
     fn transfer_outcomes_stay_in_the_origin_tab_when_events_arrive_late() {
         use crate::state::WorkerEvent;
-        const CREATED: &str = "تم إنشاء النسخة ألف";
+        const CREATED: &str = "اتحفظت نسخة ملفات غير مشفّرة (1 ملف). فضّي ما بعتهاش لجهاز تاني.";
+        const ARCHIVE_WARNING: &str = "ملف النسخة غير مشفّر. احفظه في مكان خاص.";
         const LAN_TIMEOUT: &str = "انتهت مهلة انتظار الجهاز المرسل";
         const RESTORED: &str = "تمت الاستعادة من النسخة باء";
 
@@ -6653,8 +6747,10 @@ mod tests {
 
         st.apply_event(archive_done(CREATED));
         assert!(visible(&st, CREATED));
+        assert!(visible(&st, ARCHIVE_WARNING));
         st.transfer_subtab = TransferSubTab::LanTransfer;
         assert!(!visible(&st, CREATED));
+        assert!(!visible(&st, ARCHIVE_WARNING));
 
         // Receive ends after the user has returned to the archive tab.
         st.transfer_busy = true;

@@ -15,6 +15,7 @@ use crate::layout::{
 use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
 };
+use crate::startup_placement::{fit_startup_window, StartupWorkArea};
 use crate::state::{
     spawn_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend, StatusBanner, StatusTone,
     ThemeMode, UndeleteActivity, WorkerCmd, WorkerEvent,
@@ -55,7 +56,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, UpdateWindow, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, UpdateWindow,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA, IWICBitmap,
@@ -83,13 +85,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HCURSOR, HMENU, IDC_ARROW, IDC_HAND, MINMAXINFO, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNORMAL, WM_APP, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    GetWindowLongPtrW, GetWindowRect, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HCURSOR, HMENU,
+    IDC_ARROW, IDC_HAND, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNORMAL,
+    WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR,
+    WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 const WM_APP_WORKER_EVENT: u32 = WM_APP + 1;
@@ -100,6 +102,27 @@ const INITIAL_W_DIP: f32 = 1080.0;
 const INITIAL_H_DIP: f32 = 720.0;
 const MIN_W_DIP: f32 = 820.0;
 const MIN_H_DIP: f32 = 560.0;
+
+unsafe fn startup_monitor_work_area(hwnd: HWND) -> Option<StartupWorkArea> {
+    let mut current = RECT::default();
+    GetWindowRect(hwnd, &mut current).ok()?;
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if monitor.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+        return None;
+    }
+    let work = info.rcWork;
+    Some(StartupWorkArea {
+        current_origin: (current.left, current.top),
+        edges: [work.left, work.top, work.right, work.bottom],
+    })
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -2240,14 +2263,20 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
     let scale = dpi as f32 / 96.0;
     let init_px_w = (INITIAL_W_DIP * scale).round() as i32;
     let init_px_h = (INITIAL_H_DIP * scale).round() as i32;
+    let startup = fit_startup_window(init_px_w, init_px_h, startup_monitor_work_area(hwnd));
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    let (x, y) = startup.position.unwrap_or_else(|| {
+        flags |= SWP_NOMOVE;
+        (0, 0)
+    });
     let _ = SetWindowPos(
         hwnd,
         HWND::default(),
-        0,
-        0,
-        init_px_w,
-        init_px_h,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+        x,
+        y,
+        startup.width,
+        startup.height,
+        flags,
     );
 
     sync_dwm_titlebar(hwnd, false);

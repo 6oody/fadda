@@ -615,6 +615,7 @@ pub enum WorkerEvent {
     UndeleteScanned(Result<UndeleteScanReport, String>),
     UndeleteRecovered {
         ok_cnt: usize,
+        uncertain_cnt: usize,
         fail_cnt: usize,
         first_error: Option<String>,
     },
@@ -636,6 +637,37 @@ pub enum WorkerEvent {
     DiskHealthLoaded(Vec<DiskHealthInfo>),
     VaultSnapshotDone(Result<VaultSnapshotSummary, String>),
     ByteBackupDone(Result<ByteBackupOutcome, String>),
+}
+
+fn summarize_undelete_saves(
+    outcomes: impl IntoIterator<Item = Result<RecoveryOutcome, String>>,
+) -> WorkerEvent {
+    let mut ok_cnt = 0;
+    let mut uncertain_cnt = 0;
+    let mut fail_cnt = 0;
+    let mut first_error = None;
+    for outcome in outcomes {
+        match outcome {
+            Ok(saved) => {
+                ok_cnt += 1;
+                if saved.recoverability != Recoverability::Recoverable {
+                    uncertain_cnt += 1;
+                }
+            }
+            Err(error) => {
+                fail_cnt += 1;
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    WorkerEvent::UndeleteRecovered {
+        ok_cnt,
+        uncertain_cnt,
+        fail_cnt,
+        first_error,
+    }
 }
 
 pub fn spawn_worker<F>(
@@ -853,27 +885,11 @@ where
                     });
                     Some(WorkerEvent::UndeleteScanned(res))
                 }
-                WorkerCmd::UndeleteRecover { entries, dest_dir } => {
-                    let mut ok_cnt = 0usize;
-                    let mut fail_cnt = 0usize;
-                    let mut first_error: Option<String> = None;
-                    for entry in &entries {
-                        match backend.undelete_recover(entry, &dest_dir) {
-                            Ok(_) => ok_cnt += 1,
-                            Err(err) => {
-                                fail_cnt += 1;
-                                if first_error.is_none() {
-                                    first_error = Some(err);
-                                }
-                            }
-                        }
-                    }
-                    Some(WorkerEvent::UndeleteRecovered {
-                        ok_cnt,
-                        fail_cnt,
-                        first_error,
-                    })
-                }
+                WorkerCmd::UndeleteRecover { entries, dest_dir } => Some(summarize_undelete_saves(
+                    entries
+                        .iter()
+                        .map(|entry| backend.undelete_recover(entry, &dest_dir)),
+                )),
                 WorkerCmd::UpdateSettings {
                     refpack_enabled,
                     live_query_opt_in,
@@ -1658,20 +1674,30 @@ impl AppState {
             }
             WorkerEvent::UndeleteRecovered {
                 ok_cnt,
+                uncertain_cnt,
                 fail_cnt,
                 first_error,
             } => {
                 let activity = self.undelete_activity.take();
+                let uncertainty = if uncertain_cnt > 0 {
+                    format!(" منها {uncertain_cnt} جزئية أو غير مؤكدة.")
+                } else {
+                    String::new()
+                };
                 if ok_cnt > 0 && fail_cnt == 0 {
                     self.selected_undelete_ids.clear();
                     self.undelete_status = Some(StatusBanner {
-                        tone: StatusTone::Success,
+                        tone: if uncertain_cnt > 0 {
+                            StatusTone::Warning
+                        } else {
+                            StatusTone::Success
+                        },
                         text: match activity {
                             Some(UndeleteActivity::Save { destination }) => format!(
-                                "اتحفظت {ok_cnt} نسخة مستخرجة. ما اتقارنتش بالأصل. المجلد: {}",
+                                "اتحفظت {ok_cnt} نسخة مستخرجة.{uncertainty} ما اتقارنتش بالأصل. المجلد: {}",
                                 destination.display()
                             ),
-                            _ => format!("اتحفظت {ok_cnt} نسخة مستخرجة. ما اتقارنتش بالأصل."),
+                            _ => format!("اتحفظت {ok_cnt} نسخة مستخرجة.{uncertainty} ما اتقارنتش بالأصل."),
                         },
                     });
                 } else if ok_cnt > 0 && fail_cnt > 0 {
@@ -1681,7 +1707,7 @@ impl AppState {
                         .unwrap_or_default();
                     self.undelete_status = Some(StatusBanner {
                         tone: StatusTone::Warning,
-                        text: format!("اتحفظت {ok_cnt} نسخة مستخرجة من غير مقارنة بالأصل. تعذّر حفظ {fail_cnt}{detail}"),
+                        text: format!("اتحفظت {ok_cnt} نسخة مستخرجة من غير مقارنة بالأصل.{uncertainty} تعذّر حفظ {fail_cnt}{detail}"),
                     });
                 } else {
                     let detail =
@@ -2132,6 +2158,7 @@ impl AppState {
                     r"C:\Users\User\AppData\Local\Programs\Microsoft VS Code",
                 ),
                 size_bytes: 1_240 * 1024 * 1024,
+                size_origin: fadda_mover::AppSizeOrigin::ObservedFolder,
                 file_count: 4920,
                 is_movable: true,
                 block_reason_ar: None,
@@ -2156,6 +2183,7 @@ impl AppState {
                 original_drive_letter: "C".into(),
                 install_path: PathBuf::from(r"C:\Program Files\Blender Foundation\Blender 4.2"),
                 size_bytes: 980 * 1024 * 1024,
+                size_origin: fadda_mover::AppSizeOrigin::MoveRecord,
                 file_count: 2340,
                 is_movable: false,
                 block_reason_ar: None,
@@ -2180,6 +2208,7 @@ impl AppState {
                 original_drive_letter: "C".into(),
                 install_path: PathBuf::from(r"C:\Program Files\obs-studio"),
                 size_bytes: 465 * 1024 * 1024,
+                size_origin: fadda_mover::AppSizeOrigin::ObservedFolder,
                 file_count: 1120,
                 is_movable: true,
                 block_reason_ar: None,
@@ -2812,6 +2841,7 @@ mod tests {
 
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 1,
+            uncertain_cnt: 0,
             fail_cnt: 0,
             first_error: None,
         });
@@ -2829,6 +2859,7 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 1,
+            uncertain_cnt: 0,
             fail_cnt: 1,
             first_error: Some("synthetic write error".into()),
         });
@@ -2839,10 +2870,45 @@ mod tests {
     }
 
     #[test]
+    fn undelete_successful_uncertain_extraction_keeps_warning() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        let uncertain = RecoveryOutcome {
+            entry_id: "synthetic-partial".into(),
+            output_path: PathBuf::from(r"G:\Submitted\notes.txt"),
+            bytes_written: 19,
+            sha256: String::new(),
+            recoverability: Recoverability::PartiallyOverwritten,
+            message_ar: "unused test placeholder".into(),
+        };
+        st.apply_event(summarize_undelete_saves([Ok(uncertain.clone())]));
+        let status = st.undelete_status.as_ref().unwrap();
+        assert_eq!(status.tone, StatusTone::Warning);
+        assert!(status.text.contains("اتحفظت 1 نسخة"));
+        assert!(status.text.contains("منها 1 جزئية أو غير مؤكدة"));
+        assert!(status.text.contains("ما اتقارنتش بالأصل"));
+        assert!(status.text.contains(r"G:\Submitted"));
+        assert!(!status.text.contains("تعذّر حفظ"));
+
+        st.apply_event(summarize_undelete_saves([
+            Ok(uncertain),
+            Err("synthetic write failure".into()),
+        ]));
+        let mixed = st.undelete_status.as_ref().unwrap();
+        assert_eq!(mixed.tone, StatusTone::Warning);
+        assert!(mixed.text.contains("منها 1 جزئية أو غير مؤكدة"));
+        assert!(mixed.text.contains("تعذّر حفظ 1"));
+        assert!(mixed.text.contains("synthetic write failure"));
+    }
+
+    #[test]
     fn undelete_recovery_surfaces_exact_error_detail() {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 0,
+            uncertain_cnt: 0,
             fail_cnt: 2,
             first_error: Some("Access denied on \\\\.\\C:".into()),
         });

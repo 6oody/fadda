@@ -192,13 +192,12 @@ pub fn create_backup_archive(
     fs::rename(&tmp_path, dest_archive_path)
         .map_err(|e| format!("تعذّر تثبيت ملف النسخة النهائي: {e}"))?;
 
-    let mb = total_bytes as f64 / (1024.0 * 1024.0);
     Ok(BackupOutcome {
         archive_path: dest_archive_path.to_path_buf(),
         files_processed: files.len() as u64,
         total_bytes,
         message_ar: format!(
-            "تم إنشاء نسخة ملفات غير مشفّرة ({} ملف • {mb:.1} MB)",
+            "اتحفظت نسخة ملفات غير مشفّرة ({} ملف). فضّي ما بعتهاش لجهاز تاني.",
             files.len()
         ),
     })
@@ -442,7 +441,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.files_processed, 2);
-        assert!(created.message_ar.contains("نسخة ملفات غير مشفّرة"));
+        assert_eq!(
+            created.message_ar,
+            "اتحفظت نسخة ملفات غير مشفّرة (2 ملف). فضّي ما بعتهاش لجهاز تاني."
+        );
 
         let info = inspect_backup_archive(&archive).unwrap();
         assert_eq!(info.entry_count, 2);
@@ -451,6 +453,7 @@ mod tests {
         let restored = restore_backup_archive(&archive, &dst).unwrap();
         assert_eq!(restored.files_processed, 2);
         assert!(restored.message_ar.contains("البصمات المسجّلة في النسخة"));
+        assert!(!restored.message_ar.contains("ما بعتهاش لجهاز تاني"));
         assert_eq!(
             fs::read(dst.join("Documents/a.txt")).unwrap(),
             b"hello fadda backup"
