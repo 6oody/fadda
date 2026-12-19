@@ -2109,38 +2109,45 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
 
-            // An unavailable or inconsistent sample is not an empty/full drive.
-            // This is only the drive-list snapshot, never scan progress or a write guarantee.
+            // The legacy free field is volume-wide. Its total can be caller-
+            // quota-limited, so subtracting the two cannot prove volume used.
+            // A zero total is the existing unavailable-sample sentinel.
             b.fill_rounded(stats, 9.0, p.card_alt);
-            if d.total_bytes > 0 && d.used_bytes.checked_add(d.free_bytes) == Some(d.total_bytes) {
-                for (line, (caption, bytes)) in [("مُستخدم", d.used_bytes), ("متاح", d.free_bytes)]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let text_y = stats.y + 3.0 + line as f32 * 22.0;
-                    b.text(
-                        caption,
-                        Rect::new(stats.right() - 59.0, text_y, 50.0, 22.0),
-                        11.5,
-                        TextWeight::Regular,
-                        p.muted,
-                        true,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        false,
-                    );
-                    b.text(
-                        format_bytes_human(bytes),
-                        Rect::new(stats.x + 9.0, text_y, stats.w - 74.0, 22.0),
-                        12.0,
-                        TextWeight::SemiBold,
-                        p.ink,
-                        false,
-                        TextAlign::Left,
-                        VAlign::Center,
-                        false,
-                    );
-                }
+            if d.total_bytes > 0 {
+                b.text(
+                    "الاستخدام غير مقاس",
+                    Rect::new(stats.x + 9.0, stats.y + 3.0, stats.w - 18.0, 22.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                let text_y = stats.y + 25.0;
+                b.text(
+                    "فارغ",
+                    Rect::new(stats.right() - 59.0, text_y, 50.0, 22.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    format_bytes_human(d.free_bytes),
+                    Rect::new(stats.x + 9.0, text_y, stats.w - 74.0, 22.0),
+                    12.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
             } else {
                 b.text(
                     "السعة غير متاحة",
@@ -7855,16 +7862,16 @@ mod tests {
 
         const GIB: u64 = 1024 * 1024 * 1024;
         let scenarios = [
-            (
-                128 * GIB,
-                32 * GIB,
-                96 * GIB,
-                Some(("32.00 GB", "96.00 GB")),
-            ),
-            (128 * GIB, 128 * GIB, 0, Some(("128.00 GB", "0 B"))),
-            (128 * GIB, 0, 128 * GIB, Some(("0 B", "128.00 GB"))),
+            (128 * GIB, 32 * GIB, 96 * GIB, Some("96.00 GB")),
+            (128 * GIB, 128 * GIB, 0, Some("0 B")),
+            (128 * GIB, 0, 128 * GIB, Some("128.00 GB")),
+            // A 7/60/30 caller-headroom/caller-total/volume-free sample
+            // retains only 60/30/30 as total/derived-used/free in this DTO.
+            (60 * GIB, 30 * GIB, 30 * GIB, Some("30.00 GB")),
+            // Volume-free can exceed a caller-quota-limited total.
+            (128 * GIB, 0, 129 * GIB, Some("129.00 GB")),
             (0, 0, 0, None),
-            (128 * GIB, 0, 129 * GIB, None),
+            (0, 0, 30 * GIB, None),
         ];
 
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
@@ -7906,26 +7913,34 @@ mod tests {
                     })
                 };
                 let label = find_text("Fixture drive", false).expect("drive label");
-                let used_label = find_text("مُستخدم", true);
-                let free_label = find_text("متاح", true);
+                assert!(find_text("مُستخدم", true).is_none());
+                let usage_unknown = find_text("الاستخدام غير مقاس", true);
+                let free_label = find_text("فارغ", true);
                 let unknown = find_text("السعة غير متاحة", true);
                 match expected {
-                    Some((used, free)) => {
-                        let used_label = used_label.expect("explicit usage label");
-                        let free_label = free_label.expect("explicit availability label");
-                        let used_value = find_text(used, false).expect("LTR used value");
+                    Some(free) => {
+                        let usage_unknown = usage_unknown.expect("no quota-derived used value");
+                        let free_label = free_label.expect("explicit volume-free label");
                         let free_value = find_text(free, false).expect("LTR free value");
-                        assert_eq!(used_label.y, used_value.y);
                         assert_eq!(free_label.y, free_value.y);
-                        assert!(used_value.right() < used_label.x);
+                        assert!(usage_unknown.bottom() <= free_value.y);
                         assert!(free_value.right() < free_label.x);
-                        assert!(used_label.right() < label.x && free_label.right() < label.x);
+                        assert!(usage_unknown.right() < label.x && free_label.right() < label.x);
                         assert!(unknown.is_none());
+                        // Includes the balanced fixture in which fake used and
+                        // genuine volume free would both be displayed as 30 GB.
+                        let numeric_runs = scene.cmds.iter().filter(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if row.intersect(*rect) == Some(*rect)
+                                    && text.chars().next().is_some_and(|c| c.is_ascii_digit())
+                        )).count();
+                        assert_eq!(numeric_runs, 1);
                     }
                     None => {
                         assert!(unknown.expect("capacity unavailable").right() < label.x);
-                        assert!(used_label.is_none() && free_label.is_none());
+                        assert!(usage_unknown.is_none() && free_label.is_none());
                         assert!(find_text("0 B", false).is_none());
+                        assert!(find_text("30.00 GB", false).is_none());
                     }
                 }
                 assert!(!scene.cmds.iter().any(|cmd| match cmd {

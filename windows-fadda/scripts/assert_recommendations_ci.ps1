@@ -1,7 +1,83 @@
-# Dot-sourced only by the hosted fixture harness; never accepts a caller-selected source root.
+# Dot-sourced by the hosted fixture harness; actual scans never accept a caller-selected source root.
+function New-FaddaAnalyzePhaseProvenance([string]$Checkout, [string]$Source, [string]$Workflow,
+    [string]$Run, [string]$Attempt, [string]$Executable) {
+    if ($Source -cnotmatch '\A[0-9a-f]{40}\z' -or $Checkout -cne $Source -or
+        $Workflow -cnotmatch '\A[0-9a-f]{40}\z' -or $Run -cnotmatch '\A[1-9][0-9]*\z' -or
+        $Attempt -cnotmatch '\A[1-9][0-9]*\z' -or $Executable -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
+        throw 'Invalid hosted Analyze phase provenance'
+    }
+    return [ordered]@{
+        commit_sha = $Checkout
+        workflow_sha = $Workflow
+        run_id = $Run
+        run_attempt = $Attempt
+        executable_sha256 = $Executable
+    }
+}
+
+function ConvertFrom-FaddaSmokeAnalyzePhases([string]$Json, [string[]]$StdoutLines,
+    [string]$FixtureRoot, [string]$FixtureCache) {
+    # Parse strictly without ConvertFrom-Json silently retaining only the last duplicate key.
+    $document = [System.Text.Json.JsonDocument]::Parse($Json)
+    try {
+        $pending = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $pending.UnionWith([string[]]@('analyze_elapsed_ms', 'peak_working_set_bytes',
+            'peak_private_commit_bytes', 'inventory_return_ns', 'terminal_return_ns'))
+        $values = @{}
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            throw 'Unexpected Analyze phase metrics shape'
+        }
+        foreach ($field in $document.RootElement.EnumerateObject()) {
+            if (-not $pending.Remove($field.Name)) { throw 'Unknown or duplicate Analyze phase metrics field' }
+            if ($field.Value.ValueKind -eq [System.Text.Json.JsonValueKind]::Null -and
+                $field.Name -in @('peak_working_set_bytes', 'peak_private_commit_bytes')) {
+                $values[$field.Name] = $null
+                continue
+            }
+            [uint64]$number = 0
+            if ($field.Value.ValueKind -ne [System.Text.Json.JsonValueKind]::Number -or
+                -not $field.Value.TryGetUInt64([ref]$number)) {
+                throw 'Analyze phase metrics require unsigned integers'
+            }
+            $values[$field.Name] = $number
+        }
+        if ($pending.Count -ne 0 -or
+            (($null -eq $values.peak_working_set_bytes) -xor ($null -eq $values.peak_private_commit_bytes)) -or
+            $values.inventory_return_ns -gt $values.terminal_return_ns -or
+            ([decimal]$values.analyze_elapsed_ms * 1000000) -gt [decimal]$values.terminal_return_ns) {
+            throw 'Missing, mixed, or out-of-order Analyze phase metrics'
+        }
+    } finally {
+        $document.Dispose()
+    }
+
+    $completeness = @($StdoutLines | Where-Object { $_.StartsWith('[Completeness] scan_mode=', [StringComparison]::Ordinal) })
+    $indexed = @($StdoutLines | Where-Object { $_.StartsWith('[Completeness] indexed:', [StringComparison]::Ordinal) })
+    $terminal = @($StdoutLines | Where-Object { $_.StartsWith('[Completeness] persisted_record=', [StringComparison]::Ordinal) })
+    $expectedTerminal = "[Completeness] persisted_record=$FixtureCache\last_scan_completeness.json cold_proof=$FixtureCache\last_cold_completeness.json"
+    if ($completeness.Count -ne 1 -or
+        $completeness[0] -cne "[Completeness] scan_mode=WALK_FALLBACK (base_index=WALK_FALLBACK) fs=NTFS root=$FixtureRoot" -or
+        $indexed.Count -ne 1 -or
+        $indexed[0] -cnotmatch '^\[Completeness\] indexed: dirs=[0-9]+ files=5 logical=[0-9]+\.[0-9]{2} GB allocated=[0-9]+\.[0-9]{2} GB \(index\.db=0 B, schema=v[0-9]+\)$' -or
+        $terminal.Count -ne 1 -or $terminal[0] -cne $expectedTerminal -or
+        $StdoutLines[-1] -cne $expectedTerminal) {
+        throw 'Analyze phase stdout did not match the scoped five-file terminal receipt'
+    }
+    return [ordered]@{
+        inventory_return_ns = $values.inventory_return_ns
+        terminal_return_ns = $values.terminal_return_ns
+        stdout_verified = $true
+    }
+}
+
 function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourceAImage, $sourceA, $sourceBImage, $sourceB, $report,
-    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke', [switch]$WalkProfile, [switch]$WalkAb, [switch]$WalkRepeat) {
+    [ValidateSet('smoke', 'scale50k')][string]$RecommendationProfile = 'smoke', [switch]$WalkProfile, [switch]$WalkAb, [switch]$WalkRepeat,
+    [System.Collections.IDictionary]$AnalyzePhaseProvenance) {
     $scaled = $RecommendationProfile -eq 'scale50k'
+    if ($null -ne $AnalyzePhaseProvenance -and ($scaled -or $WalkProfile -or $WalkAb -or $WalkRepeat)) {
+        throw 'Analyze phase evidence is restricted to hosted recommendation smoke'
+    }
+    $phaseSample = $null
     if ($scaled) { . (Join-Path $PSScriptRoot 'assert_recommendations_scale_ci.ps1') }
     $nonce = [guid]::NewGuid().ToString('N')
     $owners = @(
@@ -349,7 +425,20 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         $expectedExtraLinks = if ($WalkAb) { 1 } else { 0 }
         $report.stage = 'verify-inventory-' + $profile.Id
         $scan = Get-Content -LiteralPath (Join-Path $cache 'last_scan_completeness.json') -Raw | ConvertFrom-Json
-        $metrics = Get-Content -LiteralPath (Join-Path $cache 'analyze_benchmark.json') -Raw | ConvertFrom-Json
+        $metricsPath = Join-Path $cache 'analyze_benchmark.json'
+        $verifyPhases = $null -ne $AnalyzePhaseProvenance -and $profile.Id -ceq 'a'
+        if ($verifyPhases) {
+            $report.stage = 'verify-analyze-phase-a'
+            if ($expectedFiles -ne 5 -or $expectedBytes -ne 43008) {
+                throw 'Analyze phase smoke manifest changed'
+            }
+            $metricsLength = (Get-Item -LiteralPath $metricsPath).Length
+            if ($metricsLength -le 0 -or $metricsLength -gt 1024) {
+                throw 'Analyze phase metrics payload was not bounded'
+            }
+        }
+        $metricsJson = Get-Content -LiteralPath $metricsPath -Raw
+        $metrics = $metricsJson | ConvertFrom-Json
         if ($scan.target_root -ne $profile.Root -or $scan.scan_mode -ne 'WALK_FALLBACK' -or
             $scan.base_index_mode -ne 'WALK_FALLBACK' -or $scan.filesystem_type -ne 'NTFS' -or
             $scan.index_db_bytes -ne 0 -or $scan.permission_denied_dirs -ne 0 -or
@@ -362,6 +451,15 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         $report.stage = if ($scaled) { 'verify-labels-after-cli-' + $profile.Id }
             else { 'verify-unchanged-after-analyze-' + $profile.Id }
         Assert-FixtureUnchanged $profile
+        if ($verifyPhases) {
+            $report.stage = 'verify-analyze-phase-a'
+            Assert-OwnedVolumes -CheckNonce
+            $stdoutLength = (Get-Item -LiteralPath $result.Stdout).Length
+            if ($stdoutLength -le 0 -or $stdoutLength -gt 16384) {
+                throw 'Analyze phase stdout was not bounded'
+            }
+            $phaseSample = ConvertFrom-FaddaSmokeAnalyzePhases $metricsJson @(Get-Content -LiteralPath $result.Stdout) $profile.Root $cache
+        }
         $profile.Evidence = [ordered]@{
             source = $profile.Id
             inventory = [ordered]@{
@@ -610,6 +708,17 @@ function Test-FaddaRecommendationFixtures($exe, $work, $dataImage, $data, $sourc
         Test-FaddaLocalMigrationFixture $work $nonce $report
         . (Join-Path $PSScriptRoot 'assert_data_rescue_ci.ps1')
         Test-FaddaDataRescueAcrossOwnedVolumes $work $nonce $report
+    }
+    if ($null -ne $AnalyzePhaseProvenance) {
+        $report.stage = 'verify-analyze-phase-a'
+        if ($null -eq $phaseSample) { throw 'No verified five-file Analyze phase sample' }
+        $report.analyze_phases = [ordered]@{
+            provenance = $AnalyzePhaseProvenance
+            files = 5
+            logical_bytes = 43008
+            offsets = $phaseSample
+            limitations = 'One owned hosted smoke subtree; OS cache uncontrolled. Analyze call offsets only, not model CPU, first paint, or real-drive speed.'
+        }
     }
     $report.stage = 'passed'
     $report.passed = $true

@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$RunnerEnvironment,
     [switch]$VerifyUsnMutations,
     [switch]$VerifyRecommendations,
+    [switch]$VerifyAnalyzePhases,
     [switch]$WalkProfile,
     [switch]$WalkAb,
     [switch]$WalkRepeat,
@@ -19,6 +20,10 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 }
 if ($VerifyUsnMutations -and $VerifyRecommendations) {
     throw 'Choose one acceptance fixture per invocation'
+}
+if ($VerifyAnalyzePhases -and (-not $VerifyRecommendations -or $RecommendationProfile -cne 'smoke' -or
+    $WalkProfile -or $WalkAb -or $WalkRepeat -or $LocalMigrationRole -cne 'none')) {
+    throw 'Analyze phase evidence is restricted to hosted recommendation smoke'
 }
 if ($WalkRepeat -and -not $WalkAb) {
     throw 'Walk repeats require the hosted correctness and A/B controls'
@@ -164,6 +169,17 @@ if ($LocalMigrationRole -ne 'none') {
 }
 
 $exe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\fadda.exe')).Path
+$phaseProvenance = $null
+if ($VerifyAnalyzePhases) {
+    if ($env:RUNNER_ARCH -cne 'X64' -or -not $env:GITHUB_REPOSITORY -or
+        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-quality-overhaul' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/verify-recommendations.yml@$env:GITHUB_REF") {
+        throw 'Analyze phase evidence requires the scoped hosted recommendation workflow'
+    }
+    . (Join-Path $PSScriptRoot 'assert_recommendations_ci.ps1')
+    $checkoutSha = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse HEAD 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Analyze phase checkout could not be verified' }
+}
 $work = Join-Path $env:RUNNER_TEMP ('fadda-perf-' + [guid]::NewGuid().ToString('N'))
 $outputName = if ($VerifyRecommendations) { 'fadda-recommendation-acceptance.json' }
 elseif ($VerifyUsnMutations) { 'fadda-usn-acceptance.json' }
@@ -179,10 +195,14 @@ $filesPerGroup = 16
 $payload = [byte[]]::new(1024)
 $payload[0] = 97
 $samples = [Collections.Generic.List[object]]::new()
+$exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+if ($VerifyAnalyzePhases) {
+    $phaseProvenance = New-FaddaAnalyzePhaseProvenance $checkoutSha $env:GITHUB_SHA $env:GITHUB_WORKFLOW_SHA $env:GITHUB_RUN_ID $env:GITHUB_RUN_ATTEMPT $exeSha
+}
 $report = [ordered]@{
     schema_version = 1
     commit_sha = $env:GITHUB_SHA
-    executable_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    executable_sha256 = $exeSha
     rustc = (& rustc --version | Out-String).Trim()
     runner_os = $env:RUNNER_OS
     runner_arch = $env:RUNNER_ARCH
@@ -261,8 +281,8 @@ try {
         $data = New-DisposableNtfsVolume $dataImage 256 'FaddaPerfCache' 'G'
         $sourceA = New-DisposableNtfsVolume $scanImage $report.source_image_mib 'FaddaRecA' 'X'
         $sourceB = New-DisposableNtfsVolume $recommendationImage $report.source_image_mib 'FaddaRecB' 'Y'
-        . (Join-Path $PSScriptRoot 'assert_recommendations_ci.ps1')
-        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report $RecommendationProfile -WalkProfile:$WalkProfile -WalkAb:$WalkAb -WalkRepeat:$WalkRepeat
+        if (-not $VerifyAnalyzePhases) { . (Join-Path $PSScriptRoot 'assert_recommendations_ci.ps1') }
+        Test-FaddaRecommendationFixtures $exe $work $dataImage $data $scanImage $sourceA $recommendationImage $sourceB $report $RecommendationProfile -WalkProfile:$WalkProfile -WalkAb:$WalkAb -WalkRepeat:$WalkRepeat -AnalyzePhaseProvenance $phaseProvenance
         return
     }
     # Fadda persists only to G:. Refuse any existing G: instead of reusing it.

@@ -74,12 +74,14 @@ jobs:
         shell: pwsh
         env:
           FADDA_RECOMMENDATION_PROFILE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.profile == 'scale50k') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-scale50k]'))) && 'scale50k' || 'smoke' }}
+          FADDA_RECS_ANALYZE_PHASES: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[recs-analyze-phases]')) && '1' || '0' }}
         run: |
           $walkProfile = $env:FADDA_RECS_WALK_PROFILE -eq '1'
           $walkAb = $env:FADDA_RECS_WALK_AB -eq '1'
           $walkRepeat = $env:FADDA_RECS_WALK_REPEAT -eq '1'
           $profile = if ($walkProfile) { 'scale50k' } else { $env:FADDA_RECOMMENDATION_PROFILE }
-          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations -RecommendationProfile $profile -WalkProfile:$walkProfile -WalkAb:$walkAb -WalkRepeat:$walkRepeat
+          $phaseEvidence = $env:FADDA_RECS_ANALYZE_PHASES -eq '1'
+          ./scripts/bench_windows_ci.ps1 -RunnerEnvironment '${{ runner.environment }}' -VerifyRecommendations -RecommendationProfile $profile -WalkProfile:$walkProfile -WalkAb:$walkAb -WalkRepeat:$walkRepeat -VerifyAnalyzePhases:$phaseEvidence
       - name: Upload case results and metrics only
         if: always()
         uses: actions/upload-artifact@v4
