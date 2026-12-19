@@ -31,6 +31,9 @@ SignTool=FaddaReleaseSign
 SignedUninstaller=yes
 #else
 OutputBaseFilename=Fadda-Setup-{#FaddaVersion}-{#FaddaArchitecture}-UNSIGNED
+#ifdef FaddaHostedInternalQA
+VersionInfoDescription=Fadda Setup (Internal QA)
+#endif
 #endif
 
 [Files]

@@ -247,10 +247,13 @@ jobs:
               Select-Object -First 1
           }
           if (-not $iscc) { throw 'Inno Setup 6 compiler is unavailable on the Windows runner' }
-          & $iscc 'installer\fadda.iss'
+          & $iscc '/DFaddaHostedInternalQA=1' 'installer\fadda.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno compiler exited $LASTEXITCODE" }
           $installer = @(Get-ChildItem 'installer\Output' -Filter 'Fadda-Setup-*-UNSIGNED.exe')
           if ($installer.Count -ne 1) { throw 'Expected exactly one unsigned internal QA installer' }
+          $description = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($installer[0].FullName).FileDescription
+          if ($description -cne 'Fadda Setup (Internal QA)') { throw "Unexpected internal QA installer file description: '$description'" }
+          Write-Output "INSTALLER_INTERNAL_QA_METADATA_PASS: $description"
           Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256 | Format-List
       - name: Verify unsigned installer lifecycle in hosted Windows QA
         shell: pwsh

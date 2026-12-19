@@ -290,11 +290,15 @@ pub fn restore_backup_archive(
         archive_path: dest_dir.to_path_buf(),
         files_processed: entry_count,
         total_bytes,
-        message_ar: format!(
-            "تمت استعادة {entry_count} ملف إلى {} بعد مطابقة بياناتها مع البصمات المسجّلة في النسخة",
-            dest_dir.display()
-        ),
+        message_ar: format_restore_receipt(entry_count, dest_dir),
     })
+}
+
+fn format_restore_receipt(entry_count: u64, dest_dir: &Path) -> String {
+    format!(
+        "اتحفظ {entry_count} ملف. بيانات كل ملف طابقت بصمته في الأرشيف قبل الحفظ. الناتج ما اتقراش تاني. الحفظ: {}",
+        dest_dir.display()
+    )
 }
 
 fn sanitize_relative_path(rel: &str) -> Result<PathBuf, String> {
@@ -427,6 +431,14 @@ mod tests {
     }
 
     #[test]
+    fn archive_restore_receipt_distinguishes_checked_input_from_unread_output() {
+        assert_eq!(
+            format_restore_receipt(2, Path::new("fixture-restore")),
+            "اتحفظ 2 ملف. بيانات كل ملف طابقت بصمته في الأرشيف قبل الحفظ. الناتج ما اتقراش تاني. الحفظ: fixture-restore"
+        );
+    }
+
+    #[test]
     fn backup_and_restore_roundtrip_verifies_sha256_and_blocks_c() {
         let base = non_c_test_dir("fadda_bak_test");
         let src = base.join("docs");
@@ -454,7 +466,7 @@ mod tests {
 
         let restored = restore_backup_archive(&archive, &dst).unwrap();
         assert_eq!(restored.files_processed, 2);
-        assert!(restored.message_ar.contains("البصمات المسجّلة في النسخة"));
+        assert_eq!(restored.message_ar, format_restore_receipt(2, &dst));
         assert!(!restored.message_ar.contains("ما بعتهاش لجهاز تاني"));
         assert_eq!(
             fs::read(dst.join("Documents/a.txt")).unwrap(),
