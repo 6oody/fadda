@@ -2234,17 +2234,47 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             p.accent_ink,
             true,
         );
-        b.text(
-            "ملخص الفحص",
-            Rect::new(inner_x + 156.0, hy, (inner_w - 156.0).max(120.0), 34.0),
-            20.0,
-            TextWeight::Bold,
-            p.ink,
-            true,
-            TextAlign::Right,
-            VAlign::Center,
-            false,
-        );
+        let heading = Rect::new(inner_x + 156.0, hy, (inner_w - 156.0).max(120.0), 34.0);
+        if w <= 640.0 - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0 {
+            // Keyboard reveal can scroll the selected drive row away. Reuse
+            // the heading slot to name only the current target, not coverage.
+            let label = Rect::new(heading.right() - 90.0, heading.y, 90.0, heading.h);
+            let drive = Rect::new(label.x - 44.0, heading.y, 40.0, heading.h);
+            b.text(
+                "قرص الفحص:",
+                label,
+                14.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                format!("{}:", state.cleaner_drive),
+                drive,
+                14.0,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            b.text(
+                "ملخص الفحص",
+                heading,
+                20.0,
+                TextWeight::Bold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
         let sub_text = if state.analyzed_items.is_empty() {
             "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
         } else {
@@ -4648,6 +4678,33 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += card.h + 12.0;
         }
         TransferSubTab::DataRescue => {
+            if let Some(target) = state.displayed_rescue_destination() {
+                let detail = Rect::new(x, y, w, 62.0);
+                b.card(detail);
+                b.text(
+                    "مجلد النسخة الأخيرة:",
+                    Rect::new(detail.x + 14.0, detail.y + 5.0, detail.w - 28.0, 18.0),
+                    11.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    target.to_string_lossy().as_ref(),
+                    Rect::new(detail.x + 14.0, detail.y + 24.0, detail.w - 28.0, 32.0),
+                    11.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Top,
+                    true,
+                );
+                y += detail.h + 12.0;
+            }
             let bar = Rect::new(x, y, w, 88.0);
             b.card(bar);
             b.text(
@@ -6313,6 +6370,88 @@ mod tests {
     }
 
     #[test]
+    fn compact_cleaner_rescan_names_selected_drive_after_its_row_scrolls_away() {
+        let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        let template = AppState::demo_preview(r"G:\FaddaData".into(), true).drives[0].clone();
+        st.drives_busy = false;
+        st.drives = ["C", "D", "E", "F", "G", "H"]
+            .into_iter()
+            .map(|letter| {
+                let mut drive = template.clone();
+                drive.letter = letter.into();
+                drive
+            })
+            .collect();
+        st.cleaner_drive = "C".into();
+        st.summary = Some(crate::UiSummary::from_items(
+            &[],
+            60,
+            false,
+            None,
+            None,
+            None,
+        ));
+        assert!(st.open_home_goal(HomeGoal::Clean));
+
+        let action = UiAction::RunAnalyze;
+        let top = build_scene(&st, 640.0, 460.0, None, None);
+        assert!(top
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::SelectCleanerDrive("C".into())));
+        assert_eq!(
+            top.next_keyboard_target(Some(&UiAction::SelectCleanerDrive("H".into())), false)
+                .map(|target| &target.action),
+            Some(&action)
+        );
+        let offset = top.reveal_keyboard_target(&action).expect("reveal rescan");
+        assert_eq!(offset, 156.0);
+        st.set_current_scroll(offset);
+        let scene = build_scene(&st, 640.0, 460.0, None, None);
+        let button = scene.keyboard_target(&action).expect("rescan button");
+        assert_eq!(button.rect, Rect::new(228.0, 414.0, 132.0, 38.0));
+        assert_eq!(
+            scene.keyboard_activation(&action, false).as_ref(),
+            Some(&action)
+        );
+        assert!(!scene
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::SelectCleanerDrive("C".into())));
+
+        let visible = |value, direction| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, rtl, ..
+                    } if text == value
+                        && *rtl == direction
+                        && scene.content_viewport.intersect(*rect) == Some(*rect) =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("visible target text")
+        };
+        let label = visible("قرص الفحص:", true);
+        let drive = visible("C:", false);
+        assert_eq!(label.y, drive.y);
+        assert!(drive.right() < label.x && label.bottom() < button.rect.y);
+        assert!(button.rect.x <= label.right() && label.x <= button.rect.right());
+
+        let wider = build_scene(&st, 641.0, 460.0, None, None);
+        assert!(wider.cmds.iter().any(|cmd| matches!(cmd,
+            DrawCmd::Text { text, .. } if text == "ملخص الفحص"
+        )));
+        assert!(!wider.cmds.iter().any(|cmd| matches!(cmd,
+            DrawCmd::Text { text, .. } if text == "قرص الفحص:"
+        )));
+    }
+
+    #[test]
     fn palette_accent_ink_and_white_label_fills_meet_normal_text_contrast() {
         let old_dark = Palette::for_theme(ThemeMode::Dark);
         assert!(text_contrast(Color::WHITE, old_dark.accent) < 4.5);
@@ -6457,7 +6596,7 @@ mod tests {
         let mut state = AppState::new("اختبار".into(), false, false, false);
         assert!(state.open_home_goal(HomeGoal::Clean));
         let starting = build(&state);
-        assert!(!has_text(&starting, "ملخص الفحص"));
+        assert!(!has_text(&starting, "قرص الفحص:"));
         assert!(!has_text(&starting, "آمن للتنظيف (0)"));
         assert!(starting.keyboard_target(&UiAction::RunAnalyze).is_none());
         state.apply_event(WorkerEvent::Initialized {
@@ -6476,7 +6615,7 @@ mod tests {
         });
         let discovered = build(&state);
         assert!(discovered.keyboard_target(&UiAction::RunAnalyze).is_some());
-        assert!(!has_text(&discovered, "ملخص الفحص"));
+        assert!(!has_text(&discovered, "قرص الفحص:"));
         assert!(!has_text(&discovered, "آمن للتنظيف (0)"));
         no_unproved_claims(&discovered);
 
@@ -6504,7 +6643,7 @@ mod tests {
             });
             assert_eq!(state.completed_clean_scan, Some(scan_id));
             let result = build(&state);
-            assert!(has_text(&result, "ملخص الفحص"));
+            assert!(has_text(&result, "قرص الفحص:"));
             assert!(has_text(&result, "ما ظهرش عناصر آمنة للحجر في النتائج دي."));
             assert!(has_text(&result, "لا توجد عناصر معروضة للحجر"));
             assert!(has_text(
@@ -7243,12 +7382,14 @@ mod tests {
 
         const OLD_RECEIPT: &str = "اتنسخ المحتوى الأساسي لـ 1 ملف عادي. ممكن تكون فيه عناصر اتخطّت.";
         const DESTINATION_ERROR: &str = "ما قدرناش نحدد قرص الحفظ G:؛ مفيش نسخ";
+        const TARGET: &str = r"G:\FaddaRescue\Old\Documents";
 
         let mut state = AppState::new(r"G:\FaddaData".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.transfer_subtab = TransferSubTab::DataRescue;
+        let build = |state: &AppState| build_scene(state, 640.0, 720.0, None, None);
         let visible = |state: &AppState, message: &str| {
-            build_scene(state, 1060.0, 720.0, None, None)
+            build(state)
                 .cmds
                 .iter()
                 .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == message))
@@ -7257,13 +7398,42 @@ mod tests {
         state.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome {
             copied_files: 1,
             copied_bytes: 19,
-            dest_path: PathBuf::from(r"G:\FaddaRescue\Old\Documents"),
-            message_ar: OLD_RECEIPT.into(),
+            dest_path: TARGET.into(),
+            message_ar: format!("{OLD_RECEIPT} الحفظ: {TARGET}"),
         })));
         assert!(visible(&state, OLD_RECEIPT));
         assert!(!visible(&state, DESTINATION_ERROR));
+        let scene = build(&state);
+        let target_rect = scene
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: false,
+                    wrap: true,
+                    ..
+                } if text == TARGET => Some(*rect),
+                _ => None,
+            })
+            .expect("separate completed destination");
+        assert_eq!(
+            scene.content_viewport.intersect(target_rect),
+            Some(target_rect)
+        );
+        assert_eq!(
+            scene.hit_test(target_rect.x + 2.0, target_rect.y + 2.0),
+            None
+        );
+        state.transfer_subtab = TransferSubTab::ProductKeys;
+        assert!(!visible(&state, TARGET));
+        assert!(!visible(&state, OLD_RECEIPT));
+        state.transfer_subtab = TransferSubTab::DataRescue;
 
         state.transfer_busy = true;
+        assert!(!visible(&state, TARGET));
+        assert!(!visible(&state, OLD_RECEIPT));
         state.apply_event(WorkerEvent::RescueDone(Err(DESTINATION_ERROR.into())));
         assert!(!state.transfer_busy);
         assert_eq!(
@@ -7272,6 +7442,7 @@ mod tests {
         );
         assert!(visible(&state, DESTINATION_ERROR));
         assert!(!visible(&state, OLD_RECEIPT));
+        assert!(!visible(&state, TARGET));
     }
 
     #[test]

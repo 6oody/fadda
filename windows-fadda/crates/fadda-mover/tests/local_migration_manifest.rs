@@ -134,11 +134,16 @@ fn archive_entries(mut bytes: &[u8]) -> BTreeMap<String, Entry> {
     assert_eq!(take(&mut bytes, 8), 3u64.to_le_bytes());
 
     let mut output = BTreeMap::new();
-    for _ in 0..3 {
+    for index in 0..3 {
         let path_len = u32::from_le_bytes(take(&mut bytes, 4).try_into().unwrap()) as usize;
         let path = std::str::from_utf8(take(&mut bytes, path_len))
             .unwrap()
             .to_owned();
+        if index == 0 {
+            // Assert order from independent fixture bytes. A first-file
+            // conflict is not a claim of transactional archive restore.
+            assert_eq!(path, "Picked/report.txt");
+        }
         let payload_len = u64::from_le_bytes(take(&mut bytes, 8).try_into().unwrap());
         let payload_len = usize::try_from(payload_len).unwrap();
         take(&mut bytes, 64); // Digest field.
@@ -254,6 +259,43 @@ fn selected_local_archive_restores_exact_manifest_without_changing_source() {
     let archive_bytes = read_and_check_fixture_archive(&archive);
     restore_and_check(&archive, &destination, &archive_bytes);
     assert_eq!(snapshot(&source), before);
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "requires the nonce-bound synthetic Windows CI fixture"
+)]
+fn offline_receiver_refuses_first_file_conflict_then_restores_into_fresh_folder() {
+    let receiver = Fixture::create();
+    let archive = receiver.0.join(HANDOFF_ARCHIVE);
+    {
+        let sender = Fixture::create_in(&receiver.0);
+        export_selected(&sender.0.join("source"), &archive);
+    }
+    let entries: Vec<_> = fs::read_dir(&receiver.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, [HANDOFF_ARCHIVE]);
+    let archive_bytes = read_and_check_fixture_archive(&archive);
+
+    let occupied = receiver.0.join("occupied");
+    let occupied_leaf = occupied.join("Picked/report.txt");
+    fs::create_dir_all(occupied.join("Picked")).unwrap();
+    fs::write(&occupied_leaf, b"receiver's original file").unwrap();
+    let occupied_before = snapshot(&occupied);
+
+    let error = restore_backup_archive(&archive, &occupied).unwrap_err();
+    assert!(error.contains("Picked/report.txt") && error.contains("لم يُستبدل"));
+    // For this verified first-entry conflict, no later selected file is written.
+    assert_eq!(snapshot(&occupied), occupied_before);
+    assert_eq!(read_and_check_fixture_archive(&archive), archive_bytes);
+
+    let fresh = receiver.0.join("fresh");
+    assert!(!fresh.exists());
+    restore_and_check(&archive, &fresh, &archive_bytes);
+    assert_eq!(snapshot(&occupied), occupied_before);
 }
 
 // A later hosted harness must first verify ownership of this job's own VHD,

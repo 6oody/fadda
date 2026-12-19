@@ -993,6 +993,13 @@ pub(crate) enum UndeleteActivity {
     ByteBackup,
 }
 
+/// The last Data Rescue outcome. Only a successful copy has a saved path.
+#[derive(Debug, Clone)]
+struct DataRescueNotice {
+    status: StatusBanner,
+    copied_to: Option<PathBuf>,
+}
+
 /// Complete UI state rendered by the Direct2D layout engine.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -1052,8 +1059,8 @@ pub struct AppState {
     transfer_archive_status: Option<StatusBanner>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
-    // Data Rescue and Product Keys retain their current status path.
-    transfer_status: Option<StatusBanner>,
+    data_rescue_notice: Option<DataRescueNotice>,
+    transfer_status: Option<StatusBanner>, // Product Keys
     pub backups: Vec<BackupArchiveSummary>,
     pub rescue_source_drive: String,
     pub offline_profiles: Vec<OfflineProfileEntry>,
@@ -1138,6 +1145,7 @@ impl AppState {
             transfer_archive_status: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
+            data_rescue_notice: None,
             transfer_status: None,
             backups: Vec::new(),
             rescue_source_drive: "D".into(),
@@ -1239,10 +1247,21 @@ impl AppState {
             TransferSubTab::LanTransfer if !self.transfer_busy => self.transfer_lan_status.as_ref(),
             // The previous outcome must not announce completion while work is still pending.
             TransferSubTab::BackupRestore | TransferSubTab::LanTransfer => None,
-            TransferSubTab::DataRescue | TransferSubTab::ProductKeys => {
-                self.transfer_status.as_ref()
-            }
+            TransferSubTab::DataRescue => self.displayed_data_rescue_notice().map(|n| &n.status),
+            TransferSubTab::ProductKeys => self.transfer_status.as_ref(),
         }
+    }
+
+    fn displayed_data_rescue_notice(&self) -> Option<&DataRescueNotice> {
+        if self.transfer_subtab == TransferSubTab::DataRescue && !self.transfer_busy {
+            self.data_rescue_notice.as_ref()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn displayed_rescue_destination(&self) -> Option<&Path> {
+        self.displayed_data_rescue_notice()?.copied_to.as_deref()
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -1773,7 +1792,7 @@ impl AppState {
                 self.transfer_busy = false;
                 let cnt = entries.len();
                 self.offline_profiles = entries;
-                self.transfer_status = Some(StatusBanner {
+                let status = StatusBanner {
                     tone: if cnt > 0 {
                         StatusTone::Info
                     } else {
@@ -1790,18 +1809,28 @@ impl AppState {
                             self.rescue_source_drive
                         )
                     },
+                };
+                self.data_rescue_notice = Some(DataRescueNotice {
+                    status,
+                    copied_to: None,
                 });
             }
             WorkerEvent::RescueDone(res) => {
                 self.transfer_busy = false;
-                self.transfer_status = Some(match res {
-                    Ok(out) => StatusBanner {
-                        tone: StatusTone::Info,
-                        text: out.message_ar,
+                self.data_rescue_notice = Some(match res {
+                    Ok(out) => DataRescueNotice {
+                        status: StatusBanner {
+                            tone: StatusTone::Info,
+                            text: out.summary_ar(),
+                        },
+                        copied_to: Some(out.dest_path),
                     },
-                    Err(e) => StatusBanner {
-                        tone: StatusTone::Error,
-                        text: e,
+                    Err(e) => DataRescueNotice {
+                        status: StatusBanner {
+                            tone: StatusTone::Error,
+                            text: e,
+                        },
+                        copied_to: None,
                     },
                 });
             }
@@ -2460,24 +2489,28 @@ mod tests {
     #[test]
     fn rescue_receipt_is_informational_and_partial_write_errors_stay_visible() {
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.transfer_subtab = TransferSubTab::DataRescue;
         state.transfer_busy = true;
-        let receipt = "المحتوى الأساسي فقط. ممكن تكون فيه عناصر اتخطّت.".to_owned();
+        let receipt = "اتنسخ المحتوى الأساسي لـ 1 ملف عادي. ممكن تكون فيه عناصر اتخطّت.";
+        let target = PathBuf::from(r"G:\FaddaRescue\User\Documents");
         state.apply_event(WorkerEvent::RescueDone(Ok(RescueOutcome {
             copied_files: 1,
             copied_bytes: 19,
-            dest_path: PathBuf::from(r"G:\FaddaRescue\User\Documents"),
-            message_ar: receipt.clone(),
+            dest_path: target.clone(),
+            message_ar: format!("{receipt} الحفظ: {}", target.display()),
         })));
-        let status = state.transfer_status.as_ref().unwrap();
+        let status = state.displayed_transfer_status().unwrap();
         assert_eq!(status.tone, StatusTone::Info);
         assert_eq!(status.text, receipt);
         assert!(!state.transfer_busy);
+        assert_eq!(state.displayed_rescue_destination(), Some(target.as_path()));
 
         let partial = "النسخ ما اكتملش؛ ممكن تلاقي ملفات ناقصة في مجلد الحفظ".to_owned();
         state.apply_event(WorkerEvent::RescueDone(Err(partial.clone())));
-        let status = state.transfer_status.unwrap();
+        let status = state.displayed_transfer_status().unwrap();
         assert_eq!(status.tone, StatusTone::Error);
         assert_eq!(status.text, partial);
+        assert!(state.displayed_rescue_destination().is_none());
     }
 
     #[test]

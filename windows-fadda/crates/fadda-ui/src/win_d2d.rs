@@ -3707,6 +3707,101 @@ mod tests {
     }
 
     #[test]
+    fn compact_data_rescue_receipt_and_arabic_destination_fit_separately() {
+        use crate::state::TransferSubTab;
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const EPS: f32 = 0.75;
+        const SUMMARY: &str = "اتنسخ المحتوى الأساسي لـ 1 ملف عادي. ممكن تكون فيه عناصر اتخطّت.";
+        let destination = Path::new(fadda_mover::RESCUE_DESTINATION_ROOT)
+            .join("أحمد عبد الرحمن")
+            .join("Documents");
+        let target = destination.to_string_lossy().into_owned();
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome {
+            copied_files: 1,
+            copied_bytes: 19,
+            dest_path: destination,
+            message_ar: format!("{SUMMARY} الحفظ: {target}"),
+        })));
+        let scene = build_scene(&state, 640.0, 720.0, None, None);
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut previous_bottom = 0.0f32;
+
+        for (expected, expected_rtl) in [(SUMMARY, true), (target.as_str(), false)] {
+            let (rect, key) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        rtl,
+                        align,
+                        valign,
+                        wrap,
+                        ..
+                    } if text == expected && *rtl == expected_rtl && *wrap => Some((
+                        *rect,
+                        TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: *wrap,
+                        },
+                    )),
+                    _ => None,
+                })
+                .expect("separate Data Rescue receipt text run");
+            assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            assert!(rect.y >= previous_bottom);
+            previous_bottom = rect.bottom();
+            let format = d2d.text_format(key).expect("production receipt format");
+            unsafe {
+                let text = to_utf16(expected);
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&text, &format, rect.w, rect.h)
+                    .expect("production receipt layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("receipt text metrics");
+                assert!(m.lineCount > 0);
+                let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                let mut actual_line_count = 0;
+                layout
+                    .GetLineMetrics(Some(&mut lines), &mut actual_line_count)
+                    .expect("receipt line metrics");
+                assert_eq!(actual_line_count, m.lineCount);
+                assert_eq!(
+                    lines.iter().map(|line| line.length as usize).sum::<usize>(),
+                    text.len()
+                );
+                let ink = layout.GetOverhangMetrics().expect("receipt ink metrics");
+                assert!(
+                    lines.iter().all(|line| !line.isTrimmed.as_bool())
+                        && m.top >= -EPS
+                        && m.top + m.height <= rect.h + EPS
+                        && m.left >= -EPS
+                        && m.left + m.width <= rect.w + EPS
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|edge| *edge <= EPS),
+                    "Data Rescue receipt overflows {}×{} DIP: {expected}: {m:?} {ink:?} {lines:?}",
+                    rect.w,
+                    rect.h,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn synthetic_small_overview_renders_offscreen_without_any_native_scan() {
         let _com = init_com();
         unsafe {

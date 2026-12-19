@@ -28,6 +28,13 @@ pub struct RescueOutcome {
     pub message_ar: String,
 }
 
+impl RescueOutcome {
+    /// Copy counts and scope warning, with no path embedded in the prose.
+    pub fn summary_ar(&self) -> String {
+        format_rescue_summary(self.copied_files)
+    }
+}
+
 /// Fixed native Data Rescue root. This is a path, not an authorization to write.
 pub const RESCUE_DESTINATION_ROOT: &str = r"G:\FaddaRescue";
 
@@ -127,10 +134,15 @@ pub fn rescue_offline_entry(
     })
 }
 
-fn format_rescue_receipt(copied_files: u64, destination: &Path) -> String {
+fn format_rescue_summary(copied_files: u64) -> String {
     // The writer reports copied items, not a complete manifest or omission count.
+    format!("اتنسخ المحتوى الأساسي لـ {copied_files} ملف عادي. ممكن تكون فيه عناصر اتخطّت.")
+}
+
+fn format_rescue_receipt(copied_files: u64, destination: &Path) -> String {
     format!(
-        "اتنسخ المحتوى الأساسي لـ {copied_files} ملف عادي. ممكن تكون فيه عناصر اتخطّت. الحفظ: {}",
+        "{} الحفظ: {}",
+        format_rescue_summary(copied_files),
         destination.display()
     )
 }
