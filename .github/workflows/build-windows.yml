@@ -252,6 +252,8 @@ jobs:
           $installer = @(Get-ChildItem 'installer\Output' -Filter 'Fadda-Setup-*-UNSIGNED.exe')
           if ($installer.Count -ne 1) { throw 'Expected exactly one unsigned internal QA installer' }
           $description = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($installer[0].FullName).FileDescription
+          # Inno pads this PE string resource with trailing ASCII spaces.
+          $description = ([string]$description).TrimEnd([char]0x20)
           if ($description -cne 'Fadda Setup (Internal QA)') { throw "Unexpected internal QA installer file description: '$description'" }
           Write-Output "INSTALLER_INTERNAL_QA_METADATA_PASS: $description"
           Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256 | Format-List
