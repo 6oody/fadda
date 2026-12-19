@@ -961,20 +961,38 @@ pub fn recover_entry_to_dir(
     let raw_bytes: Vec<u8> = match &entry.payload {
         PayloadLocation::Resident(data) => data.clone(),
         PayloadLocation::DataRuns(runs) => {
-            let mut out = Vec::with_capacity(entry.size_bytes as usize);
+            let mapped_bytes = runs.iter().try_fold(0u64, |total, &(_, count)| {
+                total.checked_add(count.checked_mul(csize)?)
+            });
+            if mapped_bytes.is_none_or(|bytes| bytes < entry.size_bytes) {
+                return Err("بيانات الملف غير مكتملة؛ لم يُحفظ أي ملف".into());
+            }
+            let mut out = Vec::new();
             let mut remaining = entry.size_bytes;
             for &(lcn, count) in runs {
                 if remaining == 0 {
                     break;
                 }
-                let run_bytes = count.saturating_mul(csize).min(remaining);
-                let mut buf = vec![0u8; run_bytes as usize];
+                // The complete extent length was validated above. Avoid truncating
+                // it on hosts whose address space cannot represent the buffer.
+                let run_bytes = (count * csize).min(remaining);
+                let length = usize::try_from(run_bytes)
+                    .map_err(|_| "حجم جزء من الملف أكبر من الذاكرة المتاحة لهذا الفحص")?;
+                let start = out.len();
+                let end = start
+                    .checked_add(length)
+                    .ok_or("حجم الملف أكبر من الذاكرة المتاحة لهذا الفحص")?;
+                out.try_reserve(length)
+                    .map_err(|_| "الذاكرة غير كافية لتجميع بيانات الملف")?;
+                out.resize(end, 0);
                 if lcn > 0 {
+                    let offset = lcn
+                        .checked_mul(csize)
+                        .ok_or("بيانات الملف غير مكتملة؛ عنوان جزء من الملف غير صالح")?;
                     reader
-                        .read_exact_at(lcn * csize, &mut buf)
+                        .read_exact_at(offset, &mut out[start..end])
                         .map_err(|e| format!("فشل قراءة الكلاسترات من القرص المصدر: {e}"))?;
                 }
-                out.extend_from_slice(&buf);
                 remaining = remaining.saturating_sub(run_bytes);
             }
             out
@@ -993,6 +1011,10 @@ pub fn recover_entry_to_dir(
             return Err("لا توجد بيانات قابلة للقراءة لهذا الملف".into());
         }
     };
+
+    if u64::try_from(raw_bytes.len()).ok() != Some(entry.size_bytes) {
+        return Err("بيانات الملف غير مكتملة؛ لم يُحفظ أي ملف".into());
+    }
 
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("تعذر إنشاء مجلد الاستعادة {}: {}", dest_dir.display(), e))?;
@@ -1641,6 +1663,26 @@ mod tests {
         assert_eq!(r2.sha256, sha256_hex(&nonres_payload));
 
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn short_nonresident_extent_fails_before_output() {
+        let (vol, geom, _, _) = build_synthetic_ntfs_volume();
+        let reader = SliceVolumeReader { data: &vol, geom };
+        let mut entry = quick_scan_mft(&reader, "X", 100)
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|entry| entry.name == "report.pdf")
+            .unwrap();
+        assert_eq!(entry.size_bytes, 5000);
+        entry.payload = PayloadLocation::DataRuns(vec![(20, 1)]);
+
+        // The fabricated stream covers 4096 bytes, not the declared 5000.
+        // A NUL path cannot open a real destination even if the guard regresses.
+        let error = recover_entry_to_dir(&reader, &entry, Path::new("\0"))
+            .expect_err("short nonresident payload must be rejected before output");
+        assert!(error.contains("بيانات الملف غير مكتملة"), "{error}");
     }
 
     #[test]
