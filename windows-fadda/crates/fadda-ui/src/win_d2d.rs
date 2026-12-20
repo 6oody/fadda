@@ -1149,7 +1149,8 @@ impl WindowHost {
             UiAction::SwitchTab(tab) => {
                 if self.state.tab != tab {
                     self.keyboard_focus = None;
-                    self.state.tab = tab;
+                    self.state
+                        .set_navigation_view(tab, self.state.transfer_subtab);
                     if tab == ActiveTab::AppMove && !self.state.apps_loaded && !self.state.apps_busy
                     {
                         self.state.apps_busy = true;
@@ -1543,7 +1544,7 @@ impl WindowHost {
                 }
             }
             UiAction::SetTransferSubTab(sub) => {
-                self.state.transfer_subtab = sub;
+                self.state.set_navigation_view(self.state.tab, sub);
                 self.state.set_current_scroll(0.0);
                 if !self.state.transfer_loaded && !self.state.transfer_busy {
                     self.state.transfer_busy = true;
@@ -1557,21 +1558,11 @@ impl WindowHost {
                 }
             }
             UiAction::CreatePersonalBackup => {
-                if !self.state.transfer_busy {
-                    self.state.transfer_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::CreatePersonalBackup(
-                        self.state.appmove_target_drive.clone(),
-                    ));
-                }
+                self.state.request_archive_operation(&self.cmd_tx, None);
             }
             UiAction::RestoreBackup(archive_path) => {
-                if !self.state.transfer_busy {
-                    self.state.transfer_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::RestoreBackup {
-                        archive_path,
-                        target_drive: self.state.appmove_target_drive.clone(),
-                    });
-                }
+                self.state
+                    .request_archive_operation(&self.cmd_tx, Some(archive_path));
             }
             // Stale UI actions cannot arm reception during the protective hold.
             UiAction::StartLanReceive => {}
@@ -1826,7 +1817,7 @@ impl WindowHost {
                 if let UiAction::SetTransferSubTab(sub) = action {
                     // The allowlisted archive/receive selectors only change the view.
                     // Bypass the pointer handler's implicit hub load; no Start action.
-                    self.state.transfer_subtab = sub;
+                    self.state.set_navigation_view(self.state.tab, sub);
                     self.state.set_current_scroll(0.0);
                     self.keyboard_focus = None;
                     self.invalidate();
@@ -2696,6 +2687,26 @@ mod tests {
         assert_eq!(host.state.transfer_subtab, TransferSubTab::BackupRestore);
         assert_eq!(host.keyboard_focus, None);
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // A real reveal action with a synthetic row, then the keyboard-only
+        // Transfer route that bypasses the pointer handler's hub load.
+        host.state.transfer_loaded = true;
+        host.state
+            .product_keys
+            .push(fadda_mover::DiscoveredProductKey::new(
+                "dummy",
+                "Synthetic product",
+                "Synthetic source",
+                "SYNTHETIC-NOT-A-KEY",
+            ));
+        host.handle_action(UiAction::SetTransferSubTab(TransferSubTab::ProductKeys));
+        host.handle_action(UiAction::ToggleRevealKey("dummy".into()));
+        assert!(host.state.revealed_key_ids.contains("dummy"));
+        host.keyboard_focus = Some(UiAction::SetTransferSubTab(TransferSubTab::BackupRestore));
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::BackupRestore);
+        assert!(host.state.revealed_key_ids.is_empty());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]
@@ -3490,12 +3501,37 @@ mod tests {
         let _com = init_com();
         let mut d2d = D2dResources::new().expect("native DirectWrite");
         let mut clipped = Vec::new();
+        let vault_button = scene
+            .hits
+            .iter()
+            .find(|hit| hit.action == UiAction::RunVaultSnapshot)
+            .expect("Vault action in the compact Protection scene")
+            .rect;
 
-        for (label, expected) in [
-            ("vault", "حد 16 ميبيبايت للملف. مش ضمان للاستعادة."),
+        for (label, expected, expected_wrap, expected_width) in [
             (
-                "image",
+                "vault limit",
+                "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
+                true,
+                320.0,
+            ),
+            (
+                "vault scope",
+                "المستندات وسطح المكتب والصور، بتحديد تلقائي.",
+                false,
+                320.0,
+            ),
+            (
+                "vault action",
+                "انسخ ملفات للخزنة",
+                false,
+                vault_button.w - 16.0,
+            ),
+            (
+                "image limit",
                 "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
+                true,
+                320.0,
             ),
         ] {
             let (rect, key) = scene
@@ -3510,7 +3546,7 @@ mod tests {
                         rtl: true,
                         align,
                         valign,
-                        wrap: true,
+                        wrap,
                         ..
                     } if text == expected => Some((
                         *rect,
@@ -3520,24 +3556,38 @@ mod tests {
                             rtl: true,
                             align: *align,
                             valign: *valign,
-                            wrap: true,
+                            wrap: *wrap,
                         },
                     )),
                     _ => None,
                 })
-                .expect("wrapped Arabic Protection caption");
+                .unwrap_or_else(|| panic!("missing Arabic Protection text: {label}"));
+            assert_eq!(key.wrap, expected_wrap, "{label} production wrapping");
             assert_eq!(
                 scene.content_viewport.intersect(rect),
                 Some(rect),
                 "{label}"
             );
-            assert_eq!(rect.w, 320.0, "{label} compact caption width");
+            assert_eq!(rect.w, expected_width, "{label} compact text width");
+            if label == "vault action" {
+                assert_eq!(
+                    rect,
+                    Rect::new(
+                        vault_button.x + 8.0,
+                        vault_button.y,
+                        expected_width,
+                        vault_button.h
+                    ),
+                    "measure the paint inset, not the hit rectangle"
+                );
+            }
             let format = d2d.text_format(key).expect("production DirectWrite format");
             let measure = |text: &str| unsafe {
+                let utf16 = to_utf16(text);
                 let layout = d2d
                     .dwrite_factory
-                    .CreateTextLayout(&to_utf16(text), &format, rect.w.max(1.0), rect.h.max(1.0))
-                    .expect("Protection caption layout");
+                    .CreateTextLayout(&utf16, &format, rect.w.max(1.0), rect.h.max(1.0))
+                    .expect("Protection text layout");
                 let mut m = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut m).expect("caption layout metrics");
                 assert!(m.lineCount > 0);
@@ -3551,10 +3601,17 @@ mod tests {
                     m,
                     layout.GetOverhangMetrics().expect("caption ink metrics"),
                     lines.iter().any(|line| line.isTrimmed.as_bool()),
+                    lines.iter().map(|line| line.length as usize).sum::<usize>() == utf16.len(),
                 )
             };
-            let fits = |(m, ink, trimmed): (DWRITE_TEXT_METRICS, DWRITE_OVERHANG_METRICS, bool)| {
-                !trimmed
+            let fits = |(m, ink, trimmed, complete): (
+                DWRITE_TEXT_METRICS,
+                DWRITE_OVERHANG_METRICS,
+                bool,
+                bool,
+            )| {
+                complete
+                    && !trimmed
                     && m.top >= -EPS
                     && m.top + m.height <= rect.h + EPS
                     && m.left >= -EPS
@@ -3567,18 +3624,31 @@ mod tests {
             let real = measure(expected);
             let fit = fits(real);
             eprintln!(
-                "Protection fit: {label}, box={}x{}, lines={}, used_height={:.2}, ink_bottom={:.2}, fit={fit}",
-                rect.w, rect.h, real.0.lineCount, real.0.height, real.1.bottom
+                "Protection fit: {label}, box={}x{}, lines={}, used_height={:.2}, ink_bottom={:.2}, trimmed={}, complete={}, fit={fit}",
+                rect.w, rect.h, real.0.lineCount, real.0.height, real.1.bottom, real.2, real.3
             );
             if !fit {
                 clipped.push((label, rect, real));
             }
 
-            // Confirm this exact format and clip rectangle can expose a clipped
-            // final line rather than silently treating every measured run as fit.
-            let overflow = measure("سطر عربي\nسطر عربي\nسطر عربي\nسطر عربي\nسطر عربي");
-            assert_eq!(overflow.0.lineCount, 5, "{label} forced overflow");
-            assert!(!fits(overflow), "{label} accepted forced overflow");
+            // Exercise vertical overflow for wrapped captions and horizontal
+            // trimming for the production single-line formats.
+            if expected_wrap {
+                let overflow = measure("سطر عربي\nسطر عربي\nسطر عربي\nسطر عربي\nسطر عربي");
+                assert_eq!(overflow.0.lineCount, 5, "{label} forced vertical overflow");
+                assert!(!fits(overflow), "{label} accepted forced vertical overflow");
+            } else {
+                let overflow = measure(&"ملفات ومجلدات ".repeat(24));
+                assert_eq!(
+                    overflow.0.lineCount, 1,
+                    "{label} forced horizontal overflow"
+                );
+                assert!(overflow.2, "{label} overflow was not marked trimmed");
+                assert!(
+                    !fits(overflow),
+                    "{label} accepted forced horizontal overflow"
+                );
+            }
         }
         assert!(
             clipped.is_empty(),

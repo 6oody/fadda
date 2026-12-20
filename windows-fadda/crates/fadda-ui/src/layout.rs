@@ -5354,8 +5354,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
             }
         };
-        // Card 1: Recovery Vault
-        let c1 = Rect::new(x, y, w, 108.0);
+        // Card 1: Recovery Vault. Reserve a separate line for the automatic source scope.
+        let c1 = Rect::new(x, y, w, 126.0);
         b.card(c1);
         b.text(
             "الخزنة: نسخة محدودة",
@@ -5370,7 +5370,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         b.text(
             "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
-            caption_rect(c1, 76.0, 42.0),
+            if compact {
+                Rect::new(c1.x + 16.0, c1.y + 76.0, c1.w - 32.0, 31.0)
+            } else {
+                caption_rect(c1, 76.0, 42.0)
+            },
             12.0,
             TextWeight::Regular,
             p.muted,
@@ -5400,7 +5404,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             ) {
                 "جارٍ النسخ..."
             } else {
-                "تحديث خزنة الحماية"
+                "انسخ ملفات للخزنة"
             },
             p.success_btn,
             Color::rgb(12, 102, 52),
@@ -5409,7 +5413,18 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             !state.undelete_busy(),
             UiAction::RunVaultSnapshot,
         );
-        y += 122.0;
+        b.text(
+            "المستندات وسطح المكتب والصور، بتحديد تلقائي.",
+            Rect::new(c1.x + 16.0, c1.y + 108.0, c1.w - 32.0, 16.0),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        y += c1.h + 14.0;
 
         // Card 2: Byte-to-Byte Backup
         let c2 = Rect::new(x, y, w, 114.0);
@@ -7084,6 +7099,7 @@ mod tests {
         st.appmove_target_drive = "G".into();
         assert!(st.open_home_goal(HomeGoal::ProtectFiles));
         assert_eq!(st.undelete_subtab, UndeleteSubTab::Protection);
+        assert!(st.undelete_activity.is_none());
 
         let wide = build_scene(&st, 820.0, 560.0, None, None);
         for (w, h) in [(640.0, 460.0), (641.0, 460.0), (820.0, 560.0)] {
@@ -7100,6 +7116,8 @@ mod tests {
                 .collect();
             for expected in [
                 "الخزنة: نسخة محدودة",
+                "انسخ ملفات للخزنة",
+                "المستندات وسطح المكتب والصور، بتحديد تلقائي.",
                 "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.",
                 "صورة خام جزئية",
                 "أول 512 ميبيبايت كحد أقصى. الحرف مش دليل على قرص مختلف.",
@@ -7141,8 +7159,30 @@ mod tests {
                     assert!(rect.intersect(hit.rect).is_none());
                 }
             }
+            let (_, vault_scope, _) = texts
+                .iter()
+                .find(|(text, _, _)| *text == "المستندات وسطح المكتب والصور، بتحديد تلقائي.")
+                .unwrap();
+            let (_, vault_caption, _) = texts
+                .iter()
+                .find(|(text, _, _)| *text == "حد 16 ميبيبايت للملف. مش ضمان للاستعادة.")
+                .unwrap();
+            let vault_action = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == UiAction::RunVaultSnapshot)
+                .unwrap();
+            assert!(
+                vault_scope.y >= vault_caption.bottom()
+                    && vault_scope.y >= vault_action.rect.bottom()
+            );
+            assert_eq!(
+                scene.hit_test(vault_action.rect.x + 8.0, vault_action.rect.y + 8.0),
+                Some(&UiAction::RunVaultSnapshot)
+            );
             assert!(texts.iter().all(|(text, _, _)| {
-                !text.contains("100%")
+                *text != "تحديث خزنة الحماية"
+                    && !text.contains("100%")
                     && !text.contains("حماية فورية")
                     && !text.contains("لا يكتب أبداً")
             }));

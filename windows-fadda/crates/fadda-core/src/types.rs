@@ -722,27 +722,30 @@ impl ScanCompletenessReport {
             ));
         }
         if self.volume_used_bytes > 0 {
-            let gap = self.reconciled_gap_bytes();
-            let gap_mb = (gap as f64) / 1_048_576.0;
             let method = if self.volume_sampling_method.is_empty() {
                 "unspecified"
             } else {
                 &self.volume_sampling_method
             };
-            let ratio = if self.scan_mode == ScanMode::WalkFallback
-                && (self.permission_denied_dirs != 0 || self.walk_iteration_errors() != Some(0))
-            {
-                String::new()
+            if self.has_indexed_allocation() {
+                let label = if self.scan_mode == ScanMode::UsnIncremental {
+                    "Volume reconciliation estimate"
+                } else {
+                    "Volume reconciliation"
+                };
+                s.push_str(&format!(
+                    "[Completeness] {label} ({method}): used={:.2} GB accounted={:.2} GB ({:.2}%) gap={:+.1} MB\n",
+                    gb(self.volume_used_bytes),
+                    gb(self.accounted_bytes()),
+                    self.coverage_pct(),
+                    self.reconciled_gap_bytes() as f64 / 1_048_576.0
+                ));
             } else {
-                format!(" ({:.2}%)", self.coverage_pct())
-            };
-            s.push_str(&format!(
-                "[Completeness] Volume reconciliation ({}): used={:.2} GB accounted={:.2} GB{ratio} gap={:+.1} MB\n",
-                method,
-                gb(self.volume_used_bytes),
-                gb(self.accounted_bytes()),
-                gap_mb
-            ));
+                s.push_str(&format!(
+                    "[Completeness] Volume baseline ({method}): used={:.2} GB; physical reconciliation unavailable\n",
+                    gb(self.volume_used_bytes)
+                ));
+            }
             if self.ntfs_reserved_bytes > 0 || self.os_available_free_bytes > 0 {
                 s.push_str(&format!(
                     "[Completeness] Volume free breakdown: bitmap_unallocated={:.2} GB | ntfs_reserved={:.2} GB ({:.1} MB) | os_available_free={:.2} GB ({:.1} MB)\n",
@@ -815,9 +818,14 @@ impl ScanCompletenessReport {
             ));
         }
         if !self.has_indexed_allocation() {
-            s.push_str(
-                "[Completeness] Allocation basis: unavailable; logical bytes are not measured allocation or physical coverage.\n",
-            );
+            let reason = if self.scan_mode == ScanMode::WalkFallback {
+                "directory walk does not measure indexed allocation"
+            } else {
+                "recorded zero cannot distinguish measured zero from missing data"
+            };
+            s.push_str(&format!(
+                "[Completeness] Allocation basis: unavailable ({reason}); logical bytes are not measured allocation or physical coverage.\n",
+            ));
         } else if self.scan_mode == ScanMode::UsnIncremental {
             s.push_str(
                 "[Completeness] Allocation basis: estimated from prior allocation and logical-size changes, not freshly measured.\n",
@@ -1382,6 +1390,52 @@ mod tests {
     }
 
     #[test]
+    fn cli_does_not_reconcile_logical_bytes_as_measured_allocation() {
+        const MIB: u64 = 1024 * 1024;
+        let mut rep = ScanCompletenessReport {
+            scan_mode: ScanMode::MftDirect,
+            base_index_mode: ScanMode::MftDirect,
+            indexed_files: 1,
+            indexed_logical_bytes: 8 * MIB,
+            volume_used_bytes: 16 * MIB,
+            dir_index_allocation_bytes: 16 * MIB,
+            ..Default::default()
+        };
+
+        for (mode, basis) in [
+            (
+                ScanMode::MftDirect,
+                "recorded zero cannot distinguish measured zero from missing data",
+            ),
+            (
+                ScanMode::WalkFallback,
+                "directory walk does not measure indexed allocation",
+            ),
+            (
+                ScanMode::UsnIncremental,
+                "recorded zero cannot distinguish measured zero from missing data",
+            ),
+        ] {
+            rep.scan_mode = mode;
+            rep.walk_directory_iteration_errors = Some(0);
+            let json = rep.to_json();
+            assert!(json.contains("\"indexed_allocated_bytes\": 0"));
+            assert!(json.contains("\"accounted_bytes\": 25165824"));
+            assert!(json.contains("\"reconciled_gap_bytes\": -8388608"));
+            assert!(json.contains("\"coverage_pct\": 150.00"));
+            let cli = ScanCompletenessReport::from_json(&json)
+                .unwrap()
+                .format_cli_report();
+            assert!(cli.contains("logical=0.01 GB allocated=0.00 GB"));
+            assert!(cli.contains("physical reconciliation unavailable"));
+            assert!(cli.contains(basis));
+            for misleading in ["accounted=", "gap=", "%"] {
+                assert!(!cli.contains(misleading), "{cli}");
+            }
+        }
+    }
+
+    #[test]
     fn warm_allocation_is_labeled_estimated_not_freshly_measured() {
         let mut rep = ScanCompletenessReport {
             scan_mode: ScanMode::MftDirect,
@@ -1392,7 +1446,10 @@ mod tests {
             ..Default::default()
         };
         assert!(rep.arabic_status_line().contains("تغطية المساحة: 80.0%"));
-        assert!(!rep.format_cli_report().contains("Allocation basis:"));
+        let cli = rep.format_cli_report();
+        assert!(!cli.contains("Allocation basis:"));
+        assert!(cli.contains("Volume reconciliation (unspecified)"));
+        assert!(cli.contains("accounted=0.00 GB (80.00%)"));
 
         rep.scan_mode = ScanMode::UsnIncremental;
         assert!(rep
@@ -1400,7 +1457,7 @@ mod tests {
             .contains("تغطية المساحة تقديرية: 80.0%"));
         let cli = rep.format_cli_report();
         assert!(cli.contains("Allocation basis: estimated"));
-        assert!(cli.contains("Volume reconciliation (unspecified)"));
+        assert!(cli.contains("Volume reconciliation estimate (unspecified)"));
         assert!(cli.contains("allocated="));
         assert_eq!(rep.coverage_pct(), 80.0);
     }

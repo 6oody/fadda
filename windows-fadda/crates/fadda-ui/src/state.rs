@@ -1211,6 +1211,17 @@ impl AppState {
             || self.undelete_busy()
     }
 
+    /// Remask keys when explicit navigation leaves their page, without dropping loaded data.
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_navigation_view(&mut self, tab: ActiveTab, transfer_subtab: TransferSubTab) {
+        let keys_view = (ActiveTab::Transfer, TransferSubTab::ProductKeys);
+        if (self.tab, self.transfer_subtab) == keys_view && (tab, transfer_subtab) != keys_view {
+            self.revealed_key_ids.clear();
+        }
+        self.tab = tab;
+        self.transfer_subtab = transfer_subtab;
+    }
+
     /// Home changes navigation only. It does not use the sidebar's auto-load
     /// handler or dispatch any worker command.
     #[cfg(any(windows, test))]
@@ -1291,6 +1302,42 @@ impl AppState {
             TransferSubTab::BackupRestore | TransferSubTab::LanTransfer => None,
             TransferSubTab::DataRescue => self.displayed_data_rescue_notice().map(|n| &n.status),
             TransferSubTab::ProductKeys => self.transfer_status.as_ref(),
+        }
+    }
+
+    /// Submit one archive action. Busy means the worker channel accepted the
+    /// request, not that the operation has already started or succeeded.
+    #[cfg(any(windows, test))]
+    pub(crate) fn request_archive_operation(
+        &mut self,
+        tx: &Sender<WorkerCmd>,
+        restore_path: Option<PathBuf>,
+    ) {
+        if self.transfer_busy {
+            return;
+        }
+        let target_drive = self.appmove_target_drive.clone();
+        let (command, not_started) = match restore_path {
+            Some(archive_path) => (
+                WorkerCmd::RestoreBackup {
+                    archive_path,
+                    target_drive,
+                },
+                "استعادة النسخة ما بدأتش.",
+            ),
+            None => (
+                WorkerCmd::CreatePersonalBackup(target_drive),
+                "إنشاء النسخة ما بدأش.",
+            ),
+        };
+        if tx.send(command).is_ok() {
+            self.transfer_busy = true;
+        } else {
+            self.transfer_archive_logical_bytes = None;
+            self.transfer_archive_outcome = Some(ArchiveOutcome::Banner(StatusBanner {
+                tone: StatusTone::Error,
+                text: not_started.into(),
+            }));
         }
     }
 
@@ -1965,7 +2012,11 @@ impl AppState {
                 self.undelete_activity = None;
                 self.undelete_status = Some(match res {
                     Ok(v) => StatusBanner {
-                        tone: StatusTone::Success,
+                        tone: if v.copied_files > 0 && v.same_length_unverified_entries == 0 {
+                            StatusTone::Success
+                        } else {
+                            StatusTone::Info
+                        },
                         text: v.message_ar,
                     },
                     Err(e) => StatusBanner {
@@ -2580,6 +2631,68 @@ mod tests {
     }
 
     #[test]
+    fn archive_channel_rejection_clears_receipt_without_losing_list() {
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.appmove_target_drive = "G".into();
+        let archive_path = PathBuf::from("fixture.faddabak");
+        let (tx, rx) = mpsc::channel();
+
+        for (candidate, expected) in [
+            (None, "إنشاء النسخة ما بدأش."),
+            (Some(archive_path.clone()), "استعادة النسخة ما بدأتش."),
+        ] {
+            state.apply_event(WorkerEvent::BackupRestored {
+                outcome: BackupOutcome {
+                    archive_path: PathBuf::from("prior-restore"),
+                    files_processed: 1,
+                    total_bytes: 19,
+                    message_ar: "نتيجة سابقة".into(),
+                },
+                backups: vec![BackupArchiveSummary {
+                    archive_path: archive_path.clone(),
+                    label: "نسخة تجريبية".into(),
+                    created_unix: 1,
+                    entry_count: 1,
+                    archive_bytes: 29,
+                }],
+            });
+            assert_eq!(state.displayed_archive_logical_bytes(), Some(19));
+            let (closed, disconnected) = mpsc::channel();
+            drop(disconnected);
+            state.request_archive_operation(&closed, candidate);
+            assert!(!state.transfer_busy);
+            assert_eq!(state.displayed_archive_logical_bytes(), None);
+            assert!(state.displayed_archive_restore().is_none());
+            let status = state.displayed_transfer_status().unwrap();
+            assert_eq!(status.tone, StatusTone::Error);
+            assert_eq!(status.text, expected);
+            assert_eq!(state.backups.len(), 1);
+            assert_eq!(state.backups[0].archive_path, archive_path);
+        }
+
+        state.request_archive_operation(&tx, Some(archive_path.clone()));
+        assert!(state.transfer_busy);
+        assert!(state.displayed_transfer_status().is_none());
+        state.request_archive_operation(&tx, None);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerCmd::RestoreBackup { archive_path: path, target_drive })
+                if path == archive_path && target_drive == "G"
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        state.transfer_busy = false;
+        state.request_archive_operation(&tx, None);
+        assert!(state.transfer_busy);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerCmd::CreatePersonalBackup(target_drive)) if target_drive == "G"
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
     fn rescue_receipt_is_informational_and_partial_write_errors_stay_visible() {
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
         state.transfer_subtab = TransferSubTab::DataRescue;
@@ -2604,6 +2717,34 @@ mod tests {
         assert_eq!(status.tone, StatusTone::Error);
         assert_eq!(status.text, partial);
         assert!(state.displayed_rescue_destination().is_none());
+    }
+
+    #[test]
+    fn vault_receipt_reserves_success_for_copies_without_equal_length_skips() {
+        let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        for (copied, unverified, tone) in [
+            (1, 0, StatusTone::Success),
+            (1, 1, StatusTone::Info),
+            (0, 1, StatusTone::Info),
+            (0, 0, StatusTone::Info),
+        ] {
+            state.undelete_activity = Some(UndeleteActivity::VaultSnapshot);
+            state.apply_event(WorkerEvent::VaultSnapshotDone(Ok(VaultSnapshotSummary {
+                copied_files: copied,
+                copied_bytes: copied * 8,
+                same_length_unverified_entries: unverified,
+                vault_dir: PathBuf::new(),
+                message_ar: "vault receipt".into(),
+            })));
+            assert_eq!(
+                state.undelete_status.as_ref().unwrap(),
+                &StatusBanner {
+                    tone,
+                    text: "vault receipt".into(),
+                }
+            );
+            assert!(state.undelete_activity.is_none());
+        }
     }
 
     #[test]
@@ -2639,6 +2780,58 @@ mod tests {
             },
         ];
         assert_eq!(default_non_c_drive(&drives, "C"), "G");
+    }
+
+    #[test]
+    fn leaving_product_keys_remasks_every_row_on_return() {
+        use crate::layout::{build_scene, DrawCmd};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.product_keys = [
+            ("dummy-a", "synthetic-unmasked-a", "masked-a"),
+            ("dummy-b", "synthetic-unmasked-b", "masked-b"),
+        ]
+        .map(|(id, key_value, masked_key)| DiscoveredProductKey {
+            id: id.into(),
+            product_name: "Synthetic product".into(),
+            source_ar: "Synthetic source".into(),
+            key_value: key_value.into(),
+            masked_key: masked_key.into(),
+        })
+        .into();
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::ProductKeys);
+
+        let check_scene = |state: &AppState, revealed: bool| {
+            let scene = build_scene(state, 820.0, 700.0, None, None);
+            let contains = |expected: &str| {
+                scene
+                    .cmds
+                    .iter()
+                    .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == expected))
+            };
+            for key in &state.product_keys {
+                assert_eq!(contains(&key.key_value), revealed);
+                assert_eq!(contains(&key.masked_key), !revealed);
+            }
+        };
+
+        check_scene(&state, false);
+        for (tab, subtab) in [
+            (ActiveTab::Transfer, TransferSubTab::BackupRestore),
+            (ActiveTab::Home, TransferSubTab::ProductKeys),
+        ] {
+            state
+                .revealed_key_ids
+                .extend(state.product_keys.iter().map(|key| key.id.clone()));
+            state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::ProductKeys);
+            check_scene(&state, true); // Same-page navigation does not remask.
+
+            state.set_navigation_view(tab, subtab);
+            assert!(state.revealed_key_ids.is_empty());
+            assert_eq!(state.product_keys.len(), 2);
+            state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::ProductKeys);
+            check_scene(&state, false);
+        }
     }
 
     #[test]

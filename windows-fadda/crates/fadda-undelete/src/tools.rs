@@ -1,7 +1,7 @@
 //! Disk Drill Pro Extra Tools:
 //! 1. S.M.A.R.T. & Physical Disk Health Monitor (pure Win32 IOCTL, zero WMI/PowerShell)
 //! 2. Byte-to-Byte Read-Only Volume Image Backup (`.img` strictly to a different non-`C:` drive)
-//! 3. Recovery Vault (non-`C:` protected folder mirror for 100% intact accidental-delete undo)
+//! 3. Recovery Vault (bounded folder copy to the configured non-`C:` data directory)
 
 use fadda_core::{sha256_hex, StorageRoot};
 use std::fs::{self, File};
@@ -29,8 +29,9 @@ pub struct ByteBackupOutcome {
 
 #[derive(Debug, Clone)]
 pub struct VaultSnapshotSummary {
-    pub protected_files: u64,
-    pub protected_bytes: u64,
+    pub copied_files: u64,
+    pub copied_bytes: u64,
+    pub same_length_unverified_entries: u64,
     pub vault_dir: PathBuf,
     pub message_ar: String,
 }
@@ -136,8 +137,8 @@ pub fn create_volume_byte_backup(
     }
 }
 
-/// Recovery Vault: mirrors user documents (up to `max_file_bytes` each) into `<StorageRoot>\vault`
-/// strictly outside `C:` so accidental deletions can always be restored 100% intact.
+/// Copies eligible files (up to `max_file_bytes` each) into `<StorageRoot>\recovery_vault`.
+/// Preexisting entries skipped by length alone are not verified copies.
 pub fn snapshot_folders_to_vault(
     storage: &StorageRoot,
     sources: &[(String, PathBuf)],
@@ -145,8 +146,7 @@ pub fn snapshot_folders_to_vault(
 ) -> Result<VaultSnapshotSummary, String> {
     let vault_dir = storage.root.join("recovery_vault");
     fs::create_dir_all(&vault_dir).map_err(|e| format!("تعذّر إنشاء خزنة الحماية: {e}"))?;
-    let mut protected_files = 0u64;
-    let mut protected_bytes = 0u64;
+    let mut counts = VaultMirrorCounts::default();
 
     for (tag, src) in sources {
         if !src.exists() {
@@ -154,36 +154,44 @@ pub fn snapshot_folders_to_vault(
         }
         let dst = vault_dir.join(tag);
         let _ = fs::create_dir_all(&dst);
-        mirror_bounded(
-            src,
-            &dst,
-            max_file_bytes,
-            &mut protected_files,
-            &mut protected_bytes,
-            0,
-        );
+        mirror_bounded(src, &dst, max_file_bytes, &mut counts, 0);
     }
 
-    let mb = protected_bytes as f64 / (1024.0 * 1024.0);
+    let mut message_ar = if counts.copied_files == 0 {
+        "ما اتنسخش أي ملف للخزنة.".to_string()
+    } else {
+        format!("اتنسخ {} ملف للخزنة.", counts.copied_files)
+    };
+    if counts.same_length_unverified_entries > 0 {
+        message_ar.push_str(&format!(
+            " اتخطّينا {} عنصر موجود بنفس الحجم من غير مقارنة المحتوى.",
+            counts.same_length_unverified_entries
+        ));
+    }
     Ok(VaultSnapshotSummary {
-        protected_files,
-        protected_bytes,
-        vault_dir: vault_dir.clone(),
-        message_ar: format!(
-            "خزنة الحماية (Recovery Vault): تم تأمين {protected_files} ملف ({mb:.1} MB) خارج C:"
-        ),
+        copied_files: counts.copied_files,
+        copied_bytes: counts.copied_bytes,
+        same_length_unverified_entries: counts.same_length_unverified_entries,
+        vault_dir,
+        message_ar,
     })
+}
+
+#[derive(Default)]
+struct VaultMirrorCounts {
+    copied_files: u64,
+    copied_bytes: u64,
+    same_length_unverified_entries: u64,
 }
 
 fn mirror_bounded(
     src: &Path,
     dst: &Path,
     max_file_bytes: u64,
-    files: &mut u64,
-    bytes: &mut u64,
+    counts: &mut VaultMirrorCounts,
     depth: usize,
 ) {
-    if depth > 6 || *files >= 2_500 {
+    if depth > 6 || counts.copied_files + counts.same_length_unverified_entries >= 2_500 {
         return;
     }
     let Ok(rd) = fs::read_dir(src) else {
@@ -200,15 +208,16 @@ fn mirror_bounded(
         let dp = dst.join(e.file_name());
         if m.is_dir() {
             let _ = fs::create_dir_all(&dp);
-            mirror_bounded(&sp, &dp, max_file_bytes, files, bytes, depth + 1);
+            mirror_bounded(&sp, &dp, max_file_bytes, counts, depth + 1);
         } else if m.is_file() && m.len() <= max_file_bytes {
-            // Skip copying unchanged files of the exact same size
-            let already_same = fs::metadata(&dp)
+            let same_length = fs::metadata(&dp)
                 .map(|dm| dm.len() == m.len())
                 .unwrap_or(false);
-            if already_same || fs::copy(&sp, &dp).is_ok() {
-                *files += 1;
-                *bytes += m.len();
+            if same_length {
+                counts.same_length_unverified_entries += 1;
+            } else if let Ok(copied_bytes) = fs::copy(&sp, &dp) {
+                counts.copied_files += 1;
+                counts.copied_bytes += copied_bytes;
             }
         }
     }
@@ -463,12 +472,74 @@ mod tests {
         let vs =
             snapshot_folders_to_vault(&storage, &[("Documents".into(), src)], 10 * 1024 * 1024)
                 .unwrap();
-        assert_eq!(vs.protected_files, 1);
+        assert_eq!(vs.copied_files, 1);
         assert!(storage
             .root
             .join("recovery_vault/Documents/contract.pdf")
             .exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn vault_counts_copies_separately_from_unverified_same_length_entries() {
+        let tmp = std::env::temp_dir();
+        let root = if tmp.to_string_lossy().to_ascii_uppercase().starts_with("C:") {
+            let parent = std::env::current_dir()
+                .unwrap()
+                .join("target")
+                .join("fadda_test_tmp");
+            fs::create_dir_all(&parent).unwrap();
+            parent
+        } else {
+            tmp
+        };
+        let base = root.join(format!(
+            "fadda_vault_counts_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&base).unwrap();
+        let src = base.join("source");
+        let storage = StorageRoot {
+            root: base.join("storage"),
+        };
+        let dst = storage.root.join("recovery_vault/Documents");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+
+        fs::write(src.join("new.txt"), b"new file").unwrap();
+        fs::write(src.join("same-length.txt"), b"new").unwrap();
+        fs::write(dst.join("same-length.txt"), b"old").unwrap();
+        fs::write(src.join("different-length.txt"), b"replacement").unwrap();
+        fs::write(dst.join("different-length.txt"), b"old").unwrap();
+
+        let sources = [("Documents".into(), src.clone())];
+        let first = snapshot_folders_to_vault(&storage, &sources, 1024).unwrap();
+        assert_eq!(first.copied_files, 2);
+        assert_eq!(first.copied_bytes, 19);
+        assert_eq!(first.same_length_unverified_entries, 1);
+        assert!(first.message_ar.contains("اتنسخ 2 ملف"));
+        assert!(first.message_ar.contains("1 عنصر موجود بنفس الحجم"));
+        assert!(first.message_ar.contains("من غير مقارنة المحتوى"));
+        assert_eq!(fs::read(dst.join("new.txt")).unwrap(), b"new file");
+        assert_eq!(fs::read(dst.join("same-length.txt")).unwrap(), b"old");
+        assert_eq!(
+            fs::read(dst.join("different-length.txt")).unwrap(),
+            b"replacement"
+        );
+
+        let second = snapshot_folders_to_vault(&storage, &sources, 1024).unwrap();
+        assert_eq!(second.copied_files, 0);
+        assert_eq!(second.copied_bytes, 0);
+        assert_eq!(second.same_length_unverified_entries, 3);
+        assert!(second.message_ar.contains("ما اتنسخش أي ملف"));
+        assert_eq!(fs::read(dst.join("same-length.txt")).unwrap(), b"old");
+        assert_eq!(fs::read(src.join("same-length.txt")).unwrap(), b"new");
+
+        fs::remove_dir_all(&base).unwrap();
     }
 }
