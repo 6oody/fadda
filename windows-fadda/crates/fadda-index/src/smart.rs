@@ -533,7 +533,7 @@ impl PersistentIndex {
                 }
                 SmartFileCategory::LogOrDump if f.size_bytes >= 1024 * 1024 => Some((
                     SmartFileCategory::LogOrDump,
-                    "ملف سجلات أو تقرير أعطال (Log/Dump) يمكن نقله للحجر المؤقت بأمان".into(),
+                    "ملف تشخيص للمراجعة؛ ممكن يحتوي بيانات شخصية.".into(),
                 )),
                 SmartFileCategory::ArchiveOrBackup
                     if f.size_bytes >= 25 * 1024 * 1024 && age_days >= 30 =>
@@ -876,6 +876,29 @@ mod tests {
         assert!(groups.is_empty());
         assert_eq!(coverage.large_candidates_skipped, 2);
         assert!(!coverage.limit_reached);
+    }
+
+    #[test]
+    fn smart_diagnostic_reason_does_not_promise_safe_cleanup() {
+        let mut index = PersistentIndex::new(1, 0, 0);
+        index.indexed_files.push(IndexedFileEntry {
+            path: PathBuf::from("synthetic-diagnostic"),
+            name: "synthetic-diagnostic".into(),
+            size_bytes: 2 * 1024 * 1024,
+            mtime_secs: 0,
+            parent_frn: 0,
+            category: SmartFileCategory::LogOrDump,
+        });
+        let report = index.build_inventory_report("G", 0, 0, &[]);
+        let diagnostic = report
+            .smart_findings
+            .iter()
+            .find(|row| row.category == SmartFileCategory::LogOrDump)
+            .unwrap();
+        assert_eq!(
+            diagnostic.reason_ar,
+            "ملف تشخيص للمراجعة؛ ممكن يحتوي بيانات شخصية."
+        );
     }
 
     #[test]

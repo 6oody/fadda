@@ -452,9 +452,15 @@ impl Scene {
         self.reveal_advisory_band(None)
     }
 
-    /// Keeps the review action and the first status (including its eventual summary) in view.
+    /// Reveals the review action and status, including the first row of a nonempty result.
     pub fn reveal_advisory_status(&self) -> Option<f32> {
         self.reveal_advisory_band(Some(self.advisory_status_bottom?))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn follows_advisory_status(&self) -> bool {
+        self.reveal_advisory_status()
+            .is_some_and(|scroll| (scroll - self.scroll_offset).abs() < 0.5)
     }
 
     fn reveal_advisory_band(&self, status_bottom: Option<f32>) -> Option<f32> {
@@ -1820,6 +1826,7 @@ fn build_profile_advisory(
     w: f32,
 ) -> f32 {
     const SUMMARY_HEIGHT: f32 = 68.0;
+    const ROW_HEIGHT: f32 = 91.0;
 
     let p = b.p;
     let view = &state.profile_advisory;
@@ -1959,8 +1966,11 @@ fn build_profile_advisory(
                 ),
             });
             y += 80.0;
+            if !report.items.is_empty() {
+                b.advisory_status_bottom = Some(y + ROW_HEIGHT);
+            }
             for item in &report.items {
-                let row = Rect::new(x, y, w, 91.0);
+                let row = Rect::new(x, y, w, ROW_HEIGHT);
                 b.card(row);
                 let reason = match item.rule {
                     ObservationRule::UserTemp => "أسماء ملفات مؤقتة في مجلّد Temp المعروف",
@@ -3299,6 +3309,10 @@ fn build_cleaner_tree_panel(
     b.card(bar);
 
     let index_info = match state.inventory.as_ref() {
+        // Failed acquisition can still return an inventory built from an empty index.
+        Some(inv) if inv.total_dirs == 0 && inv.total_files == 0 && inv.total_bytes == 0 => {
+            "حجم الملفات المفهرسة مش متاح".into()
+        }
         Some(inv) => format!(
             "فهرس الملفات ({:.2} ث) • {} ملف • {} مجلد • الإجمالي {}",
             inv.elapsed_ms as f64 / 1000.0,
@@ -4563,7 +4577,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 (list_dir.clone(), storage.join("restored"))
             };
 
-            let hero = Rect::new(x, y, w, 150.0);
+            const FIDELITY_ROW_H: f32 = 32.0;
+            let hero = Rect::new(x, y, w, 150.0 + FIDELITY_ROW_H);
             b.card(hero);
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
@@ -4589,8 +4604,19 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
+                "النسخة بتحفظ المحتوى الأساسي للملفات العادية، من غير تواريخ التعديل أو المجلدات الفاضية.",
+                right_line(76.0, FIDELITY_ROW_H),
+                12.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+            b.text(
                 "ملف النسخة غير مشفّر. احفظه في مكان خاص.",
-                right_line(76.0, 20.0),
+                right_line(76.0 + FIDELITY_ROW_H, 20.0),
                 12.0,
                 TextWeight::SemiBold,
                 p.warning_fg,
@@ -4601,7 +4627,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             b.text(
                 "مكان حفظ النسخة الجاية",
-                Rect::new(hero.x + 192.0, hero.y + 98.0, hero.w - 208.0, 19.0),
+                Rect::new(
+                    hero.x + 192.0,
+                    hero.y + 98.0 + FIDELITY_ROW_H,
+                    hero.w - 208.0,
+                    19.0,
+                ),
                 12.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -4612,7 +4643,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             b.text(
                 save_dir.to_string_lossy(),
-                Rect::new(hero.x + 192.0, hero.y + 120.0, hero.w - 208.0, 18.0),
+                Rect::new(
+                    hero.x + 192.0,
+                    hero.y + 120.0 + FIDELITY_ROW_H,
+                    hero.w - 208.0,
+                    18.0,
+                ),
                 12.0,
                 TextWeight::Regular,
                 p.ink,
@@ -4622,7 +4658,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.button(
-                Rect::new(hero.x + 16.0, hero.y + 100.0, 160.0, 36.0),
+                Rect::new(hero.x + 16.0, hero.y + 100.0 + FIDELITY_ROW_H, 160.0, 36.0),
                 if state.transfer_busy {
                     "جارٍ العمل..."
                 } else {
@@ -8143,6 +8179,44 @@ mod tests {
     }
 
     #[test]
+    fn compact_archive_explains_file_fidelity_before_create() {
+        const NOTE: &str =
+            "النسخة بتحفظ المحتوى الأساسي للملفات العادية، من غير تواريخ التعديل أو المجلدات الفاضية.";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let caveat = |scene: &Scene| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    wrap: true,
+                    ..
+                } if text == NOTE => Some(*rect),
+                _ => None,
+            })
+        };
+        let archive = build(&state);
+        let note = caveat(&archive).expect("compact archive's file fidelity note");
+        let create = archive
+            .hits
+            .iter()
+            .find(|hit| hit.action == UiAction::CreatePersonalBackup)
+            .expect("creation remains available")
+            .rect;
+        assert_eq!(archive.content_viewport.intersect(note), Some(note));
+        assert!(note.bottom() <= create.y);
+        assert_eq!(archive.hit_test(note.right() - 10.0, note.y + 8.0), None);
+        assert_eq!(
+            archive.hit_test(create.x + 4.0, create.y + 4.0),
+            Some(&UiAction::CreatePersonalBackup)
+        );
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        assert!(caveat(&build(&state)).is_none());
+    }
+
+    #[test]
     fn transfer_guides_first_backup_and_restores_only_listed_archives() {
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
         state.tab = ActiveTab::Transfer;
@@ -8641,6 +8715,49 @@ mod tests {
     }
 
     #[test]
+    fn cleaner_tree_distinguishes_missing_inventory_measurement_from_indexed_zero() {
+        use crate::state::WorkerEvent;
+        use crate::UiSummary;
+        use fadda_core::{DriveInventoryReport, ScanMode};
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.cleaner_drive = "G".into();
+        state.cleaner_subtab = CleanerSubTab::Tree;
+
+        for (dirs, tracked, unmeasured) in [(0, None, true), (1, Some(0), false)] {
+            let scan_id = state.begin_clean_scan();
+            state.apply_event(WorkerEvent::Analyzed {
+                drive: "G".into(),
+                scan_id,
+                summary: UiSummary::from_items(&[], 10, false, None, None, None),
+                items: vec![],
+                inventory: Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    total_dirs: dirs,
+                    elapsed_ms: 10,
+                    scan_mode: ScanMode::WalkFallback,
+                    top_dirs_tracked_count: tracked,
+                    ..Default::default()
+                }),
+                has_quarantine: false,
+            });
+            assert_eq!(state.completed_clean_scan, Some(scan_id));
+
+            let scene = build_scene(&state, 640.0, 720.0, None, None);
+            let has_text = |needle: &str| {
+                scene
+                    .cmds
+                    .iter()
+                    .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
+            };
+            assert_eq!(has_text("حجم الملفات المفهرسة مش متاح"), unmeasured);
+            assert_eq!(has_text("الإجمالي 0 B"), !unmeasured);
+            assert_eq!(has_text("القائمة مش متاحة هنا"), unmeasured);
+            assert_eq!(has_text("مافيش عناصر مسجّلة للعرض هنا"), !unmeasured);
+        }
+    }
+
+    #[test]
     fn cleaner_drive_badge_distinguishes_known_zero_from_unavailable_capacity() {
         use fadda_core::drives::NativeDriveInfo;
 
@@ -8895,6 +9012,90 @@ mod tests {
             assert!(viewport.contains(rect.x, rect.y));
             assert!(viewport.contains(rect.right(), rect.bottom()));
         }
+    }
+
+    #[test]
+    fn overview_followed_advisory_reveals_only_the_first_result_at_compact_size() {
+        use crate::fast_overview::OverviewState;
+        use crate::profile_advisory::{
+            AdvisoryCompletion, AdvisoryReport, ObservationRule, ProfileObservation,
+        };
+        use crate::state::WorkerEvent;
+
+        const FIRST: &str = r"appdata\local\temp";
+        const SECOND: &str = r"appdata\local\mozilla\firefox\profiles\fixture.default\cache2";
+        let mut st = AppState::new("synthetic".into(), false, false, false);
+        st.tab = ActiveTab::Overview;
+        st.fast_overview = OverviewState::synthetic_demo();
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let visible = |scene: &Scene, needle: &str| {
+            scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, rect, .. }
+                    if text.contains(needle) && rect.intersect(scene.content_viewport) == Some(*rect)
+            ))
+        };
+
+        assert!(st
+            .profile_advisory
+            .select(PathBuf::from(r"X:\Users\Fixture")));
+        let job = st.profile_advisory.begin().unwrap();
+        assert!(!build(&st).follows_advisory_status());
+        let before = build(&st).reveal_advisory_status().unwrap();
+        st.set_current_scroll(before);
+        let pending = build(&st);
+        assert!(pending.follows_advisory_status());
+        assert!(visible(&pending, "جارٍ رصد خصائص الملفات"));
+
+        st.apply_event(WorkerEvent::ProfileAdvisory(AdvisoryCompletion {
+            epoch: job.epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 11,
+                omitted: 0,
+                items: vec![
+                    ProfileObservation {
+                        relative: FIRST.into(),
+                        rule: ObservationRule::UserTemp,
+                        files: 2,
+                        logical_bytes: 36_864,
+                    },
+                    ProfileObservation {
+                        relative: SECOND.into(),
+                        rule: ObservationRule::FirefoxCache,
+                        files: 1,
+                        logical_bytes: 4096,
+                    },
+                ],
+            }),
+        }));
+        let terminal = build(&st);
+        assert!(visible(&terminal, "2 ملاحظة للعرض فقط"));
+        assert!(
+            !visible(&terminal, FIRST),
+            "the summary alone is not a visible row"
+        );
+        let follow = terminal.reveal_advisory_status().unwrap();
+        assert!(follow > before);
+        st.set_current_scroll(follow);
+        let revealed = build(&st);
+        for needle in [
+            "2 ملاحظة للعرض فقط",
+            "أسماء ملفات مؤقتة في مجلّد Temp المعروف",
+            FIRST,
+            "2 ملف • حجم منطقي مرصود:",
+            "36.0 KB",
+        ] {
+            assert!(
+                visible(&revealed, needle),
+                "expected fully visible: {needle}"
+            );
+        }
+        assert!(!visible(&revealed, SECOND));
+        assert_eq!(revealed.reveal_advisory_status(), Some(follow));
+        assert_eq!(
+            revealed.keyboard_activation(&UiAction::RunProfileAdvisory, false),
+            Some(UiAction::RunProfileAdvisory)
+        );
+        assert!(revealed.keyboard_target(&UiAction::ConfirmClean).is_none());
     }
 
     #[test]

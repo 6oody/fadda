@@ -1215,9 +1215,12 @@ impl AppState {
             || self.undelete_busy()
     }
 
-    /// Remask keys when explicit navigation leaves their page, without dropping loaded data.
+    /// Retire page-local review and reveal states without dropping loaded data.
     #[cfg(any(windows, test))]
     pub(crate) fn set_navigation_view(&mut self, tab: ActiveTab, transfer_subtab: TransferSubTab) {
+        if self.tab == ActiveTab::Cleaner && tab != ActiveTab::Cleaner {
+            self.cancel_safe_preview();
+        }
         let keys_view = (ActiveTab::Transfer, TransferSubTab::ProductKeys);
         if (self.tab, self.transfer_subtab) == keys_view && (tab, transfer_subtab) != keys_view {
             self.revealed_key_ids.clear();
@@ -2868,6 +2871,54 @@ mod tests {
             state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::ProductKeys);
             check_scene(&state, false);
         }
+    }
+
+    #[test]
+    fn navigation_retires_cleaner_review_and_remasks_keys_without_losing_scope() {
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        let keys = TransferSubTab::ProductKeys;
+        state.set_navigation_view(ActiveTab::Cleaner, keys);
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.completed_clean_scan = Some(11);
+        state.toggle_safe_item(0);
+        state.begin_safe_preview();
+        let review = state.pending_clean.clone().unwrap();
+        let selected = state.selected_safe_paths.clone();
+        assert_eq!(selected.len(), 1);
+
+        state.set_navigation_view(ActiveTab::Cleaner, keys);
+        assert_eq!(state.pending_clean.as_ref(), Some(&review));
+        state.set_navigation_view(ActiveTab::Transfer, keys);
+        assert_eq!(state.tab, ActiveTab::Transfer);
+        assert!(state.pending_clean.is_none());
+        assert_eq!(state.selected_safe_paths, selected);
+        assert_eq!(state.completed_clean_scan, Some(11));
+
+        state.revealed_key_ids.insert("dummy-key-id".into());
+        state.set_navigation_view(ActiveTab::Transfer, keys);
+        assert!(state.revealed_key_ids.contains("dummy-key-id"));
+        state.set_navigation_view(ActiveTab::Cleaner, keys);
+        assert!(state.revealed_key_ids.is_empty());
+        assert!(state.pending_clean.is_none());
+        assert_eq!(state.selected_safe_paths, selected);
+        state.begin_safe_preview();
+        assert_eq!(state.pending_clean.as_ref(), Some(&review));
+
+        // An unrelated drive refresh while offscreen can still invalidate the selection.
+        state.set_navigation_view(ActiveTab::Home, keys);
+        let other_drives = state
+            .drives
+            .iter()
+            .filter(|drive| drive.letter != review.drive)
+            .cloned()
+            .collect();
+        state.apply_event(WorkerEvent::Drives(other_drives));
+        assert!(state.open_home_goal(HomeGoal::Clean));
+        assert_ne!(state.cleaner_drive, review.drive);
+        assert!(state.selected_safe_paths.is_empty());
+        assert!(state.completed_clean_scan.is_none());
+        state.begin_safe_preview();
+        assert!(state.pending_clean.is_none());
     }
 
     #[test]

@@ -1047,6 +1047,10 @@ impl WindowHost {
             let overview = self.state.tab == ActiveTab::Overview;
             let overview_busy = self.state.fast_overview.busy();
             let advisory_busy = self.state.profile_advisory.busy();
+            let following_advisory = overview
+                && advisory_busy
+                && matches!(ev, WorkerEvent::ProfileAdvisory(_))
+                && self.cleaner_keyboard_scene().follows_advisory_status();
             if !overview
                 && matches!(
                     ev,
@@ -1059,6 +1063,18 @@ impl WindowHost {
             }
             self.state.apply_event(ev);
             if overview {
+                if following_advisory
+                    && !self.state.profile_advisory.busy()
+                    && self
+                        .state
+                        .profile_advisory
+                        .outcome()
+                        .is_some_and(|result| result.as_ref().is_ok_and(|r| !r.items.is_empty()))
+                {
+                    if let Some(scroll) = self.cleaner_keyboard_scene().reveal_advisory_status() {
+                        self.state.set_current_scroll(scroll);
+                    }
+                }
                 let retired = match self.keyboard_focus.as_ref() {
                     Some(UiAction::CancelFastOverview)
                         if overview_busy && !self.state.fast_overview.busy() =>
