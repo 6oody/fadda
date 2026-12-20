@@ -409,7 +409,7 @@ pub struct ScanCompletenessReport {
     pub hiberfil_bytes: u64,
     pub swapfile_bytes: u64,
 
-    // Incremental USN metadata
+    /// Parsed journal records supplied for the incremental update. The JSON key is historical.
     pub usn_records_applied: u64,
 }
 
@@ -849,7 +849,7 @@ impl ScanCompletenessReport {
         }
         if self.usn_records_applied > 0 {
             s.push_str(&format!(
-                "[Completeness] Incremental USN records applied: {}\n",
+                "[Completeness] Incremental USN records parsed for update: {}\n",
                 self.usn_records_applied
             ));
         }
@@ -1546,6 +1546,39 @@ mod tests {
             let output = ScanCompletenessReport::format_persisted_cli_report(&input).unwrap();
             assert!(output.contains("ntfs_reserved=not measured |"), "{output}");
         }
+    }
+
+    #[test]
+    fn incremental_usn_cli_labels_parsed_records_and_omits_zero() {
+        let mut report = ScanCompletenessReport {
+            scan_mode: ScanMode::UsnIncremental,
+            base_index_mode: ScanMode::MftDirect,
+            usn_records_applied: 186,
+            ..Default::default()
+        };
+        let live = report.format_cli_report();
+        assert!(live.contains("[Completeness] Incremental USN records parsed for update: 186\n"));
+
+        let json = report.to_json();
+        let field = ",\n  \"usn_records_applied\": 186";
+        assert!(json.contains(field));
+        assert_eq!(
+            ScanCompletenessReport::format_persisted_cli_report(&json),
+            Some(live)
+        );
+
+        report.usn_records_applied = 0;
+        assert!(!report
+            .format_cli_report()
+            .contains("Incremental USN records"));
+        let legacy = json.replace(field, "");
+        let decoded = ScanCompletenessReport::from_json(&legacy).unwrap();
+        assert_eq!(decoded.usn_records_applied, 0);
+        assert!(
+            !ScanCompletenessReport::format_persisted_cli_report(&legacy)
+                .unwrap()
+                .contains("Incremental USN records")
+        );
     }
 
     #[test]

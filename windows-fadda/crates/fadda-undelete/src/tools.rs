@@ -123,15 +123,25 @@ pub fn create_byte_backup_from_reader<R: Read>(
     }
     out.flush().map_err(|e| format!("خطأ إنهاء الملف: {e}"))?;
     let digest = sha256_hex(&hash_sample);
-    let mb = total as f64 / (1024.0 * 1024.0);
+    let source = match source_drive.as_bytes() {
+        [letter] if letter.is_ascii_alphabetic() => {
+            format!("وحدة {}:", char::from(letter.to_ascii_uppercase()))
+        }
+        _ => "المصدر".to_owned(),
+    };
+    let output = dest_img_path.display();
+    let message_ar = if total == 0 {
+        format!("ما اتكتبش أي بايت من {source} (0 بايت). ملف الصورة: {output}")
+    } else {
+        format!(
+            "صورة خام جزئية من {source} ({total} بايت). اكتمال المصدر مش متحقق منه. الحفظ: {output}"
+        )
+    };
     Ok(ByteBackupOutcome {
         output_path: dest_img_path.to_path_buf(),
         bytes_imaged: total,
         sha256: digest,
-        message_ar: format!(
-            "تم إنشاء نسخة قطاع-بقطاع ({mb:.1} MB) بنجاح إلى {}",
-            dest_img_path.display()
-        ),
+        message_ar,
     })
 }
 
@@ -477,10 +487,40 @@ mod tests {
         ));
         fs::create_dir_all(&base).unwrap();
         let img = base.join("disk.img");
-        let payload = vec![0xABu8; 4096];
+        let payload = vec![0xABu8; 4097];
         let out = create_byte_backup_from_reader(&payload[..], "E", &img, 4096).unwrap();
         assert_eq!(out.bytes_imaged, 4096);
-        assert_eq!(fs::read(&img).unwrap(), payload);
+        assert_eq!(out.output_path, img);
+        assert_eq!(fs::read(&img).unwrap(), payload[..4096]);
+        assert_eq!(
+            out.message_ar,
+            format!(
+                "صورة خام جزئية من وحدة E: (4096 بايت). اكتمال المصدر مش متحقق منه. الحفظ: {}",
+                img.display()
+            )
+        );
+
+        let short_img = base.join("short.img");
+        let short = create_byte_backup_from_reader(&payload[..17], "E", &short_img, 4096).unwrap();
+        assert_eq!(short.bytes_imaged, 17);
+        assert_eq!(short.output_path, short_img);
+        assert_eq!(fs::read(&short_img).unwrap(), payload[..17]);
+        assert!(short
+            .message_ar
+            .contains("(17 بايت). اكتمال المصدر مش متحقق منه."));
+
+        let empty_img = base.join("empty.img");
+        let empty = create_byte_backup_from_reader(&[][..], "E", &empty_img, 4096).unwrap();
+        assert_eq!(empty.bytes_imaged, 0);
+        assert_eq!(empty.output_path, empty_img);
+        assert_eq!(fs::metadata(&empty_img).unwrap().len(), 0);
+        assert_eq!(
+            empty.message_ar,
+            format!(
+                "ما اتكتبش أي بايت من وحدة E: (0 بايت). ملف الصورة: {}",
+                empty_img.display()
+            )
+        );
 
         // Must block C: and same-drive
         assert!(

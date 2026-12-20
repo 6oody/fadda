@@ -1060,7 +1060,7 @@ impl RebuildProof {
             }
         };
 
-        // 1. Hibernation file (hiberfil.sys) — requires disabling hibernation via `powercfg /h off`
+        // 1. Windows-managed hibernation storage; report the observed size only.
         let hiber = target_root.join("hiberfil.sys");
         if let Some(sz) = probe_os_file_size(&hiber) {
             push_review(
@@ -1068,12 +1068,12 @@ impl RebuildProof {
                 sz,
                 "sys_review_hiberfil",
                 "Windows Hibernation",
-                "ملف الإسبات (hiberfil.sys) — لا يُمسح تلقائياً؛ لتوفيره عطّل الإسبات كمدير: powercfg /h off",
-                "Hibernation file (hiberfil.sys) — requires user consent & admin command `powercfg /h off` (disables Fast Startup)",
+                "ملف نظام للإسبات والسكون الهجين وبدء التشغيل السريع. الحجم للعرض بس.",
+                "Windows-managed file for hibernation, hybrid sleep, and Fast Startup. Size is informational only.",
             );
         }
 
-        // 2. Pagefile (pagefile.sys) — active Windows virtual memory; cannot be deleted while running
+        // 2. Windows-managed paging storage; report the observed size only.
         let pagef = target_root.join("pagefile.sys");
         if let Some(sz) = probe_os_file_size(&pagef) {
             push_review(
@@ -1081,8 +1081,8 @@ impl RebuildProof {
                 sz,
                 "sys_review_pagefile",
                 "Windows Virtual Memory",
-                "ملف الذاكرة الافتراضية (pagefile.sys) — لا يمكن مسحه أثناء تشغيل ويندوز؛ عدّله من إعدادات الذاكرة الافتراضية فقط",
-                "Windows virtual memory swap (pagefile.sys) — locked by OS; manage only via System Properties -> Virtual Memory",
+                "ملف نظام للذاكرة الافتراضية، وممكن يدعم تقارير الأعطال. الحجم للعرض بس.",
+                "Windows-managed page file for virtual memory and possible crash dump support. Size is informational only.",
             );
         }
 
@@ -1169,16 +1169,16 @@ impl RebuildProof {
             "Windows Installer $PatchCache$ — direct deletion can break MSI repair/patching; advisory REVIEW only",
         );
 
-        // 8. System Restore Points (System Volume Information) — requires explicit user consent
+        // 8. Indexed System Volume Information aggregate, not a restore-point measurement.
         let svi = target_root.join("System Volume Information");
         if indexed_sizes.system_volume_info >= MIN_REPORT_BYTES {
             push_review(
                 svi,
                 indexed_sizes.system_volume_info,
                 "sys_review_restore_points",
-                "Windows System Restore",
-                "نقاط استعادة النظام (System Restore) — تحتاج موافقتك الصريحة وتُدار من «حماية النظام» أو «تنظيف القرص»",
-                "System Restore points / Shadow Copies — requires user consent via System Protection or Disk Cleanup -> More Options",
+                "Windows System Storage",
+                "تخزين نظام بيديره ويندوز. الحجم المنطقي من الفهرس، مش مساحة ممكن ترجع بالتنظيف.",
+                "Windows-managed system storage. Indexed logical size only, not reclaimable space.",
             );
         }
 
@@ -1845,6 +1845,43 @@ mod tests {
         assert_eq!(
             windows_old.reason_en,
             "Windows.old contains rollback files. Removing it takes away the Go back option."
+        );
+        for (rule_id, owner, size, reason_ar, reason_en) in [
+            (
+                "sys_review_hiberfil",
+                "Windows Hibernation",
+                2 * 1024 * 1024,
+                "ملف نظام للإسبات والسكون الهجين وبدء التشغيل السريع. الحجم للعرض بس.",
+                "Windows-managed file for hibernation, hybrid sleep, and Fast Startup. Size is informational only.",
+            ),
+            (
+                "sys_review_pagefile",
+                "Windows Virtual Memory",
+                2 * 1024 * 1024,
+                "ملف نظام للذاكرة الافتراضية، وممكن يدعم تقارير الأعطال. الحجم للعرض بس.",
+                "Windows-managed page file for virtual memory and possible crash dump support. Size is informational only.",
+            ),
+            (
+                "sys_review_restore_points",
+                "Windows System Storage",
+                sizes.system_volume_info,
+                "تخزين نظام بيديره ويندوز. الحجم المنطقي من الفهرس، مش مساحة ممكن ترجع بالتنظيف.",
+                "Windows-managed system storage. Indexed logical size only, not reclaimable space.",
+            ),
+        ] {
+            let item = items
+                .iter()
+                .find(|item| item.rule_id.as_deref() == Some(rule_id))
+                .expect("system observation must keep its existing rule ID");
+            assert_eq!(item.owner_app.as_deref(), Some(owner));
+            assert_eq!(item.size_bytes, size);
+            assert_eq!(item.reason_ar, reason_ar);
+            assert_eq!(item.reason_en, reason_en);
+        }
+        assert!(
+            RebuildProof::probe_system_review_items(&dir, &SystemDirSizes::default())
+                .iter()
+                .all(|item| item.rule_id.as_deref() != Some("sys_review_restore_points"))
         );
         for it in &items {
             assert_eq!(it.tier, VerdictTier::Review);
