@@ -15,8 +15,8 @@
 //!     sha256_hex: [u8; 64]
 //!     raw_bytes: [u8; file_len]
 //!
-//! Zero external crates, streams in 64 KB chunks so multi-GB backups use < 1 MB RAM,
-//! strictly refuses creating or restoring onto `C:`, and verifies SHA-256 on every file.
+//! Archive I/O uses 64 KiB buffers, but Create and Restore currently hold each
+//! member payload in memory in full. Both operations refuse `C:` destinations.
 
 use fadda_core::{sha256_hex, StorageRoot};
 use std::fs::{self, File};
@@ -183,6 +183,38 @@ pub fn inspect_backup_archive(archive_path: &Path) -> Result<BackupArchiveSummar
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ObservedSourceLengthMismatch {
+    listed_bytes: u64,
+    captured_bytes: u64,
+}
+
+impl ObservedSourceLengthMismatch {
+    fn into_message_ar(self) -> String {
+        let Self {
+            listed_bytes,
+            captured_bytes,
+        } = self;
+        format!(
+            "حجم ملف وقت الحصر ({listed_bytes} بايت) مختلف عن حجم اللي اتقرا ({captured_bytes} بايت). حفظ النسخة الجديدة ما اكتملش."
+        )
+    }
+}
+
+fn validate_archive_capture_length(
+    listed_bytes: u64,
+    captured_bytes: u64,
+) -> Result<u64, ObservedSourceLengthMismatch> {
+    if listed_bytes == captured_bytes {
+        Ok(captured_bytes)
+    } else {
+        Err(ObservedSourceLengthMismatch {
+            listed_bytes,
+            captured_bytes,
+        })
+    }
+}
+
 /// Creates an unencrypted `.faddabak` archive with per-file checksums into a non-`C:` archive path.
 pub fn create_backup_archive(
     sources: &[(String, PathBuf)],
@@ -237,16 +269,20 @@ pub fn create_backup_archive(
 
     let mut total_bytes = 0u64;
     let mut buf = vec![0u8; 64 * 1024];
-    for (rel_path, src_path, _) in &files {
+    for (rel_path, src_path, listed_bytes) in &files {
         let data =
             fs::read(src_path).map_err(|e| format!("تعذّر قراءة {}: {e}", src_path.display()))?;
+        // Compare observed lengths only. Equality doesn't establish that the
+        // source contents were unchanged or that capture was a snapshot.
+        let captured_bytes = validate_archive_capture_length(*listed_bytes, data.len() as u64)
+            .map_err(ObservedSourceLengthMismatch::into_message_ar)?;
         let digest = sha256_hex(&data);
         let rel_b = rel_path.as_bytes();
         w.write_all(&(rel_b.len() as u32).to_le_bytes())
             .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
         w.write_all(rel_b)
             .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
-        w.write_all(&(data.len() as u64).to_le_bytes())
+        w.write_all(&captured_bytes.to_le_bytes())
             .map_err(|e| format!("خطأ كتابة الحجم: {e}"))?;
         w.write_all(digest.as_bytes())
             .map_err(|e| format!("خطأ كتابة SHA-256: {e}"))?;
@@ -256,7 +292,7 @@ pub fn create_backup_archive(
             w.write_all(&buf[..chunk.len()])
                 .map_err(|e| format!("خطأ كتابة البيانات: {e}"))?;
         }
-        total_bytes += data.len() as u64;
+        total_bytes += captured_bytes;
     }
 
     w.flush().map_err(|e| format!("خطأ إنهاء الملف: {e}"))?;
@@ -466,6 +502,34 @@ fn read_u64(r: &mut impl Read) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_capture_length_accepts_equal_observations_including_empty() {
+        for bytes in [0, 4] {
+            assert_eq!(validate_archive_capture_length(bytes, bytes), Ok(bytes));
+        }
+    }
+
+    #[test]
+    fn archive_capture_length_rejects_grow_and_shrink_with_exact_observations() {
+        for (listed_bytes, captured_bytes) in [(4, 6), (6, 4), (4, 0), (0, 4)] {
+            let mismatch = validate_archive_capture_length(listed_bytes, captured_bytes)
+                .expect_err("observed sizes differ");
+            assert_eq!(
+                mismatch,
+                ObservedSourceLengthMismatch {
+                    listed_bytes,
+                    captured_bytes,
+                },
+            );
+            assert_eq!(
+                mismatch.into_message_ar(),
+                format!(
+                    "حجم ملف وقت الحصر ({listed_bytes} بايت) مختلف عن حجم اللي اتقرا ({captured_bytes} بايت). حفظ النسخة الجديدة ما اكتملش."
+                ),
+            );
+        }
+    }
 
     fn non_c_test_dir(prefix: &str) -> PathBuf {
         let tmp = std::env::temp_dir();

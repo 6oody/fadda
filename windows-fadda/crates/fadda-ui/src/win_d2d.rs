@@ -4419,6 +4419,15 @@ mod tests {
     }
 
     fn assert_receipt_text_fits(scene: &Scene, receipt: &str, runs: &[(&str, bool)]) {
+        assert_ordered_text_fits(scene, receipt, runs, true);
+    }
+
+    fn assert_ordered_text_fits(
+        scene: &Scene,
+        context: &str,
+        runs: &[(&str, bool)],
+        expected_wrap: bool,
+    ) {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
         const EPS: f32 = 0.75;
         let _com = init_com();
@@ -4440,20 +4449,22 @@ mod tests {
                         valign,
                         wrap,
                         ..
-                    } if text == expected && *rtl == expected_rtl && *wrap => Some((
-                        *rect,
-                        TextFormatKey {
-                            size_tenths: (*size * 10.0).round() as u32,
-                            weight: *weight,
-                            rtl: *rtl,
-                            align: *align,
-                            valign: *valign,
-                            wrap: *wrap,
-                        },
-                    )),
+                    } if text == expected && *rtl == expected_rtl && *wrap == expected_wrap => {
+                        Some((
+                            *rect,
+                            TextFormatKey {
+                                size_tenths: (*size * 10.0).round() as u32,
+                                weight: *weight,
+                                rtl: *rtl,
+                                align: *align,
+                                valign: *valign,
+                                wrap: *wrap,
+                            },
+                        ))
+                    }
                     _ => None,
                 })
-                .unwrap_or_else(|| panic!("{receipt} receipt missing distinct text: {expected}"));
+                .unwrap_or_else(|| panic!("{context} missing distinct text: {expected}"));
             assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
             assert!(rect.y >= previous_bottom);
             previous_bottom = rect.bottom();
@@ -4467,6 +4478,9 @@ mod tests {
                 let mut m = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut m).expect("receipt text metrics");
                 assert!(m.lineCount > 0);
+                if !expected_wrap {
+                    assert_eq!(m.lineCount, 1, "{context}: {expected}");
+                }
                 let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
                 let mut actual_line_count = 0;
                 layout
@@ -4487,7 +4501,7 @@ mod tests {
                         && [ink.left, ink.top, ink.right, ink.bottom]
                             .iter()
                             .all(|edge| *edge <= EPS),
-                    "{receipt} receipt overflows {}×{} DIP: {expected}: {m:?} {ink:?} {lines:?}",
+                    "{context} text overflows {}×{} DIP: {expected}: {m:?} {ink:?} {lines:?}",
                     rect.w,
                     rect.h,
                 );
@@ -4613,6 +4627,44 @@ mod tests {
             "Data Rescue",
             &[(SUMMARY, true), (target.as_str(), false)],
         );
+    }
+
+    #[test]
+    fn compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line() {
+        use crate::state::archive_test_drive;
+
+        const CTA: &str = "اعتمد قرص الأرشيف";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        assert_eq!(state.archive_suggested_target(), Some("H"));
+        assert!(state.archive_reviewed_target().is_none());
+
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        let confirm = UiAction::ConfirmArchiveTarget("H".into());
+        let button = scene
+            .hits
+            .iter()
+            .find(|hit| hit.action == confirm)
+            .expect("pre-confirmation action")
+            .rect;
+        assert_eq!((button.w, button.h), (160.0, 36.0));
+        assert_eq!(scene.content_viewport.intersect(button), Some(button));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rect, rtl: true, wrap: false, .. }
+                if text == CTA && *rect == Rect::new(button.x + 8.0, button.y, 144.0, button.h)
+        )));
+        assert!(!scene
+            .hits
+            .iter()
+            .any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
+        assert_ordered_text_fits(&scene, "Archive drive approval", &[(CTA, true)], false);
     }
 
     #[test]
