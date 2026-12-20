@@ -872,6 +872,9 @@ unsafe fn draw_vector_icon(
     }
 }
 
+#[cfg(test)]
+type MockUndeletePicker = fn(&mut WindowHost) -> Result<Option<PathBuf>, std::io::ErrorKind>;
+
 struct WindowHost {
     hwnd: HWND,
     dpi: u32,
@@ -887,6 +890,8 @@ struct WindowHost {
     hovered: Option<UiAction>,
     pressed: Option<UiAction>,
     keyboard_focus: Option<UiAction>,
+    #[cfg(test)]
+    mock_undelete_picker: Option<MockUndeletePicker>,
     tracking_mouse: bool,
     dragging_scrollbar: bool,
     drag_start_y: f32,
@@ -1494,8 +1499,7 @@ impl WindowHost {
                 }
             }
             UiAction::SelectAppMoveTarget(drv) => {
-                self.state.appmove_target_drive = drv;
-                self.state.pending_move_idx = None;
+                self.state.select_appmove_target(drv);
             }
             UiAction::UninstallApp(idx) => {
                 if !self.state.apps_busy {
@@ -1571,12 +1575,16 @@ impl WindowHost {
                     let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
                 }
             }
-            UiAction::CreatePersonalBackup => {
-                self.state.request_archive_operation(&self.cmd_tx, None);
+            UiAction::ConfirmArchiveTarget(drive) => {
+                self.state.confirm_archive_destination(&drive);
             }
-            UiAction::RestoreBackup(archive_path) => {
+            UiAction::CreatePersonalBackup(drive) => {
                 self.state
-                    .request_archive_operation(&self.cmd_tx, Some(archive_path));
+                    .request_archive_operation(&self.cmd_tx, None, &drive);
+            }
+            UiAction::RestoreBackup(archive_path, drive) => {
+                self.state
+                    .request_archive_operation(&self.cmd_tx, Some(archive_path), &drive);
             }
             // Stale UI actions cannot arm reception during the protective hold.
             UiAction::StartLanReceive => {}
@@ -1658,18 +1666,7 @@ impl WindowHost {
             UiAction::SelectUndeleteSource(drv) => {
                 self.state.set_undelete_source_drive(drv);
             }
-            UiAction::PickUndeleteFolder => {
-                let result =
-                    pick_folder_dialog_result(self.hwnd, "اختر مجلد الحفظ (على قرص مختلف)", false)
-                        .map_err(|error| {
-                            if error.code().0 == 0x80070005u32 as i32 {
-                                std::io::ErrorKind::PermissionDenied
-                            } else {
-                                std::io::ErrorKind::Other
-                            }
-                        });
-                self.state.apply_undelete_picker_result(result);
-            }
+            UiAction::PickUndeleteFolder => self.pick_undelete_folder(),
             UiAction::QuickSetUndeleteDestDrive(drv) => {
                 self.state
                     .set_undelete_destination(format!(r"{drv}:\FaddaRecovered"));
@@ -1740,6 +1737,53 @@ impl WindowHost {
         }
         self.sync_busy_timer();
         self.invalidate();
+    }
+
+    fn open_undelete_folder_dialog(&mut self) -> Result<Option<PathBuf>, std::io::ErrorKind> {
+        pick_folder_dialog_result(self.hwnd, "اختر مجلد الحفظ (على قرص مختلف)", false).map_err(
+            |error| {
+                if error.code().0 == 0x80070005u32 as i32 {
+                    std::io::ErrorKind::PermissionDenied
+                } else {
+                    std::io::ErrorKind::Other
+                }
+            },
+        )
+    }
+
+    fn pick_undelete_folder(&mut self) {
+        let picker = UiAction::PickUndeleteFolder;
+        // A queued mouse release must not open a picker removed by a busy or stale view.
+        if self
+            .cleaner_keyboard_scene()
+            .keyboard_target(&picker)
+            .is_none()
+        {
+            return;
+        }
+        let keyboard_origin = self.keyboard_focus.as_ref() == Some(&picker);
+        let source = self.state.undelete_source_drive.clone();
+        #[cfg(not(test))]
+        let open = Self::open_undelete_folder_dialog;
+        #[cfg(test)]
+        let open = self
+            .mock_undelete_picker
+            .unwrap_or(Self::open_undelete_folder_dialog);
+        let result = open(self);
+        self.state.apply_undelete_picker_result(result);
+
+        // Modal focus loss clears the painted focus. Restore only the same still-current
+        // Recovery button; a newer focus owner, another page or source wins.
+        if keyboard_origin
+            && self.state.undelete_source_drive == source
+            && self
+                .keyboard_focus
+                .as_ref()
+                .is_none_or(|current| *current == picker)
+        {
+            let scene = self.cleaner_keyboard_scene();
+            self.focus_cleaner_target(&scene, &picker);
+        }
     }
 
     fn pick_duplicate_files_with(
@@ -2288,6 +2332,8 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         hovered: None,
         pressed: None,
         keyboard_focus: None,
+        #[cfg(test)]
+        mock_undelete_picker: None,
         tracking_mouse: false,
         dragging_scrollbar: false,
         drag_start_y: 0.0,
@@ -2615,6 +2661,7 @@ mod tests {
             hovered: None,
             pressed: None,
             keyboard_focus: None,
+            mock_undelete_picker: None,
             tracking_mouse: false,
             dragging_scrollbar: false,
             drag_start_y: 0.0,
@@ -2724,6 +2771,90 @@ mod tests {
     }
 
     #[test]
+    fn native_archive_destination_loss_cannot_enqueue_stale_action() {
+        use crate::state::archive_test_drive;
+        use std::sync::mpsc::{self, TryRecvError};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
+
+        struct OwnedArchiveWindow(HWND);
+        impl Drop for OwnedArchiveWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        let c = archive_test_drive("C");
+        let g = archive_test_drive("G");
+        let h = archive_test_drive("H");
+        state.apply_drives(vec![c.clone(), g, h.clone()], false);
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let window = OwnedArchiveWindow(
+            unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR::null(),
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    HMENU::default(),
+                    instance,
+                    None,
+                )
+            }
+            .expect("owned message-only Archive test window"),
+        );
+        host.hwnd = window.0;
+        let click_action = |host: &WindowHost, expect: &UiAction| {
+            build_scene(&host.state, 800.0, 500.0, None, None)
+                .hits
+                .into_iter()
+                .find(|hit| &hit.action == expect)
+                .expect("expected pointer action in Transfer scene")
+                .action
+        };
+        let confirm_g = UiAction::ConfirmArchiveTarget("G".into());
+        let create_g = UiAction::CreatePersonalBackup("G".into());
+        host.handle_action(click_action(&host, &confirm_g));
+        let stale = click_action(&host, &create_g);
+        evt_tx
+            .send(DesktopWorkerMessage {
+                event: WorkerEvent::Drives(vec![c, h]),
+                archive_written_prefix: None,
+            })
+            .unwrap();
+        host.poll_worker();
+        host.handle_action(stale);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!host.state.transfer_busy);
+        assert!(host.state.archive_reviewed_target().is_none());
+
+        let confirm_h = UiAction::ConfirmArchiveTarget("H".into());
+        let create_h = UiAction::CreatePersonalBackup("H".into());
+        host.handle_action(click_action(&host, &confirm_h));
+        host.handle_action(create_g);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        let create = click_action(&host, &create_h);
+        host.handle_action(create);
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkerCmd::CreatePersonalBackup(target)) if target == "H"
+        ));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
     fn duplicate_dialog_return_restores_only_eligible_keyboard_origin() {
         use std::sync::mpsc::{self, TryRecvError};
 
@@ -2792,6 +2923,110 @@ mod tests {
             Ok(None)
         });
         assert_eq!(host.keyboard_focus, None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn recovery_folder_keyboard_cancel_returns_to_the_current_picker_without_work() {
+        use crate::state::UndeleteSubTab;
+        use std::sync::mpsc::{self, TryRecvError};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
+
+        struct MessageWindow(HWND);
+        impl Drop for MessageWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_dest_dir = r"H:\Previous".into();
+        let ids = state.selected_undelete_ids.clone();
+        assert!(!ids.is_empty());
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let window = MessageWindow(
+            unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR::null(),
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    HMENU::default(),
+                    instance,
+                    None,
+                )
+            }
+            .expect("owned message-only Recovery test window"),
+        );
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.hwnd = window.0;
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let picker = UiAction::PickUndeleteFolder;
+        let deep = UiAction::RunUndeleteDeep;
+        let scan_top = host.cleaner_keyboard_scene();
+        host.focus_cleaner_target(&scan_top, &deep);
+        host.move_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&picker));
+        assert!(host.state.current_scroll() > 0.0);
+
+        host.mock_undelete_picker = Some(|_| panic!("held Enter must not call the picker"));
+        host.activate_cleaner_keyboard_focus(true);
+        host.mock_undelete_picker = Some(|host| {
+            // Model focus loss and a scroll reset while the modal owns input.
+            assert_eq!(
+                host.keyboard_focus.as_ref(),
+                Some(&UiAction::PickUndeleteFolder)
+            );
+            host.keyboard_focus = None;
+            host.state.set_current_scroll(0.0);
+            Ok(None)
+        });
+        host.activate_cleaner_keyboard_focus(false);
+        let scene = host.cleaner_keyboard_scene();
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&picker));
+        assert!(scene
+            .keyboard_focus_overlay(&picker, host.state.theme)
+            .is_some());
+        let target = scene
+            .keyboard_target(&picker)
+            .expect("current canonical picker")
+            .rect;
+        assert_eq!(scene.content_viewport.intersect(target), Some(target));
+        assert_eq!(host.state.undelete_dest_dir, r"H:\Previous");
+        assert_eq!(host.state.selected_undelete_ids, ids);
+        assert_eq!(host.state.undelete_picker_notice, None);
+        assert!(!host.state.undelete_busy());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.mock_undelete_picker = Some(|host| {
+            host.keyboard_focus = Some(UiAction::RunUndeleteDeep);
+            Ok(None)
+        });
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus, Some(deep));
+
+        host.focus_cleaner_target(&scene, &picker);
+        host.mock_undelete_picker = Some(|host| {
+            host.keyboard_focus = None;
+            host.state.undelete_subtab = UndeleteSubTab::Protection;
+            Ok(None)
+        });
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus, None);
+        host.mock_undelete_picker = Some(|_| panic!("the stale action must not open a dialog"));
+        host.handle_action(picker);
+        assert_eq!(host.state.undelete_dest_dir, r"H:\Previous");
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
@@ -3687,6 +3922,14 @@ mod tests {
         state.tab = ActiveTab::Transfer;
         state.transfer_loaded = true;
         state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("H"),
+            ],
+            false,
+        );
+        state.confirm_archive_destination("H");
         let scene = build_scene(&state, WIDTH as f32, HEIGHT as f32, None, None);
         let _com = init_com();
         let mut d2d = D2dResources::new().expect("headless Direct2D + DirectWrite");

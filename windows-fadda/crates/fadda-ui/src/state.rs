@@ -469,6 +469,20 @@ pub fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn archive_test_drive(letter: &str) -> NativeDriveInfo {
+    NativeDriveInfo {
+        letter: letter.into(),
+        label: "Synthetic".into(),
+        filesystem: "NTFS".into(),
+        drive_type: "SSD".into(),
+        total_bytes: 1024,
+        free_bytes: 512,
+        used_bytes: 512,
+        is_system_drive: letter == "C",
+    }
+}
+
 pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String {
     for d in drives {
         if !d.letter.eq_ignore_ascii_case(exclude) && !d.letter.eq_ignore_ascii_case("C") {
@@ -1165,6 +1179,7 @@ pub struct AppState {
     pub transfer_subtab: TransferSubTab,
     pub transfer_loaded: bool,
     pub transfer_busy: bool,
+    archive_confirmed_target: Option<String>,
     transfer_archive_outcome: Option<ArchiveOutcome>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
@@ -1253,6 +1268,7 @@ impl AppState {
             transfer_subtab: TransferSubTab::BackupRestore,
             transfer_loaded: false,
             transfer_busy: false,
+            archive_confirmed_target: None,
             transfer_archive_outcome: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
@@ -1415,6 +1431,56 @@ impl AppState {
         }
     }
 
+    fn listed_archive_target(&self, letter: &str) -> Option<&str> {
+        self.drives
+            .iter()
+            .find(|drive| {
+                !drive.is_system_drive
+                    && drive.letter.len() == 1
+                    && drive.letter.as_bytes()[0].is_ascii_alphabetic()
+                    && !drive.letter.eq_ignore_ascii_case("C")
+                    && drive.letter.eq_ignore_ascii_case(letter)
+            })
+            .map(|drive| drive.letter.as_str())
+    }
+
+    pub(crate) fn archive_reviewed_target(&self) -> Option<&str> {
+        if !self.drives_loaded || self.drives_busy {
+            return None;
+        }
+        self.archive_confirmed_target
+            .as_deref()
+            .and_then(|letter| self.listed_archive_target(letter))
+    }
+
+    pub(crate) fn archive_suggested_target(&self) -> Option<&str> {
+        if !self.drives_loaded || self.drives_busy {
+            return None;
+        }
+        self.archive_reviewed_target()
+            .or_else(|| self.listed_archive_target(&self.appmove_target_drive))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn confirm_archive_destination(&mut self, reviewed: &str) {
+        if self.tab == ActiveTab::Transfer
+            && self.transfer_subtab == TransferSubTab::BackupRestore
+            && !self.transfer_busy
+            && self.archive_suggested_target() == Some(reviewed)
+        {
+            self.archive_confirmed_target = Some(reviewed.to_owned());
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn select_appmove_target(&mut self, drive: String) {
+        if !self.appmove_target_drive.eq_ignore_ascii_case(&drive) {
+            self.archive_confirmed_target = None;
+        }
+        self.appmove_target_drive = drive;
+        self.pending_move_idx = None;
+    }
+
     /// Submit one archive action. Busy means the worker channel accepted the
     /// request, not that the operation has already started or succeeded.
     #[cfg(any(windows, test))]
@@ -1422,11 +1488,23 @@ impl AppState {
         &mut self,
         tx: &Sender<WorkerCmd>,
         restore_path: Option<PathBuf>,
+        reviewed: &str,
     ) {
-        if self.transfer_busy {
+        if self.tab != ActiveTab::Transfer
+            || self.transfer_subtab != TransferSubTab::BackupRestore
+            || self.transfer_busy
+        {
             return;
         }
-        let target_drive = self.appmove_target_drive.clone();
+        // Compare the drive named by the clicked action with this screen's explicit
+        // review and the latest inventory. A missing or stale choice never delegates.
+        let Some(target_drive) = self
+            .archive_reviewed_target()
+            .filter(|target| *target == reviewed)
+            .map(str::to_owned)
+        else {
+            return;
+        };
         let (command, not_started) = match restore_path {
             Some(archive_path) => (
                 WorkerCmd::RestoreBackup {
@@ -1627,6 +1705,13 @@ impl AppState {
         self.drives = drives;
         self.drives_loaded = true;
         self.drives_busy = false;
+        if self
+            .archive_confirmed_target
+            .as_deref()
+            .is_some_and(|target| self.listed_archive_target(target).is_none())
+        {
+            self.archive_confirmed_target = None;
+        }
         if self.drives.is_empty() {
             self.tree_stack.clear();
             self.clear_tree_projection();
@@ -2889,10 +2974,58 @@ mod tests {
     }
 
     #[test]
+    fn archive_destination_must_be_confirmed_again_after_inventory_loss() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let (tx, rx) = mpsc::channel();
+        let archive = PathBuf::from("synthetic.faddabak");
+        let c = archive_test_drive("C");
+        let g = archive_test_drive("G");
+        let h = archive_test_drive("H");
+
+        state.apply_drives(vec![c.clone(), g.clone(), h.clone()], false);
+        assert_eq!(state.archive_suggested_target(), Some("G"));
+        state.request_archive_operation(&tx, None, "G");
+        state.request_archive_operation(&tx, Some(archive.clone()), "G");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        state.confirm_archive_destination("G");
+        assert_eq!(state.archive_reviewed_target(), Some("G"));
+        state.apply_drives(vec![c.clone(), h.clone()], false);
+        assert_eq!(state.archive_suggested_target(), Some("H"));
+        assert_eq!(state.archive_reviewed_target(), None);
+        state.request_archive_operation(&tx, None, "G");
+        state.confirm_archive_destination("G");
+        state.request_archive_operation(&tx, Some(archive.clone()), "H");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(!state.transfer_busy);
+
+        state.apply_drives(vec![c, g, h], false);
+        assert_eq!(state.archive_reviewed_target(), None);
+        state.confirm_archive_destination("H");
+        state.request_archive_operation(&tx, Some(archive.clone()), "G");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        state.request_archive_operation(&tx, Some(archive.clone()), "H");
+        state.apply_drives(Vec::new(), false);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerCmd::RestoreBackup { archive_path, target_drive })
+                if archive_path == archive && target_drive == "H"
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(state.archive_reviewed_target().is_none());
+    }
+
+    #[test]
     fn archive_channel_rejection_clears_receipt_without_losing_list() {
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
         state.transfer_subtab = TransferSubTab::BackupRestore;
-        state.appmove_target_drive = "G".into();
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
+        state.confirm_archive_destination("G");
         let archive_path = PathBuf::from("fixture.faddabak");
         let (tx, rx) = mpsc::channel();
 
@@ -2918,7 +3051,7 @@ mod tests {
             assert_eq!(state.displayed_archive_logical_bytes(), Some(19));
             let (closed, disconnected) = mpsc::channel();
             drop(disconnected);
-            state.request_archive_operation(&closed, candidate);
+            state.request_archive_operation(&closed, candidate, "G");
             assert!(!state.transfer_busy);
             assert_eq!(state.displayed_archive_logical_bytes(), None);
             assert!(state.displayed_archive_restore().is_none());
@@ -2929,10 +3062,10 @@ mod tests {
             assert_eq!(state.backups[0].archive_path, archive_path);
         }
 
-        state.request_archive_operation(&tx, Some(archive_path.clone()));
+        state.request_archive_operation(&tx, Some(archive_path.clone()), "G");
         assert!(state.transfer_busy);
         assert!(state.displayed_transfer_status().is_none());
-        state.request_archive_operation(&tx, None);
+        state.request_archive_operation(&tx, None, "G");
         assert!(matches!(
             rx.try_recv(),
             Ok(WorkerCmd::RestoreBackup { archive_path: path, target_drive })
@@ -2941,7 +3074,7 @@ mod tests {
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
         state.transfer_busy = false;
-        state.request_archive_operation(&tx, None);
+        state.request_archive_operation(&tx, None, "G");
         assert!(state.transfer_busy);
         assert!(matches!(
             rx.try_recv(),

@@ -344,8 +344,9 @@ pub enum UiAction {
     // Transfer & Backup Suite (PCTrans Pro)
     SetTransferSubTab(TransferSubTab),
     RefreshTransferHub,
-    CreatePersonalBackup,
-    RestoreBackup(PathBuf),
+    ConfirmArchiveTarget(String),
+    CreatePersonalBackup(String),
+    RestoreBackup(PathBuf, String),
     StartLanReceive,
     SelectRescueSourceDrive(String),
     ScanOfflineDrive,
@@ -587,7 +588,8 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
             ActiveTab::Undelete,
             UiAction::SelectUndeleteSource(_)
             | UiAction::RunUndeleteQuick
-            | UiAction::RunUndeleteDeep,
+            | UiAction::RunUndeleteDeep
+            | UiAction::PickUndeleteFolder,
         ) => state.undelete_subtab == UndeleteSubTab::Recovery && !state.undelete_busy(),
         (
             ActiveTab::Transfer,
@@ -629,6 +631,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::SelectUndeleteSource(_)
             | UiAction::RunUndeleteQuick
             | UiAction::RunUndeleteDeep
+            | UiAction::PickUndeleteFolder
             | UiAction::SetTransferSubTab(
                 TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
             )
@@ -681,6 +684,10 @@ impl<'a> Builder<'a> {
                 action: action.clone(),
             });
         }
+        self.push_pointer_hit(rect, action);
+    }
+
+    fn push_pointer_hit(&mut self, rect: Rect, action: UiAction) {
         let effective = match self.clip_rect {
             Some(clip) => match rect.intersect(clip) {
                 Some(r) => r,
@@ -4613,19 +4620,18 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             // These are display paths only. The backend still chooses and validates all writes.
             let storage = Path::new(&state.storage_root_display);
             let list_dir = storage.join("backups");
-            let target = state
-                .appmove_target_drive
-                .trim()
-                .trim_end_matches(&[':', '\\', '/'][..])
-                .to_ascii_uppercase();
-            let (save_dir, restore_dir) = if cfg!(windows) && target.len() == 1 && target != "C" {
-                (
-                    PathBuf::from(format!(r"{target}:\FaddaData\backups")),
-                    PathBuf::from(format!(r"{target}:\FaddaRestored")),
-                )
-            } else {
-                (list_dir.clone(), storage.join("restored"))
-            };
+            let candidate = state.archive_suggested_target();
+            let reviewed = state.archive_reviewed_target();
+            let preview_dirs = candidate.map(|target| {
+                if cfg!(windows) {
+                    (
+                        PathBuf::from(format!(r"{target}:\FaddaData\backups")),
+                        PathBuf::from(format!(r"{target}:\FaddaRestored")),
+                    )
+                } else {
+                    (list_dir.clone(), storage.join("restored"))
+                }
+            });
 
             const FIDELITY_ROW_H: f32 = 32.0;
             let hero = Rect::new(x, y, w, 150.0 + FIDELITY_ROW_H);
@@ -4692,7 +4698,10 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                save_dir.to_string_lossy(),
+                preview_dirs.as_ref().map_or_else(
+                    || "مفيش وجهة محددة".into(),
+                    |(save_dir, _)| save_dir.to_string_lossy(),
+                ),
                 Rect::new(
                     hero.x + 192.0,
                     hero.y + 120.0 + FIDELITY_ROW_H,
@@ -4702,24 +4711,35 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 12.0,
                 TextWeight::Regular,
                 p.ink,
-                false,
+                preview_dirs.is_none(),
                 TextAlign::Right,
                 VAlign::Center,
                 false,
             );
+            let (create_label, create_action) = if let Some(target) = reviewed {
+                (
+                    "إنشاء نسخة ملفات",
+                    UiAction::CreatePersonalBackup(target.to_owned()),
+                )
+            } else {
+                (
+                    "اعتمد قرص الأرشيف",
+                    UiAction::ConfirmArchiveTarget(candidate.unwrap_or_default().to_owned()),
+                )
+            };
             b.button(
                 Rect::new(hero.x + 16.0, hero.y + 100.0 + FIDELITY_ROW_H, 160.0, 36.0),
                 if state.transfer_busy {
                     "جارٍ العمل..."
                 } else {
-                    "إنشاء نسخة ملفات"
+                    create_label
                 },
                 p.accent,
                 p.accent_hover,
                 Color::WHITE,
                 None,
-                !state.transfer_busy,
-                UiAction::CreatePersonalBackup,
+                !state.transfer_busy && candidate.is_some(),
+                create_action,
             );
             y += hero.h + 12.0;
 
@@ -4745,6 +4765,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     "جارٍ تحميل قائمة النسخ..."
                 } else if count == 0 {
                     "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
+                } else if reviewed.is_none() {
+                    "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
                 } else {
                     "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
                 },
@@ -4771,12 +4793,15 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 );
             } else {
                 b.text(
-                    restore_dir.to_string_lossy(),
+                    preview_dirs.as_ref().map_or_else(
+                        || "مفيش وجهة محددة".into(),
+                        |(_, restore_dir)| restore_dir.to_string_lossy(),
+                    ),
                     right_line(78.0, 20.0),
                     12.0,
                     TextWeight::Regular,
                     p.ink,
-                    false,
+                    preview_dirs.is_none(),
                     TextAlign::Right,
                     VAlign::Center,
                     false,
@@ -4802,8 +4827,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         p.ghost_hover,
                         p.success_fg,
                         Some(p.success_fg),
-                        !state.transfer_busy,
-                        UiAction::RestoreBackup(bk.archive_path.clone()),
+                        !state.transfer_busy && reviewed.is_some(),
+                        UiAction::RestoreBackup(
+                            bk.archive_path.clone(),
+                            reviewed.unwrap_or_default().to_owned(),
+                        ),
                     );
                     b.text(
                         "حجم ملف النسخة",
@@ -6416,7 +6444,8 @@ fn build_undelete_save_choices(
         false,
     );
     if !state.undelete_busy() {
-        b.push_hit(path, UiAction::PickUndeleteFolder);
+        // The readout is a mouse alias. The labelled button owns the one keyboard stop.
+        b.push_pointer_hit(path, UiAction::PickUndeleteFolder);
     }
 
     // Picker failure reports that the displayed path did not change. It is
@@ -8102,7 +8131,7 @@ mod tests {
         assert!(!complete
             .hits
             .iter()
-            .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_))));
+            .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_, _))));
 
         state.transfer_busy = true;
         assert!(!shows_receipt(&state));
@@ -8435,6 +8464,15 @@ mod tests {
             "النسخة بتحفظ المحتوى الأساسي للملفات العادية، من غير تواريخ التعديل أو المجلدات الفاضية.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "G".into();
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("G"),
+            ],
+            false,
+        );
+        state.confirm_archive_destination("G");
         let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
         let caveat = |scene: &Scene| {
             scene.cmds.iter().find_map(|cmd| match cmd {
@@ -8453,7 +8491,7 @@ mod tests {
         let create = archive
             .hits
             .iter()
-            .find(|hit| hit.action == UiAction::CreatePersonalBackup)
+            .find(|hit| hit.action == UiAction::CreatePersonalBackup("G".into()))
             .expect("creation remains available")
             .rect;
         assert_eq!(archive.content_viewport.intersect(note), Some(note));
@@ -8461,7 +8499,7 @@ mod tests {
         assert_eq!(archive.hit_test(note.right() - 10.0, note.y + 8.0), None);
         assert_eq!(
             archive.hit_test(create.x + 4.0, create.y + 4.0),
-            Some(&UiAction::CreatePersonalBackup)
+            Some(&UiAction::CreatePersonalBackup("G".into()))
         );
         state.transfer_subtab = TransferSubTab::DataRescue;
         assert!(caveat(&build(&state)).is_none());
@@ -8471,8 +8509,15 @@ mod tests {
     fn transfer_guides_first_backup_and_restores_only_listed_archives() {
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
         state.tab = ActiveTab::Transfer;
-        state.transfer_loaded = true;
         state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("H"),
+            ],
+            false,
+        );
+        state.transfer_loaded = true;
         let build = |state: &AppState| build_scene(state, 800.0, 500.0, None, None);
         let text_rect = |scene: &Scene, needle: &str, rtl_expected| {
             scene
@@ -8490,18 +8535,31 @@ mod tests {
         fn pointer_target<'a>(scene: &'a Scene, action: &UiAction) -> Option<&'a HitRegion> {
             scene.hits.iter().find(|hit| &hit.action == action)
         }
+        let unconfirmed = build(&state);
+        let approval = UiAction::ConfirmArchiveTarget("H".into());
+        let approve = pointer_target(&unconfirmed, &approval)
+            .expect("the archive drive is only proposed")
+            .rect;
+        assert_eq!(
+            unconfirmed.hit_test(approve.x + 4.0, approve.y + 4.0),
+            Some(&approval)
+        );
+        assert!(
+            pointer_target(&unconfirmed, &UiAction::CreatePersonalBackup("H".into())).is_none()
+        );
+        state.confirm_archive_destination("H");
         let empty = build(&state);
         let boundary = text_rect(
             &empty,
             "نقل ويندوز والبرامج والإعدادات بالكامل مش متاح",
             true,
         );
-        let create = pointer_target(&empty, &UiAction::CreatePersonalBackup)
+        let create = pointer_target(&empty, &UiAction::CreatePersonalBackup("H".into()))
             .expect("first useful action while idle")
             .rect;
         assert_eq!(
             empty.hit_test(create.x + 4.0, create.y + 4.0),
-            Some(&UiAction::CreatePersonalBackup)
+            Some(&UiAction::CreatePersonalBackup("H".into()))
         );
         let heading = text_rect(&empty, "١. اعمل نسخة من ملفاتك", true);
         let source = text_rect(&empty, "المستندات وسطح المكتب والصور", true);
@@ -8551,13 +8609,13 @@ mod tests {
         assert!(!empty
             .hits
             .iter()
-            .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_))));
+            .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_, _))));
 
         let compact = build_scene(&state, 640.0, 460.0, None, None);
         let compact_disclosure = text_rect(&compact, disclosure_text, true);
         let compact_manual = text_rect(&compact, manual_carry, true);
         assert!(compact_manual.bottom() <= compact_disclosure.y);
-        let compact_create = pointer_target(&compact, &UiAction::CreatePersonalBackup)
+        let compact_create = pointer_target(&compact, &UiAction::CreatePersonalBackup("H".into()))
             .expect("creation remains available at the minimum size")
             .rect;
         assert!(compact_disclosure.bottom() <= compact_create.y);
@@ -8569,7 +8627,7 @@ mod tests {
         state.transfer_busy = true;
         let loading = build(&state);
         text_rect(&loading, "جارٍ تحميل قائمة النسخ", true);
-        assert!(pointer_target(&loading, &UiAction::CreatePersonalBackup).is_none());
+        assert!(pointer_target(&loading, &UiAction::CreatePersonalBackup("H".into())).is_none());
         assert!(pointer_target(&loading, &UiAction::RefreshTransferHub).is_none());
 
         state.transfer_loaded = true;
@@ -8586,7 +8644,7 @@ mod tests {
         text_rect(&ready, disclosure_text, true);
         text_rect(&ready, manual_carry, true);
         text_rect(&ready, "3 ملف مُسجّل", true);
-        let restore_action = UiAction::RestoreBackup(fake);
+        let restore_action = UiAction::RestoreBackup(fake, "H".into());
         let button = pointer_target(&ready, &restore_action)
             .expect("exact listed archive")
             .rect;
@@ -8606,7 +8664,7 @@ mod tests {
         state.transfer_busy = true;
         let busy = build(&state);
         assert!(pointer_target(&busy, &restore_action).is_none());
-        assert!(pointer_target(&busy, &UiAction::CreatePersonalBackup).is_none());
+        assert!(pointer_target(&busy, &UiAction::CreatePersonalBackup("H".into())).is_none());
     }
 
     #[test]
@@ -10100,7 +10158,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_first_page_focus_never_exposes_save_picker_or_elevation() {
+    fn recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation() {
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), false);
         st.tab = ActiveTab::Undelete;
         st.undelete_source_drive = "C".into();
@@ -10112,6 +10170,7 @@ mod tests {
         let source = UiAction::SelectUndeleteSource(st.drives[0].letter.clone());
         let quick = UiAction::RunUndeleteQuick;
         let deep = UiAction::RunUndeleteDeep;
+        let picker = UiAction::PickUndeleteFolder;
         assert_eq!(
             first_scene
                 .next_keyboard_target(None, false)
@@ -10121,20 +10180,54 @@ mod tests {
         );
         assert_eq!(
             first_scene.next_keyboard_target(None, true).unwrap().action,
+            picker
+        );
+        assert_eq!(
+            first_scene
+                .next_keyboard_target(Some(&deep), false)
+                .unwrap()
+                .action,
+            picker
+        );
+        assert_eq!(
+            first_scene
+                .next_keyboard_target(Some(&picker), true)
+                .unwrap()
+                .action,
             deep
         );
-        for action in [source.clone(), quick.clone(), deep.clone()] {
+        assert_eq!(
+            first_scene
+                .next_keyboard_target(Some(&picker), false)
+                .unwrap()
+                .action,
+            source
+        );
+        let pointer_rects: Vec<_> = first_scene
+            .hits
+            .iter()
+            .filter(|hit| hit.action == picker)
+            .map(|hit| hit.rect)
+            .collect();
+        assert_eq!(pointer_rects.len(), 2);
+        assert_eq!(
+            first_scene.keyboard_target(&picker).unwrap().rect,
+            pointer_rects[0]
+        );
+        for rect in &pointer_rects {
+            assert_eq!(
+                first_scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                Some(&picker)
+            );
+        }
+        for action in [source.clone(), quick.clone(), deep.clone(), picker.clone()] {
             assert_eq!(
                 first_scene.keyboard_activation(&action, false),
                 Some(action.clone())
             );
             assert_eq!(first_scene.keyboard_activation(&action, true), None);
         }
-        for action in [
-            UiAction::RunUndeleteRecover,
-            UiAction::PickUndeleteFolder,
-            UiAction::ElevateAdmin,
-        ] {
+        for action in [UiAction::RunUndeleteRecover, UiAction::ElevateAdmin] {
             assert!(
                 first_scene.hits.iter().any(|hit| hit.action == action),
                 "missing pointer target: {action:?}"
@@ -10152,6 +10245,13 @@ mod tests {
             report.files.push(entry);
         }
         let small = build_scene(&st, 640.0, 460.0, None, None);
+        assert_eq!(small.keyboard_activation(&picker, false), None);
+        st.set_current_scroll(small.reveal_keyboard_target(&picker).unwrap());
+        let picker_visible = build_scene(&st, 640.0, 460.0, None, None);
+        assert_eq!(
+            picker_visible.keyboard_activation(&picker, false),
+            Some(picker.clone())
+        );
         st.set_current_scroll(small.max_scroll);
         let below = build_scene(&st, 640.0, 460.0, None, None);
         assert_eq!(below.keyboard_activation(&quick, false), None);
@@ -10168,12 +10268,20 @@ mod tests {
         let busy = build_scene(&st, 1060.0, 920.0, None, None);
         assert_eq!(busy.keyboard_activation(&quick, false), None);
         assert!(busy.keyboard_target(&source).is_none());
+        assert!(busy.keyboard_target(&picker).is_none());
+        st.undelete_activity = None;
+        let saved_report = st.undelete_report.take();
+        assert!(build_scene(&st, 640.0, 460.0, None, None)
+            .keyboard_target(&picker)
+            .is_none());
+        st.undelete_report = saved_report;
         st.undelete_subtab = UndeleteSubTab::Protection;
         st.set_current_scroll(0.0);
         let elsewhere = build_scene(&st, 1060.0, 920.0, None, None);
         let back = UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery);
         assert_eq!(elsewhere.keyboard_activation(&back, false), Some(back));
         assert_eq!(elsewhere.keyboard_activation(&deep, false), None);
+        assert!(elsewhere.keyboard_target(&picker).is_none());
         assert!(elsewhere
             .keyboard_target(&UiAction::RunVaultSnapshot)
             .is_none());
@@ -10187,6 +10295,14 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), false, false, false);
         st.tab = ActiveTab::Transfer;
         st.transfer_loaded = true;
+        st.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("G"),
+            ],
+            false,
+        );
+        st.confirm_archive_destination("G");
         let path = PathBuf::from(r"G:\FaddaData\backups\test.faddabak");
         st.backups.push(fadda_mover::BackupArchiveSummary {
             archive_path: path.clone(),
@@ -10208,8 +10324,8 @@ mod tests {
             Some(refresh.clone())
         );
         for action in [
-            UiAction::CreatePersonalBackup,
-            UiAction::RestoreBackup(path),
+            UiAction::CreatePersonalBackup("G".into()),
+            UiAction::RestoreBackup(path, "G".into()),
         ] {
             assert!(scene.hits.iter().any(|hit| hit.action == action));
             assert!(scene.keyboard_target(&action).is_none());
