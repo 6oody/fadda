@@ -3949,6 +3949,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compact_safe_confirmation_scope_and_caveat_fit_in_directwrite() {
+        use crate::state::CleanupSelection;
+
+        const SCOPE: &str = "1 عنصر من G للحجر فقط • الحجم المنطقي: 8.00 GB";
+        const CAVEAT: &str = "يشمل محتويات المجلد. مش مساحة مضمونة.";
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|drive| drive.letter == "G");
+        state.pending_clean = Some(CleanupSelection {
+            scan_id: 73,
+            drive: "G".into(),
+            paths: vec![r"G:\Sandbox\synthetic-sparse.bin".into()],
+            estimated_bytes: 8 * 1024 * 1024 * 1024,
+        });
+        let initial = build_scene(&state, 640.0, 460.0, None, None);
+        let confirm = initial
+            .keyboard_target(&UiAction::ConfirmClean)
+            .expect("explicit confirm target")
+            .rect;
+        state.set_current_scroll(
+            (confirm.bottom() + 8.0 - initial.content_viewport.bottom())
+                .clamp(0.0, initial.max_scroll),
+        );
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        assert_receipt_text_fits(
+            &scene,
+            "Safe Cleaner confirmation",
+            &[(SCOPE, true), (CAVEAT, true)],
+        );
+    }
+
     fn assert_receipt_text_fits(scene: &Scene, receipt: &str, runs: &[(&str, bool)]) {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
         const EPS: f32 = 0.75;

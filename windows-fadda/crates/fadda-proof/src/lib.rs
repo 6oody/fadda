@@ -162,8 +162,9 @@ pub const RULES: &[RebuildRule] = &[
         id: "win_wer",
         owner: "Windows Error Reporting",
         path_contains: "\\microsoft\\windows\\wer\\reportarchive",
-        reason_ar: "تقارير أخطاء قديمة، آمنة للمسح",
-        reason_en: "Old Windows Error Reporting archives",
+        reason_ar: "أرشيف تقارير أخطاء ويندوز؛ ممكن تحتاجه لتشخيص الأعطال",
+        reason_en:
+            "Windows Error Reporting archive; local reports may still be needed for troubleshooting",
         min_age_days: 7,
     },
     RebuildRule {
@@ -1389,6 +1390,46 @@ mod tests {
         assert!(!evidence.matches_current(Some(changed), || panic!("must not substitute a tag")));
         assert!(!evidence.matches_current(None, || panic!("must not fall back to a tag")));
         assert!(!RebuildEvidence::Rule(aged).matches_current(Some(aged), || None));
+    }
+
+    #[test]
+    fn wer_archive_copy_preserves_diagnostic_value_without_cleanup_authority() {
+        // A relative fixture name cannot enter the guarded Windows volume path.
+        let path = Path::new(r"fixture\microsoft\windows\wer\reportarchive");
+        let norm = normalize_path_lower(path);
+        let rule = RebuildProof::match_rule_norm(&norm).expect("synthetic WER archive rule");
+        assert_eq!(rule.id, "win_wer");
+        assert_eq!(rule.min_age_days, 7);
+        assert_eq!(
+            rule.reason_ar,
+            "أرشيف تقارير أخطاء ويندوز؛ ممكن تحتاجه لتشخيص الأعطال"
+        );
+        assert_eq!(
+            rule.reason_en,
+            "Windows Error Reporting archive; local reports may still be needed for troubleshooting"
+        );
+
+        let now = 1_700_100_000u64;
+        let (tier, token, _) = RebuildProof::evaluate_and_mint_fast(
+            path,
+            &norm,
+            Some(rule),
+            false,
+            now - 30 * 86_400,
+            now,
+            None,
+            &NetRefVerdict::default(),
+        );
+        assert_ne!(tier, VerdictTier::Safe);
+        assert!(token.is_none());
+
+        // Even with an affirmative guard witness, the age-gated rule itself
+        // cannot reauthorize a cleanup. No filesystem or tag read is involved.
+        assert!(!RebuildEvidence::Rule(rule).matches_current_at(
+            &norm,
+            || true,
+            || panic!("rule evidence must not consult a tag"),
+        ));
     }
 
     #[test]

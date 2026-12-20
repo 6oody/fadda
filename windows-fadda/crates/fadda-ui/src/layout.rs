@@ -13,7 +13,7 @@ use crate::state::{
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
-use fadda_undelete::{validate_recovery_destination, Recoverability};
+use fadda_undelete::{validate_recovery_destination, Recoverability, ScanSource};
 use std::path::{Path, PathBuf};
 
 pub const SIDEBAR_WIDTH: f32 = 232.0;
@@ -1638,6 +1638,8 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
     let progress = if overview.cancelling() {
         Some((StatusTone::Info, "جارٍ الإيقاف بعد انتهاء طلب ويندوز الجاري"))
+    } else if overview.busy() && counts.is_none() {
+        Some((StatusTone::Info, "بنحدد حروف الأقراص المحلية الثابتة."))
     } else if overview.busy() {
         Some((
             StatusTone::Info,
@@ -1646,6 +1648,9 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     } else {
         overview.end().map(|end| match end {
             OverviewEnd::Complete => (StatusTone::Info, "اكتمل التحقق من سجلات الأسماء والهويات فقط"),
+            OverviewEnd::Incomplete if counts.is_some_and(|c| c.unclassified_letters != 0) => {
+                (StatusTone::Warning, "نطاق الفحص غير مكتمل.")
+            }
             OverviewEnd::Incomplete => (
                 StatusTone::Warning,
                 "بعض الأقراص لم تكتمل. لا يوجد إجمالي لكل الأقراص.",
@@ -1671,6 +1676,7 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 ("في الانتظار", counts.waiting),
                 ("بلا نتيجة مؤكدة", counts.unconfirmed),
                 ("حروف مكررة", counts.duplicate_letters),
+                ("حروف لم يتحدد نوعها", counts.unclassified_letters),
             ] {
                 if count != 0 {
                     let _ = write!(text, " • {label}: {count}");
@@ -2184,8 +2190,9 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         }
     }
 
+    const CONFIRM_CARD_H: f32 = 116.0;
     let confirm_h = if state.pending_clean.is_some() {
-        62.0
+        CONFIRM_CARD_H + 12.0
     } else {
         0.0
     };
@@ -2398,34 +2405,48 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     hy += 50.0;
 
-    // Inline confirmation bar
+    // Reserve the width above the controls for the selected scope and its caveat.
     if let Some(ref selection) = state.pending_clean {
-        let conf_rect = Rect::new(inner_x, hy, inner_w, 50.0);
+        let conf_rect = Rect::new(inner_x, hy, inner_w, CONFIRM_CARD_H);
+        let scope = Rect::new(
+            conf_rect.x + 10.0,
+            conf_rect.y + 4.0,
+            conf_rect.w - 20.0,
+            36.0,
+        );
+        let caveat = Rect::new(scope.x, scope.bottom() + 2.0, scope.w, 32.0);
+        let actions_y = caveat.bottom() + 2.0;
         b.fill_rounded(conf_rect, 10.0, p.success_bg);
         b.stroke_rounded(conf_rect, 10.0, 1.0, p.success_fg);
         b.text(
             format!(
-                "{} عنصر من {} للحجر فقط • الحجم المنطقي: {}\nيشمل محتويات المجلد. مش مساحة مضمونة.",
+                "{} عنصر من {} للحجر فقط • الحجم المنطقي: {}",
                 selection.paths.len(),
                 selection.drive,
                 format_bytes_human(selection.estimated_bytes)
             ),
-            Rect::new(
-                conf_rect.x + 210.0,
-                conf_rect.y,
-                (conf_rect.w - 224.0).max(80.0),
-                conf_rect.h,
-            ),
+            scope,
             12.5,
             TextWeight::SemiBold,
             p.success_fg,
             true,
             TextAlign::Right,
             VAlign::Center,
-            false,
+            true,
+        );
+        b.text(
+            "يشمل محتويات المجلد. مش مساحة مضمونة.",
+            caveat,
+            12.5,
+            TextWeight::SemiBold,
+            p.success_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
         );
         b.button(
-            Rect::new(conf_rect.x + 10.0, conf_rect.y + 8.0, 96.0, 34.0),
+            Rect::new(conf_rect.x + 10.0, actions_y, 96.0, 34.0),
             "تأكيد الحجر",
             p.success_btn,
             Color::rgb(12, 102, 52),
@@ -2435,7 +2456,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             UiAction::ConfirmClean,
         );
         b.button(
-            Rect::new(conf_rect.x + 114.0, conf_rect.y + 8.0, 80.0, 34.0),
+            Rect::new(conf_rect.x + 114.0, actions_y, 80.0, 34.0),
             "إلغاء",
             p.card,
             p.ghost_hover,
@@ -2444,7 +2465,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             true,
             UiAction::CancelConfirmClean,
         );
-        hy += 60.0;
+        hy += CONFIRM_CARD_H + 10.0;
     }
 
     // Surfaced UiSummary notices (low disk, fallback, completeness)
@@ -5830,18 +5851,40 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             },
             compact_pending,
         );
-    } else if scoped_report.is_some() {
+    } else if let Some(report) = scoped_report {
         if visible_files.is_empty() {
+            let message = if state.undelete_filter != UndeleteCategoryFilter::All
+                && state
+                    .undelete_entries_for_filter(UndeleteCategoryFilter::All)
+                    .next()
+                    .is_some()
+            {
+                "مفيش نتائج للتصنيف ده. جرّب «الكل»."
+            } else if !report.files.is_empty()
+                || report.recoverable_count > 0
+                || report.partial_count > 0
+                || report.unrecoverable_count > 0
+            {
+                // The worker may have removed nonselectable files, but kept their counts.
+                "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة."
+            } else if report.scan_source == ScanSource::DeepCarve
+                || report.records_or_clusters_scanned == 0
+            {
+                // An empty bounded Deep result does not prove scan completeness.
+                "مفيش نتائج معروضة. اكتمال الفحص مش مؤكّد."
+            } else {
+                "الفحص ده ما لقاش نتائج للعرض."
+            };
             b.text(
-                "لم يتم العثور على ملفات مطابقة لهذا التصنيف في نتائج الفحص",
-                Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
+                message,
+                Rect::new(res_rect.x + 20.0, ry + 37.0, res_rect.w - 40.0, 38.0),
                 13.5,
                 TextWeight::Regular,
                 p.muted,
                 true,
                 TextAlign::Center,
                 VAlign::Center,
-                false,
+                true,
             );
         } else {
             for (idx, file) in visible_files.iter().enumerate() {
@@ -5970,7 +6013,15 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         }
     } else {
         b.text(
-            "اختار قرص واضغط «فحص سريع» لعرض النتائج.",
+            if state
+                .undelete_status
+                .as_ref()
+                .is_some_and(|status| status.tone == StatusTone::Error)
+            {
+                "نتائج الفحص مش متاحة للعرض."
+            } else {
+                "اختار قرص واضغط «فحص سريع» لعرض النتائج."
+            },
             Rect::new(res_rect.x + 20.0, ry + 42.0, res_rect.w - 40.0, 28.0),
             13.5,
             TextWeight::Regular,
@@ -7919,6 +7970,83 @@ mod tests {
     }
 
     #[test]
+    fn compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls() {
+        use crate::state::CleanupSelection;
+
+        const SCOPE: &str = "1 عنصر من G للحجر فقط • الحجم المنطقي: 8.00 GB";
+        const CAVEAT: &str = "يشمل محتويات المجلد. مش مساحة مضمونة.";
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|drive| drive.letter == "G");
+        let empty = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(empty.keyboard_target(&UiAction::ConfirmClean).is_none());
+        let selection = CleanupSelection {
+            scan_id: 73,
+            drive: "G".into(),
+            paths: vec![r"G:\Sandbox\synthetic-sparse.bin".into()],
+            estimated_bytes: 8 * 1024 * 1024 * 1024,
+        };
+        state.pending_clean = Some(selection.clone());
+        let initial = build_scene(&state, 640.0, 460.0, None, None);
+        let confirm = initial
+            .keyboard_target(&UiAction::ConfirmClean)
+            .expect("explicit confirm target")
+            .rect;
+        state.set_current_scroll(
+            (confirm.bottom() + 8.0 - initial.content_viewport.bottom())
+                .clamp(0.0, initial.max_scroll),
+        );
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        let shown = |expected| {
+            let rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        wrap: true,
+                        ..
+                    } if text == expected => Some(*rect),
+                    _ => None,
+                })
+                .expect("separate wrapped Arabic confirmation text");
+            assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            rect
+        };
+        let scope = shown(SCOPE);
+        let caveat = shown(CAVEAT);
+        assert_eq!(scope.w, 292.0);
+        assert_eq!((scope.x, scope.w), (caveat.x, caveat.w));
+        assert!(scope.bottom() <= caveat.y);
+
+        for (action, button_w) in [
+            (UiAction::ConfirmClean, 96.0),
+            (UiAction::CancelConfirmClean, 80.0),
+        ] {
+            let rect = scene
+                .keyboard_target(&action)
+                .expect("existing target")
+                .rect;
+            assert_eq!((rect.w, rect.h), (button_w, 34.0));
+            assert!(caveat.bottom() < rect.y);
+            assert_eq!(
+                scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                Some(&action)
+            );
+        }
+        assert_eq!(state.pending_clean.as_ref(), Some(&selection));
+
+        state.cleaner_busy = true;
+        let busy = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(busy.keyboard_target(&UiAction::ConfirmClean).is_none());
+        assert!(busy
+            .keyboard_target(&UiAction::CancelConfirmClean)
+            .is_some());
+    }
+
+    #[test]
     fn cleaner_tree_discloses_display_cap_without_faking_unavailable_counts() {
         use fadda_core::TreeNodeSummary;
 
@@ -8957,14 +9085,13 @@ mod tests {
 
         st.set_current_scroll(0.0);
         let preview = build_scene(&st, 820.0, 460.0, None, None);
-        assert!(preview
-            .cmds
-            .iter()
-            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. }
-                if text.contains("للحجر فقط")
-                    && text.contains("الحجم المنطقي")
-                    && text.contains("مش مساحة مضمونة")
-            )));
+        assert!(preview.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, wrap: true, .. }
+                if text.contains("للحجر فقط") && text.contains("الحجم المنطقي")
+        )));
+        assert!(preview.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, wrap: true, .. } if text.contains("مش مساحة مضمونة")
+        )));
         assert_eq!(
             preview.next_keyboard_target(None, false).map(|h| &h.action),
             Some(&UiAction::CancelConfirmClean)
@@ -9203,6 +9330,90 @@ mod tests {
             assert!(badge(&scene, "جزئي").is_none());
             assert!(badge(&scene, "سليم").is_none());
         }
+    }
+
+    #[test]
+    fn compact_recovery_empty_results_explain_why_without_offering_save() {
+        use crate::state::WorkerEvent;
+
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.selected_undelete_ids.clear();
+        let fixture = state.undelete_report.take().expect("synthetic report");
+        let image = fixture
+            .files
+            .iter()
+            .find(|entry| entry.category == "Images")
+            .unwrap()
+            .clone();
+        let empty = fadda_undelete::UndeleteScanReport {
+            files: Vec::new(),
+            recoverable_count: 0,
+            partial_count: 0,
+            unrecoverable_count: 0,
+            ..fixture
+        };
+        let label_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let check = |state: &mut AppState, message: &str| {
+            state.set_current_scroll(0.0);
+            let top = build_scene(state, 640.0, 460.0, None, None);
+            let rect = label_rect(&top, message).unwrap_or_else(|| panic!("missing {message}"));
+            state.set_current_scroll((rect.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll));
+            let shown = build_scene(state, 640.0, 460.0, None, None);
+            let caption = label_rect(&shown, message).unwrap();
+            assert_eq!(shown.content_viewport.intersect(caption), Some(caption));
+            assert!(!shown.hits.iter().any(|hit| matches!(
+                hit.action,
+                UiAction::ToggleUndeleteSelect(_)
+                    | UiAction::ToggleUndeleteSelectAll
+                    | UiAction::RunUndeleteRecover
+            )));
+        };
+
+        check(&mut state, "اختار قرص واضغط «فحص سريع» لعرض النتائج.");
+
+        state.undelete_report = Some(empty.clone());
+        check(&mut state, "الفحص ده ما لقاش نتائج للعرض.");
+
+        // The worker dropped the rejected row, so the report has only its count.
+        state.undelete_report.as_mut().unwrap().unrecoverable_count = 1;
+        check(&mut state, "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة.");
+        state.undelete_filter = UndeleteCategoryFilter::Documents;
+        check(&mut state, "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة.");
+
+        state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+            files: vec![image],
+            recoverable_count: 1,
+            ..empty.clone()
+        });
+        check(&mut state, "مفيش نتائج للتصنيف ده. جرّب «الكل».");
+
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+            scan_source: ScanSource::DeepCarve,
+            ..empty
+        });
+        check(&mut state, "مفيش نتائج معروضة. اكتمال الفحص مش مؤكّد.");
+
+        let incomplete = "الفحص وقف قبل ما يخلّص.";
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: state.undelete_source_drive.clone(),
+        });
+        state.apply_event(WorkerEvent::UndeleteScanned(Err(incomplete.into())));
+        assert!(state.undelete_report.is_none());
+        check(&mut state, "نتائج الفحص مش متاحة للعرض.");
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(label_rect(&scene, incomplete).is_some());
     }
 
     #[test]

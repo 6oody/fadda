@@ -77,6 +77,11 @@ pub enum OverviewEnd {
 #[derive(Debug, Clone)]
 pub enum OverviewUpdate {
     Discovered(Vec<u8>),
+    /// Already-observed drive-type query outcomes; these letters are not scan targets.
+    DiscoveredWithUnclassified {
+        fixed_letters: Vec<u8>,
+        unclassified_letters: usize,
+    },
     Started(u8),
     Named(u8, String),
     VolumeDone(u8, VolumeResult),
@@ -97,6 +102,7 @@ pub(crate) struct OverviewProgress {
     pub(crate) waiting: usize,
     pub(crate) unconfirmed: usize,
     pub(crate) duplicate_letters: usize,
+    pub(crate) unclassified_letters: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,6 +110,7 @@ pub struct OverviewState {
     epoch: u64,
     cancel: Option<ScanCancel>,
     discovered: bool,
+    unclassified_letters: usize,
     end: Option<OverviewEnd>,
     rows: BTreeMap<u8, VolumeRow>,
     worker_disconnected: bool,
@@ -149,6 +156,7 @@ impl OverviewState {
         self.epoch = self.epoch.wrapping_add(1);
         self.end = None;
         self.discovered = false;
+        self.unclassified_letters = 0;
         self.rows.clear();
         let cancel = ScanCancel::default();
         self.cancel = Some(cancel.clone());
@@ -202,10 +210,13 @@ impl OverviewState {
     }
 
     pub(crate) fn progress_summary(&self) -> Option<OverviewProgress> {
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && self.unclassified_letters == 0 {
             return None;
         }
-        let mut progress = OverviewProgress::default();
+        let mut progress = OverviewProgress {
+            unclassified_letters: self.unclassified_letters,
+            ..OverviewProgress::default()
+        };
         for row in self.rows() {
             match row.status {
                 VolumeStatus::Done(VolumeResult::Complete {
@@ -240,6 +251,33 @@ impl OverviewState {
         }
     }
 
+    fn accept_discovery(&mut self, fixed_letters: Vec<u8>, unclassified_letters: usize) -> bool {
+        if self.discovered {
+            return false;
+        }
+        let rows: BTreeMap<_, _> = fixed_letters
+            .into_iter()
+            .filter(|letter| letter.is_ascii_uppercase())
+            .map(|letter| {
+                (
+                    letter,
+                    VolumeRow {
+                        letter,
+                        label: None,
+                        status: VolumeStatus::Waiting,
+                    },
+                )
+            })
+            .collect();
+        if unclassified_letters > 26 - rows.len() {
+            return false;
+        }
+        self.discovered = true;
+        self.rows = rows;
+        self.unclassified_letters = unclassified_letters;
+        true
+    }
+
     pub fn apply(&mut self, event: OverviewEvent) -> bool {
         if event.epoch != ScanEpoch(self.epoch) || !self.busy() {
             return false;
@@ -267,11 +305,16 @@ impl OverviewState {
                         )
                     )
                 });
-                self.end = Some(if end == OverviewEnd::Complete && !justified_complete {
-                    OverviewEnd::Incomplete
-                } else {
-                    end
-                });
+                self.end = Some(
+                    if (end == OverviewEnd::Complete && !justified_complete)
+                        || (self.unclassified_letters != 0
+                            && matches!(end, OverviewEnd::Complete | OverviewEnd::NoVolumes))
+                    {
+                        OverviewEnd::Incomplete
+                    } else {
+                        end
+                    },
+                );
             }
             self.cancel = None;
             return true;
@@ -280,24 +323,11 @@ impl OverviewState {
             return false;
         }
         match event.update {
-            OverviewUpdate::Discovered(letters) if !self.discovered => {
-                self.discovered = true;
-                self.rows = letters
-                    .into_iter()
-                    .filter(|letter| letter.is_ascii_uppercase())
-                    .map(|letter| {
-                        (
-                            letter,
-                            VolumeRow {
-                                letter,
-                                label: None,
-                                status: VolumeStatus::Waiting,
-                            },
-                        )
-                    })
-                    .collect();
-                true
-            }
+            OverviewUpdate::Discovered(letters) => self.accept_discovery(letters, 0),
+            OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters,
+                unclassified_letters,
+            } => self.accept_discovery(fixed_letters, unclassified_letters),
             OverviewUpdate::Started(letter) => {
                 let Some(row) = self.rows.get_mut(&letter) else {
                     return false;
@@ -365,6 +395,26 @@ pub(crate) fn run(job: OverviewJob, mut publish: impl FnMut(OverviewEvent)) {
 #[cfg(windows)]
 pub(crate) use windows::run;
 
+#[cfg(any(windows, test))]
+const DRIVE_FIXED: u32 = 3;
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriveScope {
+    Fixed,
+    Excluded,
+    Unclassified,
+}
+
+#[cfg(any(windows, test))]
+fn classify_drive_type(drive_type: u32) -> DriveScope {
+    match drive_type {
+        DRIVE_FIXED => DriveScope::Fixed,
+        2 | 4 | 5 | 6 => DriveScope::Excluded, // Removable, remote, CD-ROM and RAM disk.
+        _ => DriveScope::Unclassified,         // Unknown, no root, or an unrecognized result.
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -375,7 +425,6 @@ mod windows {
     use std::ptr::null_mut;
     use std::time::Instant;
 
-    const DRIVE_FIXED: u32 = 3;
     #[link(name = "kernel32")]
     extern "system" {
         fn GetLogicalDrives() -> u32;
@@ -397,8 +446,12 @@ mod windows {
         [u16::from(letter), 58, 92, 0]
     }
 
+    fn drive_type(letter: u8) -> u32 {
+        unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) }
+    }
+
     fn fixed(letter: u8) -> bool {
-        unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) == DRIVE_FIXED }
+        drive_type(letter) == DRIVE_FIXED
     }
 
     fn classify(error: Unavailable) -> UnavailableReason {
@@ -509,22 +562,31 @@ mod windows {
             return;
         }
         let mut fixed_letters = Vec::new();
+        let mut unclassified_letters = 0;
         for letter in (b'A'..=b'Z').filter(|&l| mask & (1 << (l - b'A')) != 0) {
             if stop() {
                 send(OverviewUpdate::End(OverviewEnd::Cancelled));
                 return;
             }
-            if fixed(letter) {
-                fixed_letters.push(letter);
+            match classify_drive_type(drive_type(letter)) {
+                DriveScope::Fixed => fixed_letters.push(letter),
+                DriveScope::Excluded => {}
+                DriveScope::Unclassified => unclassified_letters += 1,
             }
         }
-        if fixed_letters.is_empty() {
+        if unclassified_letters != 0 {
+            send(OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters: fixed_letters.clone(),
+                unclassified_letters,
+            });
+        } else if fixed_letters.is_empty() {
             send(OverviewUpdate::End(OverviewEnd::NoVolumes));
             return;
+        } else {
+            send(OverviewUpdate::Discovered(fixed_letters.clone()));
         }
-        send(OverviewUpdate::Discovered(fixed_letters.clone()));
         let mut verified_ids = BTreeSet::new();
-        let mut incomplete = false;
+        let mut incomplete = unclassified_letters != 0;
         for letter in fixed_letters {
             if stop() {
                 break;
@@ -995,6 +1057,158 @@ mod tests {
             .flat_map(|text| text.split_whitespace())
             .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
             .any(|number| matches!(number, "42" | "0")));
+    }
+
+    #[test]
+    fn scope_with_an_unclassified_letter_never_looks_complete() {
+        use crate::layout::{build_scene, DrawCmd};
+        use crate::state::{ActiveTab, AppState};
+
+        assert_eq!(classify_drive_type(3), DriveScope::Fixed);
+        for known_excluded in [2, 4, 5, 6] {
+            assert_eq!(classify_drive_type(known_excluded), DriveScope::Excluded);
+        }
+        for unresolved in [0, 1, 7] {
+            assert_eq!(classify_drive_type(unresolved), DriveScope::Unclassified);
+        }
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Overview;
+        let job = state.fast_overview.begin().unwrap();
+        let banner = |state: &AppState, needle: &str| {
+            let scene = build_scene(state, 640.0, 460.0, None, None);
+            scene
+                .cmds
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text.contains(needle) => {
+                        assert!(rect.y >= scene.content_viewport.y);
+                        assert!(rect.bottom() <= scene.content_viewport.bottom());
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .expect("visible status")
+        };
+        banner(&state, "بنحدد حروف الأقراص");
+        assert!(state.fast_overview.apply(evt(
+            &job,
+            OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters: vec![b'X'],
+                unclassified_letters: 1,
+            },
+        )));
+        assert_eq!(
+            state
+                .fast_overview
+                .rows()
+                .map(|row| row.letter)
+                .collect::<Vec<_>>(),
+            [b'X']
+        );
+        let queued = banner(&state, "حروف لم يتحدد نوعها: 1");
+        assert!(queued.contains("أقراص تأكد فحصها: 0"));
+        assert!(queued.contains("في الانتظار: 1"));
+
+        for update in [
+            OverviewUpdate::Started(b'X'),
+            ready(b'X'),
+            OverviewUpdate::End(OverviewEnd::Complete),
+        ] {
+            assert!(state.fast_overview.apply(evt(&job, update)));
+        }
+        assert_eq!(state.fast_overview.end(), Some(OverviewEnd::Incomplete));
+        let partial = banner(&state, "حروف لم يتحدد نوعها: 1");
+        assert!(partial.contains("نطاق الفحص غير مكتمل"));
+        assert!(partial.contains("أقراص تأكد فحصها: 1"));
+        assert!(!partial.contains("اكتمل التحقق"));
+
+        let next = state.fast_overview.begin().unwrap();
+        assert!(state.fast_overview.progress_summary().is_none());
+        for update in [
+            OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters: vec![],
+                unclassified_letters: 1,
+            },
+            OverviewUpdate::End(OverviewEnd::NoVolumes),
+        ] {
+            assert!(state.fast_overview.apply(evt(&next, update)));
+        }
+        assert_eq!(state.fast_overview.end(), Some(OverviewEnd::Incomplete));
+        assert_eq!(state.fast_overview.rows().count(), 0);
+        let unknown_only = banner(&state, "حروف لم يتحدد نوعها: 1");
+        assert!(unknown_only.contains("نطاق الفحص غير مكتمل"));
+        assert!(!unknown_only.contains("لم يُعثر"));
+    }
+
+    #[test]
+    fn overview_worker_keeps_unclassified_separate_from_failed_known_scopes() {
+        use crate::state::{AppState, WorkerEvent};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        let post = |state: &mut AppState, job: &OverviewJob, update| {
+            state.apply_event(WorkerEvent::FastOverview(evt(job, update)));
+        };
+        let job = state.fast_overview.begin().unwrap();
+        let unavailable = |reason| VolumeResult::Unavailable {
+            reason,
+            elapsed_ms: 1,
+        };
+        for update in [
+            OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters: vec![b'X', b'Y'],
+                unclassified_letters: 1,
+            },
+            // A legacy replay must not replace the first discovery or erase its unknown count.
+            OverviewUpdate::Discovered(vec![b'Z']),
+            OverviewUpdate::Started(b'X'),
+            OverviewUpdate::VolumeDone(b'X', unavailable(UnavailableReason::Permission)),
+            OverviewUpdate::Started(b'Y'),
+            OverviewUpdate::Named(b'Y', "stale label".into()),
+            OverviewUpdate::VolumeDone(b'Y', unavailable(UnavailableReason::Changed)),
+            OverviewUpdate::End(OverviewEnd::Incomplete),
+        ] {
+            post(&mut state, &job, update);
+        }
+        let view = &state.fast_overview;
+        assert_eq!(view.end(), Some(OverviewEnd::Incomplete));
+        let progress = view.progress_summary().unwrap();
+        assert_eq!(progress.confirmed, 0);
+        assert_eq!(progress.unconfirmed, 2);
+        assert_eq!(progress.unclassified_letters, 1);
+        assert_eq!(
+            view.rows()
+                .map(|row| (row.letter, row.status, row.label.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    b'X',
+                    VolumeStatus::Done(unavailable(UnavailableReason::Permission)),
+                    None
+                ),
+                (
+                    b'Y',
+                    VolumeStatus::Done(unavailable(UnavailableReason::Changed)),
+                    None
+                ),
+            ]
+        );
+
+        let legacy = state.fast_overview.begin().unwrap();
+        for update in [
+            OverviewUpdate::Discovered(vec![b'Z']),
+            OverviewUpdate::Started(b'Z'),
+            ready(b'Z'),
+            OverviewUpdate::End(OverviewEnd::Complete),
+        ] {
+            post(&mut state, &legacy, update);
+        }
+        let view = &state.fast_overview;
+        assert_eq!(view.end(), Some(OverviewEnd::Complete));
+        let progress = view.progress_summary().unwrap();
+        assert_eq!(progress.confirmed, 1);
+        assert_eq!(progress.unconfirmed, 0);
+        assert_eq!(progress.unclassified_letters, 0);
     }
 
     #[test]

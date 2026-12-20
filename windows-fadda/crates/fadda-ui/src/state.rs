@@ -2037,6 +2037,13 @@ impl AppState {
 
     /// The same capped projection feeds the scene, selection and dispatch.
     pub(crate) fn visible_undelete_entries(&self) -> impl Iterator<Item = &DeletedFileEntry> {
+        self.undelete_entries_for_filter(self.undelete_filter)
+    }
+
+    pub(crate) fn undelete_entries_for_filter(
+        &self,
+        filter: UndeleteCategoryFilter,
+    ) -> impl Iterator<Item = &DeletedFileEntry> {
         let mut seen = HashSet::new();
         self.scoped_undelete_report()
             .into_iter()
@@ -2046,7 +2053,7 @@ impl AppState {
                     .source_drive
                     .eq_ignore_ascii_case(&self.undelete_source_drive)
                     && entry.recoverability != Recoverability::Unrecoverable
-                    && self.undelete_filter.matches(&entry.category)
+                    && filter.matches(&entry.category)
                     && seen.insert(entry.id.clone())
             })
             .take(UNDELETE_VISIBLE_CAP)
