@@ -890,6 +890,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+const DEEP_CARVE_NOTE_AR: &str = "مقطع محتمل حسب التوقيع؛ الاسم والمجلد الأصليين مش معروفين.";
+
 /// Deep Scan (Carving): scans unallocated clusters (per `$Bitmap`) for known file signatures.
 /// Carved files have no original filename or directory — named honestly by type + cluster offset.
 pub fn deep_scan_carve(
@@ -948,7 +950,7 @@ pub fn deep_scan_carve(
                 recoverability: Recoverability::Recoverable,
                 total_clusters: 1,
                 overwritten_clusters: 0,
-                note_ar: "ملف مستخرج بالمسح العميق (Carving) — بدون اسم أو مجلد أصلي، مُسمّى حسب النوع وموقع الكلاستر.".into(),
+                note_ar: DEEP_CARVE_NOTE_AR.into(),
                 payload: PayloadLocation::CarvedSpan {
                     cluster_offset: lcn,
                     byte_length: sig.estimated_size,
@@ -1908,6 +1910,44 @@ mod tests {
         assert_eq!(partial.recoverability, Recoverability::PartiallyOverwritten);
         assert_eq!(partial.total_clusters, 2);
         assert_eq!(partial.overwritten_clusters, 1);
+    }
+
+    #[test]
+    fn deep_preview_describes_estimated_fragment_without_claiming_extraction() {
+        // CarvedSpan stores only a location and estimate; this sample has no bytes.
+        let candidate = DeletedFileEntry {
+            id: "synthetic-deep-7".into(),
+            source_drive: "X".into(),
+            mft_record: None,
+            name: "synthetic-fragment.pdf".into(),
+            original_path: None,
+            extension: "pdf".into(),
+            category: "document".into(),
+            size_bytes: 512,
+            modified_unix_secs: 0,
+            scan_source: ScanSource::DeepCarve,
+            recoverability: Recoverability::Recoverable,
+            total_clusters: 1,
+            overwritten_clusters: 0,
+            note_ar: DEEP_CARVE_NOTE_AR.into(),
+            payload: PayloadLocation::CarvedSpan {
+                cluster_offset: 7,
+                byte_length: 512,
+            },
+        };
+
+        assert_eq!(
+            candidate.note_ar,
+            "مقطع محتمل حسب التوقيع؛ الاسم والمجلد الأصليين مش معروفين."
+        );
+        assert_eq!(
+            preview_entry_summary(&candidate),
+            concat!(
+                "توقيع محتمل (PDF) عند الكتلة #7. طول المقطع المقدّر: 512 بايت.\n",
+                "حجم الملف الأصلي مش معروف، والمقطع ما اتقارنش بالأصل.\n",
+                "مقطع محتمل حسب التوقيع؛ الاسم والمجلد الأصليين مش معروفين."
+            )
+        );
     }
 
     #[test]

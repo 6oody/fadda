@@ -575,8 +575,14 @@ pub fn preview_entry_summary(entry: &DeletedFileEntry) -> String {
             byte_length,
         } => {
             format!(
-                "ملف منحوت بالتوقيع ({}) عند الكتلة #{cluster_offset} بطول {byte_length} بايت\n{}",
+                concat!(
+                    "توقيع محتمل ({}) عند الكتلة #{}.",
+                    " طول المقطع المقدّر: {} بايت.\n",
+                    "حجم الملف الأصلي مش معروف، والمقطع ما اتقارنش بالأصل.\n{}"
+                ),
                 entry.extension.to_uppercase(),
+                cluster_offset,
+                byte_length,
                 entry.note_ar
             )
         }

@@ -5163,6 +5163,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     y
 }
 
+const CARVED_SAVE_CAUTION_ROW_H: f32 = 40.0;
+
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -5641,6 +5643,14 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .iter()
         .filter(|file| state.selected_undelete_ids.contains(&file.id))
         .count();
+    let show_carved_save_caution = !state.undelete_busy()
+        && visible_files.iter().any(|file| {
+            state.selected_undelete_ids.contains(&file.id)
+                && matches!(
+                    &file.payload,
+                    fadda_undelete::PayloadLocation::CarvedSpan { .. }
+                )
+        });
     if let Some(ref status) = state.undelete_status {
         if let Some(details) = state.visible_recovery_save_details() {
             let summary_h = (status.text.lines().count() as f32 * 18.0 + 8.0).max(42.0);
@@ -5757,7 +5767,13 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     let save_h = if scoped_report.is_some() {
         let warnings =
             usize::from(dest_check.is_err()) + usize::from(state.undelete_picker_notice.is_some());
-        124.0 + 32.0 * warnings as f32
+        124.0
+            + 32.0 * warnings as f32
+            + if show_carved_save_caution {
+                CARVED_SAVE_CAUTION_ROW_H
+            } else {
+                0.0
+            }
     } else {
         0.0
     };
@@ -5845,6 +5861,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             state,
             Rect::new(x + 14.0, controls_y + 8.0, w - 28.0, save_h - 16.0),
             sel_count,
+            show_carved_save_caution,
             dest_check.as_ref().err().map(String::as_str),
         );
     }
@@ -6128,6 +6145,7 @@ fn build_undelete_save_choices(
     state: &AppState,
     panel: Rect,
     selected: usize,
+    show_carved_save_caution: bool,
     dest_warning: Option<&str>,
 ) {
     let p = b.p;
@@ -6243,6 +6261,20 @@ fn build_undelete_save_choices(
             );
             action_y += 32.0;
         }
+    }
+    if show_carved_save_caution {
+        b.text(
+            "الحجم تقديري. النسخة ممكن تكون ناقصة حتى لو الحفظ كمل.",
+            Rect::new(inner_x, action_y, inner_w, CARVED_SAVE_CAUTION_ROW_H - 4.0),
+            12.0,
+            TextWeight::SemiBold,
+            p.warning_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        action_y += CARVED_SAVE_CAUTION_ROW_H;
     }
     let action = Rect::new(inner_x, action_y, 146.0, 34.0);
     let (guide_x, guide_w) = if selected > 0 {
@@ -9500,6 +9532,143 @@ mod tests {
             assert!(uncertain.right() <= scene.content_viewport.right());
             assert!(badge(&scene, "جزئي").is_none());
             assert!(badge(&scene, "سليم").is_none());
+        }
+    }
+
+    #[test]
+    fn recovery_carved_selection_has_its_own_before_save_caveat_without_preview() {
+        use fadda_undelete::PayloadLocation;
+
+        const CAVEAT: &str = "الحجم تقديري. النسخة ممكن تكون ناقصة حتى لو الحفظ كمل.";
+        const DEST: &str = r"G:\Recovered";
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_source_drive = "C".into();
+        state.undelete_dest_dir = DEST.into();
+        state.undelete_preview_id = None;
+        let fixture = state.undelete_report.take().expect("inert fixture");
+        let seed = fixture.files[0].clone();
+        let text_run = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl,
+                    wrap,
+                    ..
+                } if text == expected => Some((*rect, *rtl, *wrap)),
+                _ => None,
+            })
+        };
+
+        for (source, name, payload, estimated) in [
+            (
+                ScanSource::DeepCarve,
+                "carved_cluster_00000021.jpg",
+                PayloadLocation::CarvedSpan {
+                    cluster_offset: 21,
+                    byte_length: 4096,
+                },
+                true,
+            ),
+            (
+                ScanSource::QuickMft,
+                "synthetic-document.txt",
+                PayloadLocation::Resident(vec![0]),
+                false,
+            ),
+        ] {
+            let entry = fadda_undelete::DeletedFileEntry {
+                id: name.into(),
+                name: name.into(),
+                mft_record: (!estimated).then_some(42),
+                original_path: (!estimated).then(|| r"C:\synthetic-document.txt".into()),
+                extension: if estimated { "jpg" } else { "txt" }.into(),
+                category: if estimated { "image" } else { "document" }.into(),
+                size_bytes: if estimated { 4096 } else { 1 },
+                scan_source: source,
+                recoverability: Recoverability::Recoverable,
+                payload,
+                ..seed.clone()
+            };
+            state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+                scan_source: source,
+                files: vec![entry],
+                recoverable_count: 1,
+                partial_count: 0,
+                unrecoverable_count: 0,
+                ..fixture.clone()
+            });
+            state.selected_undelete_ids.clear();
+            state.selected_undelete_ids.insert(name.into());
+
+            for (width, height, caveat_width) in [(640.0, 460.0, 304.0), (820.0, 560.0, 484.0)] {
+                state.set_current_scroll(0.0);
+                let top = build_scene(&state, width, height, None, None);
+                let save_caption = text_run(&top, "حفظ (1)").expect("existing Save caption").0;
+                state.set_current_scroll(
+                    (save_caption.bottom() + 8.0 - height).clamp(0.0, top.max_scroll),
+                );
+                let shown = build_scene(&state, width, height, None, None);
+                let save = shown
+                    .hits
+                    .iter()
+                    .find(|hit| hit.action == UiAction::RunUndeleteRecover)
+                    .expect("same Save remains available")
+                    .rect;
+                assert_eq!((save.w, save.h), (146.0, 34.0));
+                assert_eq!(shown.content_viewport.intersect(save), Some(save));
+                assert!(text_run(
+                    &shown,
+                    "٤. الحفظ بيقرأ من المصدر بس.
+لو وقف، ممكن تفضل نسخ ناقصة."
+                )
+                .is_some());
+                match (estimated, text_run(&shown, CAVEAT)) {
+                    (true, Some((warning, true, true))) => {
+                        let (destination, false, _) = text_run(&shown, DEST).unwrap() else {
+                            panic!("destination must stay LTR");
+                        };
+                        assert_eq!(shown.content_viewport.intersect(warning), Some(warning));
+                        assert_eq!(warning.w, caveat_width);
+                        assert!(destination.bottom() <= warning.y && warning.bottom() <= save.y);
+                        assert!(warning.intersect(save).is_none());
+                    }
+                    (false, None) => (),
+                    _ => panic!("wrong before-Save caveat for {source:?} at {width}×{height}"),
+                }
+            }
+
+            let selected = state.undelete_entries_to_recover();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].id, name);
+            assert!(state.undelete_preview_id.is_none());
+            assert!(state.undelete_activity.is_none());
+            if estimated {
+                state.set_current_scroll(0.0);
+                // A stale ID hidden by the category must not drive the caveat.
+                state.undelete_filter = UndeleteCategoryFilter::Documents;
+                let hidden = build_scene(&state, 640.0, 460.0, None, None);
+                assert!(text_run(&hidden, CAVEAT).is_none());
+                state.undelete_filter = UndeleteCategoryFilter::All;
+
+                state.selected_undelete_ids.clear();
+                let unselected = build_scene(&state, 640.0, 460.0, None, None);
+                assert!(text_run(&unselected, CAVEAT).is_none());
+                state.selected_undelete_ids.insert(name.into());
+
+                state.undelete_activity = Some(UndeleteActivity::Save {
+                    destination: PathBuf::from(DEST),
+                });
+                let pending = build_scene(&state, 640.0, 460.0, None, None);
+                assert!(text_run(&pending, CAVEAT).is_none());
+                assert!(text_run(&pending, "طلب حفظ الملفات المختارة قيد المعالجة").is_some());
+                assert!(!pending
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+                state.undelete_activity = None;
+            }
         }
     }
 

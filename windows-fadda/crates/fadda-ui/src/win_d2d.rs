@@ -3938,12 +3938,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compact_safe_confirmation_scope_and_caveat_fit_in_directwrite() {
+    fn compact_safe_confirmation_fixture() -> AppState {
         use crate::state::CleanupSelection;
 
-        const SCOPE: &str = "1 عنصر من G للحجر فقط • الحجم المنطقي: 8.00 GB";
-        const CAVEAT: &str = "يشمل محتويات المجلد. مش مساحة مضمونة.";
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
         state.cleaner_drive = "G".into();
         state.drives.retain(|drive| drive.letter == "G");
@@ -3962,12 +3959,108 @@ mod tests {
             (confirm.bottom() + 8.0 - initial.content_viewport.bottom())
                 .clamp(0.0, initial.max_scroll),
         );
+        state
+    }
+
+    #[test]
+    fn compact_safe_confirmation_scope_and_caveat_fit_in_directwrite() {
+        const SCOPE: &str = "1 عنصر من G للحجر فقط • الحجم المنطقي: 8.00 GB";
+        const CAVEAT: &str = "يشمل محتويات المجلد. مش مساحة مضمونة.";
+        let state = compact_safe_confirmation_fixture();
         let scene = build_scene(&state, 640.0, 460.0, None, None);
         assert_receipt_text_fits(
             &scene,
             "Safe Cleaner confirmation",
             &[(SCOPE, true), (CAVEAT, true)],
         );
+    }
+
+    #[test]
+    fn compact_safe_confirmation_focus_ring_has_raster_contrast() {
+        const W: u32 = 640;
+        const H: u32 = 460;
+        const STRIDE: usize = W as usize * 4;
+
+        fn luminance(p: &[u8]) -> f64 {
+            // Samples must be opaque, so premultiplied BGR values are the rendered colors.
+            let linear = |v: u8| {
+                let c = f64::from(v) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(p[2]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[0])
+        }
+
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native Direct2D resources");
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .expect("headless WIC");
+        let mut pixels = |scene: &Scene| {
+            let mut bgra = vec![0; STRIDE * H as usize];
+            unsafe {
+                render_scene_to_bitmap(&mut d2d, &wic, scene, W, H)
+                    .expect("render the production confirmation scene")
+                    .CopyPixels(core::ptr::null(), STRIDE as u32, &mut bgra)
+                    .expect("read synthetic confirmation pixels");
+            }
+            bgra
+        };
+        let mut state = compact_safe_confirmation_fixture();
+        let action = UiAction::ConfirmClean;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (hovered, pressed) in [(false, false), (true, false), (true, true)] {
+                let mut scene = build_scene(
+                    &state,
+                    W as f32,
+                    H as f32,
+                    hovered.then_some(&action),
+                    pressed.then_some(&action),
+                );
+                let button = scene.keyboard_target(&action).expect("Confirm target").rect;
+                assert_eq!(scene.content_viewport.intersect(button), Some(button));
+                assert_eq!((button.w, button.h), (96.0, 34.0));
+                let unfocused = pixels(&scene);
+                let overlay = scene
+                    .keyboard_focus_overlay(&action, theme)
+                    .expect("Confirm focus overlay");
+                scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
+                scene.cmds.push(overlay);
+                scene.cmds.push(DrawCmd::PopClip);
+                let focused = pixels(&scene);
+
+                // At 96 DPI the visible straight band is y+2..y+5: the 2-DIP
+                // overlay inset plus the renderer's 3-DIP inward stroke.
+                // Sample two whole pixel rows away from rounded corners.
+                let y0 = (button.y + 2.0).ceil() as usize;
+                let x0 = (button.x + button.w / 2.0).floor() as usize - 4;
+                for y in y0..y0 + 2 {
+                    for x in x0..x0 + 8 {
+                        let offset = y * STRIDE + x * 4;
+                        let before = &unfocused[offset..offset + 4];
+                        let after = &focused[offset..offset + 4];
+                        assert_eq!((before[3], after[3]), (255, 255));
+                        assert!(
+                            before[1] > before[0].max(before[2]),
+                            "unfocused sample at {x},{y} must be green button fill: {before:?}"
+                        );
+                        let ratio = (luminance(after) + 0.05) / (luminance(before) + 0.05);
+                        assert!(
+                            after[..3].iter().all(|&channel| channel >= 250) && ratio >= 3.0,
+                            "{theme:?} hovered={hovered} pressed={pressed} ring {x},{y}: {before:?} → {after:?}, {ratio:.2}:1"
+                        );
+                    }
+                }
+                // The paint overlay does not recolor the face of the button.
+                let cy = (button.y + button.h / 2.0).floor() as usize;
+                let center = cy * STRIDE + (x0 + 4) * 4;
+                assert_eq!(&focused[center..center + 4], &unfocused[center..center + 4]);
+            }
+        }
     }
 
     fn assert_receipt_text_fits(scene: &Scene, receipt: &str, runs: &[(&str, bool)]) {
