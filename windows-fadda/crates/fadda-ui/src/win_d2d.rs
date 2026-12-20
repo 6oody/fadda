@@ -2692,6 +2692,13 @@ mod tests {
         let (_evt_tx, evt_rx) = mpsc::channel();
         let mut state = AppState::new("synthetic".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("G"),
+            ],
+            false,
+        );
         let mut host = synthetic_host(state, cmd_tx, evt_rx);
         // InvalidateRect with a null HWND would affect other windows. Use an
         // owned message-only handle for this synthetic host instead.
