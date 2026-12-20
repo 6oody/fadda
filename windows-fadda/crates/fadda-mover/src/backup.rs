@@ -305,7 +305,7 @@ pub fn create_backup_archive(
         files_processed: files.len() as u64,
         total_bytes,
         message_ar: format!(
-            "اتحفظت نسخة ملفات غير مشفّرة ({} ملف). فضّي ما بعتهاش لجهاز تاني.",
+            "اتحفظت نسخة ملفات محلية غير مشفّرة ({} ملف). ما اتبعتتش لجهاز تاني، ومش بتثبّت برامج.",
             files.len()
         ),
     })
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(created.files_processed, 2);
         assert_eq!(
             created.message_ar,
-            "اتحفظت نسخة ملفات غير مشفّرة (2 ملف). فضّي ما بعتهاش لجهاز تاني."
+            "اتحفظت نسخة ملفات محلية غير مشفّرة (2 ملف). ما اتبعتتش لجهاز تاني، ومش بتثبّت برامج."
         );
 
         let info = inspect_backup_archive(&archive).unwrap();

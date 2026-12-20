@@ -3818,7 +3818,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 .drive_letter
                 .eq_ignore_ascii_case(&state.appmove_target_drive)
             {
-                b.badge(act_rect, "على الوجهة", p.track, p.muted, true);
+                b.badge(act_rect, "نفس القرص", p.track, p.muted, true);
             } else {
                 b.button(
                     act_rect,
@@ -4503,6 +4503,19 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             true,
             UiAction::SetTransferSubTab(*sub),
         );
+        if active {
+            // The open tab keeps its own marker even when another tab has keyboard focus.
+            b.fill_rounded(
+                Rect::new(
+                    brect.x + (brect.w - 18.0) * 0.5,
+                    brect.bottom() + 2.0,
+                    18.0,
+                    2.0,
+                ),
+                1.0,
+                p.accent_ink,
+            );
+        }
     }
     y += 58.0;
 
@@ -4695,7 +4708,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
-                "النسخة بتحفظ المحتوى الأساسي للملفات العادية، من غير تواريخ التعديل أو المجلدات الفاضية.",
+                "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.",
                 right_line(76.0, FIDELITY_ROW_H),
                 12.0,
                 TextWeight::Regular,
@@ -7796,6 +7809,69 @@ mod tests {
     }
 
     #[test]
+    fn compact_appmove_same_drive_badge_is_not_a_move_receipt() {
+        let mut state = AppState::demo_preview("fixture".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        state.appmove_target_drive = "G".into();
+        state.apps.truncate(2);
+        state.apps[0].drive_letter = "g".into();
+        assert!(!state.apps[0].is_moved);
+        assert!(state.apps[1].is_moved);
+        assert_eq!(state.apps[1].drive_letter, "G");
+
+        let build = |state: &AppState| build_scene(state, 640.0, 560.0, None, None);
+        let badge = |scene: &Scene| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == "نفس القرص" => Some(*rect),
+                _ => None,
+            })
+        };
+        let restore = UiAction::RestoreApp(state.apps[1].id.clone());
+        let same = build(&state);
+        let badge_rect = badge(&same).expect("untouched program is already on the selected drive");
+        assert_eq!(
+            same.content_viewport.intersect(badge_rect),
+            Some(badge_rect)
+        );
+        assert_eq!(same.hit_test(badge_rect.x + 2.0, badge_rect.y + 2.0), None);
+        assert!(!same
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::RequestMoveApp(0)));
+        let restore_rect = same
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
+        let history = format!("اتنقل قبل كده • {}", state.apps[1].publisher);
+        assert!(same
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == &history)));
+        assert!(badge_rect.bottom() < restore_rect.y);
+        assert_eq!(
+            same.hit_test(restore_rect.x + 2.0, restore_rect.y + 2.0),
+            Some(&restore)
+        );
+
+        state.appmove_target_drive = "H".into();
+        let different = build(&state);
+        assert!(badge(&different).is_none());
+        assert!(different
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::RequestMoveApp(0)));
+        assert!(different.hits.iter().any(|hit| hit.action == restore));
+    }
+
+    #[test]
     fn compact_appmove_review_preserves_selected_name_with_a_same_prefix_neighbor() {
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
         state.tab = ActiveTab::AppMove;
@@ -8608,7 +8684,7 @@ mod tests {
     #[test]
     fn compact_archive_explains_file_fidelity_before_create() {
         const NOTE: &str =
-            "النسخة بتحفظ المحتوى الأساسي للملفات العادية، من غير تواريخ التعديل أو المجلدات الفاضية.";
+            "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.appmove_target_drive = "G".into();
@@ -8635,6 +8711,21 @@ mod tests {
         };
         let archive = build(&state);
         let note = caveat(&archive).expect("compact archive's file fidelity note");
+        let warning = archive
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == "ملف النسخة غير مشفّر. احفظه في مكان خاص." => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("unencrypted archive warning remains visible before creation");
         let create = archive
             .hits
             .iter()
@@ -8642,7 +8733,8 @@ mod tests {
             .expect("creation remains available")
             .rect;
         assert_eq!(archive.content_viewport.intersect(note), Some(note));
-        assert!(note.bottom() <= create.y);
+        assert_eq!(archive.content_viewport.intersect(warning), Some(warning));
+        assert!(note.bottom() <= warning.y && warning.bottom() <= create.y);
         assert_eq!(archive.hit_test(note.right() - 10.0, note.y + 8.0), None);
         assert_eq!(
             archive.hit_test(create.x + 4.0, create.y + 4.0),
@@ -10510,6 +10602,73 @@ mod tests {
         assert!(elsewhere
             .keyboard_target(&UiAction::RunByteBackup)
             .is_none());
+    }
+
+    #[test]
+    fn compact_transfer_marks_open_archive_without_marking_focused_receive_active() {
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        let archive = UiAction::SetTransferSubTab(TransferSubTab::BackupRestore);
+        let receive = UiAction::SetTransferSubTab(TransferSubTab::LanTransfer);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            let scene = build_scene(&state, 640.0, 460.0, Some(&receive), None);
+            let opened = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == archive)
+                .unwrap()
+                .rect;
+            let focused = scene.keyboard_target(&receive).unwrap().rect;
+            let expected_mark = Rect::new(
+                opened.x + (opened.w - 18.0) * 0.5,
+                opened.bottom() + 2.0,
+                18.0,
+                2.0,
+            );
+            let ink = Palette::for_theme(theme).accent_ink;
+            let marks: Vec<_> = scene
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::FillRoundedRect {
+                        rect,
+                        radius: 1.0,
+                        color,
+                    } if rect.y == expected_mark.y
+                        && (rect.w, rect.h) == (18.0, 2.0)
+                        && *color == ink =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                marks,
+                [expected_mark],
+                "only the open Archive tab has a marker"
+            );
+            assert_eq!(
+                scene.content_viewport.intersect(expected_mark),
+                Some(expected_mark)
+            );
+            assert_eq!(
+                (opened.bottom(), expected_mark.y, expected_mark.bottom()),
+                (130.0, 132.0, 134.0)
+            );
+            assert!(matches!(
+                scene.keyboard_focus_overlay(&receive, theme),
+                Some(DrawCmd::StrokeRoundedRect { rect, .. })
+                    if rect == focused && rect.intersect(expected_mark).is_none()
+            ));
+            assert!(!scene
+                .hits
+                .iter()
+                .any(|hit| hit.rect.intersect(expected_mark).is_some()));
+        }
+        assert_eq!(state.transfer_subtab, TransferSubTab::BackupRestore);
     }
 
     #[test]

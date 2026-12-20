@@ -23,6 +23,14 @@ The [separate informational job on the same commit](https://github.com/6oody/fad
 
 [Ordinary scale50k phase receipt at `628aeb2`, attempt 1](https://github.com/6oody/fadda/actions/runs/50522382829/job/155890394903) verified source A at 50,005 files and 51,243,008 logical bytes on an owned NTFS `WALK_FALLBACK` subtree. Inventory returned at 2.142937 s and Analyze at 2.144390 s (fresh process wall: 2.179 s). This one scoped run did not meet 2 s; its approximately 1.45 ms remainder is all post-inventory work, not model CPU. OS cache was uncontrolled. It is a no-extra-hardlink configuration and must not be used as the control for the separate walk-repeat fixture. It is not a percentile, cold storage, first paint, real-device, or all-drive benchmark.
 
+### R36 two-source smoke: scope and metric boundaries
+
+[Exact `6dead8b9` hosted smoke](https://github.com/6oody/fadda/actions/runs/50620851248/job/156197927205) verified two owned NTFS profile subtrees using `WALK_FALLBACK`: A had 5 files / 43,008 logical bytes and B had 8 / 151,552. Separate read-only advisory processes returned 1 row / 0 omissions and 2 rows / 1 omission. Both fixtures stayed unchanged; OS cache was uncontrolled.
+
+`analyze_ms` measures elapsed inside Analyze after Engine initialization, not index-only work, startup, or CPU time. `process_wall_ms` spans launch to observed exit; subtracting Analyze does not isolate startup. The working-set and private-commit peaks are for the process lifetime up to the post-Analyze sample, not the scan phase. The separate two-source sequence times also include harness validation.
+
+**Still missing:** one externally observed child processing both explicitly owned scopes and emitting one terminal inventory and non-actionable advisory receipt, with each scope independently verified. Do not sum separate processes or use this smoke as evidence for joined latency, native first paint, or the all-drive two-second target.
+
 ## Single-handle walk: repeat and promotion are separate
 
 The [hosted two-source diagnostic A/B](https://github.com/6oody/fadda/actions/runs/50360578205/job/155361270863) matched independent scoped counts, one real hardlink dedup per source, and directory/mtime digests on the owned fixtures. Process wall was 2,189/2,215 ms control and 1,183/1,168 ms candidate. This is one profiled pair on each profile, not a distribution, whole-drive result, or offline/provider claim.
