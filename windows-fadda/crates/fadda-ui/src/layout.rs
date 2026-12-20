@@ -1577,7 +1577,7 @@ fn build_home_tab(b: &mut Builder<'_>, show_more: bool, x: f32, y: f32, w: f32) 
         false,
     );
     b.text(
-        "الملفات والأقراص والإعدادات.",
+        "الملفات المتكررة، حالة الأقراص، والإعدادات.",
         Rect::new(x + 36.0, y + 29.0, w - 50.0, 19.0),
         12.0,
         TextWeight::Regular,
@@ -4506,7 +4506,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
     y += 58.0;
 
-    if let Some(receipt) = state.displayed_archive_restore() {
+    let archive_restore = state.displayed_archive_restore();
+    if let Some(receipt) = archive_restore.filter(|receipt| receipt.files_saved > 0) {
         b.status_banner(
             Rect::new(x, y, w, 38.0),
             &StatusBanner {
@@ -4541,6 +4542,16 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             &receipt.destination.to_string_lossy(),
             false,
         );
+    } else if archive_restore.is_some() {
+        // An empty archive has no output file to describe or verify.
+        b.status_banner(
+            Rect::new(x, y, w, 38.0),
+            &StatusBanner {
+                tone: StatusTone::Info,
+                text: "مفيش ملفات مسجّلة للاستعادة.".into(),
+            },
+        );
+        y += 44.0;
     } else if let Some(status) = state.displayed_transfer_status() {
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
@@ -7268,6 +7279,49 @@ mod tests {
     }
 
     #[test]
+    fn compact_home_more_names_tasks_without_hiding_recovery_or_archive() {
+        const SUBTITLE: &str = "الملفات المتكررة، حالة الأقراص، والإعدادات.";
+        let mut st = AppState::new("اختبار".into(), false, false, false);
+        st.set_current_scroll(70.0);
+        for expanded in [false, true] {
+            st.home_more = expanded;
+            let scene = build_scene(&st, 640.0, 460.0, None, None);
+            let disclosure = UiAction::ToggleHomeTasks;
+            let row = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == disclosure)
+                .unwrap()
+                .rect;
+            assert_eq!(scene.content_viewport.intersect(row), Some(row));
+            let subtitle = Rect::new(row.x + 36.0, row.y + 29.0, 302.0, 19.0);
+            assert_eq!(row.intersect(subtitle), Some(subtitle));
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::Text { text, rect, rtl: true, wrap: false, .. }
+                    if text == SUBTITLE && *rect == subtitle
+            )));
+            for (goal, title) in [
+                (HomeGoal::RecoverDeleted, "دوّر على ملفات اتحذفت"),
+                (HomeGoal::ArchiveFiles, "اعمل نسخة أو استعد منها"),
+            ] {
+                let action = UiAction::OpenHomeGoal(goal);
+                let rect = scene
+                    .hits
+                    .iter()
+                    .find(|hit| hit.action == action)
+                    .unwrap()
+                    .rect;
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd,
+                    DrawCmd::Text { text, rect: title_rect, rtl: true, .. }
+                        if text == title && rect.intersect(*title_rect) == Some(*title_rect)
+                )));
+            }
+        }
+    }
+
+    #[test]
     fn expanded_home_reaches_every_goal_by_keyboard_without_activating_hidden_items() {
         let mut st = AppState::new("اختبار".into(), false, false, false);
         let size = (640.0, 460.0);
@@ -8271,6 +8325,65 @@ mod tests {
         let generic = build(&state);
         assert!(run(&generic, FILES, true).is_none());
         assert!(run(&generic, &exact_detail, true).is_some());
+    }
+
+    #[test]
+    fn compact_archive_zero_records_is_neutral_but_one_empty_file_is_a_restore() {
+        use crate::state::WorkerEvent;
+        use fadda_mover::BackupOutcome;
+
+        const EMPTY: &str = "مفيش ملفات مسجّلة للاستعادة.";
+        const BEFORE: &str = "بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.";
+        const UNREAD: &str = "الناتج ما اتقراش تاني.";
+        const DEST: &str = r"H:\Fixture\Restored";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let restored = |files_processed| WorkerEvent::BackupRestored {
+            outcome: BackupOutcome {
+                archive_path: PathBuf::from(DEST),
+                files_processed,
+                total_bytes: 0,
+                message_ar: "synthetic legacy receipt, not UI copy".into(),
+            },
+            backups: vec![],
+        };
+        let scene = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let has_text = |scene: &Scene, expected: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == expected))
+        };
+
+        state.apply_event(restored(0));
+        let empty = scene(&state);
+        let palette = Palette::for_theme(state.theme);
+        assert!(empty.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rect, color, rtl: true, wrap: true, .. }
+                if text == EMPTY && *color == palette.info_fg
+                    && (rect.w, rect.h) == (324.0, 30.0)
+                    && empty.content_viewport.intersect(*rect) == Some(*rect)
+        )));
+        for unsupported in [BEFORE, UNREAD, "اتحفظ 0 ملف.", "مجلد الحفظ", DEST] {
+            assert!(
+                !has_text(&empty, unsupported),
+                "zero archive records: {unsupported}"
+            );
+        }
+
+        state.apply_event(restored(1));
+        let one_empty_file = scene(&state);
+        for evidenced in ["اتحفظ 1 ملف.", BEFORE, UNREAD, DEST] {
+            assert!(
+                has_text(&one_empty_file, evidenced),
+                "one empty file: {evidenced}"
+            );
+        }
+        assert!(!has_text(&one_empty_file, EMPTY));
+        assert!(one_empty_file.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, color, .. }
+                if text == "اتحفظ 1 ملف." && *color == palette.success_fg
+        )));
     }
 
     #[test]

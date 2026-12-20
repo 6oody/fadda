@@ -361,6 +361,9 @@ pub fn restore_backup_archive_with_write_prefix(
     r.read_exact(&mut lbl)
         .map_err(|_| "ترويسة تالفة".to_string())?;
     let entry_count = read_u64(&mut r)?;
+    if let Some(outcome) = zero_entry_restore_outcome(entry_count, dest_dir) {
+        return Ok(outcome);
+    }
 
     fs::create_dir_all(dest_dir).map_err(|e| format!("تعذّر إنشاء مجلد الاستعادة: {e}"))?;
 
@@ -423,6 +426,20 @@ pub fn restore_backup_archive_with_write_prefix(
         files_processed: entry_count,
         total_bytes,
         message_ar: format_restore_receipt(entry_count, dest_dir),
+    })
+}
+
+fn zero_entry_restore_outcome(
+    entry_count: u64,
+    requested_destination: &Path,
+) -> Option<BackupOutcome> {
+    // No destination is created for this outcome. The path field is retained
+    // for callers of the existing restore API; it is not a saved-file receipt.
+    (entry_count == 0).then(|| BackupOutcome {
+        archive_path: requested_destination.to_path_buf(),
+        files_processed: 0,
+        total_bytes: 0,
+        message_ar: "مفيش ملفات مسجّلة للاستعادة.".into(),
     })
 }
 
@@ -504,6 +521,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_declared_archive_entries_have_a_neutral_restore_outcome() {
+        let requested = Path::new("synthetic-restore-target");
+        let outcome = zero_entry_restore_outcome(0, requested).expect("zero entries is a no-op");
+        assert_eq!(outcome.archive_path, requested);
+        assert_eq!((outcome.files_processed, outcome.total_bytes), (0, 0));
+        assert_eq!(outcome.message_ar, "مفيش ملفات مسجّلة للاستعادة.");
+
+        // One ordinary file remains an entry even if its payload is empty.
+        assert!(zero_entry_restore_outcome(1, requested).is_none());
+    }
+
+    #[test]
     fn archive_capture_length_accepts_equal_observations_including_empty() {
         for bytes in [0, 4] {
             assert_eq!(validate_archive_capture_length(bytes, bytes), Ok(bytes));
@@ -548,6 +577,60 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn restore_api_does_not_create_destination_for_zero_entries_but_restores_an_empty_file() {
+        let base = non_c_test_dir("fadda_zero_archive_api");
+        fs::create_dir_all(&base).unwrap();
+
+        // A valid v1 header with no file records, not a damaged/truncated archive.
+        let no_entries = base.join("no-entries.faddabak");
+        let zero_destination = base.join("must-remain-absent");
+        let label = b"no entries";
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(BACKUP_MAGIC);
+        bytes.extend_from_slice(&BACKUP_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes()); // Fixed archive creation time.
+        bytes.extend_from_slice(&(label.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(label);
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        fs::write(&no_entries, &bytes).unwrap();
+        assert_eq!(inspect_backup_archive(&no_entries).unwrap().entry_count, 0);
+
+        assert!(!zero_destination.exists());
+        let no_output = restore_backup_archive(&no_entries, &zero_destination).unwrap();
+        assert!(
+            !zero_destination.exists(),
+            "a zero-entry restore must not create its destination"
+        );
+        assert_eq!(fs::read(&no_entries).unwrap(), bytes);
+        assert_eq!(no_output.archive_path, zero_destination);
+        assert_eq!((no_output.files_processed, no_output.total_bytes), (0, 0));
+        assert_eq!(no_output.message_ar, "مفيش ملفات مسجّلة للاستعادة.");
+
+        let source = base.join("source");
+        let stored_empty = base.join("one-file.faddabak");
+        let destination = base.join("restore-one");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("empty.txt"), []).unwrap();
+        let create = create_backup_archive(
+            &[("Selected".into(), source)],
+            &stored_empty,
+            "one empty file",
+        )
+        .unwrap();
+        assert_eq!((create.files_processed, create.total_bytes), (1, 0));
+        let stored_before_restore = fs::read(&stored_empty).unwrap();
+        let restored = restore_backup_archive(&stored_empty, &destination).unwrap();
+        assert_eq!(restored.archive_path, destination);
+        assert_eq!((restored.files_processed, restored.total_bytes), (1, 0));
+        let result = destination.join("Selected/empty.txt");
+        assert!(result.is_file());
+        assert!(fs::read(result).unwrap().is_empty());
+        assert_eq!(fs::read(stored_empty).unwrap(), stored_before_restore);
+
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
