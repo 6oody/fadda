@@ -8097,6 +8097,14 @@ mod tests {
         assert!(!shows_receipt(&state));
         state.transfer_subtab = TransferSubTab::BackupRestore;
         state.appmove_target_drive = "K".into();
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("K"),
+            ],
+            false,
+        );
+        assert!(state.archive_reviewed_target().is_none());
         state.apply_event(WorkerEvent::TransferHubLoaded {
             backups: vec![],
             keys: vec![],
