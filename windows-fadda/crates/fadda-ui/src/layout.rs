@@ -5256,7 +5256,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     y += 58.0;
 
     if state.undelete_subtab == UndeleteSubTab::DiskHealth {
-        if let Some(ref status) = state.undelete_status {
+        if let Some(ref status) = state.disk_health_status {
             b.status_banner(Rect::new(x, y, w, 42.0), status);
             y += 54.0;
         }
@@ -7168,6 +7168,79 @@ mod tests {
         let shrunk = build_scene(&st, size.0, size.1, None, None);
         assert_eq!(shrunk.keyboard_activation(&extra, false), None);
         assert!(shrunk.scroll_offset <= shrunk.max_scroll);
+    }
+
+    #[test]
+    fn disk_health_keeps_the_frozen_recovery_save_receipt_private_and_intact() {
+        use crate::state::WorkerEvent;
+
+        const SAVED_NAME: &str = "تقرير_1.pdf";
+        const SAVED_DIR: &str = r"G:\Recovered\Fixture";
+        const SAVE_SUMMARY: &str = "اتحفظت 1 نسخة مستخرجة.";
+        const UNCERTAIN: &str = "منها 1 جزئية أو غير مؤكدة.";
+        const NOT_COMPARED: &str = "ما اتقارنتش بالأصل.";
+        const HEALTH: &str = "مفيش قراءات S.M.A.R.T. متاحة. صحة الأقراص مش مؤكّدة.";
+        const NOT_STARTED: &str = "تعذّر بدء العملية";
+
+        let scene = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let has = |scene: &Scene, expected: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(expected)))
+        };
+        let no_receipt = |scene: &Scene| {
+            for text in [SAVED_NAME, SAVED_DIR, SAVE_SUMMARY, UNCERTAIN, NOT_COMPARED] {
+                assert!(!has(scene, text), "receipt escaped Recovery: {text}");
+            }
+        };
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        assert!(state.open_home_goal(HomeGoal::RecoverDeleted));
+        state.note_undelete_enqueue(
+            UndeleteActivity::Save {
+                destination: SAVED_DIR.into(),
+            },
+            true,
+        );
+        let transfer = state.transfer_subtab;
+        state.set_navigation_view(ActiveTab::Home, transfer);
+        state.undelete_dest_dir = r"H:\Other".into();
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            uncertain_cnt: 1,
+            fail_cnt: 0,
+            first_error: None,
+            single_saved_name: Some(SAVED_NAME.into()),
+        });
+        no_receipt(&scene(&state));
+
+        state.home_more = true;
+        assert!(state.open_home_goal(HomeGoal::InspectDiskHealth));
+        no_receipt(&scene(&state));
+        state.note_undelete_enqueue(UndeleteActivity::DiskHealth, false);
+        assert!(has(&scene(&state), NOT_STARTED));
+        no_receipt(&scene(&state));
+        state.note_undelete_enqueue(UndeleteActivity::DiskHealth, true);
+        assert!(!has(&scene(&state), NOT_STARTED));
+        no_receipt(&scene(&state));
+
+        state.apply_event(WorkerEvent::DiskHealthLoaded(vec![]));
+        let health = scene(&state);
+        assert!(has(&health, HEALTH));
+        no_receipt(&health);
+
+        state.set_navigation_view(ActiveTab::Home, transfer);
+        assert!(state.open_home_goal(HomeGoal::RecoverDeleted));
+        let recovery = scene(&state);
+        assert!(!has(&recovery, HEALTH));
+        for text in [SAVE_SUMMARY, UNCERTAIN, NOT_COMPARED] {
+            assert!(has(&recovery, text), "missing receipt summary: {text}");
+        }
+        for expected in [SAVED_NAME, SAVED_DIR] {
+            assert!(recovery.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, rtl: false, .. } if text == expected
+            )));
+        }
     }
 
     #[test]

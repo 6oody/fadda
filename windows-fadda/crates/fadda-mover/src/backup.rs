@@ -44,6 +44,33 @@ pub struct BackupOutcome {
     pub message_ar: String,
 }
 
+/// Restore result detail, independent of the language or wording of the message.
+#[derive(Debug)]
+pub enum ArchiveRestoreError {
+    DestinationOccupied(String),
+    Other(String),
+}
+
+impl ArchiveRestoreError {
+    pub fn into_message_ar(self) -> String {
+        match self {
+            Self::DestinationOccupied(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for ArchiveRestoreError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for ArchiveRestoreError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
 fn is_c_drive_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
     s.chars()
@@ -210,6 +237,15 @@ pub fn restore_backup_archive(
     archive_path: &Path,
     dest_dir: &Path,
 ) -> Result<BackupOutcome, String> {
+    restore_backup_archive_reported(archive_path, dest_dir)
+        .map_err(ArchiveRestoreError::into_message_ar)
+}
+
+/// Same restoration path, with a typed distinction for the existing output-file refusal.
+pub fn restore_backup_archive_reported(
+    archive_path: &Path,
+    dest_dir: &Path,
+) -> Result<BackupOutcome, ArchiveRestoreError> {
     if is_c_drive_path(dest_dir) {
         return Err("ممنوع الاستعادة المباشرة على القرص C: — اختر قرصاً آخر".into());
     }
@@ -224,7 +260,7 @@ pub fn restore_backup_archive(
     }
     let ver = read_u32(&mut r)?;
     if ver != BACKUP_VERSION {
-        return Err(format!("إصدار نسخة غير مدعوم: {ver}"));
+        return Err(format!("إصدار نسخة غير مدعوم: {ver}").into());
     }
     let _created_unix = read_u64(&mut r)?;
     let label_len = read_u32(&mut r)? as usize;
@@ -262,9 +298,7 @@ pub fn restore_backup_archive(
 
         let actual_hash = sha256_hex(&data);
         if actual_hash != expected_hash {
-            return Err(format!(
-                "فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)"
-            ));
+            return Err(format!("فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)").into());
         }
 
         let target = dest_dir.join(&safe_rel);
@@ -275,9 +309,9 @@ pub fn restore_backup_archive(
         // and then open it in a mode that can truncate an existing file.
         let mut output = File::create_new(&target).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
-                format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي.")
+                ArchiveRestoreError::DestinationOccupied(format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي."))
             } else {
-                format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}")
+                ArchiveRestoreError::Other(format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"))
             }
         })?;
         output

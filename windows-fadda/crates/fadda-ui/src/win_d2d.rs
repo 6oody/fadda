@@ -1126,15 +1126,8 @@ impl WindowHost {
 
     fn queue_undelete(&mut self, activity: UndeleteActivity, command: WorkerCmd) {
         debug_assert!(!self.state.undelete_busy());
-        if self.cmd_tx.send(command).is_ok() {
-            self.state.undelete_activity = Some(activity);
-            self.state.undelete_status = None;
-        } else {
-            self.state.undelete_status = Some(StatusBanner {
-                tone: StatusTone::Error,
-                text: "تعذّر بدء العملية".into(),
-            });
-        }
+        let accepted = self.cmd_tx.send(command).is_ok();
+        self.state.note_undelete_enqueue(activity, accepted);
     }
 
     fn handle_action(&mut self, action: UiAction) {

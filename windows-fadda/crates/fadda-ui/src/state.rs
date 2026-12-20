@@ -15,8 +15,9 @@ use fadda_core::{
     TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
-    AppUsageStatus, BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey,
-    LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
+    AppUsageStatus, ArchiveRestoreError, BackupArchiveSummary, BackupOutcome, DetectedApp,
+    DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo,
+    RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -161,6 +162,15 @@ pub trait DesktopGuiBackend: Send {
         _target_drive: &str,
     ) -> Result<BackupOutcome, String> {
         Err("استعادة النسخة غير مدعومة في هذا المحرك".into())
+    }
+    /// Backends that only implement the original String API never claim a typed conflict.
+    fn restore_backup_reported(
+        &mut self,
+        archive_path: &Path,
+        target_drive: &str,
+    ) -> Result<BackupOutcome, ArchiveRestoreError> {
+        self.restore_backup(archive_path, target_drive)
+            .map_err(ArchiveRestoreError::Other)
     }
     fn scan_offline_drive(&mut self, _drive_letter: &str) -> Vec<OfflineProfileEntry> {
         Vec::new()
@@ -641,6 +651,10 @@ pub enum WorkerEvent {
         outcome: BackupOutcome,
         backups: Vec<BackupArchiveSummary>,
     },
+    BackupRestoreFailed {
+        error: ArchiveRestoreError,
+        backups: Vec<BackupArchiveSummary>,
+    },
     LanReceiveDone(Result<LanTransferSummary, String>),
     OfflineDriveScanned(Vec<OfflineProfileEntry>),
     RescueDone(Result<RescueOutcome, String>),
@@ -942,14 +956,11 @@ where
                     archive_path,
                     target_drive,
                 } => {
-                    let result = backend.restore_backup(&archive_path, &target_drive);
+                    let result = backend.restore_backup_reported(&archive_path, &target_drive);
                     let backups = backend.list_backups();
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
-                        Err(error) => WorkerEvent::BackupDone {
-                            result: Err(error),
-                            backups,
-                        },
+                        Err(error) => WorkerEvent::BackupRestoreFailed { error, backups },
                     })
                 }
                 // Keep older queued actions fail-closed until the destination and
@@ -1105,6 +1116,7 @@ pub struct AppState {
     pub undelete_preview_id: Option<String>,
     pub disk_health: Vec<DiskHealthInfo>,
     pub disk_health_loaded: bool,
+    pub(crate) disk_health_status: Option<StatusBanner>,
     pub undelete_source_drive: String,
     pub undelete_dest_dir: String,
     pub(crate) undelete_picker_notice: Option<&'static str>,
@@ -1190,6 +1202,7 @@ impl AppState {
             undelete_preview_id: None,
             disk_health: Vec::new(),
             disk_health_loaded: false,
+            disk_health_status: None,
             undelete_source_drive: "C".into(),
             undelete_dest_dir: r"G:\FaddaRecovered".into(),
             undelete_picker_notice: None,
@@ -1545,6 +1558,7 @@ impl AppState {
             self.analyzed_items.clear();
             self.clear_undelete_results();
             self.undelete_status = None;
+            self.disk_health_status = None;
             return;
         }
         let has_letter = |l: &str| self.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(l));
@@ -1930,6 +1944,19 @@ impl AppState {
                         destination: outcome.archive_path,
                     }));
             }
+            WorkerEvent::BackupRestoreFailed { error, backups } => {
+                self.transfer_busy = false;
+                self.backups = backups;
+                self.transfer_archive_logical_bytes = None;
+                let tone = match error {
+                    ArchiveRestoreError::DestinationOccupied(_) => StatusTone::Warning,
+                    ArchiveRestoreError::Other(_) => StatusTone::Error,
+                };
+                self.transfer_archive_outcome = Some(ArchiveOutcome::Banner(StatusBanner {
+                    tone,
+                    text: error.into_message_ar(),
+                }));
+            }
             WorkerEvent::LanReceiveDone(res) => {
                 self.transfer_busy = false;
                 self.transfer_lan_status = Some(match res {
@@ -2038,7 +2065,7 @@ impl AppState {
                     text.push_str(&format!(" • قراءات مش متاحة: {unavailable}"));
                 }
                 self.disk_health = disks;
-                self.undelete_status = Some(StatusBanner {
+                self.disk_health_status = Some(StatusBanner {
                     tone: if warnings > 0 {
                         StatusTone::Warning
                     } else {
@@ -2098,6 +2125,24 @@ impl AppState {
 
     pub(crate) fn undelete_busy(&self) -> bool {
         self.undelete_activity.is_some()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn note_undelete_enqueue(&mut self, activity: UndeleteActivity, accepted: bool) {
+        let status = if matches!(activity, UndeleteActivity::DiskHealth) {
+            &mut self.disk_health_status
+        } else {
+            &mut self.undelete_status
+        };
+        if accepted {
+            *status = None;
+            self.undelete_activity = Some(activity);
+        } else {
+            *status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "تعذّر بدء العملية".into(),
+            });
+        }
     }
 
     pub(crate) fn visible_recovery_save_details(&self) -> Option<&RecoverySaveDetails> {
@@ -2552,6 +2597,7 @@ mod tests {
 
     #[test]
     fn paused_native_receive_refuses_queued_start_and_keeps_archive_worker_local() {
+        const LEGACY_ERR: &str = "المسار موجود بالفعل (تفاصيل صناعية)";
         struct ArchiveOnly;
         impl DesktopGuiBackend for ArchiveOnly {
             fn list_drives(&mut self) -> Vec<NativeDriveInfo> {
@@ -2621,6 +2667,9 @@ mod tests {
                 target: &str,
             ) -> Result<BackupOutcome, String> {
                 assert_eq!(archive, Path::new("existing.faddabak"));
+                if target == "H" {
+                    return Err(LEGACY_ERR.into());
+                }
                 assert_eq!(target, "G");
                 Ok(BackupOutcome {
                     archive_path: PathBuf::from("actual-restore-folder"),
@@ -2667,6 +2716,58 @@ mod tests {
             WorkerEvent::BackupRestored { outcome, .. }
                 if outcome.archive_path == Path::new("actual-restore-folder")
         ));
+        // The same legacy implementor can still return an unchanged String. The
+        // worker must not infer a typed conflict from its wording.
+        assert_eq!(
+            ArchiveOnly
+                .restore_backup(Path::new("existing.faddabak"), "H")
+                .unwrap_err(),
+            LEGACY_ERR,
+        );
+        tx.send(WorkerCmd::RestoreBackup {
+            archive_path: PathBuf::from("existing.faddabak"),
+            target_drive: "H".into(),
+        })
+        .unwrap();
+        assert!(matches!(
+            next(),
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other(message), ..
+            } if message == LEGACY_ERR
+        ));
+    }
+
+    #[test]
+    fn archive_restore_failure_uses_typed_conflict_not_message_words() {
+        const MESSAGE: &str = "تفاصيل اختبار صناعي";
+        let mut state = AppState::new(String::new(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        // Give both variants exactly the same text to rule out wording-based classification.
+        for (error, tone) in [
+            (
+                ArchiveRestoreError::DestinationOccupied(MESSAGE.into()),
+                StatusTone::Warning,
+            ),
+            (
+                ArchiveRestoreError::Other(MESSAGE.into()),
+                StatusTone::Error,
+            ),
+        ] {
+            state.transfer_archive_logical_bytes = Some(9);
+            state.transfer_busy = true;
+            state.transfer_subtab = TransferSubTab::LanTransfer;
+            state.apply_event(WorkerEvent::BackupRestoreFailed {
+                error,
+                backups: vec![],
+            });
+            assert!(state.displayed_transfer_status().is_none());
+            state.transfer_subtab = TransferSubTab::BackupRestore;
+            assert!(!state.transfer_busy);
+            assert_eq!(state.displayed_transfer_status().unwrap().tone, tone);
+            assert_eq!(state.displayed_transfer_status().unwrap().text, MESSAGE);
+            assert!(state.displayed_archive_restore().is_none());
+            assert_eq!(state.displayed_archive_logical_bytes(), None);
+        }
     }
 
     #[test]

@@ -1632,6 +1632,15 @@ impl DesktopGuiBackend for Engine {
         archive_path: &Path,
         target_drive: &str,
     ) -> Result<fadda_mover::BackupOutcome, String> {
+        self.restore_backup_reported(archive_path, target_drive)
+            .map_err(fadda_mover::ArchiveRestoreError::into_message_ar)
+    }
+
+    fn restore_backup_reported(
+        &mut self,
+        archive_path: &Path,
+        target_drive: &str,
+    ) -> Result<fadda_mover::BackupOutcome, fadda_mover::ArchiveRestoreError> {
         let drv = target_drive
             .trim()
             .trim_end_matches(&[':', '\\', '/'][..])
@@ -1641,7 +1650,7 @@ impl DesktopGuiBackend for Engine {
         } else {
             self.storage.root.join("restored")
         };
-        fadda_mover::restore_backup_archive(archive_path, &dest_dir)
+        fadda_mover::restore_backup_archive_reported(archive_path, &dest_dir)
     }
 
     fn scan_offline_drive(&mut self, drive_letter: &str) -> Vec<fadda_mover::OfflineProfileEntry> {
