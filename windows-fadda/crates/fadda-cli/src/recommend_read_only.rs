@@ -444,55 +444,112 @@ mod windows {
         }))
     }
 
+    struct PinnedProfile<'a> {
+        root: &'a Path,
+        letter: u8,
+        guid: String,
+        // Retain the GUID ancestor pins and optional DOS identity pin through
+        // the terminal identity check; release the ancestor pins first.
+        _root_pins: Vec<File>,
+        dos_pin: Option<File>,
+    }
+
+    impl<'a> PinnedProfile<'a> {
+        fn acquire(
+            root: &'a Path,
+            cancelled: &dyn Fn() -> bool,
+            verify_picker_binding: bool,
+        ) -> Result<Self, AdvisoryError> {
+            checkpoint(cancelled).map_err(report_error)?;
+            let letter = root
+                .to_str()
+                .and_then(profile_letter)
+                .ok_or(AdvisoryError::InvalidSelection)?;
+            let guid = crate::analyze_all_local::fixed_guid(letter)
+                .map_err(report_error)?
+                .ok_or_else(|| {
+                    AdvisoryError::ScopeUnavailable(
+                        "Expected an identifiable fixed local volume".into(),
+                    )
+                })?;
+
+            // In the native picker, bind the exact DOS directory to its actual Mount
+            // Manager GUID. Keep the DOS handle only as an identity pin, never a scan root.
+            let dos_pin = if verify_picker_binding {
+                checkpoint(cancelled).map_err(report_error)?;
+                if !mount_manager_binds_letter(letter, &guid) {
+                    return Err(AdvisoryError::IdentityChanged);
+                }
+                let expected = guid_path(root, &guid).map_err(report_error)?;
+                Some(open_verified(root, &expected, true).map_err(report_error)?)
+            } else {
+                None
+            };
+            let root_pins = pin_dir_chain(root, &guid, cancelled).map_err(report_error)?;
+            if let Some(ref dos) = dos_pin {
+                let guid_root = root_pins.last().ok_or(AdvisoryError::IdentityChanged)?;
+                if handle_file_id(dos).map_err(report_error)?
+                    != handle_file_id(guid_root).map_err(report_error)?
+                {
+                    return Err(AdvisoryError::IdentityChanged);
+                }
+            }
+            Ok(Self {
+                root,
+                letter,
+                guid,
+                _root_pins: root_pins,
+                dos_pin,
+            })
+        }
+
+        fn verify_current(&self, cancelled: &dyn Fn() -> bool) -> Result<(), AdvisoryError> {
+            checkpoint(cancelled).map_err(report_error)?;
+            if crate::analyze_all_local::fixed_guid(self.letter)
+                .ok()
+                .flatten()
+                .as_ref()
+                != Some(&self.guid)
+            {
+                return Err(AdvisoryError::IdentityChanged);
+            }
+            if let Some(ref dos) = self.dos_pin {
+                if !mount_manager_binds_letter(self.letter, &self.guid) {
+                    return Err(AdvisoryError::IdentityChanged);
+                }
+                checkpoint(cancelled).map_err(report_error)?;
+                let expected = guid_path(self.root, &self.guid).map_err(report_error)?;
+                let current_dos =
+                    open_verified(self.root, &expected, true).map_err(report_error)?;
+                if handle_file_id(dos).map_err(report_error)?
+                    != handle_file_id(&current_dos).map_err(report_error)?
+                {
+                    return Err(AdvisoryError::IdentityChanged);
+                }
+            }
+            checkpoint(cancelled).map_err(report_error)?;
+            Ok(())
+        }
+    }
+
     fn collect(
         root: &Path,
         cancelled: &dyn Fn() -> bool,
         verify_picker_binding: bool,
     ) -> Result<AdvisoryReport, AdvisoryError> {
         let start = Instant::now();
-        checkpoint(cancelled).map_err(report_error)?;
-        let letter = root
-            .to_str()
-            .and_then(profile_letter)
-            .ok_or(AdvisoryError::InvalidSelection)?;
-        let guid = crate::analyze_all_local::fixed_guid(letter)
-            .map_err(report_error)?
-            .ok_or_else(|| {
-                AdvisoryError::ScopeUnavailable(
-                    "Expected an identifiable fixed local volume".into(),
-                )
-            })?;
-
-        // In the native picker, bind the exact DOS directory to its actual Mount
-        // Manager GUID. Keep the DOS handle only as an identity pin, never a scan root.
-        let dos_pin = if verify_picker_binding {
-            checkpoint(cancelled).map_err(report_error)?;
-            if !mount_manager_binds_letter(letter, &guid) {
-                return Err(AdvisoryError::IdentityChanged);
-            }
-            let expected = guid_path(root, &guid).map_err(report_error)?;
-            Some(open_verified(root, &expected, true).map_err(report_error)?)
-        } else {
-            None
-        };
-        let root_pins = pin_dir_chain(root, &guid, cancelled).map_err(report_error)?;
-        if let Some(ref dos) = dos_pin {
-            let guid_root = root_pins.last().ok_or(AdvisoryError::IdentityChanged)?;
-            if handle_file_id(dos).map_err(report_error)?
-                != handle_file_id(guid_root).map_err(report_error)?
-            {
-                return Err(AdvisoryError::IdentityChanged);
-            }
-        }
+        let pinned = PinnedProfile::acquire(root, cancelled, verify_picker_binding)?;
         checkpoint(cancelled).map_err(report_error)?;
         let model = AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true)
             .map_err(|error| AdvisoryError::ScopeUnavailable(error.to_string()))?;
         let refs = SignedReferenceView::new(EMBEDDED_REFPACK_BYTES)
             .map_err(|error| AdvisoryError::ScopeUnavailable(error.to_string()))?;
         let mut result = ResultSet::default();
-        for path in candidate_names(root, &guid, &mut result, cancelled).map_err(report_error)? {
+        for path in candidate_names(pinned.root, &pinned.guid, &mut result, cancelled)
+            .map_err(report_error)?
+        {
             checkpoint(cancelled).map_err(report_error)?;
-            match observe(root, &path, &model, &refs, &guid, cancelled) {
+            match observe(pinned.root, &path, &model, &refs, &pinned.guid, cancelled) {
                 Ok(Some(row)) => result.observations.push(row),
                 Ok(None) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -503,29 +560,7 @@ mod windows {
             }
         }
 
-        checkpoint(cancelled).map_err(report_error)?;
-        if crate::analyze_all_local::fixed_guid(letter)
-            .ok()
-            .flatten()
-            .as_ref()
-            != Some(&guid)
-        {
-            return Err(AdvisoryError::IdentityChanged);
-        }
-        if let Some(ref dos) = dos_pin {
-            if !mount_manager_binds_letter(letter, &guid) {
-                return Err(AdvisoryError::IdentityChanged);
-            }
-            checkpoint(cancelled).map_err(report_error)?;
-            let expected = guid_path(root, &guid).map_err(report_error)?;
-            let current_dos = open_verified(root, &expected, true).map_err(report_error)?;
-            if handle_file_id(dos).map_err(report_error)?
-                != handle_file_id(&current_dos).map_err(report_error)?
-            {
-                return Err(AdvisoryError::IdentityChanged);
-            }
-        }
-        checkpoint(cancelled).map_err(report_error)?;
+        pinned.verify_current(cancelled)?;
         result
             .observations
             .sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
@@ -556,6 +591,22 @@ mod windows {
             !is_cancelled(&io::Error::from(io::ErrorKind::Interrupted)),
             "OS interruption retains its original non-cancellation semantics"
         );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn pinned_profile_preflight_precedes_any_device_lookup() {
+        let invalid = Path::new("not-an-absolute-profile");
+        for verify_picker_binding in [false, true] {
+            assert!(matches!(
+                PinnedProfile::acquire(invalid, &|| true, verify_picker_binding),
+                Err(AdvisoryError::Cancelled),
+            ));
+            assert!(matches!(
+                PinnedProfile::acquire(invalid, &|| false, verify_picker_binding),
+                Err(AdvisoryError::InvalidSelection),
+            ));
+        }
     }
 
     #[cfg(test)]

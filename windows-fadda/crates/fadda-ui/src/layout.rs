@@ -4730,7 +4730,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
-                "مكان حفظ النسخة الجاية",
+                if candidate.is_some() && reviewed.is_none() {
+                    "مكان مقترح للنسخة"
+                } else {
+                    "مكان حفظ النسخة الجاية"
+                },
                 Rect::new(
                     hero.x + 192.0,
                     hero.y + 98.0 + FIDELITY_ROW_H,
@@ -8375,6 +8379,8 @@ mod tests {
 
         const SAVED: &str = r"H:\Fixture\نسخة محلية\sentinel.faddabak";
         const ROLE: &str = "ملف النسخة اللي اتحفظ";
+        const PROPOSED: &str = "مكان مقترح للنسخة";
+        const APPROVED: &str = "مكان حفظ النسخة الجاية";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.transfer_loaded = true;
@@ -8415,24 +8421,45 @@ mod tests {
             keys: vec![],
         });
 
+        // Reveal the prior receipt and prospective path together at the minimum client size.
+        state.set_current_scroll(80.0);
         let complete = build(&state);
-        let find = |name: &str, direction: bool| {
-            complete.cmds.iter().find_map(|cmd| match cmd {
+        let find = |scene: &Scene, name: &str, direction: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
                 DrawCmd::Text {
                     text, rect, rtl, ..
                 } if text == name && *rtl == direction => Some(*rect),
                 _ => None,
             })
         };
-        let role = find(ROLE, true).expect("completed archive role");
-        let file = find(SAVED, false).expect("exact completed archive filename in LTR run");
-        let prospective = find("مكان حفظ النسخة الجاية", true).unwrap();
+        let role = find(&complete, ROLE, true).expect("completed archive role");
+        let file =
+            find(&complete, SAVED, false).expect("exact completed archive filename in LTR run");
+        let prospective = find(&complete, PROPOSED, true).expect("unapproved candidate label");
+        assert_eq!((prospective.w, prospective.h), (144.0, 19.0));
+        assert_eq!(
+            complete.content_viewport.intersect(prospective),
+            Some(prospective)
+        );
+        assert!(find(&complete, APPROVED, true).is_none());
+        assert!(complete
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::ConfirmArchiveTarget("K".into())));
+        assert!(!complete
+            .hits
+            .iter()
+            .any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
         if cfg!(windows) {
-            let next_dir = find(r"K:\FaddaData\backups", false).unwrap();
+            let next_dir = find(&complete, r"K:\FaddaData\backups", false).unwrap();
             assert!(prospective.bottom() <= next_dir.y);
         }
-        let list_scope =
-            find("مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس.", true).unwrap();
+        let list_scope = find(
+            &complete,
+            "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس.",
+            true,
+        )
+        .unwrap();
         let list_path = Path::new(&state.storage_root_display).join("backups");
         assert!(complete.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, rect, rtl: false, .. }
@@ -8445,6 +8472,20 @@ mod tests {
             .hits
             .iter()
             .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_, _))));
+
+        state.confirm_archive_destination("K");
+        let approved = build(&state);
+        assert_eq!(find(&approved, APPROVED, true), Some(prospective));
+        assert_eq!(find(&approved, SAVED, false), Some(file));
+        assert!(find(&approved, PROPOSED, true).is_none());
+        assert!(approved
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::CreatePersonalBackup("K".into())));
+        assert!(!approved
+            .hits
+            .iter()
+            .any(|hit| matches!(&hit.action, UiAction::ConfirmArchiveTarget(_))));
 
         state.transfer_busy = true;
         assert!(!shows_receipt(&state));
