@@ -150,14 +150,7 @@ pub const RULES: &[RebuildRule] = &[
         reason_en: "Old Windows Update download cache, safe to remove",
         min_age_days: 0,
     },
-    RebuildRule {
-        id: "win_delivery_opt_cache",
-        owner: "Windows Delivery Optimization",
-        path_contains: "\\deliveryoptimization\\cache",
-        reason_ar: "كاش تحسين تسليم تحديثات ويندوز، بيتحمل تاني تلقائي",
-        reason_en: "Windows Delivery Optimization P2P cache, re-downloaded on demand",
-        min_age_days: 0,
-    },
+    // No Delivery Optimization path rule: the path does not establish pinning status.
     RebuildRule {
         id: "win_wer",
         owner: "Windows Error Reporting",
@@ -1665,7 +1658,46 @@ mod tests {
     }
 
     #[test]
-    fn v13_chromium_cloud_cachestorage_and_delivery_opt_mint_safe_never_user_data() {
+    fn delivery_optimization_path_alone_no_longer_confers_safe_proof() {
+        static RETIRED_RULE: RebuildRule = RebuildRule {
+            id: "win_delivery_opt_cache",
+            owner: "Windows Delivery Optimization",
+            path_contains: "\\deliveryoptimization\\cache",
+            reason_ar: "",
+            reason_en: "",
+            min_age_days: 0,
+        };
+        let norm = r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache";
+        let path = Path::new(norm);
+        let netref = NetRefVerdict::default();
+
+        // The existing string Guard is unchanged; eligibility still requires
+        // independent proof. No pinning status is supplied or inferred here.
+        assert!(HardGuard::check_path_rules_norm(norm).is_allowed());
+        let rule = RebuildProof::match_rule_norm(norm);
+        assert!(rule.is_none());
+
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        let (class_tier, class_rule) = RebuildProof::classify_path_rules(path, Some(&ai), &netref);
+        assert_ne!(class_tier, VerdictTier::Safe);
+        assert!(class_rule.is_none());
+
+        // With no rule, tag or model candidate there is no filesystem probe.
+        let (tier, token, current_rule) =
+            RebuildProof::evaluate_and_mint_fast(path, norm, rule, false, 0, 0, None, &netref);
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(token.is_none() && current_rule.is_none());
+
+        // An affirmative mock Guard witness does not resurrect retired proof.
+        assert!(!RebuildEvidence::Rule(&RETIRED_RULE).matches_current_at(
+            norm,
+            || true,
+            || panic!("retired rule must not fall back to a tag"),
+        ));
+    }
+
+    #[test]
+    fn v13_chromium_and_cloud_cachestorage_classify_safe_never_user_data() {
         let ai = mock_ai(FolderClass::Cache, 0.995, 0.001, false);
         let nr = NetRefVerdict::default();
 
@@ -1676,7 +1708,6 @@ mod tests {
             "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
             "C:\\Users\\bodyz\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Default\\Service Worker\\ScriptCache",
             "C:\\Users\\bodyz\\AppData\\Local\\Chromium\\User Data\\Default\\Shared Dictionary\\cache",
-            "C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache",
         ];
         for p in safe_cases {
             let (class_tier, class_rule) =

@@ -247,13 +247,18 @@ impl UndeleteCategoryFilter {
         }
     }
     pub fn matches(self, cat: &str) -> bool {
+        // NTFS uses singular categories; FAT/exFAT and the demo use their plural aliases.
         match self {
             Self::All => true,
-            Self::Images => cat.eq_ignore_ascii_case("Images"),
-            Self::Documents => cat.eq_ignore_ascii_case("Documents"),
+            Self::Images => cat.eq_ignore_ascii_case("image") || cat.eq_ignore_ascii_case("Images"),
+            Self::Documents => {
+                cat.eq_ignore_ascii_case("document") || cat.eq_ignore_ascii_case("Documents")
+            }
             Self::Video => cat.eq_ignore_ascii_case("Video"),
             Self::Audio => cat.eq_ignore_ascii_case("Audio"),
-            Self::Archives => cat.eq_ignore_ascii_case("Archives"),
+            Self::Archives => {
+                cat.eq_ignore_ascii_case("archive") || cat.eq_ignore_ascii_case("Archives")
+            }
         }
     }
 }
@@ -3080,6 +3085,28 @@ mod tests {
     }
 
     #[test]
+    fn undelete_filter_accepts_exact_ntfs_and_fat_category_names() {
+        use UndeleteCategoryFilter::{Archives, Audio, Documents, Images, Video};
+        for (filter, accepted, unrelated) in [
+            (Images, ["iMaGe", "Images"], "Photos"),
+            (Documents, ["DoCuMeNt", "Documents"], "Documentation"),
+            (Archives, ["aRcHiVe", "Archives"], "Backup"),
+            (Video, ["video", "VIDEO"], "Movies"),
+            (Audio, ["audio", "AUDIO"], "Sounds"),
+        ] {
+            for category in accepted {
+                assert!(
+                    filter.matches(category),
+                    "{filter:?} should match {category}"
+                );
+                assert!(!filter.matches(&format!(" {category}")));
+                assert!(!filter.matches(&format!("{category}-extra")));
+            }
+            assert!(!filter.matches(unrelated));
+        }
+    }
+
+    #[test]
     fn undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report() {
         use crate::layout::{build_scene, DrawCmd, UiAction};
 
@@ -3095,12 +3122,19 @@ mod tests {
             ..seed.clone()
         };
         report.files = (0..=UNDELETE_VISIBLE_CAP)
-            .map(|index| make(format!("document-{index:03}"), "Documents", "C"))
+            .map(|index| {
+                let category = if index % 2 == 0 {
+                    "document"
+                } else {
+                    "DoCuMeNtS"
+                };
+                make(format!("document-{index:03}"), category, "C")
+            })
             .collect();
         report
             .files
-            .insert(0, make("wrong-drive".into(), "Documents", "X"));
-        report.files.push(make("image".into(), "Images", "C"));
+            .insert(0, make("wrong-drive".into(), "document", "X"));
+        report.files.push(make("image".into(), "image", "C"));
 
         st.set_undelete_filter(UndeleteCategoryFilter::Documents);
         st.toggle_undelete_entry("document-250".into());
@@ -3137,6 +3171,11 @@ mod tests {
         st.set_undelete_filter(UndeleteCategoryFilter::Images);
         assert!(st.undelete_preview_id.is_none());
         assert!(st.undelete_entries_to_recover().is_empty());
+        let images = build_scene(&st, 1060.0, 720.0, None, None);
+        assert!(images
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == "image")));
         st.toggle_visible_undelete_entries();
         let selected = st.undelete_entries_to_recover();
         assert_eq!(selected.len(), 1);

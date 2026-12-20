@@ -6114,9 +6114,10 @@ fn build_undelete_save_choices(
         {
             continue;
         }
+        let shortcut = Rect::new(shortcut_x, panel.y + 3.0, 64.0, 22.0);
         b.button(
-            Rect::new(shortcut_x, panel.y + 3.0, 64.0, 22.0),
-            &format!("حفظ {}:", drive.letter),
+            shortcut,
+            "",
             p.ghost_bg,
             p.ghost_hover,
             p.muted,
@@ -6124,6 +6125,23 @@ fn build_undelete_save_choices(
             !state.undelete_busy(),
             UiAction::QuickSetUndeleteDestDrive(drive.letter.clone()),
         );
+        // This only chooses a destination. Paint its drive token in a true LTR run.
+        for (label, dx, width, rtl) in [
+            ("وجهة".to_owned(), 27.0, 31.0, true),
+            (format!("{}:", drive.letter), 6.0, 18.0, false),
+        ] {
+            b.text(
+                label,
+                Rect::new(shortcut.x + dx, shortcut.y, width, shortcut.h),
+                13.0,
+                TextWeight::SemiBold,
+                p.muted,
+                rtl,
+                TextAlign::Center,
+                VAlign::Center,
+                false,
+            );
+        }
         shortcut_x += 70.0;
     }
     let picker = Rect::new(inner_x, panel.y + 27.0, 116.0, 32.0);
@@ -8501,25 +8519,57 @@ mod tests {
             .keyboard_target(&UiAction::RunFastOverview)
             .is_none());
 
+        // Stop is a request: do not show elapsed/omitted figures or restart while
+        // the worker is still outstanding, even if its eventual reply is successful.
+        let completion = |epoch| AdvisoryCompletion {
+            epoch,
+            result: Ok(AdvisoryReport {
+                elapsed_ms: 61_940,
+                omitted: 37,
+                items: vec![],
+            }),
+        };
+        let contains_text = |scene: &Scene, text: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text: shown, .. } if shown.contains(text)))
+        };
         st.profile_advisory.cancel();
-        assert!(st.profile_advisory.finish(AdvisoryCompletion {
-            epoch: job.epoch,
-            result: Err(AdvisoryError::Cancelled),
-        }));
+        assert!(st.profile_advisory.busy() && st.profile_advisory.cancelling());
+        assert!(st.profile_advisory.outcome().is_none());
+        let stopping = build(&st);
+        assert!(visible_label(&stopping, "جارٍ إيقاف مراجعة الحساب"));
+        assert!(stopping.keyboard_activation(&run, false).is_none());
+        assert!(stopping.keyboard_activation(&stop, false).is_none());
+        assert!(stopping
+            .keyboard_activation(&UiAction::RunFastOverview, false)
+            .is_none());
+
+        st.apply_event(crate::state::WorkerEvent::ProfileAdvisory(completion(
+            job.epoch,
+        )));
+        assert!(matches!(
+            st.profile_advisory.outcome(),
+            Some(Err(AdvisoryError::Cancelled))
+        ));
         let cancelled = build(&st);
         assert!(visible_label(&cancelled, "مراجعة الحساب لم تكتمل"));
         assert!(!visible_label(&cancelled, "نتيجة مراجعة الحساب"));
+        for counter in ["37 موضع غير مُقيّم", "61.94 ثانية"] {
+            assert!(!contains_text(&stopping, counter));
+            assert!(!contains_text(&cancelled, counter));
+        }
+
         let retry = st.profile_advisory.begin().unwrap();
-        assert!(st.profile_advisory.finish(AdvisoryCompletion {
-            epoch: retry.epoch,
-            result: Ok(AdvisoryReport {
-                elapsed_ms: 1,
-                omitted: 0,
-                items: vec![],
-            }),
-        }));
+        st.apply_event(crate::state::WorkerEvent::ProfileAdvisory(completion(
+            retry.epoch,
+        )));
         let outcome = build(&st);
         assert!(visible_label(&outcome, "نتيجة مراجعة الحساب"));
+        for counter in ["37 موضع غير مُقيّم", "61.94 ثانية"] {
+            assert!(contains_text(&outcome, counter));
+        }
         assert_eq!(outcome.keyboard_target(&run).unwrap().rect, run_rect);
     }
 
@@ -9329,6 +9379,99 @@ mod tests {
             assert!(uncertain.right() <= scene.content_viewport.right());
             assert!(badge(&scene, "جزئي").is_none());
             assert!(badge(&scene, "سليم").is_none());
+        }
+    }
+
+    #[test]
+    fn compact_recovery_destination_shortcut_has_its_own_ltr_drive_and_no_save_hit() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_source_drive = "C".into();
+        state.undelete_dest_dir = r"G:\Recovered".into();
+        let prototype = state.drives[0].clone();
+        state.drives = ["C", "G"]
+            .into_iter()
+            .map(|letter| {
+                let mut drive = prototype.clone();
+                drive.letter = letter.into();
+                drive
+            })
+            .collect();
+
+        let choose = UiAction::QuickSetUndeleteDestDrive("G".into());
+        for can_save in [true, false] {
+            if !can_save {
+                let report = state.undelete_report.as_mut().unwrap();
+                report.files.clear();
+                report.recoverable_count = 0;
+                report.partial_count = 0;
+                report.unrecoverable_count = 1;
+            }
+            state.set_current_scroll(0.0);
+            let top = build_scene(&state, 640.0, 460.0, None, None);
+            let folder = top
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == "اختيار مجلد…" => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("destination folder picker caption");
+            state.set_current_scroll(
+                (folder.bottom() + 54.0 - top.height).clamp(0.0, top.max_scroll),
+            );
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let shortcut = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == choose)
+                .expect("destination-only shortcut")
+                .rect;
+            assert_eq!((shortcut.w, shortcut.h), (64.0, 22.0));
+            let run = |label: &str, expected_rtl: bool| {
+                scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text, rect, rtl, ..
+                        } if text == label
+                            && *rtl == expected_rtl
+                            && shortcut.intersect(*rect) == Some(*rect) =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing shortcut run: {label}"))
+            };
+            let drive = run("G:", false);
+            let caption = run("وجهة", true);
+            assert!(drive.right() < caption.x);
+            for rect in [drive, caption] {
+                assert_eq!(
+                    scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                    Some(&choose)
+                );
+            }
+            assert!(!scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == "حفظ G:")));
+            assert!(scene
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::PickUndeleteFolder));
+            let save = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == UiAction::RunUndeleteRecover);
+            assert_eq!(save.is_some(), can_save);
+            if let Some(save) = save {
+                assert!(save.rect.intersect(shortcut).is_none());
+            }
         }
     }
 
