@@ -1679,6 +1679,26 @@ mod tests {
     }
 
     #[test]
+    fn quick_scan_progress_requires_typed_error_not_identical_message() {
+        let typed = io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            QuickScanIncomplete {
+                records_scanned: 2,
+                records_planned: 7,
+                source: io::Error::new(io::ErrorKind::UnexpectedEof, "synthetic read failed"),
+            },
+        );
+        let opaque = io::Error::new(typed.kind(), typed.to_string());
+        assert_eq!(typed.kind(), opaque.kind());
+        assert_eq!(typed.to_string(), opaque.to_string());
+        assert_quick_scan_incomplete(&typed, 2, 7);
+        assert!(opaque
+            .get_ref()
+            .and_then(|detail| detail.downcast_ref::<QuickScanIncomplete>())
+            .is_none());
+    }
+
+    #[test]
     fn quick_scan_read_failure_in_first_batch_is_incomplete_not_empty_success() {
         let (vol, geom, _, _) = build_synthetic_ntfs_volume();
         let mft_base = (geom.mft_start_lcn * u64::from(geom.bytes_per_cluster)) as usize;

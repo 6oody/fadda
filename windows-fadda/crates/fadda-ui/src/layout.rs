@@ -8122,7 +8122,10 @@ mod tests {
         use crate::state::WorkerEvent;
         use fadda_mover::{ArchiveRestoreError, ArchiveRestoreWritePrefix};
 
-        const CONFLICT: &str = "توقفت الاستعادة هنا.";
+        const CONFLICT: &str = "الاستعادة وقفت: ملف موجود ما اتبدّلش.";
+        const UNKNOWN: &str = "الاستعادة وقفت: ملف موجود ما اتبدّلش.\nممكن تلاقي ملفات اتحفظت قبله.";
+        let synthetic_path = format!("Selected/{}fixture.txt", "Sample folder/".repeat(20));
+        let exact_detail = format!("توقفت الاستعادة: المسار {synthetic_path} موجود بالفعل.");
         const FILES: &str = "ملفات اتكتبت قبل التوقف";
         const BYTES: &str = "حجمها المنطقي";
         const UNREAD: &str = "الناتج ما اتقراش تاني.";
@@ -8130,7 +8133,7 @@ mod tests {
         state.tab = ActiveTab::Transfer;
         let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
         let event = || WorkerEvent::BackupRestoreFailed {
-            error: ArchiveRestoreError::DestinationOccupied(CONFLICT.into()),
+            error: ArchiveRestoreError::DestinationOccupied(exact_detail.clone()),
             backups: vec![],
         };
         fn run(scene: &Scene, name: &str, direction: bool) -> Option<Rect> {
@@ -8142,6 +8145,11 @@ mod tests {
             })
         }
 
+        let hides_diagnostic = |scene: &Scene| {
+            assert!(!scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text.contains(&synthetic_path)
+            )));
+        };
         for (files_written, logical_bytes) in [(0, 0), (2, 0), (2, 37)] {
             state.apply_event_with_archive_prefix(
                 event(),
@@ -8151,7 +8159,8 @@ mod tests {
                 }),
             );
             let scene = build(&state);
-            let warning = run(&scene, CONFLICT, true).unwrap();
+            let warning = run(&scene, CONFLICT, true).expect("short path-free conflict");
+            hides_diagnostic(&scene);
             let file_label = run(&scene, FILES, true).unwrap();
             let file_value = run(&scene, &files_written.to_string(), false).unwrap();
             let byte_label = run(&scene, BYTES, true).unwrap();
@@ -8181,12 +8190,14 @@ mod tests {
 
         // Older backends and public worker events have an unknown prefix, not zero.
         state.apply_event(event());
-        assert!(run(&build(&state), FILES, true).is_none());
-        assert!(run(&build(&state), CONFLICT, true).is_some());
+        let unknown = build(&state);
+        assert!(run(&unknown, FILES, true).is_none());
+        assert!(run(&unknown, UNKNOWN, true).is_some());
+        hides_diagnostic(&unknown);
 
         state.apply_event_with_archive_prefix(
             WorkerEvent::BackupRestoreFailed {
-                error: ArchiveRestoreError::Other(CONFLICT.into()),
+                error: ArchiveRestoreError::Other(exact_detail.clone()),
                 backups: vec![],
             },
             Some(ArchiveRestoreWritePrefix {
@@ -8194,7 +8205,9 @@ mod tests {
                 logical_bytes: 37,
             }),
         );
-        assert!(run(&build(&state), FILES, true).is_none());
+        let generic = build(&state);
+        assert!(run(&generic, FILES, true).is_none());
+        assert!(run(&generic, &exact_detail, true).is_some());
     }
 
     #[test]

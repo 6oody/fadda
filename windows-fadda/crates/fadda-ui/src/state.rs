@@ -1102,7 +1102,9 @@ enum ArchiveOutcome {
     Restored(ArchiveRestoreReceipt),
     RestoreStopped {
         status: StatusBanner,
-        written_prefix: ArchiveRestoreWritePrefix,
+        written_prefix: Option<ArchiveRestoreWritePrefix>,
+        // Retain the exact backend diagnostic without putting the path in the banner.
+        _detail_ar: String,
     },
 }
 
@@ -1388,7 +1390,7 @@ impl AppState {
             return None;
         }
         match self.transfer_archive_outcome.as_ref() {
-            Some(ArchiveOutcome::RestoreStopped { written_prefix, .. }) => Some(*written_prefix),
+            Some(ArchiveOutcome::RestoreStopped { written_prefix, .. }) => *written_prefix,
             _ => None,
         }
     }
@@ -2032,22 +2034,25 @@ impl AppState {
                 self.transfer_busy = false;
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = None;
-                let tone = match error {
-                    ArchiveRestoreError::DestinationOccupied(_) => StatusTone::Warning,
-                    ArchiveRestoreError::Other(_) => StatusTone::Error,
-                };
-                let status = StatusBanner {
-                    tone,
-                    text: error.into_message_ar(),
-                };
-                self.transfer_archive_outcome = Some(match archive_written_prefix {
-                    Some(written_prefix) if tone == StatusTone::Warning => {
+                self.transfer_archive_outcome = Some(match error {
+                    ArchiveRestoreError::DestinationOccupied(detail_ar) => {
+                        let mut text = "الاستعادة وقفت: ملف موجود ما اتبدّلش.".to_owned();
+                        if archive_written_prefix.is_none() {
+                            text.push_str("\nممكن تلاقي ملفات اتحفظت قبله.");
+                        }
                         ArchiveOutcome::RestoreStopped {
-                            status,
-                            written_prefix,
+                            status: StatusBanner {
+                                tone: StatusTone::Warning,
+                                text,
+                            },
+                            written_prefix: archive_written_prefix,
+                            _detail_ar: detail_ar,
                         }
                     }
-                    _ => ArchiveOutcome::Banner(status),
+                    ArchiveRestoreError::Other(text) => ArchiveOutcome::Banner(StatusBanner {
+                        tone: StatusTone::Error,
+                        text,
+                    }),
                 });
             }
             WorkerEvent::LanReceiveDone(res) => {
@@ -2844,14 +2849,16 @@ mod tests {
         let mut state = AppState::new(String::new(), false, false, false);
         state.tab = ActiveTab::Transfer;
         // Give both variants exactly the same text to rule out wording-based classification.
-        for (error, tone) in [
+        for (error, tone, expected) in [
             (
                 ArchiveRestoreError::DestinationOccupied(MESSAGE.into()),
                 StatusTone::Warning,
+                "الاستعادة وقفت: ملف موجود ما اتبدّلش.\nممكن تلاقي ملفات اتحفظت قبله.",
             ),
             (
                 ArchiveRestoreError::Other(MESSAGE.into()),
                 StatusTone::Error,
+                MESSAGE,
             ),
         ] {
             state.transfer_archive_logical_bytes = Some(9);
@@ -2865,7 +2872,17 @@ mod tests {
             state.transfer_subtab = TransferSubTab::BackupRestore;
             assert!(!state.transfer_busy);
             assert_eq!(state.displayed_transfer_status().unwrap().tone, tone);
-            assert_eq!(state.displayed_transfer_status().unwrap().text, MESSAGE);
+            assert_eq!(state.displayed_transfer_status().unwrap().text, expected);
+            if tone == StatusTone::Warning {
+                assert!(matches!(
+                    state.transfer_archive_outcome.as_ref(),
+                    Some(ArchiveOutcome::RestoreStopped {
+                        _detail_ar,
+                        written_prefix: None,
+                        ..
+                    }) if _detail_ar == MESSAGE
+                ));
+            }
             assert!(state.displayed_archive_restore().is_none());
             assert_eq!(state.displayed_archive_logical_bytes(), None);
         }
