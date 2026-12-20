@@ -3465,7 +3465,7 @@ fn build_cleaner_tree_panel(
         if !is_sys {
             b.button(
                 q_btn,
-                "حجر آمن",
+                "نقل للحجر",
                 p.ghost_bg,
                 p.ghost_hover,
                 p.danger_fg,
@@ -5805,17 +5805,13 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y += 54.0;
     }
 
-    // Live Hex / Metadata preview card when user clicks preview on any row
+    // Show evidence already carried in the scan result, never open the source file.
     if let Some(pid) = &state.undelete_preview_id {
         if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
-            let pcard = Rect::new(x, y, w, 134.0);
+            let pcard = Rect::new(x, y, w, 158.0);
             b.card(pcard);
             b.text(
-                format!(
-                    "معاينة الملف: {}  ({})",
-                    entry.name,
-                    format_bytes_human(entry.size_bytes)
-                ),
+                "معاينة دليل الفحص",
                 Rect::new(
                     pcard.x + 96.0,
                     pcard.y + 8.0,
@@ -5840,19 +5836,58 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
                 UiAction::ToggleUndeletePreview(entry.id.clone()),
             );
-            let preview_txt = fadda_undelete::preview_entry_summary(entry);
             b.text(
-                preview_txt,
-                Rect::new(pcard.x + 14.0, pcard.y + 34.0, pcard.w - 28.0, 92.0),
+                &entry.name,
+                Rect::new(pcard.x + 14.0, pcard.y + 34.0, pcard.w - 28.0, 20.0),
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 58.0, pcard.w - 28.0, 92.0);
+            let (preview_text, rtl) = match &entry.payload {
+                fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
+                    ("مفيش عيّنة بايتات للعرض.".into(), true)
+                }
+                fadda_undelete::PayloadLocation::Resident(bytes) => {
+                    let caption = Rect::new(body.x, body.y, body.w, 24.0);
+                    b.text(
+                        "عيّنة بايتات بس، من غير مقارنة بالأصل.",
+                        caption,
+                        11.5,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        true,
+                    );
+                    body.y += caption.h;
+                    body.h -= caption.h;
+                    // Same byte limit as the pre-existing summary.
+                    (fadda_undelete::format_hex_preview(bytes, 160), false)
+                }
+                _ => (fadda_undelete::preview_entry_summary(entry), false),
+            };
+            b.text(
+                preview_text,
+                body,
                 10.5,
                 TextWeight::Regular,
                 p.ink,
-                false,
-                TextAlign::Left,
+                rtl,
+                if rtl {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
                 VAlign::Top,
                 true,
             );
-            y += 146.0;
+            y += pcard.h + 12.0;
         }
     }
 
@@ -8634,6 +8669,37 @@ mod tests {
     }
 
     #[test]
+    fn cleaner_tree_manual_quarantine_uses_neutral_copy() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        let path = PathBuf::from("fixture-row");
+        state.tree_nodes.push(fadda_core::TreeNodeSummary {
+            frn: 1,
+            parent_frn: 0,
+            name: "fixture-row".into(),
+            full_path: path.clone(),
+            size_bytes: 1,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir: false,
+            mtime_secs: 0,
+        });
+        state.tree_tracked_count = Some(1);
+        let action = UiAction::QuarantineTreePath(path);
+        let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
+        let target = b.hits.iter().find(|hit| hit.action == action).unwrap();
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rect, .. }
+                if text == "نقل للحجر" && rect.intersect(target.rect) == Some(*rect)
+        )));
+        assert!(!b
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == "حجر آمن")));
+    }
+
+    #[test]
     fn cleaner_tree_discloses_display_cap_without_faking_unavailable_counts() {
         use fadda_core::TreeNodeSummary;
 
@@ -10106,6 +10172,113 @@ mod tests {
             for action in [UiAction::RunUndeleteQuick, UiAction::RunUndeleteDeep] {
                 assert!(!busy.hits.iter().any(|h| h.action == action));
             }
+        }
+    }
+
+    #[test]
+    fn compact_recovery_preview_labels_scan_evidence_without_expanding_the_sample() {
+        use fadda_undelete::PayloadLocation;
+
+        const TITLE: &str = "معاينة دليل الفحص";
+        const NAME: &str = "تقرير-١٢.pdf";
+        const SAMPLE: &str = "عيّنة بايتات بس، من غير مقارنة بالأصل.";
+        const EMPTY: &str = "مفيش عيّنة بايتات للعرض.";
+        const DEEP: &str = "حجم الملف الأصلي مش معروف، والمقطع ما اتقارنش بالأصل.";
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Home;
+        assert!(state.open_home_goal(HomeGoal::RecoverDeleted));
+        state.selected_undelete_ids.clear();
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let run = |scene: &Scene, expected: &str, direction: bool, wrapping: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl,
+                    wrap,
+                    ..
+                } if text.contains(expected) && *rtl == direction && *wrap == wrapping => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+        };
+        let mut bytes = vec![b'A'; 160];
+        bytes.extend_from_slice(b"DONT_SHOW");
+        let cases = [
+            (PayloadLocation::Resident(bytes), "0090:", false),
+            (PayloadLocation::Resident(vec![]), EMPTY, true),
+            (
+                PayloadLocation::DataRuns(vec![(17, 2)]),
+                "موقع بيانات المحتوى الأساسي",
+                false,
+            ),
+            (
+                PayloadLocation::CarvedSpan {
+                    cluster_offset: 21,
+                    byte_length: 4096,
+                },
+                DEEP,
+                false,
+            ),
+            (
+                PayloadLocation::Missing,
+                "لا تتوفر بيانات قابلة للمعاينة",
+                false,
+            ),
+        ];
+        for (payload, expected, body_rtl) in cases {
+            let report = state.undelete_report.as_mut().unwrap();
+            report.files.truncate(1);
+            let entry = &mut report.files[0];
+            entry.name = NAME.into();
+            entry.mft_record = None; // A memory sample need not originate in MFT.
+            entry.scan_source = if matches!(payload, PayloadLocation::CarvedSpan { .. }) {
+                ScanSource::DeepCarve
+            } else {
+                ScanSource::QuickMft
+            };
+            entry.payload = payload;
+            let preview_id = entry.id.clone();
+            state.undelete_preview_id = Some(preview_id.clone());
+            state.set_current_scroll(0.0);
+
+            let initial = build(&state);
+            let heading = run(&initial, TITLE, true, false).expect("scan-evidence title");
+            state.set_current_scroll(heading.y - initial.content_viewport.y - 12.0);
+            let shown = build(&state);
+            let title = run(&shown, TITLE, true, false).unwrap();
+            let recorded_name = run(&shown, NAME, false, false).unwrap();
+            let body = run(&shown, expected, body_rtl, true).unwrap();
+            assert!(title.bottom() <= recorded_name.y && recorded_name.bottom() <= body.y);
+            for rect in [title, recorded_name, body] {
+                assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
+            }
+
+            if expected == "0090:" {
+                let sample = run(&shown, SAMPLE, true, true).expect("neutral sample caption");
+                assert!(recorded_name.bottom() <= sample.y && sample.bottom() <= body.y);
+                assert!(run(&shown, "0000:", false, true).is_some());
+                assert!(run(&shown, "00A0:", false, true).is_none());
+                assert!(run(&shown, "DONT_SHOW", false, true).is_none());
+                assert!(body.h <= 92.0);
+            } else {
+                assert!(run(&shown, SAMPLE, true, true).is_none());
+                assert!(run(&shown, "0000:", false, true).is_none());
+            }
+            assert!(run(&shown, "معاينة الملف:", true, false).is_none());
+            assert!(run(&shown, "داخل MFT", false, true).is_none());
+            let close = shown
+                .hits
+                .iter()
+                .find(|hit| hit.action == UiAction::ToggleUndeletePreview(preview_id.clone()))
+                .expect("same preview-close action")
+                .rect;
+            assert_eq!(
+                shown.hit_test(close.x + close.w / 2.0, close.y + close.h / 2.0),
+                Some(&UiAction::ToggleUndeletePreview(preview_id))
+            );
+            assert!(state.undelete_entries_to_recover().is_empty());
         }
     }
 
