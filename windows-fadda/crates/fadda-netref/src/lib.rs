@@ -278,6 +278,59 @@ mod tests {
     }
 
     #[test]
+    fn g7_repairs_corrupt_pack_and_reopens_trusted_entries() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct FixtureDir(PathBuf);
+        impl Drop for FixtureDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("fadda-g7-repair-{}-{unique}", std::process::id()));
+        fs::create_dir(&dir).expect("create a fresh, disposable reference fixture");
+        let fixture = FixtureDir(dir);
+        let pack_path = fixture.0.join("refpack.bin");
+        let state_path = fixture.0.join("refpack_state.bin");
+        let cache_path = fixture.0.join("cache.bin");
+
+        let signed = include_bytes!("../../../assets/refpack.bin");
+        let expected = SignedReferenceView::new(signed).expect("verify the shipped reference pack");
+        let version = expected.0.pack_version;
+        assert!(!expected.0.pack_entries.is_empty());
+
+        fs::write(&pack_path, b"invalid cached reference pack").unwrap();
+        let mut store =
+            ReferenceStore::open(pack_path.clone(), state_path.clone(), cache_path.clone());
+        assert!(
+            store.pack_entries.is_empty(),
+            "invalid cached pack must not load"
+        );
+        assert_eq!(store.verify_and_install_pack(signed).unwrap(), version);
+        assert_eq!(fs::read(&pack_path).unwrap().as_slice(), signed.as_slice());
+        assert_eq!(fs::read(&state_path).unwrap(), version.to_le_bytes());
+        drop(store);
+
+        let reopened = ReferenceStore::open(pack_path, state_path, cache_path);
+        assert_eq!(reopened.pack_version, version);
+        assert_eq!(reopened.pack_entries.len(), expected.0.pack_entries.len());
+        for (key, expected_entry) in &expected.0.pack_entries {
+            let actual = reopened
+                .pack_entries
+                .get(key)
+                .expect("trusted entry missing after reopen");
+            assert_eq!(actual.label, expected_entry.label);
+            assert_eq!(actual.source, expected_entry.source);
+        }
+    }
+
+    #[test]
     fn g7_rejects_unsigned_and_tampered_pack() {
         let dir = std::env::temp_dir().join("fadda_g7_test");
         let _ = fs::create_dir_all(&dir);

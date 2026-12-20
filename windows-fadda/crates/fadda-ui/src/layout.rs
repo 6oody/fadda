@@ -404,6 +404,8 @@ pub struct Scene {
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    #[cfg(any(windows, test))]
+    selected_recovery_source: Option<String>,
 }
 
 impl Scene {
@@ -418,9 +420,17 @@ impl Scene {
         theme: ThemeMode,
     ) -> Option<DrawCmd> {
         let target = self.keyboard_target(action)?.rect;
-        let (rect, width, color) = if *action == UiAction::ConfirmClean {
-            // Keep both edges of the stronger ring against the green button,
-            // away from the nearby caveat and the unchanged Cancel target.
+        let filled_focus = match action {
+            UiAction::ConfirmClean => true,
+            UiAction::SelectUndeleteSource(letter) => self
+                .selected_recovery_source
+                .as_deref()
+                .is_some_and(|selected| selected.eq_ignore_ascii_case(letter)),
+            _ => false,
+        };
+        let (rect, width, color) = if filled_focus {
+            // Keep both edges of the stronger ring on the button's solid fill,
+            // away from the surrounding card and neighboring controls.
             const INSET: f32 = 2.0;
             (
                 Rect::new(
@@ -598,7 +608,8 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
             ),
         ) => state.transfer_subtab != *sub,
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
-            state.transfer_subtab == TransferSubTab::BackupRestore && !state.transfer_busy
+            state.transfer_subtab == TransferSubTab::BackupRestore
+                && state.can_refresh_transfer_hub()
         }
         _ => false,
     }
@@ -1034,6 +1045,10 @@ fn build_scene_at_scroll(
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
         duplicate_entry: b.duplicate_entry,
+        #[cfg(any(windows, test))]
+        selected_recovery_source: (state.tab == ActiveTab::Undelete
+            && state.undelete_subtab == UndeleteSubTab::Recovery)
+            .then(|| state.undelete_source_drive.clone()),
     }
 }
 
@@ -4455,8 +4470,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         "نسخ الملفات واستعادتها",
         "نقل ويندوز والبرامج والإعدادات بالكامل مش متاح هنا.",
         Some((
-            "تحديث القائمة",
-            !state.transfer_busy,
+            if state.transfer_subtab == TransferSubTab::BackupRestore {
+                "تحديث الأقراص"
+            } else {
+                "تحديث القائمة"
+            },
+            state.can_refresh_transfer_hub(),
             UiAction::RefreshTransferHub,
         )),
     );
@@ -4615,6 +4634,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y += receipt.h + 12.0;
     }
 
+    if let Some(notice) = state.displayed_archive_refresh_notice() {
+        b.status_banner(Rect::new(x, y, w, 42.0), notice);
+        y += 54.0;
+    }
+
     match state.transfer_subtab {
         TransferSubTab::BackupRestore => {
             // These are display paths only. The backend still chooses and validates all writes.
@@ -4761,7 +4785,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                if !state.transfer_loaded && state.transfer_busy {
+                if state.archive_refresh_pending() {
+                    "جارٍ تحديث الأقراص وقائمة النسخ..."
+                } else if !state.transfer_loaded && state.transfer_busy {
                     "جارٍ تحميل قائمة النسخ..."
                 } else if count == 0 {
                     "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
@@ -10163,6 +10189,81 @@ mod tests {
                 .any(|h| h.action == UiAction::RunUndo),
             "Undo button must show when can_undo is true"
         );
+    }
+
+    #[test]
+    fn compact_recovery_focus_distinguishes_selected_pill_in_both_themes() {
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.drives.truncate(2);
+        state.drives[1].letter = "D".into();
+        state.undelete_source_drive = "c".into();
+        let selected = UiAction::SelectUndeleteSource("C".into());
+        let next = UiAction::SelectUndeleteSource("D".into());
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let first = scene.next_keyboard_target(None, false).unwrap();
+            assert_eq!(first.action, selected);
+            let second = scene
+                .next_keyboard_target(Some(&first.action), false)
+                .unwrap();
+            assert_eq!(second.action, next);
+            for (target, active) in [(first, true), (second, false)] {
+                let pill = target.rect;
+                assert_eq!((pill.w, pill.h), (44.0, 32.0));
+                assert_eq!(scene.content_viewport.intersect(pill), Some(pill));
+                assert_eq!(
+                    scene.hit_test(pill.x + pill.w / 2.0, pill.y + pill.h / 2.0),
+                    Some(&target.action)
+                );
+                let fill = scene
+                    .cmds
+                    .iter()
+                    .find_map(|command| match command {
+                        DrawCmd::FillRoundedRect { rect, color, .. } if *rect == pill => {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("source pill fill");
+                let palette = Palette::for_theme(theme);
+                let expected_fill = if active {
+                    palette.accent
+                } else {
+                    palette.ghost_bg
+                };
+                assert_eq!(fill, expected_fill);
+                let Some(DrawCmd::StrokeRoundedRect {
+                    rect, color, width, ..
+                }) = scene.keyboard_focus_overlay(&target.action, theme)
+                else {
+                    panic!("the focused source pill gets a visible indicator");
+                };
+                let ratio = text_contrast(color, fill);
+                assert!(
+                    ratio >= 3.0,
+                    "{theme:?}, active={active}: focus ratio {ratio:.2}"
+                );
+                if active {
+                    assert_eq!(rect, Rect::new(pill.x + 2.0, pill.y + 2.0, 40.0, 28.0));
+                    assert_eq!((width, color), (3.0, Color::WHITE));
+                } else {
+                    assert_eq!((rect, width), (pill, 2.5));
+                }
+                assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            }
+        }
+        // Moving focus to D does not select D or create a new operation.
+        assert_eq!(state.undelete_source_drive, "c");
+        assert!(state.undelete_activity.is_none());
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+        let busy = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(busy
+            .keyboard_focus_overlay(&selected, state.theme)
+            .is_none());
     }
 
     #[test]

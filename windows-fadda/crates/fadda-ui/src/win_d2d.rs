@@ -1115,6 +1115,11 @@ impl WindowHost {
             }
             changed = true;
         };
+        if receive_error == std::sync::mpsc::TryRecvError::Disconnected
+            && self.state.handle_archive_refresh_disconnect()
+        {
+            changed = true;
+        }
         if self
             .state
             .fast_overview
@@ -1570,10 +1575,7 @@ impl WindowHost {
                 }
             }
             UiAction::RefreshTransferHub => {
-                if !self.state.transfer_busy {
-                    self.state.transfer_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
-                }
+                self.state.request_transfer_hub_refresh(&self.cmd_tx);
             }
             UiAction::ConfirmArchiveTarget(drive) => {
                 self.state.confirm_archive_destination(&drive);
@@ -2828,6 +2830,13 @@ mod tests {
         let create_g = UiAction::CreatePersonalBackup("G".into());
         host.handle_action(click_action(&host, &confirm_g));
         let stale = click_action(&host, &create_g);
+        let refresh = click_action(&host, &UiAction::RefreshTransferHub);
+        host.handle_action(refresh);
+        assert!(matches!(cmd_rx.try_recv(), Ok(WorkerCmd::RefreshDrives)));
+        assert!(matches!(cmd_rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
+        assert!(host.state.drives_busy && host.state.transfer_busy);
+        host.handle_action(stale.clone());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         evt_tx
             .send(DesktopWorkerMessage {
                 event: WorkerEvent::Drives(vec![c, h]),
@@ -2837,6 +2846,17 @@ mod tests {
         host.poll_worker();
         host.handle_action(stale);
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!host.state.drives_busy && host.state.transfer_busy);
+        evt_tx
+            .send(DesktopWorkerMessage {
+                event: WorkerEvent::TransferHubLoaded {
+                    backups: vec![],
+                    keys: vec![],
+                },
+                archive_written_prefix: None,
+            })
+            .unwrap();
+        host.poll_worker();
         assert!(!host.state.transfer_busy);
         assert!(host.state.archive_reviewed_target().is_none());
 
@@ -3935,6 +3955,7 @@ mod tests {
         let mut d2d = D2dResources::new().expect("headless Direct2D + DirectWrite");
         for expected in [
             "نقل ويندوز والبرامج والإعدادات بالكامل",
+            "تحديث الأقراص",
             "١. اعمل نسخة من ملفاتك",
             "بيجمع الملفات اللي يقدر يقراها",
             "إنشاء نسخة ملفات",

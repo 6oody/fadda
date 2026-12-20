@@ -1198,7 +1198,7 @@ impl SmartFileCategory {
         match self {
             Self::OldInstaller => "ملف تثبيت قديم",
             Self::ArchiveOrBackup => "أرشيف / نسخة احتياطية",
-            Self::LargeForgotten => "ملف ضخم منسي",
+            Self::LargeForgotten => "ملف كبير",
             Self::DuplicateCopy => "نسخة مكررة",
             Self::DeadLeftover => "بقايا برنامج ممسوح",
             Self::LogOrDump => "سجلات وأعطال",
@@ -1308,6 +1308,11 @@ pub struct DriveInventoryReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_smart_file_label_does_not_infer_user_intent() {
+        assert_eq!(SmartFileCategory::LargeForgotten.label_ar(), "ملف كبير");
+    }
 
     #[test]
     fn logical_size_ratio_does_not_claim_physical_coverage() {

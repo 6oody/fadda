@@ -1180,6 +1180,8 @@ pub struct AppState {
     pub transfer_loaded: bool,
     pub transfer_busy: bool,
     archive_confirmed_target: Option<String>,
+    archive_refresh_in_flight: bool,
+    archive_refresh_notice: Option<StatusBanner>,
     transfer_archive_outcome: Option<ArchiveOutcome>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
@@ -1269,6 +1271,8 @@ impl AppState {
             transfer_loaded: false,
             transfer_busy: false,
             archive_confirmed_target: None,
+            archive_refresh_in_flight: false,
+            archive_refresh_notice: None,
             transfer_archive_outcome: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
@@ -1431,6 +1435,74 @@ impl AppState {
         }
     }
 
+    pub(crate) fn can_refresh_transfer_hub(&self) -> bool {
+        self.tab == ActiveTab::Transfer
+            && !self.transfer_busy
+            && (self.transfer_subtab != TransferSubTab::BackupRestore || !self.drives_busy)
+    }
+
+    pub(crate) fn archive_refresh_pending(&self) -> bool {
+        self.archive_refresh_in_flight
+    }
+
+    pub(crate) fn displayed_archive_refresh_notice(&self) -> Option<&StatusBanner> {
+        if self.transfer_subtab == TransferSubTab::BackupRestore && !self.transfer_busy {
+            self.archive_refresh_notice.as_ref()
+        } else {
+            None
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn fail_archive_refresh(&mut self) {
+        if std::mem::take(&mut self.archive_refresh_in_flight) {
+            self.drives_busy = false;
+            self.transfer_busy = false;
+        }
+        self.archive_confirmed_target = None;
+        // A list refresh is not an archive write. Keep its failure independent
+        // from the last completed Create/Restore result and recorded byte count.
+        self.archive_refresh_notice = Some(StatusBanner {
+            tone: StatusTone::Error,
+            text: "الأقراص وقائمة النسخ ما اتحدّثوش بالكامل.".into(),
+        });
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn request_transfer_hub_refresh(&mut self, tx: &Sender<WorkerCmd>) {
+        if !self.can_refresh_transfer_hub() {
+            return;
+        }
+        let archive = self.transfer_subtab == TransferSubTab::BackupRestore;
+        if archive {
+            // FIFO on this worker: collect inventory before reloading the hub.
+            // Archive writes stay disabled until both replies have been applied.
+            if tx.send(WorkerCmd::RefreshDrives).is_err() {
+                self.fail_archive_refresh();
+                return;
+            }
+            self.drives_busy = true;
+            self.archive_refresh_in_flight = true;
+        }
+        if tx.send(WorkerCmd::LoadTransferHub).is_ok() {
+            self.transfer_busy = true;
+            if archive {
+                self.archive_refresh_notice = None;
+            }
+        } else if archive {
+            self.fail_archive_refresh();
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn handle_archive_refresh_disconnect(&mut self) -> bool {
+        if !self.archive_refresh_in_flight {
+            return false;
+        }
+        self.fail_archive_refresh();
+        true
+    }
+
     fn listed_archive_target(&self, letter: &str) -> Option<&str> {
         self.drives
             .iter()
@@ -1454,7 +1526,7 @@ impl AppState {
     }
 
     pub(crate) fn archive_suggested_target(&self) -> Option<&str> {
-        if !self.drives_loaded || self.drives_busy {
+        if !self.drives_loaded || self.drives_busy || self.archive_refresh_notice.is_some() {
             return None;
         }
         self.archive_reviewed_target()
@@ -2081,6 +2153,7 @@ impl AppState {
             }
             WorkerEvent::TransferHubLoaded { backups, keys } => {
                 self.transfer_busy = false;
+                self.archive_refresh_in_flight = false;
                 self.transfer_loaded = true;
                 self.backups = backups;
                 self.product_keys = keys;
@@ -2971,6 +3044,120 @@ mod tests {
             assert!(state.displayed_archive_restore().is_none());
             assert_eq!(state.displayed_archive_logical_bytes(), None);
         }
+    }
+
+    #[test]
+    fn explicit_archive_refresh_holds_writes_until_inventory_and_list_replies() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        let (tx, rx) = mpsc::channel();
+        let c = archive_test_drive("C");
+        let g = archive_test_drive("G");
+        let h = archive_test_drive("H");
+        let archive = PathBuf::from("synthetic.faddabak");
+        state.apply_drives(vec![c.clone(), g, h.clone()], false);
+        state.confirm_archive_destination("G");
+
+        state.request_transfer_hub_refresh(&tx);
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::RefreshDrives)));
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
+        assert!(state.archive_refresh_pending() && state.drives_busy && state.transfer_busy);
+        assert!(!state.can_refresh_transfer_hub());
+        state.request_transfer_hub_refresh(&tx);
+        state.request_archive_operation(&tx, None, "G");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        state.apply_event(WorkerEvent::Drives(vec![c, h]));
+        assert!(!state.drives_busy && state.transfer_busy && state.archive_refresh_pending());
+        state.request_archive_operation(&tx, Some(archive.clone()), "G");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![],
+            keys: vec![],
+        });
+        assert!(!state.archive_refresh_pending() && state.can_refresh_transfer_hub());
+        assert_eq!(state.archive_reviewed_target(), None);
+        assert_eq!(state.archive_suggested_target(), Some("H"));
+        state.request_archive_operation(&tx, Some(archive), "H");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.request_transfer_hub_refresh(&tx);
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(!state.drives_busy && !state.archive_refresh_pending());
+    }
+
+    #[test]
+    fn archive_refresh_disconnect_does_not_reenable_a_stale_target() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
+        state.confirm_archive_destination("G");
+        let previous = PathBuf::from("synthetic-saved.faddabak");
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Ok(BackupOutcome {
+                archive_path: previous.clone(),
+                files_processed: 1,
+                total_bytes: 19,
+                message_ar: "اتحفظت نسخة تجريبية.".into(),
+            }),
+            backups: vec![],
+        });
+        let assert_separate_receipts = |state: &AppState| {
+            use crate::layout::{build_scene, DrawCmd};
+
+            let error = state.displayed_archive_refresh_notice().unwrap();
+            assert_eq!(error.tone, StatusTone::Error);
+            let success = state.displayed_transfer_status().unwrap();
+            assert_eq!(success.tone, StatusTone::Success);
+            assert_eq!(
+                state.displayed_created_archive_path(),
+                Some(previous.as_path())
+            );
+            assert_eq!(state.displayed_archive_logical_bytes(), Some(19));
+            let scene = build_scene(state, 640.0, 460.0, None, None);
+            for expected in [
+                error.text.as_str(),
+                success.text.as_str(),
+                "synthetic-saved.faddabak",
+            ] {
+                assert_eq!(
+                    scene
+                        .cmds
+                        .iter()
+                        .filter(|cmd| {
+                            matches!(cmd, DrawCmd::Text { text, .. } if text == expected)
+                        })
+                        .count(),
+                    1,
+                    "{expected}"
+                );
+            }
+        };
+        let (closed, receiver) = mpsc::channel();
+        drop(receiver);
+        state.request_transfer_hub_refresh(&closed);
+        assert!(!state.drives_busy && !state.transfer_busy && !state.archive_refresh_pending());
+        assert_separate_receipts(&state);
+        assert_eq!(state.archive_suggested_target(), None);
+        state.confirm_archive_destination("G");
+        assert_eq!(state.archive_reviewed_target(), None);
+
+        let (tx, rx) = mpsc::channel();
+        state.request_transfer_hub_refresh(&tx);
+        assert!(state.handle_archive_refresh_disconnect());
+        assert!(!state.handle_archive_refresh_disconnect());
+        assert!(!state.drives_busy && !state.transfer_busy && !state.archive_refresh_pending());
+        assert_separate_receipts(&state);
+        state.request_archive_operation(&tx, None, "G");
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::RefreshDrives)));
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 
     #[test]
