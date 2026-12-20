@@ -13,7 +13,7 @@ use crate::state::{
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
-use fadda_undelete::{validate_recovery_destination, Recoverability, ScanSource};
+use fadda_undelete::{validate_recovery_destination, DiskHealthStatus, Recoverability, ScanSource};
 use std::path::{Path, PathBuf};
 
 pub const SIDEBAR_WIDTH: f32 = 232.0;
@@ -618,6 +618,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::ToggleSafeItem(_)
             | UiAction::SafePagePrevious
             | UiAction::SafePageNext
+            | UiAction::TreeGoUp
             | UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery)
             | UiAction::SelectUndeleteSource(_)
             | UiAction::RunUndeleteQuick
@@ -4504,6 +4505,17 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
     }
+    if let Some(path) = state.displayed_created_archive_path() {
+        y = build_recovery_receipt_detail(
+            b,
+            x,
+            y,
+            w,
+            "ملف النسخة اللي اتحفظ",
+            &path.to_string_lossy(),
+            false,
+        );
+    }
     if let Some(bytes) = state.displayed_archive_logical_bytes() {
         let receipt = Rect::new(x, y, w, 32.0);
         b.card(receipt);
@@ -4588,7 +4600,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
-                "مكان حفظ النسخة",
+                "مكان حفظ النسخة الجاية",
                 Rect::new(hero.x + 192.0, hero.y + 98.0, hero.w - 208.0, 19.0),
                 12.0,
                 TextWeight::SemiBold,
@@ -4646,7 +4658,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 if !state.transfer_loaded && state.transfer_busy {
                     "جارٍ تحميل قائمة النسخ..."
                 } else if count == 0 {
-                    "مفيش نسخ ظاهرة في القائمة. عالجهاز التاني، حطّ النسخة في المجلد الظاهر وحدّث القائمة."
+                    "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
                 } else {
                     "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
                 },
@@ -5215,7 +5227,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let bar = Rect::new(x, y, w, 58.0);
         b.card(bar);
         b.text(
-            "مراقبة صحة الأقراص الصلبة و SSD (S.M.A.R.T.) لاكتشاف الأعطال المبكرة قبل فقدان البيانات",
+            "مؤشرات S.M.A.R.T. للأقراص اللي أمكن قراءتها. غياب التحذير مش ضمان.",
             Rect::new(bar.x + 160.0, bar.y, (bar.w - 176.0).max(120.0), bar.h),
             12.5,
             TextWeight::SemiBold,
@@ -5256,7 +5268,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         b.card(card);
         if count == 0 {
             b.text(
-                "اضغط «فحص S.M.A.R.T.» لقراءة حالة الأقراص الفعلية PhysicalDrive0..7",
+                if state.disk_health_loaded {
+                    "مفيش قراءات أقراص للعرض."
+                } else {
+                    "مفيش قراءة معروضة لسه."
+                },
                 Rect::new(card.x + 20.0, card.y + 34.0, card.w - 40.0, 28.0),
                 13.0,
                 TextWeight::Regular,
@@ -5273,14 +5289,29 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     b.hairline(card.x + 14.0, card.right() - 14.0, ry);
                 }
                 let badge = Rect::new(card.x + 14.0, ry + 18.0, 210.0, 30.0);
-                let (bg, fg) = if d.predict_failure {
-                    (p.danger_bg, p.danger_fg)
-                } else {
-                    (p.success_bg, p.success_fg)
+                let (bg, fg, label, detail) = match d.status {
+                    DiskHealthStatus::Unavailable => (
+                        p.card_alt,
+                        p.muted,
+                        "القراءة مش متاحة",
+                        "حالة القرص مش مؤكّدة.",
+                    ),
+                    DiskHealthStatus::NoWarning => (
+                        p.card_alt,
+                        p.ink,
+                        "مفيش تحذير ظاهر",
+                        "النتيجة تخص القراءة دي بس.",
+                    ),
+                    DiskHealthStatus::Warning => (
+                        p.danger_bg,
+                        p.danger_fg,
+                        "ظهر تحذير",
+                        "احفظ نسخة من بياناتك المهمة.",
+                    ),
                 };
                 b.fill_rounded(badge, 8.0, bg);
                 b.text(
-                    &d.health_ar,
+                    label,
                     badge,
                     11.5,
                     TextWeight::SemiBold,
@@ -5312,7 +5343,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
                 b.text(
-                    &d.detail_ar,
+                    detail,
                     Rect::new(nx, ry + 36.0, nw, 20.0),
                     11.5,
                     TextWeight::Regular,
@@ -5544,6 +5575,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
     // Step 1 is read-only. Keep scan actions on their own row at every width.
     let pad = 16.0;
+    let source_y = 66.0;
     let letters: Vec<String> = if state.drives.is_empty() {
         vec!["C".into(), "D".into(), "G".into()]
     } else {
@@ -5552,7 +5584,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     let columns = ((w - pad * 2.0 + 6.0) / 50.0).floor().max(1.0) as usize;
     let source_rows = letters.len().div_ceil(columns);
     let admin_h = if !state.is_elevated { 46.0 } else { 0.0 };
-    let ctrl_h = 87.0 + source_rows as f32 * 38.0 + admin_h;
+    let ctrl_h = source_y + 51.0 + source_rows as f32 * 38.0 + admin_h;
     let ctrl_rect = Rect::new(x, y, w, ctrl_h);
     b.card(ctrl_rect);
     b.text(
@@ -5567,9 +5599,20 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         false,
     );
 
+    b.text(
+        "فحص أعمق: استرجاع ملفات بعد الفورمات مش مدعوم.",
+        Rect::new(x + pad, y + 34.0, w - pad * 2.0, 28.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
     for (idx, letter) in letters.iter().enumerate() {
         let dx = ctrl_rect.right() - pad - 44.0 - (idx % columns) as f32 * 50.0;
-        let cy = y + 36.0 + (idx / columns) as f32 * 38.0;
+        let cy = y + source_y + (idx / columns) as f32 * 38.0;
         let active = state.undelete_source_drive.eq_ignore_ascii_case(letter);
         let pill = Rect::new(dx, cy, 44.0, 32.0);
         let act = UiAction::SelectUndeleteSource(letter.clone());
@@ -5595,7 +5638,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         b.push_hit(pill, act);
     }
 
-    let mut cy = y + 36.0 + source_rows as f32 * 38.0;
+    let mut cy = y + source_y + source_rows as f32 * 38.0;
     if !state.is_elevated {
         let arect = Rect::new(ctrl_rect.x + pad, cy, ctrl_rect.w - pad * 2.0, 38.0);
         b.fill_rounded(arect, 8.0, p.warning_bg);
@@ -7092,6 +7135,69 @@ mod tests {
     }
 
     #[test]
+    fn disk_health_scene_preserves_unavailable_and_observed_warning_distinctions() {
+        use crate::state::WorkerEvent;
+        use fadda_undelete::{DiskHealthInfo, DiskHealthStatus::*};
+
+        let mut state = AppState::new("synthetic-scene".into(), true, false, false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::DiskHealth;
+        let includes = |scene: &Scene, text_part: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(text_part)))
+        };
+        let build = |state: &AppState| build_scene(state, 820.0, 620.0, None, None);
+        assert!(includes(&build(&state), "مفيش قراءة معروضة لسه."));
+
+        state.apply_event(WorkerEvent::DiskHealthLoaded(vec![]));
+        let empty = build(&state);
+        assert!(includes(&empty, "صحة الأقراص مش مؤكّدة."));
+        assert!(includes(&empty, "مفيش قراءات أقراص للعرض."));
+        assert!(!includes(&empty, "مفيش قراءة معروضة لسه."));
+
+        let row = |index, status| DiskHealthInfo {
+            index,
+            status,
+            device_path: format!("fixture-{index}"),
+            model: String::from("Synthetic disk"),
+            size_bytes: 1,
+        };
+        state.apply_event(WorkerEvent::DiskHealthLoaded(vec![row(0, Unavailable)]));
+        let unavailable = build(&state);
+        assert!(includes(&unavailable, "صحة الأقراص مش مؤكّدة."));
+        assert!(includes(&unavailable, "القراءة مش متاحة"));
+        assert!(includes(&unavailable, "قراءات مش متاحة: 1"));
+        assert!(!includes(&unavailable, "مفيش تحذير ظاهر"));
+
+        state.apply_event(WorkerEvent::DiskHealthLoaded(vec![
+            row(0, Unavailable),
+            row(1, NoWarning),
+        ]));
+        let mixed = build(&state);
+        assert!(includes(&mixed, "مفيش تحذير S.M.A.R.T. في 1 قراءة متاحة."));
+        assert!(includes(&mixed, "قراءات مش متاحة: 1"));
+        assert!(includes(&mixed, "مفيش تحذير ظاهر"));
+
+        state.apply_event(WorkerEvent::DiskHealthLoaded(vec![
+            row(0, Unavailable),
+            row(1, NoWarning),
+            row(2, Warning),
+        ]));
+        let warning = build(&state);
+        assert!(includes(
+            &warning,
+            "ظهر تحذير S.M.A.R.T. في 1 من 2 قراءة متاحة."
+        ));
+        assert!(includes(&warning, "قراءات مش متاحة: 1"));
+        for scene in [&empty, &unavailable, &mixed, &warning] {
+            assert!(!includes(scene, "الحالة سليمة"));
+            assert!(!includes(scene, "شغّل فضّي كمسؤول"));
+        }
+    }
+
+    #[test]
     fn protection_home_route_discloses_bounded_vault_and_partial_volume_image() {
         let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
         st.home_more = true;
@@ -7735,6 +7841,89 @@ mod tests {
     }
 
     #[test]
+    fn archive_create_receipt_keeps_returned_file_separate_from_future_paths() {
+        use crate::state::WorkerEvent;
+        use fadda_mover::BackupOutcome;
+
+        const SAVED: &str = r"H:\Fixture\نسخة محلية\sentinel.faddabak";
+        const ROLE: &str = "ملف النسخة اللي اتحفظ";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        state.appmove_target_drive = "H".into();
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let shows_receipt = |state: &AppState| {
+            build(state).cmds.iter().any(
+                |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == ROLE || text == SAVED),
+            )
+        };
+        let created = || WorkerEvent::BackupDone {
+            result: Ok(BackupOutcome {
+                archive_path: PathBuf::from(SAVED),
+                files_processed: 1,
+                total_bytes: 128,
+                message_ar: "اتحفظت نسخة ملفات.".into(),
+            }),
+            backups: vec![],
+        };
+
+        assert!(!shows_receipt(&state));
+        // A late completion belongs to Archive, not the now-visible LAN pane.
+        state.transfer_subtab = TransferSubTab::LanTransfer;
+        state.apply_event(created());
+        assert!(!shows_receipt(&state));
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.appmove_target_drive = "K".into();
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![],
+            keys: vec![],
+        });
+
+        let complete = build(&state);
+        let find = |name: &str, direction: bool| {
+            complete.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == name && *rtl == direction => Some(*rect),
+                _ => None,
+            })
+        };
+        let role = find(ROLE, true).expect("completed archive role");
+        let file = find(SAVED, false).expect("exact completed archive filename in LTR run");
+        let prospective = find("مكان حفظ النسخة الجاية", true).unwrap();
+        if cfg!(windows) {
+            let next_dir = find(r"K:\FaddaData\backups", false).unwrap();
+            assert!(prospective.bottom() <= next_dir.y);
+        }
+        let list_scope =
+            find("مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس.", true).unwrap();
+        let list_path = Path::new(&state.storage_root_display).join("backups");
+        assert!(complete.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                if text == list_path.to_string_lossy().as_ref() && rect.y >= list_scope.bottom()
+        )));
+        assert!(role.bottom() <= file.y && file.bottom() <= prospective.y);
+        assert!(prospective.bottom() <= list_scope.y);
+        assert_eq!(complete.content_viewport.intersect(file), Some(file));
+        assert!(!complete
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_))));
+
+        state.transfer_busy = true;
+        assert!(!shows_receipt(&state));
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Err("تعذّر الحفظ.".into()),
+            backups: vec![],
+        });
+        assert!(!shows_receipt(&state));
+        assert_eq!(
+            state.displayed_transfer_status().unwrap().tone,
+            StatusTone::Error
+        );
+    }
+
+    #[test]
     fn compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately() {
         use crate::state::WorkerEvent;
         use fadda_mover::BackupOutcome;
@@ -7996,11 +8185,7 @@ mod tests {
         let disclosure_text = "ملف النسخة غير مشفّر. احفظه في مكان خاص.";
         let disclosure = text_rect(&empty, disclosure_text, true);
         let restore = text_rect(&empty, "٢. استعد من نسخة محفوظة", true);
-        let next = text_rect(
-            &empty,
-            "عالجهاز التاني، حطّ النسخة في المجلد الظاهر وحدّث القائمة.",
-            true,
-        );
+        let next = text_rect(&empty, "القائمة. دي بتدور في المجلد ده بس.", true);
         let list_path = Path::new(&state.storage_root_display).join("backups");
         let list_folder = empty
             .cmds
@@ -8255,6 +8440,50 @@ mod tests {
         assert!(busy
             .keyboard_target(&UiAction::CancelConfirmClean)
             .is_some());
+    }
+
+    #[test]
+    fn cleaner_tree_back_keyboard_target_matches_the_current_pointer_control() {
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        let back = UiAction::TreeGoUp;
+        let make_scene = |state: &AppState| build_scene(state, 820.0, 360.0, None, None);
+        assert!(state.summary.is_some());
+        assert!(make_scene(&state).keyboard_target(&back).is_none());
+
+        state.tree_stack.push((17, "فقرة".into()));
+        let initial = make_scene(&state);
+        assert_eq!(
+            initial.next_keyboard_target(None, true).map(|h| &h.action),
+            Some(&back)
+        );
+        assert_eq!(initial.keyboard_activation(&back, false), None);
+        let scroll = initial.reveal_keyboard_target(&back).expect("Tree Back");
+        assert!(scroll > 0.0);
+        state.set_current_scroll(scroll);
+        let visible = make_scene(&state);
+        let target = visible.keyboard_target(&back).unwrap().rect;
+        assert_eq!(target.intersect(visible.content_viewport), Some(target));
+        assert_eq!(
+            visible.hit_test(target.x + target.w / 2.0, target.y + target.h / 2.0),
+            Some(&back)
+        );
+        assert_eq!(
+            visible.keyboard_activation(&back, false),
+            Some(back.clone())
+        );
+        assert_eq!(visible.keyboard_activation(&back, true), None);
+        assert!(!scoped_keyboard_action(&UiAction::QuarantineTreePath(
+            PathBuf::from(r"G:\Fixture")
+        )));
+
+        // A remembered focus is inert after changing the view or losing the summary.
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        assert_eq!(make_scene(&state).keyboard_activation(&back, false), None);
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.summary = None;
+        assert_eq!(make_scene(&state).keyboard_activation(&back, false), None);
     }
 
     #[test]
@@ -9535,6 +9764,75 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn compact_recovery_discloses_after_format_limit_before_scan() {
+        const HELP: &str = "فحص أعمق: استرجاع ملفات بعد الفورمات مش مدعوم.";
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let help_rect = |scene: &Scene| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        wrap: true,
+                        ..
+                    } if text == HELP => Some(*rect),
+                    _ => None,
+                })
+                .expect("explicit Deep limitation in the Recovery controls")
+        };
+        for elevated in [false, true] {
+            let mut st = AppState::new(r"G:\FaddaData".into(), false, false, elevated);
+            st.drives = ('C'..='I')
+                .map(|letter| fadda_core::drives::NativeDriveInfo {
+                    letter: letter.to_string(),
+                    label: "Fixture".into(),
+                    filesystem: "NTFS".into(),
+                    drive_type: "Fixed".into(),
+                    total_bytes: 0,
+                    used_bytes: 0,
+                    free_bytes: 0,
+                    is_system_drive: letter == 'C',
+                })
+                .collect();
+            assert!(st.open_home_goal(HomeGoal::RecoverDeleted));
+            assert!(st.undelete_activity.is_none());
+            let scene = build(&st);
+            let help = help_rect(&scene);
+            assert_eq!(help.w, 320.0);
+            assert_eq!(scene.content_viewport.intersect(help), Some(help));
+            for action in [
+                UiAction::SelectUndeleteSource("C".into()),
+                UiAction::SelectUndeleteSource("I".into()),
+                UiAction::RunUndeleteQuick,
+                UiAction::RunUndeleteDeep,
+            ] {
+                let hit = scene.hits.iter().find(|hit| hit.action == action).unwrap();
+                assert!(help.bottom() < hit.rect.y);
+                assert_eq!(scene.content_viewport.intersect(hit.rect), Some(hit.rect));
+                assert_eq!(
+                    scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+                    Some(&action)
+                );
+            }
+            assert!(!scene
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::RunUndeleteRecover));
+            st.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            });
+            let busy = build(&st);
+            assert_eq!(help_rect(&busy), help);
+            for action in [UiAction::RunUndeleteQuick, UiAction::RunUndeleteDeep] {
+                assert!(!busy.hits.iter().any(|h| h.action == action));
+            }
+        }
     }
 
     #[test]

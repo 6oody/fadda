@@ -19,8 +19,8 @@ use fadda_mover::{
     LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
-    ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, PayloadLocation, Recoverability,
-    RecoveryOutcome, ScanSource, UndeleteScanReport, VaultSnapshotSummary,
+    ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
+    Recoverability, RecoveryOutcome, ScanSource, UndeleteScanReport, VaultSnapshotSummary,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1024,6 +1024,10 @@ pub(crate) struct ArchiveRestoreReceipt {
 #[derive(Clone, Debug)]
 enum ArchiveOutcome {
     Banner(StatusBanner),
+    Created {
+        status: StatusBanner,
+        archive_path: PathBuf,
+    },
     Restored(ArchiveRestoreReceipt),
 }
 
@@ -1279,6 +1283,16 @@ impl AppState {
         }
     }
 
+    pub(crate) fn displayed_created_archive_path(&self) -> Option<&Path> {
+        if self.transfer_busy || self.transfer_subtab != TransferSubTab::BackupRestore {
+            return None;
+        }
+        match self.transfer_archive_outcome.as_ref() {
+            Some(ArchiveOutcome::Created { archive_path, .. }) => Some(archive_path),
+            _ => None,
+        }
+    }
+
     pub(crate) fn displayed_archive_restore(&self) -> Option<&ArchiveRestoreReceipt> {
         if self.transfer_busy || self.transfer_subtab != TransferSubTab::BackupRestore {
             return None;
@@ -1293,7 +1307,9 @@ impl AppState {
         match self.transfer_subtab {
             TransferSubTab::BackupRestore if !self.transfer_busy => {
                 match self.transfer_archive_outcome.as_ref() {
-                    Some(ArchiveOutcome::Banner(status)) => Some(status),
+                    Some(
+                        ArchiveOutcome::Banner(status) | ArchiveOutcome::Created { status, .. },
+                    ) => Some(status),
                     _ => None,
                 }
             }
@@ -1886,16 +1902,19 @@ impl AppState {
                 self.backups = backups;
                 self.transfer_archive_logical_bytes =
                     result.as_ref().ok().map(|out| out.total_bytes);
-                self.transfer_archive_outcome = Some(ArchiveOutcome::Banner(match result {
-                    Ok(out) => StatusBanner {
-                        tone: StatusTone::Success,
-                        text: out.message_ar,
+                self.transfer_archive_outcome = Some(match result {
+                    Ok(out) => ArchiveOutcome::Created {
+                        status: StatusBanner {
+                            tone: StatusTone::Success,
+                            text: out.message_ar,
+                        },
+                        archive_path: out.archive_path,
                     },
-                    Err(e) => StatusBanner {
+                    Err(e) => ArchiveOutcome::Banner(StatusBanner {
                         tone: StatusTone::Error,
                         text: e,
-                    },
-                }));
+                    }),
+                });
             }
             WorkerEvent::BackupRestored { outcome, backups } => {
                 self.transfer_busy = false;
@@ -1992,20 +2011,37 @@ impl AppState {
             WorkerEvent::DiskHealthLoaded(disks) => {
                 self.undelete_activity = None;
                 self.disk_health_loaded = true;
-                let any_warn = disks.iter().any(|d| d.predict_failure);
-                let cnt = disks.len();
+                let mut available = 0;
+                let mut warnings = 0;
+                let mut unavailable = 0;
+                for disk in &disks {
+                    match disk.status {
+                        DiskHealthStatus::Unavailable => unavailable += 1,
+                        DiskHealthStatus::NoWarning => available += 1,
+                        DiskHealthStatus::Warning => {
+                            available += 1;
+                            warnings += 1;
+                        }
+                    }
+                }
+                let mut text = if available == 0 {
+                    "مفيش قراءات S.M.A.R.T. متاحة. صحة الأقراص مش مؤكّدة.".into()
+                } else if warnings > 0 {
+                    format!("ظهر تحذير S.M.A.R.T. في {warnings} من {available} قراءة متاحة.")
+                } else {
+                    format!("مفيش تحذير S.M.A.R.T. في {available} قراءة متاحة.")
+                };
+                if unavailable > 0 {
+                    text.push_str(&format!(" • قراءات مش متاحة: {unavailable}"));
+                }
                 self.disk_health = disks;
                 self.undelete_status = Some(StatusBanner {
-                    tone: if any_warn {
-                        StatusTone::Error
+                    tone: if warnings > 0 {
+                        StatusTone::Warning
                     } else {
                         StatusTone::Info
                     },
-                    text: if any_warn {
-                        "تحذير S.M.A.R.T.: تم رصد قرص في خطر! انسخ بياناتك فوراً".into()
-                    } else {
-                        format!("تم فحص {cnt} قرص فعلي — الحالة سليمة")
-                    },
+                    text,
                 });
             }
             WorkerEvent::VaultSnapshotDone(res) => {

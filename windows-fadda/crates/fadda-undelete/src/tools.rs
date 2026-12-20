@@ -8,15 +8,39 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+/// What the existing Windows prediction probe actually reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskHealthStatus {
+    Unavailable,
+    NoWarning,
+    Warning,
+}
+
+impl DiskHealthStatus {
+    #[cfg(any(windows, test))]
+    fn from_probe_result(
+        ok: bool,
+        bytes_returned: u32,
+        expected_bytes: u32,
+        predicts: bool,
+    ) -> Self {
+        if !ok || bytes_returned < expected_bytes {
+            Self::Unavailable
+        } else if predicts {
+            Self::Warning
+        } else {
+            Self::NoWarning
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DiskHealthInfo {
     pub index: u32,
     pub device_path: String,
     pub model: String,
     pub size_bytes: u64,
-    pub predict_failure: bool,
-    pub health_ar: String,
-    pub detail_ar: String,
+    pub status: DiskHealthStatus,
 }
 
 #[derive(Debug, Clone)]
@@ -389,34 +413,19 @@ fn query_disks_health_windows() -> Vec<DiskHealthInfo> {
 
         unsafe { CloseHandle(h) };
 
-        let (predict_failure, health_ar, detail_ar) = if !smart_ok {
-            (
-                false,
-                "متصل (قراءة S.M.A.R.T. تتطلب صلاحية المسؤول أو تحكم مباشر)".into(),
-                "شغّل فضّي كمسؤول لقراءة مؤشرات S.M.A.R.T. الكاملة".into(),
-            )
-        } else if smart.predict_failure != 0 {
-            (
-                true,
-                "تحذير S.M.A.R.T. — خطر تلف وشيك!".into(),
-                "يُنصح فوراً بعمل نسخة قطاع-بقطاع على قرص آخر قبل فقدان البيانات".into(),
-            )
-        } else {
-            (
-                false,
-                "سليم (S.M.A.R.T. OK)".into(),
-                "لم يرصد القرص أي تنبيهات عطل أو قطاعات حرجة".into(),
-            )
-        };
+        let status = DiskHealthStatus::from_probe_result(
+            smart_ok,
+            ret_smart,
+            std::mem::size_of::<StoragePredictFailure>() as u32,
+            smart.predict_failure != 0,
+        );
 
         out.push(DiskHealthInfo {
             index: idx,
             device_path: dev,
             model,
             size_bytes,
-            predict_failure,
-            health_ar,
-            detail_ar,
+            status,
         });
     }
     out
@@ -426,6 +435,27 @@ fn query_disks_health_windows() -> Vec<DiskHealthInfo> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn smart_prediction_treats_missing_or_short_reply_as_unavailable() {
+        use DiskHealthStatus::*;
+        assert_eq!(
+            DiskHealthStatus::from_probe_result(false, 8, 8, false),
+            Unavailable
+        );
+        assert_eq!(
+            DiskHealthStatus::from_probe_result(true, 7, 8, true),
+            Unavailable
+        );
+        assert_eq!(
+            DiskHealthStatus::from_probe_result(true, 8, 8, false),
+            NoWarning
+        );
+        assert_eq!(
+            DiskHealthStatus::from_probe_result(true, 8, 8, true),
+            Warning
+        );
+    }
 
     #[test]
     fn byte_backup_and_vault_work_and_block_c_or_same_drive() {

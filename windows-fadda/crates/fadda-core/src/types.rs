@@ -681,8 +681,20 @@ impl ScanCompletenessReport {
         }
     }
 
-    /// Human-readable CLI completeness self-check report printed on `--analyze` / `--dry` / `--completeness`.
+    /// Human-readable CLI completeness self-check for a live scan.
     pub fn format_cli_report(&self) -> String {
+        self.format_cli_report_with_reserve_field(true)
+    }
+
+    /// Human-readable CLI report from a saved record. Missing legacy fields are not measurements.
+    pub fn format_persisted_cli_report(json: &str) -> Option<String> {
+        let report = Self::from_json(json)?;
+        Some(report.format_cli_report_with_reserve_field(
+            json_get_exact_u64(json, "ntfs_reserved_bytes").is_some(),
+        ))
+    }
+
+    fn format_cli_report_with_reserve_field(&self, reserve_field_present: bool) -> String {
         let gb = |b: u64| (b as f64) / 1_073_741_824.0;
         let mb = |b: u64| (b as f64) / 1_048_576.0;
         let mut s = String::new();
@@ -747,11 +759,35 @@ impl ScanCompletenessReport {
                 ));
             }
             if self.ntfs_reserved_bytes > 0 || self.os_available_free_bytes > 0 {
+                let ntfs_baseline = self.volume_sampling_method == "FSCTL_GET_NTFS_VOLUME_DATA";
+                // WALK/USN store the scan-time method but the reconciliation-time reserve.
+                // Only direct MFT guarantees that its reserve came from an NTFS sample.
+                let direct_ntfs_sample = self.scan_mode == ScanMode::MftDirect
+                    && ntfs_baseline
+                    && self.volume_total_bytes > 0;
+                let other_filesystem = ["FAT", "FAT32", "exFAT", "ReFS", "UDF", "CDFS", "POSIX"]
+                    .iter()
+                    .any(|name| self.filesystem_type.trim().eq_ignore_ascii_case(name));
+                let reserve = if other_filesystem {
+                    if ntfs_baseline || self.ntfs_reserved_bytes != 0 {
+                        "not measured".into()
+                    } else {
+                        "not applicable".into()
+                    }
+                } else if reserve_field_present
+                    && (direct_ntfs_sample || self.ntfs_reserved_bytes > 0)
+                {
+                    format!(
+                        "{:.2} GB ({:.1} MB)",
+                        gb(self.ntfs_reserved_bytes),
+                        mb(self.ntfs_reserved_bytes)
+                    )
+                } else {
+                    "not measured".into()
+                };
                 s.push_str(&format!(
-                    "[Completeness] Volume free breakdown: bitmap_unallocated={:.2} GB | ntfs_reserved={:.2} GB ({:.1} MB) | os_available_free={:.2} GB ({:.1} MB)\n",
+                    "[Completeness] Volume free breakdown: bitmap_unallocated={:.2} GB | ntfs_reserved={reserve} | os_available_free={:.2} GB ({:.1} MB)\n",
                     gb(self.volume_free_bytes),
-                    gb(self.ntfs_reserved_bytes),
-                    mb(self.ntfs_reserved_bytes),
                     gb(self.os_available_free_bytes),
                     mb(self.os_available_free_bytes)
                 ));
@@ -1432,6 +1468,83 @@ mod tests {
             for misleading in ["accounted=", "gap=", "%"] {
                 assert!(!cli.contains(misleading), "{cli}");
             }
+        }
+    }
+
+    #[test]
+    fn cli_reserve_distinguishes_non_ntfs_unknown_and_measured_zero() {
+        const MIB: u64 = 1024 * 1024;
+        const NTFS: &str = "FSCTL_GET_NTFS_VOLUME_DATA";
+        const FALLBACK: &str = "GetDiskFreeSpaceExW";
+        use ScanMode::{MftDirect, UsnIncremental, WalkFallback};
+
+        for (mode, fs, method, bytes, expected) in [
+            (WalkFallback, "FaT32", FALLBACK, 0, "not applicable"),
+            (WalkFallback, "exFAT", FALLBACK, 0, "not applicable"),
+            (WalkFallback, "ReFS", FALLBACK, 0, "not applicable"),
+            (WalkFallback, "Unknown", FALLBACK, 0, "not measured"),
+            (WalkFallback, "NTFS", FALLBACK, 0, "not measured"),
+            (WalkFallback, "NTFS", NTFS, 0, "not measured"),
+            (UsnIncremental, "NTFS", NTFS, 0, "not measured"),
+            (MftDirect, "NTFS", NTFS, 0, "0.00 GB (0.0 MB)"),
+            (MftDirect, "Unknown", NTFS, 0, "0.00 GB (0.0 MB)"),
+            (MftDirect, "exFAT", NTFS, 0, "not measured"),
+            (MftDirect, "NTFS", NTFS, 32 * MIB, "0.03 GB (32.0 MB)"),
+            (
+                UsnIncremental,
+                "NTFS",
+                FALLBACK,
+                32 * MIB,
+                "0.03 GB (32.0 MB)",
+            ),
+        ] {
+            let rep = ScanCompletenessReport {
+                scan_mode: mode,
+                filesystem_type: fs.into(),
+                volume_sampling_method: method.into(),
+                volume_total_bytes: 256 * MIB,
+                volume_used_bytes: 128 * MIB,
+                volume_free_bytes: 128 * MIB,
+                os_available_free_bytes: 64 * MIB,
+                ntfs_reserved_bytes: bytes,
+                ..Default::default()
+            };
+            let expected = format!("ntfs_reserved={expected} |");
+            let live = rep.format_cli_report();
+            assert!(live.contains(&expected), "{live}");
+            let json = rep.to_json();
+            assert!(json.contains(&format!("\"ntfs_reserved_bytes\": {bytes},")));
+            assert_eq!(
+                ScanCompletenessReport::format_persisted_cli_report(&json),
+                Some(live)
+            );
+        }
+    }
+
+    #[test]
+    fn persisted_cli_reserve_does_not_promote_missing_or_malformed_values_to_zero() {
+        let report = ScanCompletenessReport {
+            scan_mode: ScanMode::MftDirect,
+            filesystem_type: "NTFS".into(),
+            volume_sampling_method: "FSCTL_GET_NTFS_VOLUME_DATA".into(),
+            volume_total_bytes: 8192,
+            volume_used_bytes: 4096,
+            volume_free_bytes: 4096,
+            os_available_free_bytes: 2048,
+            ..Default::default()
+        };
+        let json = report.to_json();
+        let field = "  \"ntfs_reserved_bytes\": 0,\n";
+        assert!(json.contains(field));
+        for replacement in [
+            "",
+            "  \"ntfs_reserved_bytes\": null,\n",
+            "  \"ntfs_reserved_bytes\": 0.5,\n",
+            "  \"ntfs_reserved_bytes\": 17.5,\n",
+        ] {
+            let input = json.replace(field, replacement);
+            let output = ScanCompletenessReport::format_persisted_cli_report(&input).unwrap();
+            assert!(output.contains("ntfs_reserved=not measured |"), "{output}");
         }
     }
 

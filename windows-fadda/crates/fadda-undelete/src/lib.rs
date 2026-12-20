@@ -30,7 +30,8 @@ pub use signatures::{
 };
 pub use tools::{
     create_byte_backup_from_reader, create_volume_byte_backup, query_disks_health,
-    snapshot_folders_to_vault, ByteBackupOutcome, DiskHealthInfo, VaultSnapshotSummary,
+    snapshot_folders_to_vault, ByteBackupOutcome, DiskHealthInfo, DiskHealthStatus,
+    VaultSnapshotSummary,
 };
 
 use fadda_core::crypto::sha256_hex;

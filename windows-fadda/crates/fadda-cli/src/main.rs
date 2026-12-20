@@ -1345,8 +1345,8 @@ fn run_completeness_inspect() {
 
     if let Some(ref txt) = cold_txt {
         println!("=== LAST COLD PROOF ({}) ===", cold_path.display());
-        if let Some(rep) = ScanCompletenessReport::from_json(txt) {
-            print!("{}", rep.format_cli_report());
+        if let Some(report) = ScanCompletenessReport::format_persisted_cli_report(txt) {
+            print!("{report}");
         }
         println!("{txt}");
     } else {
@@ -1358,8 +1358,8 @@ fn run_completeness_inspect() {
 
     if let Some(ref txt) = last_txt {
         println!("=== LAST SCAN / WARM STATE ({}) ===", last_path.display());
-        if let Some(rep) = ScanCompletenessReport::from_json(txt) {
-            print!("{}", rep.format_cli_report());
+        if let Some(report) = ScanCompletenessReport::format_persisted_cli_report(txt) {
+            print!("{report}");
         }
         println!("{txt}");
     }
