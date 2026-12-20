@@ -4468,7 +4468,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y,
         w,
         "نسخ الملفات واستعادتها",
-        "نقل ويندوز والبرامج والإعدادات بالكامل مش متاح هنا.",
+        "مش لنقل ويندوز أو البرامج أو الإعدادات.",
         Some((
             if state.transfer_subtab == TransferSubTab::BackupRestore {
                 "تحديث الأقراص"
@@ -4686,7 +4686,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             b.card(hero);
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
-                "١. اعمل نسخة من ملفاتك",
+                "اعمل نسخة من ملفاتك",
                 right_line(10.0, 24.0),
                 16.0,
                 TextWeight::SemiBold,
@@ -4798,7 +4798,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             b.card(card);
             let right_line = |dy, h| Rect::new(card.x + 16.0, card.y + dy, card.w - 32.0, h);
             b.text(
-                "٢. استعد من نسخة محفوظة",
+                "استعد من نسخة موجودة",
                 right_line(10.0, 24.0),
                 16.0,
                 TextWeight::SemiBold,
@@ -5524,9 +5524,36 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     if state.undelete_subtab == UndeleteSubTab::Protection {
-        if let Some(ref status) = state.undelete_status {
-            b.status_banner(Rect::new(x, y, w, 42.0), status);
+        if let Some(notice) = &state.protection_notice {
+            use crate::state::ProtectionNoticeDetail;
+
+            b.status_banner(Rect::new(x, y, w, 42.0), &notice.status);
             y += 54.0;
+            match &notice.detail {
+                Some(ProtectionNoticeDetail::ImageOutput(path)) => {
+                    y = build_recovery_receipt_detail(
+                        b,
+                        x,
+                        y,
+                        w,
+                        "مسار ملف الصورة",
+                        &path.to_string_lossy(),
+                        false,
+                    );
+                }
+                Some(ProtectionNoticeDetail::ImageError(detail)) => {
+                    y = build_recovery_receipt_detail(
+                        b,
+                        x,
+                        y,
+                        w,
+                        "سبب تعذّر إنشاء الصورة",
+                        detail,
+                        true,
+                    );
+                }
+                None => {}
+            }
         }
         let compact = w <= 640.0 - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0;
         let vault_path = format!(r"{}\recovery_vault", state.storage_root_display);
@@ -5687,7 +5714,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             .eq_ignore_ascii_case(&state.appmove_target_drive);
         b.button(
             Rect::new(c2.x + 16.0, c2.y + 36.0, 176.0, 40.0),
-            if matches!(state.undelete_activity, Some(UndeleteActivity::ByteBackup)) {
+            if matches!(
+                state.undelete_activity,
+                Some(UndeleteActivity::ByteBackup { .. })
+            ) {
                 "جارٍ النسخ..."
             } else {
                 "إنشاء صورة خام .img"
@@ -7514,6 +7544,125 @@ mod tests {
     }
 
     #[test]
+    fn compact_protection_and_recovery_keep_distinct_receipts() {
+        use crate::state::WorkerEvent;
+        use fadda_undelete::ByteBackupOutcome;
+
+        let mut state = AppState::new("synthetic workspace".into(), true, false, false);
+        state.tab = ActiveTab::Undelete;
+        state.set_undelete_source_drive("E".into());
+        const RECOVERY_PATH: &str = r"T:\Synthetic recovery folder";
+        const IMAGE_PATH: &str = r"Z:\Synthetic image folder\capture.img";
+        const RECOVERY_NAME: &str = "synthetic-restored-name.txt";
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let rendered = |scene: &Scene, exact: &str, rtl: bool| {
+            scene.cmds.iter().any(|cmd| {
+                matches!(cmd,
+                DrawCmd::Text { text, rtl: actual, .. } if text == exact && *actual == rtl)
+            })
+        };
+        let has_text = |scene: &Scene, part: &str| {
+            scene.cmds.iter().any(|cmd| {
+                matches!(cmd,
+                DrawCmd::Text { text, .. } if text.contains(part))
+            })
+        };
+        let start_image = |state: &mut AppState, accepted| {
+            state.note_undelete_enqueue(
+                UndeleteActivity::ByteBackup {
+                    source_drive: "E".into(),
+                },
+                accepted,
+            );
+        };
+
+        state.note_undelete_enqueue(
+            UndeleteActivity::Save {
+                destination: RECOVERY_PATH.into(),
+            },
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            uncertain_cnt: 0,
+            fail_cnt: 0,
+            first_error: None,
+            single_saved_name: Some(RECOVERY_NAME.into()),
+        });
+        let recovery = build(&state);
+        assert!(rendered(&recovery, RECOVERY_PATH, false));
+        assert!(rendered(&recovery, RECOVERY_NAME, false));
+        state.undelete_subtab = UndeleteSubTab::Protection;
+        assert!(!has_text(&build(&state), RECOVERY_NAME));
+
+        for (bytes_imaged, summary) in [
+            (
+                37,
+                "صورة خام جزئية من وحدة E: (37 بايت). اكتمال المصدر مش متحقق منه.",
+            ),
+            (0, "ما اتكتبش أي بايت من وحدة E: (0 بايت)."),
+        ] {
+            start_image(&mut state, true);
+            state.apply_event(WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome {
+                output_path: IMAGE_PATH.into(),
+                bytes_imaged,
+                sha256: String::new(),
+                message_ar: format!("backend message with {IMAGE_PATH}"),
+            })));
+            let protection = build(&state);
+            assert!(rendered(&protection, summary, true));
+            assert!(rendered(&protection, "مسار ملف الصورة", true));
+            assert!(rendered(&protection, IMAGE_PATH, false));
+            assert!(!has_text(&protection, "backend message with"));
+            assert!(!has_text(&protection, RECOVERY_NAME));
+        }
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        let recovery = build(&state);
+        assert!(rendered(&recovery, RECOVERY_PATH, false));
+        assert!(rendered(&recovery, RECOVERY_NAME, false));
+        assert!(!has_text(&recovery, IMAGE_PATH));
+
+        state.undelete_subtab = UndeleteSubTab::Protection;
+        start_image(&mut state, false);
+        assert!(!state.undelete_busy());
+        assert!(rendered(&build(&state), "تعذّر بدء العملية", true));
+        assert!(!has_text(&build(&state), IMAGE_PATH));
+        assert!(state.visible_recovery_save_details().is_some());
+        start_image(&mut state, true);
+        state.set_undelete_source_drive("H".into());
+        state.apply_event(WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome {
+            output_path: IMAGE_PATH.into(),
+            bytes_imaged: 37,
+            sha256: String::new(),
+            message_ar: String::new(),
+        })));
+        let after_source_change = build(&state);
+        assert!(rendered(
+            &after_source_change,
+            "صورة خام جزئية من وحدة E: (37 بايت). اكتمال المصدر مش متحقق منه.",
+            true,
+        ));
+        assert!(rendered(&after_source_change, IMAGE_PATH, false));
+
+        start_image(&mut state, true);
+        const ERROR: &str = "synthetic image error";
+        state.apply_event(WorkerEvent::ByteBackupDone(Err(ERROR.into())));
+        let protection = build(&state);
+        assert!(rendered(&protection, "إنشاء الصورة الخام ما اكتملش.", true));
+        assert!(rendered(&protection, ERROR, true));
+        assert!(!has_text(&protection, IMAGE_PATH));
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        let recovery = build(&state);
+        assert!(!has_text(&recovery, ERROR));
+        assert!(!has_text(&recovery, RECOVERY_NAME));
+        assert!(rendered(
+            &recovery,
+            "اختار قرص واضغط «فحص سريع» لعرض النتائج.",
+            true
+        ));
+    }
+
+    #[test]
     fn protection_home_route_discloses_bounded_vault_and_partial_volume_image() {
         let mut st = AppState::new(r"G:\FaddaData".into(), false, false, true);
         st.home_more = true;
@@ -8746,6 +8895,9 @@ mod tests {
 
     #[test]
     fn transfer_guides_first_backup_and_restores_only_listed_archives() {
+        const SCOPE: &str = "مش لنقل ويندوز أو البرامج أو الإعدادات.";
+        const CREATE_TITLE: &str = "اعمل نسخة من ملفاتك";
+        const RESTORE_TITLE: &str = "استعد من نسخة موجودة";
         let mut state = AppState::new(r"G:\FaddaData".into(), true, false, false);
         state.tab = ActiveTab::Transfer;
         state.appmove_target_drive = "H".into();
@@ -8775,6 +8927,14 @@ mod tests {
             scene.hits.iter().find(|hit| &hit.action == action)
         }
         let unconfirmed = build(&state);
+        for label in [SCOPE, CREATE_TITLE, RESTORE_TITLE] {
+            assert!(
+                unconfirmed.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, rtl: true, .. } if text == label
+                )),
+                "missing unnumbered Transfer scope or choice: {label}"
+            );
+        }
         let approval = UiAction::ConfirmArchiveTarget("H".into());
         let approve = pointer_target(&unconfirmed, &approval)
             .expect("the archive drive is only proposed")
@@ -8788,11 +8948,7 @@ mod tests {
         );
         state.confirm_archive_destination("H");
         let empty = build(&state);
-        let boundary = text_rect(
-            &empty,
-            "نقل ويندوز والبرامج والإعدادات بالكامل مش متاح",
-            true,
-        );
+        let boundary = text_rect(&empty, SCOPE, true);
         let create = pointer_target(&empty, &UiAction::CreatePersonalBackup("H".into()))
             .expect("first useful action while idle")
             .rect;
@@ -8800,13 +8956,13 @@ mod tests {
             empty.hit_test(create.x + 4.0, create.y + 4.0),
             Some(&UiAction::CreatePersonalBackup("H".into()))
         );
-        let heading = text_rect(&empty, "١. اعمل نسخة من ملفاتك", true);
+        let heading = text_rect(&empty, CREATE_TITLE, true);
         let source = text_rect(&empty, "المستندات وسطح المكتب والصور", true);
         let manual_carry = "انقل ملف النسخة بنفسك.";
         assert_eq!(text_rect(&empty, manual_carry, true), source);
         let disclosure_text = "ملف النسخة غير مشفّر. احفظه في مكان خاص.";
         let disclosure = text_rect(&empty, disclosure_text, true);
-        let restore = text_rect(&empty, "٢. استعد من نسخة محفوظة", true);
+        let restore = text_rect(&empty, RESTORE_TITLE, true);
         let next = text_rect(&empty, "القائمة. دي بتدور في المجلد ده بس.", true);
         let list_path = Path::new(&state.storage_root_display).join("backups");
         let list_folder = empty
@@ -8851,6 +9007,10 @@ mod tests {
             .any(|hit| matches!(hit.action, UiAction::RestoreBackup(_, _))));
 
         let compact = build_scene(&state, 640.0, 460.0, None, None);
+        for label in [SCOPE, CREATE_TITLE, RESTORE_TITLE] {
+            let rect = text_rect(&compact, label, true);
+            assert_eq!(compact.content_viewport.intersect(rect), Some(rect));
+        }
         let compact_disclosure = text_rect(&compact, disclosure_text, true);
         let compact_manual = text_rect(&compact, manual_carry, true);
         assert!(compact_manual.bottom() <= compact_disclosure.y);
@@ -8879,6 +9039,8 @@ mod tests {
             entry_count: 3,
             archive_bytes: 1234,
         });
+        // A listed archive can be restored after drive approval without a prior Create.
+        assert!(state.displayed_created_archive_path().is_none());
         let ready = build(&state);
         text_rect(&ready, disclosure_text, true);
         text_rect(&ready, manual_carry, true);

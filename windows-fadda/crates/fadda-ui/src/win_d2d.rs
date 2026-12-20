@@ -1656,10 +1656,13 @@ impl WindowHost {
             }
             UiAction::RunByteBackup => {
                 if !self.state.undelete_busy() {
+                    let source_drive = self.state.undelete_source_drive.clone();
                     self.queue_undelete(
-                        UndeleteActivity::ByteBackup,
+                        UndeleteActivity::ByteBackup {
+                            source_drive: source_drive.clone(),
+                        },
                         WorkerCmd::RunByteBackup {
-                            source_drive: self.state.undelete_source_drive.clone(),
+                            source_drive,
                             target_drive: self.state.appmove_target_drive.clone(),
                         },
                     );
@@ -3961,13 +3964,13 @@ mod tests {
         let _com = init_com();
         let mut d2d = D2dResources::new().expect("headless Direct2D + DirectWrite");
         for expected in [
-            "نقل ويندوز والبرامج والإعدادات بالكامل",
+            "مش لنقل ويندوز أو البرامج أو الإعدادات.",
             "تحديث الأقراص",
-            "١. اعمل نسخة من ملفاتك",
+            "اعمل نسخة من ملفاتك",
             "بيجمع الملفات اللي يقدر يقراها",
             "إنشاء نسخة ملفات",
             r"H:\FaddaData\backups",
-            "٢. استعد من نسخة محفوظة",
+            "استعد من نسخة موجودة",
             "مفيش نسخ ظاهرة في القائمة",
             r"G:\FaddaData\backups",
         ] {

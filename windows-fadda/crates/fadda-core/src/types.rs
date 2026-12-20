@@ -1614,6 +1614,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_warm_cli_receipt_reports_bytes_without_startup_timing() {
+        // A saved completeness receipt can carry large index totals without
+        // recording either process startup or elapsed time.
+        let legacy = r#"{
+            "scan_mode": "USN_INCREMENTAL",
+            "base_index_mode": "MFT_DIRECT",
+            "indexed_files": 3,
+            "indexed_logical_bytes": 3221225472,
+            "indexed_allocated_bytes": 2147483648
+        }"#;
+        let cli = ScanCompletenessReport::format_persisted_cli_report(legacy).unwrap();
+        assert!(cli.contains("scan_mode=USN_INCREMENTAL (base_index=MFT_DIRECT)"));
+        assert!(cli.contains("files=3 logical=3.00 GB allocated=2.00 GB"));
+        assert!(cli.contains("Allocation basis: estimated"));
+        let lower = cli.to_ascii_lowercase();
+        for unsupported in ["startup", "elapsed", "throughput", "gb/s", "b/s"] {
+            assert!(!lower.contains(unsupported), "{cli}");
+        }
+    }
+
+    #[test]
     fn completeness_report_json_roundtrip_and_baseline_drift() {
         let mut rep = ScanCompletenessReport {
             scan_mode: ScanMode::MftDirect,

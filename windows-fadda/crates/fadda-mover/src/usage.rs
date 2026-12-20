@@ -13,7 +13,7 @@ pub enum AppUsageStatus {
     Active,
     /// Last opened 31–89 days ago.
     RarelyUsed,
-    /// Unused for 90+ days (or installed 60+ days ago with zero usage evidence) — recommended to uninstall or move.
+    /// The last observed use was at least 90 days ago; shown for usage review.
     UnusedRecommendRemove,
     /// Not enough telemetry to determine usage confidently.
     Unknown,
@@ -130,7 +130,7 @@ impl UsageSnapshot {
     }
 }
 
-/// Classify usage status from last-used timestamp (or install date fallback) against `now_secs`.
+/// Classify observed use; without a launch observation, retain install age for display only.
 pub fn classify_usage(
     last_used_secs: Option<u64>,
     install_date_unix: Option<u64>,
@@ -158,9 +158,6 @@ pub fn classify_usage(
         } else {
             0
         };
-        if age_days >= 60 {
-            return (AppUsageStatus::UnusedRecommendRemove, Some(age_days));
-        }
         return (AppUsageStatus::Unknown, Some(age_days));
     }
 
@@ -819,14 +816,19 @@ mod tests {
             classify_usage(Some(now - 45 * 86_400), None, now),
             (AppUsageStatus::RarelyUsed, Some(45))
         );
-        assert_eq!(
-            classify_usage(Some(now - 120 * 86_400), None, now),
-            (AppUsageStatus::UnusedRecommendRemove, Some(120))
-        );
-        assert_eq!(
-            classify_usage(None, Some(now - 95 * 86_400), now),
-            (AppUsageStatus::UnusedRecommendRemove, Some(95))
-        );
+    }
+
+    #[test]
+    fn old_install_without_launch_evidence_stays_unknown() {
+        let now = 1_800_000_000_u64;
+        let old = now - 120 * 86_400;
+        let unobserved = classify_usage(None, Some(old), now);
+        let observed = classify_usage(Some(old), Some(old), now);
+
+        assert_eq!(unobserved, (AppUsageStatus::Unknown, Some(120)));
+        assert!(!unobserved.0.is_unused_candidate());
+        assert_eq!(observed, (AppUsageStatus::UnusedRecommendRemove, Some(120)));
+        assert!(observed.0.is_unused_candidate());
     }
 
     #[test]

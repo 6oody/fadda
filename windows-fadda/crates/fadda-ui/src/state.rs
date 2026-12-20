@@ -84,6 +84,19 @@ pub(crate) struct RecoverySaveDetails {
     pub(crate) first_error: Option<String>,
 }
 
+/// The latest Vault or raw-image outcome, independent of Recovery saves/scans.
+#[derive(Debug, Clone)]
+pub(crate) struct ProtectionNotice {
+    pub(crate) status: StatusBanner,
+    pub(crate) detail: Option<ProtectionNoticeDetail>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ProtectionNoticeDetail {
+    ImageOutput(PathBuf),
+    ImageError(String),
+}
+
 pub(crate) const LAN_RECEIVE_PAUSED_AR: &str = "استقبال الملفات عبر الشبكة مش متاح مؤقتًا.";
 
 /// Backend interface connecting the pure-Rust native GUI to the real Rust engines.
@@ -1090,7 +1103,7 @@ pub(crate) enum UndeleteActivity {
     Save { destination: PathBuf },
     DiskHealth,
     VaultSnapshot,
-    ByteBackup,
+    ByteBackup { source_drive: String },
 }
 
 /// The last Data Rescue outcome. Only a successful copy has a saved path.
@@ -1208,6 +1221,7 @@ pub struct AppState {
     pub selected_undelete_ids: HashSet<String>,
     pub undelete_status: Option<StatusBanner>,
     recovery_save_details: Option<RecoverySaveDetails>,
+    pub(crate) protection_notice: Option<ProtectionNotice>,
 
     // Global banner / scroll / spinner animation phase
     pub global_banner: Option<StatusBanner>,
@@ -1297,6 +1311,7 @@ impl AppState {
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
             recovery_save_details: None,
+            protection_notice: None,
             global_banner: None,
             scroll_offsets: [0.0; ActiveTab::ALL.len()],
             anim_tick: 0,
@@ -1793,6 +1808,7 @@ impl AppState {
             self.analyzed_items.clear();
             self.clear_undelete_results();
             self.undelete_status = None;
+            self.protection_notice = None;
             self.disk_health_status = None;
             return;
         }
@@ -2332,31 +2348,59 @@ impl AppState {
             }
             WorkerEvent::VaultSnapshotDone(res) => {
                 self.undelete_activity = None;
-                self.undelete_status = Some(match res {
-                    Ok(v) => StatusBanner {
-                        tone: if v.copied_files > 0 && v.same_length_unverified_entries == 0 {
-                            StatusTone::Success
-                        } else {
-                            StatusTone::Info
+                self.protection_notice = Some(ProtectionNotice {
+                    status: match res {
+                        Ok(v) => StatusBanner {
+                            tone: if v.copied_files > 0 && v.same_length_unverified_entries == 0 {
+                                StatusTone::Success
+                            } else {
+                                StatusTone::Info
+                            },
+                            text: v.message_ar,
                         },
-                        text: v.message_ar,
+                        Err(e) => StatusBanner {
+                            tone: StatusTone::Error,
+                            text: e,
+                        },
                     },
-                    Err(e) => StatusBanner {
-                        tone: StatusTone::Error,
-                        text: e,
-                    },
+                    detail: None,
                 });
             }
             WorkerEvent::ByteBackupDone(res) => {
-                self.undelete_activity = None;
-                self.undelete_status = Some(match res {
-                    Ok(b) => StatusBanner {
-                        tone: StatusTone::Success,
-                        text: b.message_ar,
-                    },
-                    Err(e) => StatusBanner {
-                        tone: StatusTone::Error,
-                        text: e,
+                let source_label = match self.undelete_activity.take() {
+                    Some(UndeleteActivity::ByteBackup { source_drive })
+                        if source_drive.len() == 1
+                            && source_drive.as_bytes()[0].is_ascii_alphabetic() =>
+                    {
+                        format!(" من وحدة {}:", source_drive.to_ascii_uppercase())
+                    }
+                    _ => String::new(),
+                };
+                self.protection_notice = Some(match res {
+                    Ok(b) => {
+                        let bytes = b.bytes_imaged;
+                        ProtectionNotice {
+                            status: if bytes == 0 {
+                                StatusBanner {
+                                    tone: StatusTone::Info,
+                                    text: format!("ما اتكتبش أي بايت{source_label} (0 بايت)."),
+                                }
+                            } else {
+                                StatusBanner {
+                                    tone: StatusTone::Success,
+                                    text: format!("صورة خام جزئية{source_label} ({bytes} بايت). اكتمال المصدر مش متحقق منه."),
+                                }
+                            },
+                            detail: (!b.output_path.as_os_str().is_empty())
+                                .then_some(ProtectionNoticeDetail::ImageOutput(b.output_path)),
+                        }
+                    }
+                    Err(e) => ProtectionNotice {
+                        status: StatusBanner {
+                            tone: StatusTone::Error,
+                            text: "إنشاء الصورة الخام ما اكتملش.".into(),
+                        },
+                        detail: Some(ProtectionNoticeDetail::ImageError(e)),
                     },
                 });
             }
@@ -2385,19 +2429,24 @@ impl AppState {
 
     #[cfg(any(windows, test))]
     pub(crate) fn note_undelete_enqueue(&mut self, activity: UndeleteActivity, accepted: bool) {
-        let status = if matches!(activity, UndeleteActivity::DiskHealth) {
-            &mut self.disk_health_status
-        } else {
-            &mut self.undelete_status
-        };
+        let status = (!accepted).then(|| StatusBanner {
+            tone: StatusTone::Error,
+            text: "تعذّر بدء العملية".into(),
+        });
+        match &activity {
+            UndeleteActivity::DiskHealth => self.disk_health_status = status,
+            UndeleteActivity::Scan { .. } | UndeleteActivity::Save { .. } => {
+                self.undelete_status = status;
+            }
+            UndeleteActivity::VaultSnapshot | UndeleteActivity::ByteBackup { .. } => {
+                self.protection_notice = status.map(|status| ProtectionNotice {
+                    status,
+                    detail: None,
+                });
+            }
+        }
         if accepted {
-            *status = None;
             self.undelete_activity = Some(activity);
-        } else {
-            *status = Some(StatusBanner {
-                tone: StatusTone::Error,
-                text: "تعذّر بدء العملية".into(),
-            });
         }
     }
 
@@ -3315,7 +3364,7 @@ mod tests {
                 message_ar: "vault receipt".into(),
             })));
             assert_eq!(
-                state.undelete_status.as_ref().unwrap(),
+                &state.protection_notice.as_ref().unwrap().status,
                 &StatusBanner {
                     tone,
                     text: "vault receipt".into(),
