@@ -982,24 +982,13 @@ impl WindowHost {
                     self.hovered.as_ref(),
                     self.pressed.as_ref(),
                 );
-                if let Some(target) = self
+                if let Some(overlay) = self
                     .keyboard_focus
                     .as_ref()
-                    .and_then(|focus| scene.keyboard_target(focus))
+                    .and_then(|focus| scene.keyboard_focus_overlay(focus, self.state.theme))
                 {
-                    let rect = target.rect;
-                    let ring = if self.state.theme.is_dark() {
-                        Color::rgb(147, 197, 253)
-                    } else {
-                        Color::rgb(30, 64, 175)
-                    };
                     scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
-                    scene.cmds.push(DrawCmd::StrokeRoundedRect {
-                        rect,
-                        radius: 7.0,
-                        width: 2.5,
-                        color: ring,
-                    });
+                    scene.cmds.push(overlay);
                     scene.cmds.push(DrawCmd::PopClip);
                 }
                 // Commit the Overview's already-clamped geometry to the scroll state.

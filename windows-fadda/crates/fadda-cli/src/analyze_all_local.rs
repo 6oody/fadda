@@ -811,6 +811,54 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_receipt_keeps_completed_counts_and_rejects_late_counts() {
+        use fadda_ui::batch_scan::{BatchPlan, ScanEpoch, ScanEvent, Update};
+        use std::sync::Arc;
+
+        let (x, y, z) = (fake_volume('X'), fake_volume('Y'), fake_volume('Z'));
+        let epoch = ScanEpoch(5);
+        let plan = BatchPlan::new(epoch, vec![x.clone(), y.clone(), z.clone()]).unwrap();
+        let mut results = BatchView::new(&plan);
+        let event = |update| ScanEvent { epoch, update };
+        let counts = |files, logical_bytes| {
+            Arc::new(walk::Counts {
+                files,
+                dirs: 1,
+                logical_bytes,
+                ..Default::default()
+            })
+        };
+
+        assert!(results.apply(event(Update::Started(x.clone()))));
+        assert!(results.apply(event(Update::Completed(x.clone(), counts(5, 43_008)))));
+        assert!(results.apply(event(Update::Started(y.clone()))));
+        results.request_cancel();
+        assert!(!results.apply(event(Update::Completed(y.clone(), counts(99, 999_999)))));
+        assert_eq!(results.finished(), None);
+        assert!(results.apply(event(Update::Finished { cancelled: false })));
+        assert_eq!(results.finished(), Some(true));
+
+        assert_receipt(
+            vec![
+                (b'X', Slot::Verified(x)),
+                (b'Y', Slot::Verified(y)),
+                (b'Z', Slot::Verified(z)),
+            ],
+            Some(&results),
+            130,
+            &[
+                (
+                    "stdout",
+                    "X: status=complete files=5 dirs=1 logical_bytes=43008 skipped=0 errors=0\n",
+                ),
+                ("stdout", "Y: status=interrupted\n"),
+                ("stdout", "Z: status=not_scanned\n"),
+                ("stdout", "batch=cancelled\n"),
+            ],
+        );
+    }
+
+    #[test]
     fn count_in_memory_and_cancel_without_a_partial_report() {
         let fixture = Fixture::create();
         let nested = fixture.0.join("nested");

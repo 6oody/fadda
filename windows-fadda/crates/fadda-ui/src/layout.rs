@@ -410,6 +410,43 @@ impl Scene {
         self.keyboard_targets.iter().find(|h| &h.action == action)
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn keyboard_focus_overlay(
+        &self,
+        action: &UiAction,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let target = self.keyboard_target(action)?.rect;
+        let (rect, width, color) = if *action == UiAction::ConfirmClean {
+            // Keep both edges of the stronger ring against the green button,
+            // away from the nearby caveat and the unchanged Cancel target.
+            const INSET: f32 = 2.0;
+            (
+                Rect::new(
+                    target.x + INSET,
+                    target.y + INSET,
+                    target.w - 2.0 * INSET,
+                    target.h - 2.0 * INSET,
+                ),
+                3.0,
+                Color::WHITE,
+            )
+        } else {
+            let color = if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            };
+            (target, 2.5, color)
+        };
+        Some(DrawCmd::StrokeRoundedRect {
+            rect,
+            radius: 7.0,
+            width,
+            color,
+        })
+    }
+
     /// Reveals both profile actions without assigning or activating focus.
     pub fn reveal_advisory_controls(&self) -> Option<f32> {
         self.reveal_advisory_band(None)
@@ -5967,6 +6004,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
                 // Recoverability pill next to size
                 let (rbg, rfg, rlbl) = match file.recoverability {
+                    Recoverability::Recoverable if file.scan_source == ScanSource::DeepCarve => {
+                        (p.card_alt, p.muted, "مقطع غير مؤكّد")
+                    }
                     Recoverability::Recoverable => (p.card_alt, p.muted, "استرجاع محتمل"),
                     // The same classification includes entries with no allocation evidence.
                     Recoverability::PartiallyOverwritten => {
@@ -7988,6 +8028,87 @@ mod tests {
     }
 
     #[test]
+    fn compact_safe_confirm_focus_mark_contrasts_after_cancel_in_both_themes() {
+        use crate::state::CleanupSelection;
+
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|drive| drive.letter == "G");
+        let selection = CleanupSelection {
+            scan_id: 73,
+            drive: "G".into(),
+            paths: vec![r"G:\Sandbox\synthetic.bin".into()],
+            estimated_bytes: 4,
+        };
+        state.pending_clean = Some(selection.clone());
+        let confirm = UiAction::ConfirmClean;
+        let cancel = UiAction::CancelConfirmClean;
+        let top = build_scene(&state, 640.0, 460.0, None, None);
+        state.set_current_scroll(top.reveal_keyboard_target(&confirm).unwrap());
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (hovered, pressed) in [(false, false), (true, false), (true, true)] {
+                let scene = build_scene(
+                    &state,
+                    640.0,
+                    460.0,
+                    hovered.then_some(&confirm),
+                    pressed.then_some(&confirm),
+                );
+                let from = scene.next_keyboard_target(None, false).unwrap();
+                assert_eq!(from.action, cancel);
+                assert!(matches!(
+                    scene.keyboard_focus_overlay(&cancel, theme),
+                    Some(DrawCmd::StrokeRoundedRect { rect, width: 2.5, .. }) if rect == from.rect
+                ));
+                let to = scene
+                    .next_keyboard_target(Some(&from.action), false)
+                    .unwrap();
+                assert_eq!(to.action, confirm);
+                let fill = scene
+                    .cmds
+                    .iter()
+                    .find_map(|paint| match paint {
+                        DrawCmd::FillRoundedRect { rect, color, .. } if *rect == to.rect => {
+                            Some(*color)
+                        }
+                        _ => None,
+                    })
+                    .expect("production confirm button fill");
+                let Some(DrawCmd::StrokeRoundedRect {
+                    rect, width, color, ..
+                }) = scene.keyboard_focus_overlay(&confirm, theme)
+                else {
+                    panic!("confirm must have a focus indicator");
+                };
+                let ratio = text_contrast(color, fill);
+                assert!(
+                    ratio >= 3.0,
+                    "{theme:?} hovered={hovered} pressed={pressed}: focus paint vs fill {ratio:.2}"
+                );
+                // The inset must leave the button fill visible on both sides
+                // of the stroke, never use the caveat or Cancel as its backdrop.
+                assert!(rect.x >= to.rect.x + 2.0 && rect.right() <= to.rect.right() - 2.0);
+                assert!(rect.y >= to.rect.y + 2.0 && rect.bottom() <= to.rect.bottom() - 2.0);
+                assert!(width >= 3.0);
+                assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                for target in [from, to] {
+                    let r = target.rect;
+                    assert_eq!(
+                        scene.hit_test(r.x + r.w / 2.0, r.y + r.h / 2.0),
+                        Some(&target.action)
+                    );
+                }
+            }
+        }
+        assert_eq!(state.pending_clean.as_ref(), Some(&selection));
+        state.cleaner_busy = true;
+        let busy = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(busy.keyboard_focus_overlay(&confirm, state.theme).is_none());
+    }
+
+    #[test]
     fn compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls() {
         use crate::state::CleanupSelection;
 
@@ -9471,6 +9592,52 @@ mod tests {
             assert_eq!(save.is_some(), can_save);
             if let Some(save) = save {
                 assert!(save.rect.intersect(shortcut).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_badge_distinguishes_deep_fragment_from_quick_candidate() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.selected_undelete_ids.clear();
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        let id = report.files[0].id.clone();
+        assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
+
+        for (source, expected, not_expected) in [
+            (ScanSource::QuickMft, "استرجاع محتمل", "مقطع غير مؤكّد"),
+            (ScanSource::DeepCarve, "مقطع غير مؤكّد", "استرجاع محتمل"),
+        ] {
+            let report = state.undelete_report.as_mut().unwrap();
+            report.scan_source = source;
+            let row = &mut report.files[0];
+            row.scan_source = source;
+            if source == ScanSource::DeepCarve {
+                row.original_path = None;
+                row.mft_record = None;
+            }
+
+            for width in [640.0, 820.0] {
+                let scene = build_scene(&state, width, 720.0, None, None);
+                let has_text = |expected: &str| {
+                    scene.cmds.iter().any(|cmd| {
+                        matches!(
+                            cmd, DrawCmd::Text { text, rtl: true, .. } if text == expected
+                        )
+                    })
+                };
+                assert!(has_text(expected));
+                assert!(!has_text(not_expected));
+                assert!(!has_text("سليم"));
+                assert!(scene.hits.iter().any(|hit| matches!(
+                    &hit.action, UiAction::ToggleUndeleteSelect(row_id) if row_id == &id
+                )));
+                assert!(!scene
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::RunUndeleteRecover));
             }
         }
     }
