@@ -15,9 +15,9 @@ use fadda_core::{
     TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
-    AppUsageStatus, ArchiveRestoreError, BackupArchiveSummary, BackupOutcome, DetectedApp,
-    DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo,
-    RescueOutcome,
+    AppUsageStatus, ArchiveRestoreError, ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
+    BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey, LanTransferSummary,
+    MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -171,6 +171,14 @@ pub trait DesktopGuiBackend: Send {
     ) -> Result<BackupOutcome, ArchiveRestoreError> {
         self.restore_backup(archive_path, target_drive)
             .map_err(ArchiveRestoreError::Other)
+    }
+    fn restore_backup_with_write_prefix(
+        &mut self,
+        archive_path: &Path,
+        target_drive: &str,
+    ) -> Result<BackupOutcome, ArchiveRestoreWriteFailure> {
+        self.restore_backup_reported(archive_path, target_drive)
+            .map_err(ArchiveRestoreWriteFailure::from)
     }
     fn scan_offline_drive(&mut self, _drive_letter: &str) -> Vec<OfflineProfileEntry> {
         Vec::new()
@@ -709,18 +717,57 @@ fn summarize_undelete_saves(
 }
 
 pub fn spawn_worker<F>(
-    mut backend: Box<dyn DesktopGuiBackend>,
+    backend: Box<dyn DesktopGuiBackend>,
     notify_ui: F,
 ) -> (Sender<WorkerCmd>, Receiver<WorkerEvent>)
 where
     F: Fn() + Send + 'static,
 {
+    spawn_worker_with(backend, notify_ui, false, |event, _| event)
+}
+
+// Counted restore details stay coupled to their exact event without changing
+// the public WorkerEvent enum or the public spawn_worker's receiver type.
+#[cfg(windows)]
+pub(crate) struct DesktopWorkerMessage {
+    pub(crate) event: WorkerEvent,
+    pub(crate) archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_desktop_worker<F>(
+    backend: Box<dyn DesktopGuiBackend>,
+    notify_ui: F,
+) -> (Sender<WorkerCmd>, Receiver<DesktopWorkerMessage>)
+where
+    F: Fn() + Send + 'static,
+{
+    spawn_worker_with(backend, notify_ui, true, |event, archive_written_prefix| {
+        DesktopWorkerMessage {
+            event,
+            archive_written_prefix,
+        }
+    })
+}
+
+fn spawn_worker_with<F, T, Pack>(
+    mut backend: Box<dyn DesktopGuiBackend>,
+    notify_ui: F,
+    include_write_prefix: bool,
+    pack: Pack,
+) -> (Sender<WorkerCmd>, Receiver<T>)
+where
+    F: Fn() + Send + 'static,
+    T: Send + 'static,
+    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>) -> T + Send + 'static,
+{
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
-    let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
+    let (evt_tx, evt_rx) = mpsc::channel::<T>();
 
     std::thread::spawn(move || {
         let mut last_scan: Option<(u64, String)> = None;
         while let Ok(cmd) = cmd_rx.recv() {
+            let mut archive_written_prefix = None;
             let evt = match cmd {
                 WorkerCmd::Init => {
                     let drives = backend.list_drives();
@@ -735,7 +782,10 @@ where
                 WorkerCmd::RefreshDrives => Some(WorkerEvent::Drives(backend.list_drives())),
                 WorkerCmd::RunFastOverview(job) => {
                     fast_overview::run(job, |event| {
-                        if evt_tx.send(WorkerEvent::FastOverview(event)).is_ok() {
+                        if evt_tx
+                            .send(pack(WorkerEvent::FastOverview(event), None))
+                            .is_ok()
+                        {
                             notify_ui();
                         }
                     });
@@ -956,11 +1006,21 @@ where
                     archive_path,
                     target_drive,
                 } => {
-                    let result = backend.restore_backup_reported(&archive_path, &target_drive);
+                    let result = if include_write_prefix {
+                        backend.restore_backup_with_write_prefix(&archive_path, &target_drive)
+                    } else {
+                        backend
+                            .restore_backup_reported(&archive_path, &target_drive)
+                            .map_err(ArchiveRestoreWriteFailure::from)
+                    };
                     let backups = backend.list_backups();
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
-                        Err(error) => WorkerEvent::BackupRestoreFailed { error, backups },
+                        Err(failure) => {
+                            let (error, prefix) = failure.into_parts();
+                            archive_written_prefix = prefix;
+                            WorkerEvent::BackupRestoreFailed { error, backups }
+                        }
                     })
                 }
                 // Keep older queued actions fail-closed until the destination and
@@ -999,7 +1059,7 @@ where
                 )),
             };
             if let Some(ev) = evt {
-                let _ = evt_tx.send(ev);
+                let _ = evt_tx.send(pack(ev, archive_written_prefix));
                 notify_ui();
             }
         }
@@ -1040,6 +1100,10 @@ enum ArchiveOutcome {
         archive_path: PathBuf,
     },
     Restored(ArchiveRestoreReceipt),
+    RestoreStopped {
+        status: StatusBanner,
+        written_prefix: ArchiveRestoreWritePrefix,
+    },
 }
 
 /// Complete UI state rendered by the Direct2D layout engine.
@@ -1319,12 +1383,24 @@ impl AppState {
         }
     }
 
+    pub(crate) fn displayed_archive_written_prefix(&self) -> Option<ArchiveRestoreWritePrefix> {
+        if self.transfer_busy || self.transfer_subtab != TransferSubTab::BackupRestore {
+            return None;
+        }
+        match self.transfer_archive_outcome.as_ref() {
+            Some(ArchiveOutcome::RestoreStopped { written_prefix, .. }) => Some(*written_prefix),
+            _ => None,
+        }
+    }
+
     pub(crate) fn displayed_transfer_status(&self) -> Option<&StatusBanner> {
         match self.transfer_subtab {
             TransferSubTab::BackupRestore if !self.transfer_busy => {
                 match self.transfer_archive_outcome.as_ref() {
                     Some(
-                        ArchiveOutcome::Banner(status) | ArchiveOutcome::Created { status, .. },
+                        ArchiveOutcome::Banner(status)
+                        | ArchiveOutcome::Created { status, .. }
+                        | ArchiveOutcome::RestoreStopped { status, .. },
                     ) => Some(status),
                     _ => None,
                 }
@@ -1596,6 +1672,14 @@ impl AppState {
     }
 
     pub fn apply_event(&mut self, ev: WorkerEvent) {
+        self.apply_event_with_archive_prefix(ev, None);
+    }
+
+    pub(crate) fn apply_event_with_archive_prefix(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+    ) {
         match ev {
             WorkerEvent::ProfileAdvisory(completion) => {
                 self.profile_advisory.finish(completion);
@@ -1952,10 +2036,19 @@ impl AppState {
                     ArchiveRestoreError::DestinationOccupied(_) => StatusTone::Warning,
                     ArchiveRestoreError::Other(_) => StatusTone::Error,
                 };
-                self.transfer_archive_outcome = Some(ArchiveOutcome::Banner(StatusBanner {
+                let status = StatusBanner {
                     tone,
                     text: error.into_message_ar(),
-                }));
+                };
+                self.transfer_archive_outcome = Some(match archive_written_prefix {
+                    Some(written_prefix) if tone == StatusTone::Warning => {
+                        ArchiveOutcome::RestoreStopped {
+                            status,
+                            written_prefix,
+                        }
+                    }
+                    _ => ArchiveOutcome::Banner(status),
+                });
             }
             WorkerEvent::LanReceiveDone(res) => {
                 self.transfer_busy = false;
@@ -2724,6 +2817,14 @@ mod tests {
                 .unwrap_err(),
             LEGACY_ERR,
         );
+        let (legacy_error, prefix) = ArchiveOnly
+            .restore_backup_with_write_prefix(Path::new("existing.faddabak"), "H")
+            .unwrap_err()
+            .into_parts();
+        assert!(
+            matches!(legacy_error, ArchiveRestoreError::Other(message) if message == LEGACY_ERR)
+        );
+        assert_eq!(prefix, None);
         tx.send(WorkerCmd::RestoreBackup {
             archive_path: PathBuf::from("existing.faddabak"),
             target_drive: "H".into(),

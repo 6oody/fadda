@@ -71,6 +71,51 @@ impl From<&str> for ArchiveRestoreError {
     }
 }
 
+/// Earlier destination write calls that completed in this attempt only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveRestoreWritePrefix {
+    pub files_written: u64,
+    pub logical_bytes: u64,
+}
+
+/// Additive detail for a native restore receipt. A legacy error has no counted evidence.
+#[derive(Debug)]
+pub struct ArchiveRestoreWriteFailure {
+    error: ArchiveRestoreError,
+    written_before_stop: Option<ArchiveRestoreWritePrefix>,
+}
+
+impl ArchiveRestoreWriteFailure {
+    pub fn into_parts(self) -> (ArchiveRestoreError, Option<ArchiveRestoreWritePrefix>) {
+        (self.error, self.written_before_stop)
+    }
+
+    pub fn into_error(self) -> ArchiveRestoreError {
+        self.error
+    }
+}
+
+impl From<ArchiveRestoreError> for ArchiveRestoreWriteFailure {
+    fn from(error: ArchiveRestoreError) -> Self {
+        Self {
+            error,
+            written_before_stop: None,
+        }
+    }
+}
+
+impl From<String> for ArchiveRestoreWriteFailure {
+    fn from(message: String) -> Self {
+        ArchiveRestoreError::Other(message).into()
+    }
+}
+
+impl From<&str> for ArchiveRestoreWriteFailure {
+    fn from(message: &str) -> Self {
+        ArchiveRestoreError::Other(message.into()).into()
+    }
+}
+
 fn is_c_drive_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
     s.chars()
@@ -246,6 +291,15 @@ pub fn restore_backup_archive_reported(
     archive_path: &Path,
     dest_dir: &Path,
 ) -> Result<BackupOutcome, ArchiveRestoreError> {
+    restore_backup_archive_with_write_prefix(archive_path, dest_dir)
+        .map_err(ArchiveRestoreWriteFailure::into_error)
+}
+
+/// Same restore operation, with the completed write prefix if destination creation is refused.
+pub fn restore_backup_archive_with_write_prefix(
+    archive_path: &Path,
+    dest_dir: &Path,
+) -> Result<BackupOutcome, ArchiveRestoreWriteFailure> {
     if is_c_drive_path(dest_dir) {
         return Err("ممنوع الاستعادة المباشرة على القرص C: — اختر قرصاً آخر".into());
     }
@@ -275,7 +329,7 @@ pub fn restore_backup_archive_reported(
     fs::create_dir_all(dest_dir).map_err(|e| format!("تعذّر إنشاء مجلد الاستعادة: {e}"))?;
 
     let mut total_bytes = 0u64;
-    for _ in 0..entry_count {
+    for files_written in 0..entry_count {
         let rel_len = read_u32(&mut r)? as usize;
         if rel_len == 0 || rel_len > 4096 {
             return Err("مسار غير صالح داخل النسخة".into());
@@ -309,9 +363,17 @@ pub fn restore_backup_archive_reported(
         // and then open it in a mode that can truncate an existing file.
         let mut output = File::create_new(&target).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
-                ArchiveRestoreError::DestinationOccupied(format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي."))
+                // Every earlier iteration reached the successful write_all below.
+                // The refused leaf and later entries have not been written in this attempt.
+                ArchiveRestoreWriteFailure {
+                    error: ArchiveRestoreError::DestinationOccupied(format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي.")),
+                    written_before_stop: Some(ArchiveRestoreWritePrefix {
+                        files_written,
+                        logical_bytes: total_bytes,
+                    }),
+                }
             } else {
-                ArchiveRestoreError::Other(format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"))
+                ArchiveRestoreWriteFailure::from(format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"))
             }
         })?;
         output

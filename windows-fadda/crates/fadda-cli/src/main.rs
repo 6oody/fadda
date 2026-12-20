@@ -637,9 +637,42 @@ fn may_match_small_rule_or_sys(path: &Path) -> bool {
         || path_contains_ascii_ci(b, b"\\system volume information")
 }
 
+#[derive(Debug)]
+enum EngineStartupError {
+    GuardedWorkspaceUnavailable(std::io::Error),
+    Initialization(String),
+}
+
+impl std::fmt::Display for EngineStartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GuardedWorkspaceUnavailable(error) => write!(f, "{error}"),
+            Self::Initialization(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+fn initialize_engine<W, T>(
+    resolve_workspace: impl FnOnce() -> std::io::Result<W>,
+    initialize: impl FnOnce(W) -> Result<T, String>,
+) -> Result<T, EngineStartupError> {
+    // Preserve which stage failed without interpreting an error kind or message.
+    let workspace = resolve_workspace().map_err(EngineStartupError::GuardedWorkspaceUnavailable)?;
+    initialize(workspace).map_err(EngineStartupError::Initialization)
+}
+
 impl Engine {
     fn new(target_root: PathBuf) -> Result<Self, String> {
-        let storage = StorageRootResolver::resolve().map_err(|e| e.to_string())?;
+        Self::new_typed(target_root).map_err(|error| error.to_string())
+    }
+
+    fn new_typed(target_root: PathBuf) -> Result<Self, EngineStartupError> {
+        initialize_engine(StorageRootResolver::resolve, |storage| {
+            Self::initialize(target_root, storage)
+        })
+    }
+
+    fn initialize(target_root: PathBuf, storage: StorageRoot) -> Result<Self, String> {
         // Gate G5: verify model hash + Ed25519; on failure disable AI cleanly (rules-only fallback)
         let ai = match AiJudge::load_verified(EMBEDDED_MODEL_BYTES, true) {
             Ok(j) => Some(j),
@@ -1641,6 +1674,15 @@ impl DesktopGuiBackend for Engine {
         archive_path: &Path,
         target_drive: &str,
     ) -> Result<fadda_mover::BackupOutcome, fadda_mover::ArchiveRestoreError> {
+        self.restore_backup_with_write_prefix(archive_path, target_drive)
+            .map_err(fadda_mover::ArchiveRestoreWriteFailure::into_error)
+    }
+
+    fn restore_backup_with_write_prefix(
+        &mut self,
+        archive_path: &Path,
+        target_drive: &str,
+    ) -> Result<fadda_mover::BackupOutcome, fadda_mover::ArchiveRestoreWriteFailure> {
         let drv = target_drive
             .trim()
             .trim_end_matches(&[':', '\\', '/'][..])
@@ -1650,7 +1692,7 @@ impl DesktopGuiBackend for Engine {
         } else {
             self.storage.root.join("restored")
         };
-        fadda_mover::restore_backup_archive_reported(archive_path, &dest_dir)
+        fadda_mover::restore_backup_archive_with_write_prefix(archive_path, &dest_dir)
     }
 
     fn scan_offline_drive(&mut self, drive_letter: &str) -> Vec<fadda_mover::OfflineProfileEntry> {
@@ -1799,7 +1841,7 @@ fn main() {
 
     match args.get(1).map(|s| s.as_str()) {
         None => {
-            match Engine::new(if cfg!(windows) {
+            match Engine::new_typed(if cfg!(windows) {
                 PathBuf::from("C:\\")
             } else {
                 PathBuf::from(".")
@@ -2145,6 +2187,53 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use fadda_core::NtfsMetadataBreakdown;
+
+    #[test]
+    fn engine_startup_preserves_error_stage_and_exact_existing_message() {
+        use std::io::{Error, ErrorKind};
+
+        const DETAIL: &str = "G: write policy denied path";
+        let workspace_failure = initialize_engine(
+            || Err::<u8, _>(Error::new(ErrorKind::PermissionDenied, DETAIL)),
+            |_| -> Result<(), String> { panic!("bootstrap must not run after workspace denial") },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &workspace_failure,
+            EngineStartupError::GuardedWorkspaceUnavailable(error)
+                if error.kind() == ErrorKind::PermissionDenied
+        ));
+
+        let init_failure = initialize_engine(
+            || Ok(9_u8),
+            |workspace| {
+                assert_eq!(workspace, 9);
+                Err::<(), _>(DETAIL.into())
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &init_failure,
+            EngineStartupError::Initialization(detail) if detail == DETAIL
+        ));
+
+        for error in [workspace_failure, init_failure] {
+            assert_eq!(error.to_string(), DETAIL);
+            assert_eq!(
+                format!("Fadda engine initialization error: {error}"),
+                "Fadda engine initialization error: G: write policy denied path"
+            );
+        }
+    }
+
+    #[test]
+    fn engine_startup_passes_the_resolved_workspace_to_bootstrap_once() {
+        let workspace = String::from("synthetic token, not a path");
+        let resolved_token = workspace.as_ptr();
+        let output = initialize_engine(|| Ok(workspace), Ok).unwrap();
+        assert_eq!(output.as_ptr(), resolved_token);
+        assert_eq!(output, "synthetic token, not a path");
+    }
 
     #[test]
     fn smart_quarantine_receipt_counts_every_selection_without_exposing_reasons() {

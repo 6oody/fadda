@@ -4519,6 +4519,56 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
     }
+    if let Some(prefix) = state.displayed_archive_written_prefix() {
+        let reread_note = prefix.files_written > 0;
+        let card = Rect::new(x, y, w, if reread_note { 76.0 } else { 54.0 });
+        b.card(card);
+        for (idx, (label, value)) in [
+            ("ملفات اتكتبت قبل التوقف", prefix.files_written.to_string()),
+            ("حجمها المنطقي", format!("{} B", prefix.logical_bytes)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row_y = y + 5.0 + idx as f32 * 22.0;
+            b.text(
+                label,
+                Rect::new(x + 148.0, row_y, w - 160.0, 21.0),
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                value,
+                Rect::new(x + 12.0, row_y, 130.0, 21.0),
+                11.5,
+                TextWeight::Regular,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        }
+        if reread_note {
+            b.text(
+                "الناتج ما اتقراش تاني.",
+                Rect::new(x + 12.0, y + 51.0, w - 24.0, 19.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
+        y = card.bottom() + 12.0;
+    }
     if let Some(path) = state.displayed_created_archive_path() {
         y = build_recovery_receipt_detail(
             b,
@@ -8065,6 +8115,86 @@ mod tests {
             state.displayed_transfer_status().unwrap().tone,
             StatusTone::Error
         );
+    }
+
+    #[test]
+    fn compact_archive_stop_shows_only_the_completed_write_prefix() {
+        use crate::state::WorkerEvent;
+        use fadda_mover::{ArchiveRestoreError, ArchiveRestoreWritePrefix};
+
+        const CONFLICT: &str = "توقفت الاستعادة هنا.";
+        const FILES: &str = "ملفات اتكتبت قبل التوقف";
+        const BYTES: &str = "حجمها المنطقي";
+        const UNREAD: &str = "الناتج ما اتقراش تاني.";
+        let mut state = AppState::new(String::new(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let event = || WorkerEvent::BackupRestoreFailed {
+            error: ArchiveRestoreError::DestinationOccupied(CONFLICT.into()),
+            backups: vec![],
+        };
+        fn run(scene: &Scene, name: &str, direction: bool) -> Option<Rect> {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == name && *rtl == direction => Some(*rect),
+                _ => None,
+            })
+        }
+
+        for (files_written, logical_bytes) in [(0, 0), (2, 0), (2, 37)] {
+            state.apply_event_with_archive_prefix(
+                event(),
+                Some(ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                }),
+            );
+            let scene = build(&state);
+            let warning = run(&scene, CONFLICT, true).unwrap();
+            let file_label = run(&scene, FILES, true).unwrap();
+            let file_value = run(&scene, &files_written.to_string(), false).unwrap();
+            let byte_label = run(&scene, BYTES, true).unwrap();
+            let byte_value = run(&scene, &format!("{logical_bytes} B"), false).unwrap();
+            for rect in [warning, file_label, file_value, byte_label, byte_value] {
+                assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            }
+            assert!(warning.bottom() < file_label.y && file_label.bottom() <= byte_label.y);
+            assert!(file_value.right() < file_label.x && byte_value.right() < byte_label.x);
+            assert_eq!(file_value.y, file_label.y);
+            assert_eq!(byte_value.y, byte_label.y);
+            let unread = run(&scene, UNREAD, true);
+            assert_eq!(unread.is_some(), files_written > 0);
+            if let Some(note) = unread {
+                assert!(byte_label.bottom() <= note.y);
+                assert_eq!(scene.content_viewport.intersect(note), Some(note));
+            }
+            assert_eq!(state.displayed_archive_logical_bytes(), None);
+            assert!(state.displayed_archive_restore().is_none());
+        }
+
+        state.transfer_subtab = TransferSubTab::LanTransfer;
+        assert!(run(&build(&state), FILES, true).is_none());
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.transfer_busy = true;
+        assert!(run(&build(&state), FILES, true).is_none());
+
+        // Older backends and public worker events have an unknown prefix, not zero.
+        state.apply_event(event());
+        assert!(run(&build(&state), FILES, true).is_none());
+        assert!(run(&build(&state), CONFLICT, true).is_some());
+
+        state.apply_event_with_archive_prefix(
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other(CONFLICT.into()),
+                backups: vec![],
+            },
+            Some(ArchiveRestoreWritePrefix {
+                files_written: 2,
+                logical_bytes: 37,
+            }),
+        );
+        assert!(run(&build(&state), FILES, true).is_none());
     }
 
     #[test]

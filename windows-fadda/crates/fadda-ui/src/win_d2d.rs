@@ -17,8 +17,9 @@ use crate::profile_advisory::{
 };
 use crate::startup_placement::{fit_startup_window, StartupWorkArea};
 use crate::state::{
-    spawn_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend, StatusBanner, StatusTone,
-    ThemeMode, UndeleteActivity, WorkerCmd, WorkerEvent,
+    spawn_desktop_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend,
+    DesktopWorkerMessage, StatusBanner, StatusTone, ThemeMode, UndeleteActivity, WorkerCmd,
+    WorkerEvent,
 };
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
@@ -878,7 +879,7 @@ struct WindowHost {
     height_dip: f32,
     state: AppState,
     cmd_tx: Sender<WorkerCmd>,
-    evt_rx: Receiver<WorkerEvent>,
+    evt_rx: Receiver<DesktopWorkerMessage>,
     d2d: D2dResources,
     render_target: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
@@ -1039,7 +1040,10 @@ impl WindowHost {
     fn poll_worker(&mut self) {
         let mut changed = false;
         let receive_error = loop {
-            let ev = match self.evt_rx.try_recv() {
+            let DesktopWorkerMessage {
+                event: ev,
+                archive_written_prefix,
+            } = match self.evt_rx.try_recv() {
                 Ok(event) => event,
                 Err(err) => break err,
             };
@@ -1061,7 +1065,8 @@ impl WindowHost {
             {
                 self.keyboard_focus = None;
             }
-            self.state.apply_event(ev);
+            self.state
+                .apply_event_with_archive_prefix(ev, archive_written_prefix);
             if overview {
                 if following_advisory
                     && !self.state.profile_advisory.busy()
@@ -2247,7 +2252,7 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
 
     let d2d = D2dResources::new()?;
     let hwnd_raw = hwnd.0 as usize;
-    let (cmd_tx, evt_rx) = spawn_worker(backend, move || {
+    let (cmd_tx, evt_rx) = spawn_desktop_worker(backend, move || {
         let _ = PostMessageW(
             HWND(hwnd_raw as *mut c_void),
             WM_APP_WORKER_EVENT,
@@ -2593,7 +2598,7 @@ mod tests {
     fn synthetic_host(
         state: AppState,
         cmd_tx: Sender<WorkerCmd>,
-        evt_rx: Receiver<WorkerEvent>,
+        evt_rx: Receiver<DesktopWorkerMessage>,
     ) -> WindowHost {
         WindowHost {
             hwnd: HWND::default(),
