@@ -1,0 +1,181 @@
+# One-time isolated Fadda QA. Not a release workflow.
+name: Verify isolated Fadda Deep Recovery candidate once (MSVC)
+
+'on': create
+
+permissions: {}
+
+jobs:
+  inert-deep:
+    if: >-
+      ${{ github.event_name == 'create' && github.repository == '6oody/fadda' &&
+          github.ref == 'refs/heads/dot/fadda-deep-msvc-review' &&
+          github.event.ref_type == 'branch' &&
+          (github.event.ref == 'dot/fadda-deep-msvc-review' ||
+           github.event.ref == 'refs/heads/dot/fadda-deep-msvc-review') &&
+          github.run_attempt == '1' }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GCM_INTERACTIVE: Never
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: NUL
+      CARGO_TERM_COLOR: never
+
+    steps:
+      - id: scope
+        name: Check the exact authorized development snapshot before checkout
+        env:
+          EXPECTED_CANDIDATE: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '73a6a25a08572e412353ad2c81314c156cf68b1a'
+          $selected = $env:EXPECTED_CANDIDATE
+          $branch = 'dot/fadda-deep-msvc-review'
+          $ref = "refs/heads/$branch"
+          $payload = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_EVENT_NAME -cne 'create' -or $env:GITHUB_REF -cne $ref -or
+              $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $selected -or
+              $payload.ref_type -cne 'branch' -or @($branch, $ref) -cnotcontains $payload.ref) {
+            throw 'Unexpected branch creation provenance; no tests ran.'
+          }
+          if ($selected -cnotmatch '\A[0-9a-f]{40}\z' -or $selected -ceq $base) {
+            'eligible=false' >> $env:GITHUB_OUTPUT
+            'Skipped: the new-branch creation did not resolve to an eligible candidate SHA; no tests ran.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+
+          $dst = Join-Path $env:RUNNER_TEMP "fadda-deep-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $dst) { throw 'Scratch destination already exists.' }
+          New-Item -ItemType Directory -Path $dst | Out-Null
+          git -C $dst init --quiet
+          # Public source only, no actions, secrets or stored authentication.
+          git -C $dst -c credential.helper= fetch --depth=3 --no-tags --no-recurse-submodules https://github.com/6oody/fadda.git refs/heads/dot/fadda-deep-msvc-review
+          $tip = (git -C $dst rev-parse --verify FETCH_HEAD).Trim()
+          if ($tip -cne $selected) {
+            'eligible=false' >> $env:GITHUB_OUTPUT
+            'Skipped: the isolated ref no longer selects this authorized branch-creation SHA; no checkout or tests ran.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+
+          $subject = (git -C $dst show -s --format=%s $tip).Trim()
+          $offline = 'Fadda QA: exact Deep Recovery MSVC [offline]'
+          $lockedFetch = 'Fadda QA: exact Deep Recovery MSVC [locked-registry-approved]'
+          if ($subject -cne $offline -and $subject -cne $lockedFetch) {
+            'eligible=false' >> $env:GITHUB_OUTPUT
+            'Skipped: exact one-time test subject missing; no checkout or tests ran.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          # The user chooses and authorizes this exact bootstrap + candidate pair out of band.
+          # A commit marker is an operational guard, not authorization by itself.
+          $bootstrap = (git -C $dst show -s --format=%P $tip).Trim()
+          if ($bootstrap -cnotmatch '\A[0-9a-f]{40}\z' -or $bootstrap -ceq $base) {
+            throw 'Expected a non-merge candidate with one workflow-only bootstrap parent.'
+          }
+          if ((git -C $dst show -s --format=%P $bootstrap).Trim() -cne $base) {
+            throw 'Bootstrap must have exact R39 as its only parent.'
+          }
+          $workflow = '.github/workflows/fadda-deep-qa-msvc.yml'
+          $bootChange = @(git -C $dst diff-tree --no-commit-id --name-status --no-renames -r $base $bootstrap)
+          if (($bootChange -join "`n") -cne "A`t$workflow") { throw 'Bootstrap must only add this workflow.' }
+          $bootMode = git -C $dst ls-tree $bootstrap -- $workflow
+          if ($bootMode -cnotmatch '\A100644 blob [0-9a-f]{40}\t\.github/workflows/fadda-deep-qa-msvc\.yml\z') {
+            throw 'Bootstrap workflow must be a normal file.'
+          }
+
+          $approved = @{
+            'windows-fadda/crates/fadda-undelete/src/lib.rs' = '7286945247af3038e63253d542784e8fd9abc113'
+          }
+          $changed = @(git -C $dst diff-tree --no-commit-id --name-only --no-renames -r $bootstrap $tip)
+          if ((($changed | Sort-Object) -join "`n") -cne (($approved.Keys | Sort-Object) -join "`n")) {
+            throw 'Unexpected changed path; no candidate code was checked out or run.'
+          }
+          foreach ($file in $approved.Keys) {
+            $entry = git -C $dst ls-tree $tip -- $file
+            if ($entry -cne "100644 blob $($approved[$file])`t$file") {
+              throw 'A postimage or mode differs from the reviewed candidate.'
+            }
+          }
+
+          $disabledHooks = Join-Path $dst '.git\no-hooks'
+          git -C $dst -c core.autocrlf=false -c "core.hooksPath=$disabledHooks" checkout --quiet --detach $tip
+          if ((git -C $dst rev-parse --verify HEAD).Trim() -cne $selected) { throw 'Wrong checkout.' }
+          if (@(git -C $dst -c core.autocrlf=false status --porcelain=v1 --untracked-files=all).Count -ne 0) { throw 'Checkout is not clean.' }
+          # Check raw bytes after checkout as well as the commit tree.
+          foreach ($file in $approved.Keys) {
+            if ((git -C $dst hash-object --no-filters -- $file).Trim() -cne $approved[$file]) {
+              throw 'A checked-out file differs from its exact approved postimage.'
+            }
+          }
+          "checkout_path=$dst" >> $env:GITHUB_OUTPUT
+          "candidate_sha=$tip" >> $env:GITHUB_OUTPUT
+          if ($subject -ceq $lockedFetch) {
+            'registry_fetch=true' >> $env:GITHUB_OUTPUT
+          } else {
+            'registry_fetch=false' >> $env:GITHUB_OUTPUT
+          }
+          'eligible=true' >> $env:GITHUB_OUTPUT
+
+      - name: Run only two inert Data Deep Recovery tests
+        if: ${{ steps.scope.outputs.eligible == 'true' }}
+        env:
+          APPROVED_CHECKOUT: ${{ steps.scope.outputs.checkout_path }}
+          APPROVED_CANDIDATE: ${{ steps.scope.outputs.candidate_sha }}
+          ALLOW_LOCKED_REGISTRY_FETCH: ${{ steps.scope.outputs.registry_fetch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          # Use the preinstalled MSVC toolchain directly. Do not allow a rustup proxy
+          # to acquire a missing toolchain, and do not install anything in this job.
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+          $bin = Join-Path $rustupHome 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustc = Join-Path $bin 'rustc.exe'
+          if (-not (Test-Path -LiteralPath $cargo -PathType Leaf) -or -not (Test-Path -LiteralPath $rustc -PathType Leaf)) {
+            throw 'Preinstalled stable MSVC toolchain unavailable; no tests ran and nothing was installed.'
+          }
+          $hostReport = @(& $rustc -vV)
+          if ($LASTEXITCODE -ne 0 -or $hostReport -cnotcontains 'host: x86_64-pc-windows-msvc') {
+            throw 'Expected x64 MSVC native compiler.'
+          }
+          $hostReport | Write-Output
+          & $cargo --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo version check failed.' }
+
+          $env:RUSTC = $rustc
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP "fadda-deep-target-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $script:lockedMode = '--frozen'
+          $canFetchRegistry = $env:ALLOW_LOCKED_REGISTRY_FETCH -ceq 'true'
+          Set-Location -LiteralPath (Join-Path $env:APPROVED_CHECKOUT 'windows-fadda')
+
+          function Run-ApprovedLibraryTest([string]$package, [string]$testName) {
+            $lines = @(& $cargo test $script:lockedMode --color never --target x86_64-pc-windows-msvc -p $package --lib -- $testName --exact 2>&1 | ForEach-Object { "$_" })
+            $nativeExit = $LASTEXITCODE
+            $offlineRegistryMiss = ($lines -match 'no matching package named|attempting to make an HTTP request') -and
+              ($lines -match 'offline mode|--offline|--frozen') -and -not ($lines -match '^running [0-9]+ tests?')
+            if ($nativeExit -ne 0 -and $script:lockedMode -ceq '--frozen' -and $canFetchRegistry -and $offlineRegistryMiss) {
+              $lines | Write-Output
+              'The offline resolver lacked registry data before tests; using authorized locked dependency fetch.' | Write-Output
+              $script:lockedMode = '--locked'
+              $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP "fadda-deep-cargo-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+              $lines = @(& $cargo test $script:lockedMode --color never --target x86_64-pc-windows-msvc -p $package --lib -- $testName --exact 2>&1 | ForEach-Object { "$_" })
+              $nativeExit = $LASTEXITCODE
+            }
+            $lines | Write-Output
+            $expectedLine = '^test ' + [regex]::Escape($testName) + ' \.\.\. ok\s*$'
+            if ($nativeExit -ne 0 -or -not ($lines -cmatch $expectedLine) -or -not ($lines -cmatch '^test result: ok\. 1 passed; 0 failed;')) {
+              throw 'Expected exactly one named passing test; a skip or zero tests is not a pass.'
+            }
+          }
+
+          Run-ApprovedLibraryTest 'fadda-undelete' 'tests::deep_cluster_read_failure_never_publishes_empty_or_prefix_success'
+          Run-ApprovedLibraryTest 'fadda-undelete' 'tests::deep_scan_carves_signatures_from_unallocated_clusters_only'
+          "PASS: two inert Deep Recovery tests on Windows x64 MSVC, exact candidate: $env:APPROVED_CANDIDATE" >> $env:GITHUB_STEP_SUMMARY
+          'No native copy, physical/virtual drive, UI runtime, artifact, installer, or release was tested or produced for distribution.' >> $env:GITHUB_STEP_SUMMARY
