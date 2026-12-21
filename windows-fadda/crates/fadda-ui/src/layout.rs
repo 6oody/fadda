@@ -8872,6 +8872,77 @@ mod tests {
     }
 
     #[test]
+    fn compact_data_rescue_copy_error_replaces_receipt_without_claiming_output() {
+        use crate::state::WorkerEvent;
+
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+
+        let old = fadda_mover::RescueOutcome {
+            copied_files: 1,
+            copied_bytes: 19,
+            dest_path: PathBuf::from(r"G:\FaddaRescue\Previous\Documents"),
+            message_ar: String::new(),
+        };
+        let old_summary = old.summary_ar();
+        let old_path = old.dest_path.clone();
+        state.apply_event(WorkerEvent::RescueDone(Ok(old)));
+        assert_eq!(
+            state.displayed_rescue_destination(),
+            Some(old_path.as_path())
+        );
+
+        let stale_labels = [
+            old_summary.as_str(),
+            old_path.to_str().unwrap(),
+            "مجلد النسخة الأخيرة:",
+        ];
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let shows = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().any(|cmd| {
+                matches!(cmd, DrawCmd::Text { text, .. } if text.as_str() == expected)
+            })
+        };
+        let before = build(&state);
+        assert!(stale_labels.iter().all(|label| shows(&before, label)));
+
+        // Inject a terminal event using the production formatter, not a worker command.
+        let reason = std::io::Error::other("خطأ قراءة");
+        let error = fadda_mover::rescue::incomplete_copy_error(reason);
+        state.transfer_busy = true;
+        state.apply_event(WorkerEvent::RescueDone(Err(error.clone())));
+        assert!(!state.transfer_busy);
+        assert!(state.displayed_rescue_destination().is_none());
+        assert_eq!(
+            state.displayed_transfer_status().unwrap().tone,
+            StatusTone::Error
+        );
+
+        let scene = build(&state);
+        let warning = scene
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    wrap: true,
+                    ..
+                } if text == &error => Some(*rect),
+                _ => None,
+            })
+            .expect("wrapped error in the compact Data Rescue view");
+        assert_eq!(scene.content_viewport.intersect(warning), Some(warning));
+        assert!(scene
+            .hits
+            .iter()
+            .all(|hit| warning.intersect(hit.rect).is_none()));
+        assert!(stale_labels.iter().all(|label| !shows(&scene, label)));
+    }
+
+    #[test]
     fn compact_archive_explains_file_fidelity_before_create() {
         const NOTE: &str =
             "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.";

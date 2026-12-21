@@ -1,6 +1,6 @@
 # Fadda (فضّي) — Smart Disk Cleaner (Windows, Pure Rust)
 
-> For the active Windows x64 MSVC build identity and CI evidence, see the [repository overview](../README.md#هوية-البناء-وأدلة-التحقق). This branch is not a release download page.
+> The [repository overview](../README.md#هوية-البناء-وأدلة-التحقق) records a historical Windows x64 MSVC CI build, not the current branch head or a public release. The ZIP checksum identifies the entire GitHub Actions artifact; the EXE checksum identifies only `fadda.exe` inside it.
 
 ## Historical architecture notes
 

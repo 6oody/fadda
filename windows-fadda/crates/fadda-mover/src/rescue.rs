@@ -122,7 +122,7 @@ pub fn rescue_offline_entry(
 
     let (copied_bytes, copied_files) =
         crate::copy_dir_into_guarded_dir(&entry.source_path, &target_guard)
-            .map_err(|e| format!("النسخ ما اكتملش؛ ممكن تلاقي ملفات ناقصة في مجلد الحفظ: {e}"))?;
+            .map_err(incomplete_copy_error)?;
     if copied_files == 0 {
         return Err("ما اتنسخش أي ملف عادي؛ ممكن يكون مجلد الحفظ اتعمل".into());
     }
@@ -132,6 +132,11 @@ pub fn rescue_offline_entry(
         dest_path: target.clone(),
         message_ar: format_rescue_receipt(copied_files, &target),
     })
+}
+
+/// A failed copy has no verified count; both complete and incomplete output may remain.
+pub fn incomplete_copy_error(error: io::Error) -> String {
+    format!("النسخ ما اكتملش؛ ممكن تلاقي ملفات كاملة أو ناقصة في مجلد الحفظ: {error}")
 }
 
 fn format_rescue_summary(copied_files: u64) -> String {
@@ -259,6 +264,15 @@ fn measure_dir_bounded(root: &Path, cap: usize) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_copy_error_warns_about_both_outcomes_and_preserves_reason() {
+        let reason = io::Error::new(io::ErrorKind::PermissionDenied, "تعذّرت القراءة");
+        assert_eq!(
+            incomplete_copy_error(reason),
+            "النسخ ما اكتملش؛ ممكن تلاقي ملفات كاملة أو ناقصة في مجلد الحفظ: تعذّرت القراءة"
+        );
+    }
 
     fn entry(drive: &str) -> OfflineProfileEntry {
         OfflineProfileEntry {
