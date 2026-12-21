@@ -177,6 +177,33 @@ impl std::error::Error for QuickScanIncomplete {
     }
 }
 
+/// A Deep scan stopped on a read failure within its bounded cluster scope.
+///
+/// Examined slots include clusters skipped as allocated by the bitmap; the
+/// failing read and any prefix fragment results are not reported as success.
+#[derive(Debug)]
+pub struct DeepScanIncomplete {
+    pub cluster_slots_examined: u64,
+    pub cluster_slots_planned: u64,
+    source: io::Error,
+}
+
+impl std::fmt::Display for DeepScanIncomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "المسح العميق ما اكتملش: اتراجع {} من {} موضع في نطاقه قبل تعذّر القراءة: {}",
+            self.cluster_slots_examined, self.cluster_slots_planned, self.source
+        )
+    }
+}
+
+impl std::error::Error for DeepScanIncomplete {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// Result of recovering a single deleted file to a different drive.
 #[derive(Debug, Clone)]
 pub struct RecoveryOutcome {
@@ -927,14 +954,24 @@ pub fn deep_scan_carve(
     let mut scanned = 0u64;
 
     for lcn in 0..limit {
-        scanned += 1;
         // Skip allocated clusters — only carve unallocated space
         if is_cluster_allocated(&bitmap, lcn) {
+            scanned += 1;
             continue;
         }
-        if reader.read_exact_at(lcn * csize as u64, &mut buf).is_err() {
-            break;
-        }
+        reader
+            .read_exact_at(lcn * csize as u64, &mut buf)
+            .map_err(|source| {
+                io::Error::new(
+                    source.kind(),
+                    DeepScanIncomplete {
+                        cluster_slots_examined: scanned,
+                        cluster_slots_planned: limit,
+                        source,
+                    },
+                )
+            })?;
+        scanned += 1;
         if let Some(sig) = detect_cluster_signature(&buf, csize as u64) {
             let name = format!("carved_cluster_{:08}.{}", lcn, sig.ext);
             files.push(DeletedFileEntry {
@@ -1989,6 +2026,71 @@ mod tests {
             );
             assert!(f.name.starts_with("carved_cluster_"));
         }
+    }
+
+    #[test]
+    fn deep_cluster_read_failure_never_publishes_empty_or_prefix_success() {
+        struct InjectedReadFailure<'a> {
+            inner: SliceVolumeReader<'a>,
+            fail_at: u64,
+            failures: std::cell::Cell<usize>,
+        }
+
+        impl RawVolumeReader for InjectedReadFailure<'_> {
+            fn geometry(&self) -> NtfsGeometry {
+                self.inner.geom
+            }
+
+            fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+                // Fill the buffer first: a backend may modify it before returning an error.
+                self.inner.read_exact_at(offset, buf)?;
+                if offset == self.fail_at {
+                    self.failures.set(self.failures.get() + 1);
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "synthetic cluster read failure",
+                    ));
+                }
+                Ok(())
+            }
+        }
+
+        let (volume, geom, _, _) = build_synthetic_ntfs_volume();
+        // First unallocated read, then a later failure after the synthetic JPEG.
+        for failed_lcn in [16, 41] {
+            let reader = InjectedReadFailure {
+                inner: SliceVolumeReader { data: &volume, geom },
+                fail_at: failed_lcn * u64::from(geom.bytes_per_cluster),
+                failures: std::cell::Cell::new(0),
+            };
+            let error =
+                deep_scan_carve(&reader, "X", 64, 100).expect_err("read failure is not a report");
+            assert_eq!(reader.failures.get(), 1);
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            let incomplete = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<DeepScanIncomplete>())
+                .expect("deep scan error should retain typed scope");
+            assert_eq!(incomplete.cluster_slots_examined, failed_lcn);
+            assert_eq!(incomplete.cluster_slots_planned, 64);
+            let source = std::error::Error::source(incomplete)
+                .and_then(|source| source.downcast_ref::<io::Error>())
+                .expect("deep scan error should retain the read failure");
+            assert_eq!(source.kind(), io::ErrorKind::UnexpectedEof);
+        }
+
+        let reader = InjectedReadFailure {
+            inner: SliceVolumeReader { data: &volume, geom },
+            fail_at: 41 * u64::from(geom.bytes_per_cluster),
+            failures: std::cell::Cell::new(0),
+        };
+        // The result cap is deliberate and stops before the injected failure.
+        let limited =
+            deep_scan_carve(&reader, "X", 64, 1).expect("reaching the result cap isn't a read error");
+        assert_eq!(reader.failures.get(), 0);
+        assert_eq!(limited.records_or_clusters_scanned, 41);
+        assert_eq!(limited.files.len(), 1);
+        assert_eq!(limited.files[0].extension, "jpg");
     }
 
     #[test]
