@@ -5,6 +5,7 @@
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
+use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
@@ -2617,6 +2618,10 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += 54.0;
     }
 
+    if let Some(observation) = state.pending_inventory_observation() {
+        y = build_inventory_returned_progress_card(b, x, y, w, *observation);
+    }
+
     // 3. Explicit duplicate verification is available without running a disk scan.
     {
         let smart_count = state.inventory.as_ref().filter(|_| !analyze_pending)
@@ -2917,6 +2922,46 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
     }
 
     y
+}
+
+// This read-only card is independent of analyzed results and creates no hits.
+fn build_inventory_returned_progress_card(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    observation: InventoryObservation,
+) -> f32 {
+    let p = b.p;
+    let mut rows = match observation {
+        InventoryObservation::Returned { .. } =>
+            vec!["محاولة الحصر رجعت. العدد والحجم المنطقي لسه مش متاحين.".into()],
+        InventoryObservation::Counted { observed_files, observed_logical_bytes, .. } => vec![
+            format!("ملفات مرصودة في الفهرس: {observed_files}"),
+            format!("حجم منطقي مرصود: {observed_logical_bytes} بايت"),
+        ],
+    };
+    rows.push(match observation.coverage() {
+        InventoryCoverage::Unknown => "تغطية الحصر غير معروفة.".into(),
+        InventoryCoverage::Partial => "تغطية الحصر جزئية.".into(),
+    });
+    rows.push("مش ترشيحات تنظيف، والمساحة القابلة للتحرير مش مقاسة.".into());
+    let row_h = if w < 400.0 { 38.0 } else { 28.0 };
+    let card = Rect::new(x, y, w, 42.0 + row_h * rows.len() as f32 + 8.0);
+    b.card(card);
+    b.text(
+        "الحصر الأولي • للعرض فقط",
+        Rect::new(x + 14.0, y + 8.0, w - 28.0, 28.0),
+        14.0, TextWeight::SemiBold, p.ink, true, TextAlign::Right, VAlign::Center, true,
+    );
+    for (index, line) in rows.into_iter().enumerate() {
+        b.text(
+            line,
+            Rect::new(x + 14.0, y + 42.0 + row_h * index as f32, w - 28.0, row_h),
+            12.0, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Center, true,
+        );
+    }
+    card.bottom() + 12.0
 }
 
 fn build_cleaner_duplicates_panel(
@@ -7359,6 +7404,145 @@ mod tests {
         }
     }
 
+
+
+    #[test]
+    fn inventory_returned_scene_is_read_only_epoch_bound_and_never_invents_zero_or_safe_results() {
+        use crate::inventory_progress::{InventoryCoverage, InventoryProgressMessage};
+        use crate::state::{WorkerCmd, WorkerEvent};
+        use crate::UiSummary;
+        use fadda_core::{drives::NativeDriveInfo, AnalyzedItem, FaddaSettings, NetRefVerdict, VerdictTier};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        assert!(state.open_home_goal(HomeGoal::Clean));
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![NativeDriveInfo {
+                letter: "G".into(), label: "Synthetic".into(), drive_type: "SSD".into(),
+                filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048, used_bytes: 2048,
+                is_system_drive: false,
+            }],
+            has_quarantine: false, settings: FaddaSettings::default(),
+        });
+        let (tx, inbox) = std::sync::mpsc::channel();
+        let result = |scan_id, name: &str| {
+            let item = AnalyzedItem {
+                path: PathBuf::from(name), size_bytes: 8192, file_count: 1,
+                tier: VerdictTier::Safe, rule_id: None, owner_app: None,
+                reason_ar: "synthetic result".into(), reason_en: "synthetic result".into(),
+                ai: None, netref: NetRefVerdict::default(), selected: false,
+            };
+            WorkerEvent::Analyzed {
+                drive: "G".into(), scan_id,
+                summary: UiSummary::from_items(&[item.clone()], 1, false, None, None, None),
+                items: vec![item], inventory: None, has_quarantine: false,
+            }
+        };
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id: prior, .. } = inbox.try_recv().unwrap() else {
+            panic!("inert first Analyze request");
+        };
+        state.apply_event(result(prior, "prior-safe-fixture"));
+        state.toggle_safe_item(0);
+        assert_eq!(state.selected_safe_paths.len(), 1);
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id, .. } = inbox.try_recv().unwrap() else {
+            panic!("inert pending Analyze request");
+        };
+        let has = |scene: &Scene, needle: &str| scene.cmds.iter().any(
+            |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)));
+        let no_action = |scene: &Scene| {
+            for action in [UiAction::ToggleSafeItem(0), UiAction::RequestConfirmClean,
+                UiAction::ConfirmClean, UiAction::QuarantineSelectedSmart, UiAction::RunAnalyze] {
+                assert!(scene.keyboard_target(&action).is_none(), "{action:?}");
+            }
+            assert!(!has(scene, "prior-safe-fixture"));
+            assert!(has(scene, "النتائج الجديدة لسه مش جاهزة."));
+        };
+        assert!(state.summary.is_some());
+        assert_eq!(state.analyzed_items.len(), 1);
+        assert!(state.selected_safe_paths.is_empty() && state.completed_clean_scan.is_none());
+        for width in [640.0, 1100.0] {
+            let scene = build_scene(&state, width, 900.0, None, None);
+            assert!(!has(&scene, "الحصر الأولي • للعرض فقط"));
+            no_action(&scene);
+        }
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            prior, "G", InventoryCoverage::Unknown)));
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
+            scan_id, "G", InventoryCoverage::Unknown)));
+        for width in [640.0, 1100.0] {
+            let scene = build_scene(&state, width, 900.0, None, None);
+            assert!(has(&scene, "الحصر الأولي • للعرض فقط"));
+            assert!(has(&scene, "العدد والحجم المنطقي لسه مش متاحين."));
+            assert!(has(&scene, "تغطية الحصر غير معروفة."));
+            assert!(!has(&scene, "ملفات مرصودة في الفهرس:"));
+            assert!(!has(&scene, "حجم منطقي مرصود:"));
+            assert!(has(&scene, "المساحة القابلة للتحرير مش مقاسة."));
+            no_action(&scene);
+        }
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::counted(
+            scan_id, "G", InventoryCoverage::Partial, 0, 0)));
+        for width in [640.0, 1100.0] {
+            let scene = build_scene(&state, width, 900.0, None, None);
+            assert!(has(&scene, "ملفات مرصودة في الفهرس: 0"));
+            assert!(has(&scene, "حجم منطقي مرصود: 0 بايت"));
+            assert!(has(&scene, "تغطية الحصر جزئية."));
+            assert!(!has(&scene, "العدد والحجم المنطقي لسه مش متاحين."));
+            assert!(!has(&scene, "فحص كامل"));
+            no_action(&scene);
+        }
+        state.begin_safe_preview();
+        assert!(state.pending_clean.is_none());
+        assert_eq!(state.analyzed_items.len(), 1);
+        assert!(state.completed_clean_scan.is_none());
+        assert!(state.selected_safe_paths.is_empty());
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        let duplicate = build_scene(&state, 1100.0, 900.0, None, None);
+        assert!(has(&duplicate, "التحقق من تطابق البيانات الأساسية"));
+        assert!(duplicate.keyboard_target(&UiAction::VerifyDuplicateFiles).is_none());
+
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.apply_event(result(scan_id, "fresh-safe-fixture"));
+        assert_eq!(state.completed_clean_scan, Some(scan_id));
+        let final_scene = build_scene(&state, 1100.0, 900.0, None, None);
+        assert!(!has(&final_scene, "الحصر الأولي • للعرض فقط"));
+        assert!(has(&final_scene, "fresh-safe-fixture"));
+        assert!(!has(&final_scene, "prior-safe-fixture"));
+        assert!(state.selected_safe_paths.is_empty());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            scan_id, "G", InventoryCoverage::Unknown)));
+
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id: later, .. } = inbox.try_recv().unwrap() else {
+            panic!("inert later Analyze request");
+        };
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
+            scan_id, "G", InventoryCoverage::Unknown, 10, 10)));
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
+            later, "G", InventoryCoverage::Unknown)));
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::counted(
+            later, "G", InventoryCoverage::Unknown, 12_345, 9_876_543_210_123_456_789)));
+        for width in [640.0, 1100.0] {
+            let scene = build_scene(&state, width, 900.0, None, None);
+            assert!(has(&scene, "ملفات مرصودة في الفهرس: 12345"));
+            assert!(has(&scene, "حجم منطقي مرصود: 9876543210123456789 بايت"));
+            assert!(has(&scene, "تغطية الحصر غير معروفة."));
+            assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+                DrawCmd::Text { text, wrap: true, rtl: true, .. }
+                    if text == "حجم منطقي مرصود: 9876543210123456789 بايت")));
+            assert!(!has(&scene, "fresh-safe-fixture"));
+            assert!(scene.keyboard_target(&UiAction::RequestConfirmClean).is_none());
+            assert!(scene.keyboard_target(&UiAction::QuarantineSelectedSmart).is_none());
+        }
+        assert!(state.retire_inventory_progress());
+        let retired = build_scene(&state, 640.0, 900.0, None, None);
+        assert!(!has(&retired, "الحصر الأولي • للعرض فقط"));
+        assert!(has(&retired, "النتائج الجديدة لسه مش جاهزة."));
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            later, "G", InventoryCoverage::Unknown)));
+        assert!(state.completed_clean_scan.is_none());
+        println!("INVENTORY_PROGRESS_SCENE compact_wide=true unknown_not_zero=true observed_zero_partial=true exact_large_logical_bytes=true stale_results_hidden=true no_action_before_final=true final_retires=true retirement_hides=true no_worker_executed=true");
+    }
 
     #[test]
     fn frozen_pending_rescan_never_presents_previous_analysis_as_current() {

@@ -6,6 +6,7 @@
 pub mod batch_scan;
 pub mod duplicate_review;
 pub mod fast_overview;
+mod inventory_progress;
 pub mod layout;
 pub mod profile_advisory;
 #[cfg(any(windows, test))]

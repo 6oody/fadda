@@ -6,6 +6,9 @@
 use crate::batch_scan::ScanCancel;
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
+use crate::inventory_progress::{InventoryObservation, InventoryProgress};
+#[cfg(test)]
+use crate::inventory_progress::InventoryProgressMessage;
 use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryJob, AdvisoryReport, AdvisoryState,
 };
@@ -1249,6 +1252,7 @@ pub struct AppState {
     pub expanded_item_idx: Option<usize>,
     pub clean_scan_id: u64,
     cleaner_analyze_pending: Option<(u64, String)>,
+    inventory_progress: InventoryProgress,
     pub completed_clean_scan: Option<u64>,
     pub selected_safe_paths: HashSet<PathBuf>,
     pub pending_clean: Option<CleanupSelection>,
@@ -1350,6 +1354,7 @@ impl AppState {
             expanded_item_idx: None,
             clean_scan_id: 0,
             cleaner_analyze_pending: None,
+            inventory_progress: InventoryProgress::default(),
             completed_clean_scan: None,
             selected_safe_paths: HashSet::new(),
             pending_clean: None,
@@ -1824,6 +1829,7 @@ impl AppState {
 
     pub fn reset_safe_selection(&mut self) {
         self.completed_clean_scan = None;
+        self.inventory_progress.retire();
         self.selected_safe_paths.clear();
         self.pending_clean = None;
         self.expanded_item_idx = None;
@@ -1886,6 +1892,8 @@ impl AppState {
             .is_ok()
         {
             // The queue received the request; it does not tell us when analysis starts.
+            #[cfg(test)]
+            self.inventory_progress.begin(scan_id, &drive);
             self.cleaner_analyze_pending = Some((scan_id, drive));
         } else {
             self.cleaner_busy = false;
@@ -1901,6 +1909,38 @@ impl AppState {
             .as_ref()
             .filter(|(id, _)| self.cleaner_busy && *id == self.clean_scan_id)
             .map(|(_, drive)| drive.as_str())
+    }
+
+    fn pending_inventory_progress_scope(&self) -> Option<(u64, &str)> {
+        let drive = self.pending_clean_scan_drive()?;
+        if self.completed_clean_scan.is_some()
+            || !drive.eq_ignore_ascii_case(&self.cleaner_drive)
+            || !self.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(drive))
+        {
+            return None;
+        }
+        Some((self.clean_scan_id, drive))
+    }
+
+    pub(crate) fn pending_inventory_observation(&self) -> Option<&InventoryObservation> {
+        let (scan_id, drive) = self.pending_inventory_progress_scope()?;
+        self.inventory_progress.current(scan_id, drive)
+    }
+
+    /// Retire only observational progress, never alter the pending command,
+    /// completion, selected paths or ability to clean.
+    #[cfg(any(windows, test))]
+    pub(crate) fn retire_inventory_progress(&mut self) -> bool {
+        self.inventory_progress.retire()
+    }
+
+    // Synthetic message seam only; deliberately not connected to the worker
+    // until there is an independently verified producer of exact observations.
+    #[cfg(test)]
+    pub(crate) fn apply_inventory_progress(&mut self, message: InventoryProgressMessage) -> bool {
+        let Some((scan_id, drive)) = self.pending_inventory_progress_scope() else { return false; };
+        if !message.matches_scope(scan_id, drive) { return false; }
+        self.inventory_progress.accept(message)
     }
 
     pub fn safe_page_count(&self) -> usize {
@@ -2086,6 +2126,7 @@ impl AppState {
             } => {
                 self.cleaner_busy = false;
                 self.cleaner_analyze_pending = None;
+                self.inventory_progress.retire();
                 if scan_id != self.clean_scan_id
                     || !drive.eq_ignore_ascii_case(&self.cleaner_drive)
                     || !self
@@ -3962,6 +4003,108 @@ mod tests {
         assert_eq!(st.begin_clean_scan(), 1);
         assert!(st.pending_clean.is_none() && st.selected_safe_paths.is_empty());
         assert!(st.completed_clean_scan.is_none());
+    }
+
+
+    #[test]
+    fn inventory_progress_lifecycle_retires_on_terminal_new_failed_enqueue_and_drive_loss() {
+        use crate::inventory_progress::{InventoryCoverage, InventoryObservation, InventoryProgressMessage};
+        let drive = |letter: &str| NativeDriveInfo {
+            letter: letter.into(), label: "Synthetic".into(), drive_type: "SSD".into(),
+            filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048,
+            used_bytes: 2048, is_system_drive: false,
+        };
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![drive("G"), drive("H")], has_quarantine: false,
+            settings: FaddaSettings::default(),
+        });
+        assert_eq!(state.cleaner_drive, "G");
+        let (tx, inbox) = std::sync::mpsc::channel();
+        let result = |scan_id, letter: &str| WorkerEvent::Analyzed {
+            drive: letter.into(), scan_id,
+            summary: UiSummary::from_items(&[], 1, false, None, None, None),
+            items: vec![], inventory: None, has_quarantine: false,
+        };
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            0, "G", InventoryCoverage::Unknown)));
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { drive: letter, scan_id: first } = inbox.try_recv().unwrap() else {
+            panic!("missing inert Analyze request");
+        };
+        assert_eq!(letter, "G");
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            first, "H", InventoryCoverage::Unknown)));
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
+            first, "G", InventoryCoverage::Unknown, 12, 345)));
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
+            first, "G", InventoryCoverage::Unknown)));
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::counted(
+            first, "G", InventoryCoverage::Partial, 12, 345)));
+        assert_eq!(state.pending_inventory_observation(), Some(&InventoryObservation::Counted {
+            coverage: InventoryCoverage::Partial, observed_files: 12, observed_logical_bytes: 345,
+        }));
+        assert!(state.cleaner_busy);
+        assert!(state.completed_clean_scan.is_none() && state.summary.is_none() && state.inventory.is_none());
+        state.begin_safe_preview();
+        assert!(state.pending_clean.is_none());
+        assert!(state.selected_safe_paths.is_empty());
+        state.apply_event(result(first, "G"));
+        assert_eq!(state.completed_clean_scan, Some(first));
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            first, "G", InventoryCoverage::Unknown)));
+
+        // An enqueue rejection never opens the observation latch.
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        drop(closed_rx);
+        state.submit_clean_scan(&closed_tx);
+        let failed = state.clean_scan_id;
+        assert_ne!(failed, first);
+        assert!(!state.cleaner_busy);
+        assert!(state.pending_clean_scan_drive().is_none());
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            failed, "G", InventoryCoverage::Unknown)));
+
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id: second, .. } = inbox.try_recv().unwrap() else {
+            panic!("missing inert Analyze request");
+        };
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            first, "G", InventoryCoverage::Unknown)));
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
+            second, "G", InventoryCoverage::Partial)));
+        // Explicit synthetic failure/cancellation/disconnect retirement; this is
+        // not a new selected-Analyze cancel operation and changes no busy/action gate.
+        assert!(state.retire_inventory_progress());
+        assert!(state.cleaner_busy && state.pending_clean_scan_drive() == Some("G"));
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
+            second, "G", InventoryCoverage::Partial, 1, 2)));
+        assert!(state.completed_clean_scan.is_none() && state.selected_safe_paths.is_empty());
+        state.apply_event(result(second, "G"));
+
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id: lost, .. } = inbox.try_recv().unwrap() else {
+            panic!("missing inert Analyze request");
+        };
+        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
+            lost, "G", InventoryCoverage::Unknown)));
+        state.apply_event(WorkerEvent::Drives(vec![drive("H")]));
+        assert_eq!(state.cleaner_drive, "H");
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
+            lost, "G", InventoryCoverage::Unknown, 9, 99)));
+        state.apply_event(WorkerEvent::Drives(vec![drive("G"), drive("H")]));
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
+            lost, "G", InventoryCoverage::Unknown)));
+        state.apply_event(result(lost, "G"));
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(state.completed_clean_scan.is_none());
+        println!("INVENTORY_PROGRESS_LIFECYCLE terminal_retires=true failed_enqueue_refuses=true new_epoch_refuses_prior=true retired_same_epoch_refuses_late=true drive_loss_retires=true existing_action_state_unchanged=true no_worker_executed=true");
     }
 
     #[test]

@@ -1306,6 +1306,7 @@ impl WindowHost {
             }
         }
         if receive_error == std::sync::mpsc::TryRecvError::Disconnected {
+            changed |= self.state.retire_inventory_progress();
             changed |= self.state.handle_archive_refresh_disconnect();
             changed |= self.state.note_transfer_hub_disconnect();
         }

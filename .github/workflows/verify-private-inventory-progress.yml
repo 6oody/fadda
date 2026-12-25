@@ -1,0 +1,70 @@
+name: Verify staged private InventoryReturned progress contract
+
+on:
+  push:
+    branches:
+      - dot/fadda-private-inventory-progress-review-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  inventory-progress:
+    if: github.ref == 'refs/heads/dot/fadda-private-inventory-progress-review-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile non-test native application with no progress provider
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test application compile failed' }
+          Write-Output 'Verified non-test application check'
+      - name: Execute named pure progress contract and scene tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'inventory_progress::tests::typed_progress_accepts_only_current_ordered_observations_and_retires'
+          Invoke-ExactTest 'state::tests::inventory_progress_lifecycle_retires_on_terminal_new_failed_enqueue_and_drive_loss'
+          Invoke-ExactTest 'layout::tests::inventory_returned_scene_is_read_only_epoch_bound_and_never_invents_zero_or_safe_results'
+          Invoke-ExactTest 'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current'
+          Invoke-ExactTest 'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage'
+          Invoke-ExactTest 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup'
+          Invoke-ExactTest 'win_d2d::tests::first_review_timing_private_trace_boundaries'
