@@ -752,6 +752,9 @@ impl Engine {
                 Ok(changed_records) => {
                     warm_path = true;
                     usn_changed_records = changed_records;
+                    // A V6/USN aggregate result cannot attest current tracked file rows,
+                    // including an in-memory warm tap with no dirty directories.
+                    loaded.invalidate_file_candidates();
                     loaded
                 }
                 Err(reason) => {
@@ -1347,6 +1350,9 @@ fn run_bench(engine: &mut Engine) {
         *elapsed = sum.elapsed_ms;
         all_warm &= sum.warm_path;
     }
+    if let Some(inventory) = engine.last_inventory.as_ref() {
+        println!("[Tracked files] {} (directory aggregate timing only when unavailable)", inventory.file_candidate_coverage.cli_status());
+    }
     if !all_warm {
         eprintln!("--bench NOT COMPARABLE: one or more timed scans fell back from the warm path");
         std::process::exit(3);
@@ -1642,6 +1648,24 @@ impl DesktopGuiBackend for Engine {
     }
 
     fn quarantine_selected_paths(&mut self, paths: &[PathBuf], drive: &str) -> ActionResult {
+        #[cfg(windows)]
+        {
+            let valid_drive = drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic();
+            let expected_root = format!("{}:\\", drive.to_ascii_uppercase());
+            if !valid_drive || self.target_root != Path::new(&expected_root) {
+                return ActionResult::Err("الاختيار لا يطابق القرص المفحوص — أعد الفحص".into());
+            }
+            let scope = CacheScope::for_root(&self.target_root);
+            if scope.is_none() || scope != self.last_gui_cleanup_scope {
+                return ActionResult::Err("الاختيار لا يطابق القرص المفحوص — أعد الفحص".into());
+            }
+        }
+        if !current_manual_review_selection(
+            self.cached_index.as_ref(), self.last_inventory.as_ref(),
+            paths, drive, &self.target_root,
+        ) {
+            return ActionResult::Err("العناصر مش موجودة في المراجعة الحالية — أعد الفحص".into());
+        }
         let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
         let vol_root = if cfg!(windows) && drive.len() == 1 {
             PathBuf::from(format!("{drive}:\\"))
@@ -2221,6 +2245,9 @@ fn main() {
                 });
             }
             println!("{}", sum.headline_ar());
+            if let Some(inventory) = engine.last_inventory.as_ref() {
+                println!("[Tracked files] {}", inventory.file_candidate_coverage.cli_status());
+            }
             if let Some(ref rep) = engine.last_completeness {
                 print!("{}", rep.format_cli_report());
                 println!(
@@ -2233,6 +2260,9 @@ fn main() {
         Some("--dry") => {
             let (sum, _) = engine.analyze();
             println!("DRY-RUN: {}", sum.headline_ar());
+            if let Some(inventory) = engine.last_inventory.as_ref() {
+                println!("[Tracked files] {}", inventory.file_candidate_coverage.cli_status());
+            }
             if let Some(ref rep) = engine.last_completeness {
                 print!("{}", rep.format_cli_report());
             }
@@ -2254,6 +2284,34 @@ fn main() {
             );
         }
     }
+}
+
+// Selection membership, independently of the UI. This gate does not grant
+// quarantine authority: the original executor/guards still decide admissibility.
+fn current_manual_review_selection(
+    index: Option<&PersistentIndex>,
+    inventory: Option<&fadda_core::DriveInventoryReport>,
+    paths: &[PathBuf],
+    drive: &str,
+    root: &Path,
+) -> bool {
+    let (Some(index), Some(inventory)) = (index, inventory) else {
+        return false;
+    };
+    if !inventory.drive_letter.eq_ignore_ascii_case(drive)
+        || index.file_candidate_coverage() != inventory.file_candidate_coverage
+        || paths.is_empty()
+    {
+        return false;
+    }
+    let mut unique = HashSet::new();
+    paths.iter().all(|path| {
+        path.as_path() != root && path.starts_with(root) &&
+        unique.insert(path.as_path()) && index.contains_current_review_path(path) &&
+        (fadda_core::tree_path_offers_manual_quarantine(path) ||
+            inventory.visible_smart_findings().any(|finding|
+                finding.path == *path && finding.offers_manual_quarantine()))
+    })
 }
 
 fn smart_quarantine_receipt(requested: usize, report: &fadda_exec::DeleteReport) -> ActionResult {
@@ -2291,6 +2349,68 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_candidate_projection_refuses_stale_manual_file_selection() {
+        use fadda_core::{DirAggregate, DriveInventoryReport, FileCandidateCoverage,
+            IndexedFileEntry, SmartFileCategory};
+        let root=PathBuf::from("fabricated");
+        let folder=root.join("folder");
+        let prior=root.join("prior.log");
+        let mut index=PersistentIndex::new(1,2,3);
+        index.nodes.insert(10,DirAggregate{
+            frn:10,parent_frn:5,name:"folder".into(),full_path:folder.clone(),
+            own_bytes:100,own_files:1,subtree_bytes:100,subtree_files:1,
+            newest_mtime_secs:1,oldest_mtime_secs:1,ext_hist:[0;16],
+            has_cache_tag:false,has_executables:false,dirty:false,cached_ai:None,
+        });
+        index.indexed_files.push(IndexedFileEntry{
+            path:prior.clone(),name:"prior.log".into(),size_bytes:1024*1024,
+            mtime_secs:1,parent_frn:5,category:SmartFileCategory::LogOrDump,
+        });
+        let inv=DriveInventoryReport { drive_letter:"G".into(),
+            file_candidate_coverage:FileCandidateCoverage::RequiresFullAnalysis,
+            ..Default::default() };
+        assert!(current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&folder),"G",&root));
+        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&prior),"G",&root));
+        assert!(!current_manual_review_selection(Some(&index),Some(&inv),&[folder.clone(),prior.clone()],"G",&root));
+        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&folder),"H",&root));
+        assert!(!current_manual_review_selection(Some(&index),None,std::slice::from_ref(&folder),"G",&root));
+        assert!(!current_manual_review_selection(Some(&index),Some(&inv),&[folder.clone(),folder.clone()],"G",&root));
+        let missing=root.join("missing.log");
+        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&missing),"G",&root));
+        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&folder),"G",Path::new("different")));
+        let wrong_projection=DriveInventoryReport{
+            file_candidate_coverage:FileCandidateCoverage::RecordedBounded{retained:0},
+            ..inv.clone()
+        };
+        assert!(!current_manual_review_selection(Some(&index),Some(&wrong_projection),std::slice::from_ref(&folder),"G",&root));
+        #[cfg(windows)]
+        {
+            use fadda_core::SmartFinding;
+            let hidden=root.join("windows-fixture");
+            let mut hidden_node=index.nodes[&10].clone();
+            hidden_node.frn=11;
+            hidden_node.name="windows-fixture".into();
+            hidden_node.full_path=hidden.clone();
+            index.nodes.insert(11,hidden_node);
+            assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&hidden),"G",&root));
+            let mut smart_inv=inv.clone();
+            smart_inv.smart_findings.push(SmartFinding{
+                id:"fixture-observation".into(),path:hidden.clone(),name:"windows-fixture".into(),
+                size_bytes:100,file_count:1,age_days:0,category:SmartFileCategory::ObservationOnly,
+                reason_ar:"مراجعة".into(),is_dir:true,selected:false
+            });
+            assert!(!current_manual_review_selection(Some(&index),Some(&smart_inv),std::slice::from_ref(&hidden),"G",&root));
+            // Existing separately offered directory review is still eligible
+            // for the original executor's guards, not permission to move.
+            smart_inv.smart_findings[0].category=SmartFileCategory::SystemReview;
+            assert!(current_manual_review_selection(Some(&index),Some(&smart_inv),std::slice::from_ref(&hidden),"G",&root));
+        }
+        assert_eq!(inv.file_candidate_coverage.cli_status(),"file_candidates=REQUIRES_FULL_ANALYSIS retained=unavailable");
+        assert_eq!(FileCandidateCoverage::RecordedBounded{retained:0}.cli_status(),"file_candidates=RECORDED_BOUNDED retained=0");
+    }
+
     use fadda_core::NtfsMetadataBreakdown;
 
     mod fat_name_consumer_fixture {

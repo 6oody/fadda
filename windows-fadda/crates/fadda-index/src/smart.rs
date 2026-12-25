@@ -416,7 +416,7 @@ impl PersistentIndex {
         }
 
         // Include direct tracked files inside this folder too (just like WizTree!)
-        for f in &self.indexed_files {
+        for f in self.recorded_file_candidates() {
             if f.parent_frn == parent_frn && f.size_bytes > 0 {
                 out.push(TreeNodeSummary {
                     frn: 0,
@@ -432,7 +432,7 @@ impl PersistentIndex {
             }
         }
 
-        let tracked_count = Some(out.len());
+        let tracked_count = self.file_candidate_coverage().retained_count().map(|_| out.len());
         out.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         out.truncate(150);
         TreeChildrenProjection {
@@ -463,7 +463,7 @@ impl PersistentIndex {
 
         // Largest non-system files across the entire drive
         let mut largest_files: Vec<IndexedFileEntry> = self
-            .indexed_files
+            .recorded_file_candidates()
             .iter()
             .filter(|f| {
                 let pl = f.path.to_string_lossy().to_ascii_lowercase();
@@ -531,7 +531,7 @@ impl PersistentIndex {
         }
 
         // 2. Smart single-file useless analysis (old installers, archives/backups, dumps/logs, large forgotten)
-        for f in &self.indexed_files {
+        for f in self.recorded_file_candidates() {
             let age_days = if f.mtime_secs > 0 && now_secs > f.mtime_secs {
                 ((now_secs - f.mtime_secs) / 86_400) as u32
             } else {
@@ -619,6 +619,7 @@ impl PersistentIndex {
             scan_mode: self.base_scan_mode,
             top_dirs: root_projection.rows,
             top_dirs_tracked_count: root_projection.tracked_count,
+            file_candidate_coverage: self.file_candidate_coverage(),
             largest_files,
             smart_findings: findings,
             // None is deferred, not a completed search with zero matches.
@@ -640,6 +641,63 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregate_only_invalidates_file_projection_without_discarding_directories() {
+        use fadda_core::{DirAggregate, FileCandidateCoverage};
+        let mut index = PersistentIndex::new(1, 2, 3);
+        let root = PathBuf::from("fixture");
+        let folder = root.join("group");
+        let stale = root.join("changed.log");
+        let mib = 1024 * 1024;
+        let node = |frn:u64,parent:u64,path:&Path,own:u64,sub:u64,own_count:u32,sub_count:u32| DirAggregate {
+            frn,parent_frn:parent,name:path.file_name().unwrap().to_str().unwrap().into(),
+            full_path:path.to_path_buf(),own_bytes:own,own_files:own_count,
+            subtree_bytes:sub,subtree_files:sub_count,newest_mtime_secs:0,oldest_mtime_secs:0,
+            ext_hist:[0;16],has_cache_tag:false,has_executables:false,dirty:false,cached_ai:None
+        };
+        index.nodes.insert(5,node(5,5,&root,mib,3*mib,1,2));
+        index.nodes.insert(10,node(10,5,&folder,2*mib,2*mib,1,1));
+        let review = AnalyzedItem {
+            path:folder.clone(),size_bytes:2*mib,file_count:1,tier:VerdictTier::Review,
+            rule_id:Some("fixture_review".into()),owner_app:None,reason_ar:"مراجعة".into(),
+            reason_en:"Review".into(),ai:None,netref:Default::default(),selected:false,
+        };
+        let entry=IndexedFileEntry {
+            path:stale.clone(),name:"changed.log".into(),size_bytes:mib,mtime_secs:0,
+            parent_frn:5,category:SmartFileCategory::LogOrDump,
+        };
+        index.record_file_candidates(vec![entry.clone()]);
+        let cold=index.build_inventory_report("G",1,0,std::slice::from_ref(&review));
+        assert_eq!(cold.file_candidate_coverage,FileCandidateCoverage::RecordedBounded{retained:1});
+        assert_eq!(cold.largest_files.len(),1);
+        assert_eq!(cold.top_dirs_tracked_count,Some(2));
+        assert!(cold.smart_findings.iter().any(|f| !f.is_dir && f.path == stale));
+        assert!(index.contains_current_review_path(&stale));
+        index.invalidate_file_candidates();
+        // Even an erroneous stale vector insertion after invalidation is hidden.
+        index.indexed_files.push(entry);
+        let warm=index.build_inventory_report("G",1,0,std::slice::from_ref(&review));
+        assert_eq!(warm.file_candidate_coverage,FileCandidateCoverage::RequiresFullAnalysis);
+        assert_eq!((warm.total_files,warm.total_dirs,warm.total_bytes),
+            (cold.total_files,cold.total_dirs,cold.total_bytes));
+        assert_eq!(warm.top_dirs_tracked_count,None);
+        assert_eq!(warm.top_dirs.len(),1);
+        assert_eq!(warm.top_dirs[0].full_path,folder);
+        assert!(warm.largest_files.is_empty());
+        assert_eq!(warm.smart_findings.len(),1);
+        assert!(warm.smart_findings[0].is_dir);
+        assert_eq!(warm.smart_findings[0],cold.smart_findings.iter().find(|f| f.is_dir).unwrap().clone());
+        assert!(!index.contains_current_review_path(&stale));
+        assert!(index.contains_current_review_path(&folder));
+        assert_eq!(index.tree_children_projection(10,3*mib).tracked_count,None);
+        index.record_file_candidates(Vec::new());
+        let known_zero=index.build_inventory_report("G",1,0,&[]);
+        assert_eq!(known_zero.file_candidate_coverage,FileCandidateCoverage::RecordedBounded{retained:0});
+        assert_eq!(known_zero.top_dirs_tracked_count,Some(1));
+        assert_eq!(index.tree_children_projection(10,3*mib).tracked_count,Some(0));
+    }
+
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct Fixture(PathBuf);
@@ -711,6 +769,8 @@ mod tests {
             category: SmartFileCategory::LargeForgotten,
         });
 
+        let captured = std::mem::take(&mut idx.indexed_files);
+        idx.record_file_candidates(captured);
         let shares = |total| {
             idx.children_of(10, total)
                 .into_iter()
@@ -771,6 +831,8 @@ mod tests {
                 }
             }));
         }
+        let captured = std::mem::take(&mut idx.indexed_files);
+        idx.record_file_candidates(captured);
         let inventory = idx.build_inventory_report("G", 0, 0, &[]);
         let nested = idx.tree_children_projection(10, inventory.total_bytes);
         assert_eq!(inventory.top_dirs_tracked_count, Some(151));
@@ -931,7 +993,7 @@ mod tests {
         ];
 
         let mut index = PersistentIndex::new(1, 0, 0);
-        index.indexed_files = files.clone();
+        index.record_file_candidates(files.clone());
         let before = DUPLICATE_READ_ATTEMPTS.with(std::cell::Cell::get);
         let report = index.build_inventory_report("G", 0, 0, &[]);
         assert_eq!(DUPLICATE_READ_ATTEMPTS.with(std::cell::Cell::get), before);
@@ -1027,6 +1089,8 @@ mod tests {
             mtime_secs: now - 30 * 86_400,
             parent_frn: 2,
         });
+        let captured = std::mem::take(&mut index.indexed_files);
+        index.record_file_candidates(captured);
         let report = index.build_inventory_report("G", 0, now, &[]);
         let download_rows: Vec<_> = report
             .smart_findings
@@ -1065,6 +1129,8 @@ mod tests {
             parent_frn: 0,
             category: SmartFileCategory::LogOrDump,
         });
+        let captured = std::mem::take(&mut index.indexed_files);
+        index.record_file_candidates(captured);
         let report = index.build_inventory_report("G", 0, 0, &[]);
         let diagnostic = report
             .smart_findings
