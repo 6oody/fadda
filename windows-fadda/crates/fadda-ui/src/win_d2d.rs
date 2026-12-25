@@ -4607,6 +4607,37 @@ mod tests {
     }
 
     #[test]
+    fn compact_local_app_fidelity_scope_and_unverified_launch_fit() {
+        use crate::state::{appmove_test_outcome, archive_test_drive, AppSubTab};
+
+        const MOVED: &str = "اتنقل مجلد البرنامج على الجهاز ده بس.";
+        const RESTORED: &str = "رجع مجلد البرنامج على الجهاز ده بس.";
+        const UNVERIFIED: &str = "تشغيل البرنامج وتفعيله ما اتختبروش.";
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        let drives = || vec![archive_test_drive("C"), archive_test_drive("G")];
+        for (event, scope) in [
+            (WorkerEvent::AppMoved {
+                result: Ok(appmove_test_outcome(true)),
+                movable_apps: vec![],
+                all_apps: vec![],
+                drives: drives(),
+            }, MOVED),
+            (WorkerEvent::AppRestored {
+                result: Ok(appmove_test_outcome(false)),
+                movable_apps: vec![],
+                all_apps: vec![],
+                drives: drives(),
+            }, RESTORED),
+        ] {
+            state.apply_event(event);
+            let scene = build_scene(&state, 640.0, 720.0, None, None);
+            assert_receipt_text_fits(&scene, "Local AppMove fidelity", &[(scope, true), (UNVERIFIED, true)]);
+        }
+    }
+
+    #[test]
     fn compact_data_rescue_receipt_and_arabic_destination_fit_separately() {
         use crate::state::TransferSubTab;
 
