@@ -123,7 +123,6 @@ const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
 
 /// Deterministic recommendation rules (v1.3): documented rebuildable caches plus
 /// review-only mixed temporary trees, offline-sensitive pip caches and diagnostics.
-
 pub const RULES: &[RebuildRule] = &[
     // --- System-level provably-safe caches ---
     RebuildRule {
