@@ -1,4 +1,4 @@
-name: Recovery administrator warning presentation-only QA
+name: Recovery source preservation and administrator warning presentation QA
 on:
   push:
     branches: [dot/fadda-recovery-admin-copy-review-20261225]
@@ -16,27 +16,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 2
           persist-credentials: false
       - name: Verify exact presentation-only scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'e02ef13d3da19a16a9439eeb87c87b06b2ab6add' -or (git rev-parse HEAD~2).Trim() -cne '33a0f00f7e4e59af87daa199d82cafaa2e30c2a9') { throw 'Unexpected snapshot or parent' }
-          if ((git rev-parse 'HEAD~2:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Unexpected base layout' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '9450bb0b4077b2d8a8f27120765238e68ade3675') { throw 'Previously reviewed layout changed' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '9450bb0b4077b2d8a8f27120765238e68ade3675') { throw 'Unexpected candidate layout' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '60e20ccc6cc441d64af11f31e6e52d746f0a9abd') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '9450bb0b4077b2d8a8f27120765238e68ade3675') { throw 'Unexpected prior layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2445066f68038b276120fbeccc04e462f98d27cd') { throw 'Unexpected candidate layout' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Recovery state changed' }
-          $paths = @(git diff --name-only HEAD~2 HEAD | Sort-Object)
+          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-recovery-admin-copy-review-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs') | Sort-Object
           if (($paths -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed file set' }
-          $last = @(git diff --name-only HEAD^ HEAD)
-          if ($last.Count -ne 1 -or $last[0] -cne '.github/workflows/fadda-recovery-admin-copy-review-windows.yml') { throw 'Only the QA workflow may change after the prior red' }
-          Write-Output 'PRESENTATION_ONLY_PATHS=2; RETAINED_PRE_TOOLCHAIN_RED=51862765208'
+          Write-Output 'PRESENTATION_ONLY_PATHS=2; PRIOR_ADMIN_COPY_GREEN=51862974724; RETAINED_PRE_TOOLCHAIN_RED=51862765208'
       - name: Pinned toolchain, format and compile
         run: |
           $toolchain = '1.100.1-x86_64-pc-windows-msvc'
-          & rustup toolchain install $toolchain --profile minimal --component rustfmt --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw 'Exact official toolchain install failed' }
+          $installed = @(& rustup toolchain list)
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain inventory failed' }
+          if (-not ($installed | Where-Object { $_ -match '^1\.100\.1-x86_64-pc-windows-msvc(?:\s|$)' })) {
+            & rustup toolchain install $toolchain --profile minimal --component rustfmt --no-self-update
+            if ($LASTEXITCODE -ne 0) { throw 'Exact official toolchain install failed' }
+          }
           $version = & rustup run $toolchain rustc -V
           if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rustc 1\.100\.1 ') { throw 'Exact official toolchain required' }
           Write-Output $version
@@ -48,6 +49,7 @@ jobs:
         run: |
           $toolchain = '1.100.1-x86_64-pc-windows-msvc'
           $names = @(
+            'layout::tests::recovery_header_warns_before_review_and_while_pending',
             'layout::tests::recovery_admin_warning_does_not_assume_ntfs',
             'layout::tests::compact_recovery_discloses_after_format_limit_before_scan',
             'layout::tests::recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation'
@@ -61,4 +63,4 @@ jobs:
             if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact named scene failed: $name" }
             Write-Output "NAMED_TEST_PASS $name"
           }
-          Write-Output 'PRESENTATION_SCENES_PASSED=3'
+          Write-Output 'PRESENTATION_SCENES_PASSED=4'

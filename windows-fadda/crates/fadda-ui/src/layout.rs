@@ -5901,7 +5901,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y,
         w,
         "استعادة المحذوف",
-        "افحص القرص، اختار من النتائج، واحفظ نسخة على قرص تاني.",
+        "بلاش تكتب على قرص المصدر. احفظ نسخة على قرص تاني.",
         None,
     );
 
@@ -13125,6 +13125,52 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn recovery_header_warns_before_review_and_while_pending() {
+        const WARNING: &str = "بلاش تكتب على قرص المصدر. احفظ نسخة على قرص تاني.";
+        const OLD_WARNING: &str = "افحص القرص، اختار من النتائج، واحفظ نسخة على قرص تاني.";
+        let warn_rect = |scene: &Scene| {
+            assert!(!scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == OLD_WARNING)));
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        wrap: false,
+                        ..
+                    } if text == WARNING => Some(*rect),
+                    _ => None,
+                })
+                .expect("source-preserving warning in the page header")
+        };
+        let mut entry = AppState::new(r"G:\FaddaData".into(), false, false, true);
+        assert!(entry.open_home_goal(HomeGoal::RecoverDeleted));
+        assert!(entry.undelete_activity.is_none());
+        assert!(entry.scoped_undelete_report().is_none());
+        let first = build_scene(&entry, 640.0, 460.0, None, None);
+        let warning = warn_rect(&first);
+        assert_eq!(warning.h, 20.0);
+        assert_eq!(first.content_viewport.intersect(warning), Some(warning));
+
+        let mut reviewed = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        reviewed.tab = ActiveTab::Undelete;
+        reviewed.undelete_source_drive = "C".into();
+        assert!(reviewed.scoped_undelete_report().is_some());
+        let current = build_scene(&reviewed, 640.0, 460.0, None, None);
+        assert_eq!(warn_rect(&current), warning);
+        reviewed.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+        let pending = build_scene(&reviewed, 640.0, 460.0, None, None);
+        assert_eq!(warn_rect(&pending), warning);
     }
 
     #[test]
