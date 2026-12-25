@@ -1,0 +1,59 @@
+name: Exact Stage13 missing selected Archive source refusal (owned negative QA)
+on:
+  push:
+    branches:
+      - dot/fadda-stage13-archive-missing-selected-source-20261226
+    paths:
+      - .github/workflows/fadda-stage13-archive-missing-selected-source.yml
+permissions:
+  contents: read
+jobs:
+  exact-precompiled-owned-negative:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 33a0f00f7e4e59af87daa199d82cafaa2e30c2a9
+          path: candidate
+          persist-credentials: false
+      - name: Verify exact private QA inputs before toolchain or fixture
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if ($env:QA_RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Exact hosted first attempt required' }
+          if ((git -C gate rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git -C gate rev-parse HEAD^).Trim() -cne '61dae245f592422b8bb325e9c916b412147118ea' -or (git -C gate rev-parse HEAD^^).Trim() -cne 'e5672d4468a9cda17c1e10111fee4a795f98c5e8' -or (git -C gate rev-parse HEAD^^^).Trim() -cne '33a0f00f7e4e59af87daa199d82cafaa2e30c2a9') { throw 'QA ancestry mismatch' }
+          if ((git -C candidate rev-parse HEAD).Trim() -cne '33a0f00f7e4e59af87daa199d82cafaa2e30c2a9') { throw 'Exact Stage13 checkout mismatch' }
+          if ((git -C gate rev-parse 'HEAD:windows-fadda/scripts/qa_owned_archive_missing_selected_source.ps1').Trim() -cne '7c034a755d6d88e6b95f2c958b84740211a1df02' -or (git -C gate rev-parse 'HEAD:windows-fadda/scripts/qa_archive_missing_selected_source_fixture.rs').Trim() -cne '248fe1862001a1112d70f0c779071478332ef3e8') { throw 'QA script or source fixture pin mismatch' }
+          $files = @(git -C gate diff --name-only HEAD^^^ HEAD | Sort-Object)
+          $expect = @('.github/workflows/fadda-stage13-archive-missing-selected-source.yml', 'windows-fadda/scripts/qa_owned_archive_missing_selected_source.ps1', 'windows-fadda/scripts/qa_archive_missing_selected_source_fixture.rs') | Sort-Object
+          if (($files -join "`n") -cne ($expect -join "`n")) { throw 'Unexpected change scope' }
+          git -C gate diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'QA checkout changed' }
+          Write-Output 'EXACT_QA_INPUT_SCOPE_OK'
+      - name: Exact authorized official Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+      - name: Precompile exact binary then one approved missing-source refusal on owned G only
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: |
+          $script = (Resolve-Path -LiteralPath '../../gate/windows-fadda/scripts/qa_owned_archive_missing_selected_source.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$parseErrors)
+          if (@($parseErrors).Count) { $parseErrors | ForEach-Object { Write-Output $_ }; throw 'QA source parse failed before fixture' }
+          Write-Output 'ARCHIVE_MISSING_SOURCE_QA_PARSE_0_ERRORS'
+          & $script
