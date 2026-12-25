@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Exact source and narrow diff
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 only' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') { throw 'Wrong exact parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '32dc2eca82f71d97ef129fb0b042bff3b90abe7d' -or (git rev-parse HEAD^^).Trim() -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') { throw 'Wrong exact parent' }
           $allowed=@('windows-fadda/crates/fadda-ui/src/layout.rs','.github/workflows/recovery-unavailable-count-review.yml','docs/wayfinder/recovery-unavailable-count-review.md')
-          $changed=@(git diff --name-only HEAD^ HEAD)
+          $changed=@(git diff --name-only HEAD^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) { throw 'Unexpected diff' }
           foreach ($name in $changed) { if ($name -cnotin $allowed) { throw 'Unexpected product scope' } }
           Write-Output "BASELINE_SHA=7f528b1f7a804b47fdabebfacb7e50d1cf7a4026"

@@ -6523,7 +6523,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let card = Rect::new(x, next_y, w, 94.0);
         b.card(card);
         b.text(
-            format!("حسب التقرير: {} نتيجة غير متاحة للحفظ", report.unrecoverable_count),
+            format!(
+                "حسب التقرير: {} نتيجة غير متاحة للحفظ",
+                report.unrecoverable_count
+            ),
             Rect::new(card.x + 14.0, card.y + 8.0, card.w - 28.0, 36.0),
             13.0,
             TextWeight::SemiBold,
@@ -12121,7 +12124,10 @@ mod tests {
         state.toggle_visible_undelete_entries();
         assert_eq!(state.undelete_entries_to_recover()[0].id, positive.id);
         let snapshot = |targets: &[HitRegion]| {
-            targets.iter().map(|hit| (hit.action.clone(), hit.rect)).collect::<Vec<_>>()
+            targets
+                .iter()
+                .map(|hit| (hit.action.clone(), hit.rect))
+                .collect::<Vec<_>>()
         };
         let count_label = "حسب التقرير: 7 نتيجة غير متاحة للحفظ";
         let caption = "العدد لكل التصنيفات. النتائج دي من غير معاينة أو اختيار.";
@@ -12136,7 +12142,10 @@ mod tests {
                 snapshot(&with.keyboard_targets),
                 snapshot(&without.keyboard_targets)
             );
-            assert_eq!(with.recovery_preview_openers, without.recovery_preview_openers);
+            assert_eq!(
+                with.recovery_preview_openers,
+                without.recovery_preview_openers
+            );
             assert!(!with.cmds.iter().any(|cmd| matches!(
                 cmd, DrawCmd::Text { text, .. } if text == &unavailable.name
                     || text.contains("NeverDrawThis")
@@ -12145,14 +12154,32 @@ mod tests {
             state.set_current_scroll(top.max_scroll);
             let shown = build_scene(&state, width, 460.0, None, None);
             for label in [count_label, caption] {
-                let rect = shown.cmds.iter().find_map(|cmd| match cmd {
-                    DrawCmd::Text { text, rect, rtl: true, wrap: true, .. } if text == label => Some(*rect),
-                    _ => None,
-                }).expect("informational count reachable");
+                let rect = shown
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            rtl: true,
+                            wrap: true,
+                            ..
+                        } if text == label => Some(*rect),
+                        _ => None,
+                    })
+                    .expect("informational count reachable");
                 assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
-                assert!(shown.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
-                assert!(shown.keyboard_targets.iter().all(|hit| hit.rect.intersect(rect).is_none()));
-                assert!(shown.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0).is_none());
+                assert!(shown
+                    .hits
+                    .iter()
+                    .all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(shown
+                    .keyboard_targets
+                    .iter()
+                    .all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(shown
+                    .hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+                    .is_none());
             }
             assert_eq!(state.undelete_entries_to_recover().len(), 1);
             assert_eq!(state.undelete_entries_to_recover()[0].id, positive.id);
@@ -12181,9 +12208,9 @@ mod tests {
             assert!(!scene.hits.iter().any(|hit| matches!(
                 hit.action,
                 UiAction::ToggleUndeleteSelect(_)
-                | UiAction::ToggleUndeleteSelectAll
-                | UiAction::ToggleUndeletePreview(_)
-                | UiAction::RunUndeleteRecover
+                    | UiAction::ToggleUndeleteSelectAll
+                    | UiAction::ToggleUndeletePreview(_)
+                    | UiAction::RunUndeleteRecover
             )));
             has_count
         };
@@ -12195,29 +12222,47 @@ mod tests {
         }
         // Both pending scan/save (and other busy activity) suppress the count.
         for activity in [
-            UndeleteActivity::Scan { source_drive: "C".into() },
-            UndeleteActivity::Save { destination: PathBuf::from(r"G:\Synthetic") },
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            UndeleteActivity::Save {
+                destination: PathBuf::from(r"G:\Synthetic"),
+            },
             UndeleteActivity::DiskHealth,
         ] {
             state.undelete_activity = Some(activity);
             assert!(!visible(&state));
         }
         state.undelete_activity = None;
-        state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, false);
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            false,
+        );
         assert!(!visible(&state), "failed new request must not look fresh");
-        state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, true);
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
         state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
         assert!(visible(&state));
 
         state.undelete_report.as_mut().unwrap().drive_letter = "X".into();
         assert!(!visible(&state));
         state.undelete_report = Some(report.clone());
-        state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: "C".into() });
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
         state.set_undelete_source_drive("X".into());
         assert!(!visible(&state));
         state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
         assert!(!visible(&state));
-        state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: "X".into() });
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "X".into(),
+        });
         state.apply_event(WorkerEvent::UndeleteScanned(Ok(report)));
         assert!(!visible(&state), "mismatched reply");
         assert!(state.undelete_report.is_none());
