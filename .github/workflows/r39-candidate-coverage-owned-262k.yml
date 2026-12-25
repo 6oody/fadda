@@ -1,0 +1,149 @@
+name: Reviewed owned 262k changed-file candidate status retarget
+on:
+  push:
+    branches: [dot/fadda-candidate-coverage-owned-262k-20261225]
+permissions:
+  contents: read
+jobs:
+  reviewed-owner-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Pin exact product and prior owned fixture guard
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-candidate-coverage-owned-262k-20261225' -or
+              $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-candidate-coverage-owned-262k.yml@$env:GITHUB_REF" -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) { throw 'Unexpected reviewed hosted context' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne 'babdc673429f95b68dd988c56131306a47d20d45') {
+            throw 'Unexpected verified candidate product parent'
+          }
+          $expected=@(
+            '.github/workflows/r39-candidate-coverage-owned-262k.yml',
+            'windows-fadda/scripts/bench_r39_candidate_coverage_owned.ps1',
+            'windows-fadda/scripts/assert_r39_owned_perf_scope.ps1',
+            'windows-fadda/crates/fadda-cli/Cargo.toml',
+            'windows-fadda/crates/fadda-cli/src/main.rs',
+            'windows-fadda/crates/fadda-cli/src/ci_usn_mutation_proof.rs'
+          )
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed|Where-Object {$_ -cnotin $expected}).Count -ne 0) { throw 'Unreviewed change scope' }
+          $pins=[ordered]@{
+            'HEAD:windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'HEAD:windows-fadda/scripts/bench_windows_ci.ps1'='3fb15390a59ed826ad66918b382032980841127e'
+            'HEAD:windows-fadda/scripts/assert_r39_owned_perf_scope.ps1'='5e8ae9dbc8633585927eb734f93ead13ecce89c2'
+            'HEAD^:windows-fadda/crates/fadda-cli/Cargo.toml'='c244a12c66af0f79993faed30e7dba15f73da777'
+            'HEAD^:windows-fadda/crates/fadda-cli/src/main.rs'='c55591373daece504b8eae97114b9944dd99ec2a'
+            'HEAD:windows-fadda/crates/fadda-core/src/types.rs'='b7e24888207b192ebc650baf50faa2ad97ed07df'
+            'HEAD:windows-fadda/crates/fadda-index/src/lib.rs'='98acbf9288658c6e32846c2845cce9ef61d2e224'
+            'HEAD:windows-fadda/crates/fadda-index/src/mft.rs'='4b44f3b10c25e14d5f0399d042de5961a71cd094'
+            'HEAD:windows-fadda/crates/fadda-index/src/smart.rs'='982eced2e8cf57d3ad7e9c589e3f274f583a01d3'
+            'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs'='7c7c56ca3689e4b43a3c42bbbc1bb3f08b5c224c'
+            'HEAD:windows-fadda/crates/fadda-ui/src/state.rs'='2702a1a74fbba6d9d8da1a29e3dd56897fdb0c81'
+            'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs'='9c64b309586c3a6b06def7e2dca42132494f8c1e'
+            'HEAD:windows-fadda/crates/fadda-usn/src/lib.rs'='645940465511e74ec729ea3fbbcdc29bd23dfd31'
+          }
+          foreach ($target in $pins.Keys) {
+            if ((git rev-parse $target).Trim() -cne $pins[$target]) { throw "Unexpected source pin: $target" }
+          }
+          $scriptPath=(Resolve-Path -LiteralPath './scripts/bench_r39_candidate_coverage_owned.ps1').Path
+          $review=(Get-Content -LiteralPath $scriptPath -Raw).Replace("`r`n","`n")
+          $start='function Get-VerifiedFixtureVolume'
+          $end='    Get-VerifiedFixtureVolume $imagePath $label'
+          $i=$review.IndexOf($start,[StringComparison]::Ordinal)
+          if ($i -lt 0) { throw 'Prior provisioner start missing' }
+          $j=$review.IndexOf($end,$i,[StringComparison]::Ordinal)
+          if ($j -lt 0) { throw 'Prior provisioner end missing' }
+          $part=$review.Substring($i,$j+$end.Length-$i)
+          $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($part)))
+          if ($part.Length -ne 4402 -or $sha -cne 'E0D5151F2158C32F51F1C3164246F6F5F929935C06534024CB5F7BE8F94FB9F3') {
+            throw 'Prior exact reviewed provisioner bytes differ'
+          }
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$errors)|Out-Null
+          if ($errors.Count -ne 0) { $errors|ForEach-Object { Write-Output $_.Message };throw 'Reviewed script parse failed' }
+          $identity=@(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $identity|Write-Output
+          if ($identity -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13') { throw 'Prior exact identity cases did not pass' }
+          Write-Output 'R39_CANDIDATE_RETARGET_PRIOR_PROVISIONER_PIN=1'
+
+      - name: Exact earlier product gates and pure V2 diagnostic
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust unavailable' }
+          $cases=@(
+            @{pkg='fadda-index';kind='lib';test='tests::legacy_v6_bytes_do_not_prove_zero_tracked_file_candidates';feat=$false},
+            @{pkg='fadda-index';kind='lib';test='smart::tests::aggregate_only_invalidates_file_projection_without_discarding_directories';feat=$false},
+            @{pkg='fadda-usn';kind='lib';test='tests::aggregate_only_noop_retires_stale_candidate_vector_without_io';feat=$false},
+            @{pkg='fadda';kind='bin';test='tests::unknown_candidate_projection_refuses_stale_manual_file_selection';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='state::tests::warm_unknown_tree_rejects_stale_candidate_row_and_count_on_root_and_reply';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='win_d2d::tests::warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine';feat=$false},
+            @{pkg='fadda-core';kind='lib';test='types::tests::completeness_report_json_roundtrip_and_baseline_drift';feat=$false},
+            @{pkg='fadda-core';kind='lib';test='types::tests::legacy_warm_cli_receipt_reports_bytes_without_startup_timing';feat=$false},
+            @{pkg='fadda-index';kind='lib';test='smart::tests::tree_projection_retains_the_pre_cap_count_for_root_and_nested_folders';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='state::tests::tree_projection_rejects_stale_counts_after_navigation_or_reanalysis';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::cleaner_tree_discloses_display_cap_without_faking_unavailable_counts';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::smart_badge_distinguishes_no_inventory_from_verified_zero';feat=$false},
+            @{pkg='fadda-ui';kind='lib';test='win_d2d::tests::compact_nested_cleaner_tree_keeps_the_not_disk_usage_qualifier';feat=$false},
+            @{pkg='fadda-usn';kind='lib';test='tests::journal_wrap_and_id_change_trigger_fallback';feat=$false},
+            @{pkg='fadda';kind='bin';test='ci_usn_mutation_proof::tests::directory_projection_exact_and_refuses_missing_or_bad_scope';feat=$true},
+            @{pkg='fadda';kind='bin';test='ci_usn_mutation_proof::tests::unknown_candidate_projection_is_nullable_not_recorded_empty';feat=$true},
+            @{pkg='fadda';kind='bin';test='ci_usn_mutation_proof::tests::no_opt_in_preserves_legacy_json_bytes_v2';feat=$true}
+          )
+          foreach ($case in $cases) {
+            $pkg=[string]$case.pkg
+            $test=[string]$case.test
+            if ($case.feat) {
+              $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p $pkg --features ci-usn-mutation-proof --bin fadda $test -- --exact --test-threads=1 | Out-String)
+              $exit=$LASTEXITCODE
+            } elseif ($case.kind -eq 'bin') {
+              $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p $pkg --bin fadda $test -- --exact --test-threads=1 | Out-String)
+              $exit=$LASTEXITCODE
+            } else {
+              $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p $pkg --lib $test -- --exact --test-threads=1 | Out-String)
+              $exit=$LASTEXITCODE
+            }
+            $out|Write-Output
+            if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+              throw "Named diagnostic/control gate did not pass: $test"
+            }
+          }
+          Write-Output 'R39_CANDIDATE_RETARGET_NAMED_GATE_COUNT=21'
+
+      - name: Compile default and explicit diagnostic feature
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo check --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Default product compile failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda --features ci-usn-mutation-proof
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed diagnostic build failed' }
+
+      - name: Actual same owned four-file changed warm candidate status
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:RUSTUP_TOOLCHAIN='1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_r39_candidate_coverage_owned.ps1' -RunnerEnvironment '${{ runner.environment }}' | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_OWNED_CANDIDATE_STATUS_EVIDENCE_VALID') {
+            throw 'Owned candidate status evidence did not qualify'
+          }

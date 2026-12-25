@@ -27,6 +27,8 @@ mod analyze_all_local_fast;
 mod no_g_home;
 mod recommend_read_only;
 mod verify_duplicates;
+#[cfg(all(windows, feature = "ci-usn-mutation-proof"))]
+mod ci_usn_mutation_proof;
 
 use fadda_ai::AiJudge;
 use fadda_core::{
@@ -327,12 +329,46 @@ fn format_analyze_benchmark(
     )
 }
 
+#[cfg(all(windows, feature = "ci-usn-mutation-proof"))]
+fn wants_ci_usn_mutation_proof(args: &[String], storage: &StorageRoot) -> Result<bool, String> {
+    let Some(request) = std::env::var_os("FADDA_CI_USN_MUTATION_PROOF") else {
+        return Ok(false);
+    };
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    let sha = env("GITHUB_SHA");
+    if request.as_os_str() != std::ffi::OsStr::new("1")
+        || args.len() != 3
+        || args[1] != "--analyze"
+        || args[2] != r"X:\"
+        || (storage.root != Path::new(r"G:\FaddaWarmMutationBase")
+            && storage.root != Path::new(r"G:\FaddaWarmMutationFresh"))
+        || env("FADDA_CAPTURE_ANALYZE_METRICS") != "1"
+        || env("GITHUB_ACTIONS") != "true"
+        || env("RUNNER_ENVIRONMENT") != "github-hosted"
+        || env("RUNNER_OS") != "Windows"
+        || env("RUNNER_ARCH") != "X64"
+        || env("GITHUB_REPOSITORY") != "6oody/fadda"
+        || env("GITHUB_EVENT_NAME") != "push"
+        || env("GITHUB_REF") != "refs/heads/dot/fadda-candidate-coverage-owned-262k-20261225"
+        || env("GITHUB_WORKFLOW_REF") != "6oody/fadda/.github/workflows/r39-candidate-coverage-owned-262k.yml@refs/heads/dot/fadda-candidate-coverage-owned-262k-20261225"
+        || sha.len() != 40
+        || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || env("GITHUB_WORKFLOW_SHA") != sha
+        || env("GITHUB_RUN_ID").parse::<u64>().map_or(true, |n| n == 0)
+        || env("GITHUB_RUN_ATTEMPT").parse::<u64>().map_or(true, |n| n == 0)
+    {
+        return Err("Reviewed USN mutation proof context refused".into());
+    }
+    Ok(true)
+}
+
 /// Opt-in phase timings and process-lifetime memory peaks from one fresh CLI process.
 #[cfg(windows)]
 fn write_analyze_benchmark(
     storage: &StorageRoot,
     elapsed_ms: u128,
     phase_times: Option<AnalyzePhaseTimes>,
+    #[cfg(feature = "ci-usn-mutation-proof")] ci_usn_proof_json: Option<String>,
 ) {
     #[repr(C)]
     #[derive(Default)]
@@ -373,10 +409,18 @@ fn write_analyze_benchmark(
     } else {
         (None, None)
     };
+    #[cfg(not(feature = "ci-usn-mutation-proof"))]
     write_text_atomic(
         &storage.root.join("analyze_benchmark.json"),
         &format_analyze_benchmark(elapsed_ms, working_set, private_commit, phase_times),
     );
+    #[cfg(feature = "ci-usn-mutation-proof")]
+    {
+        let base = format_analyze_benchmark(elapsed_ms, working_set, private_commit, phase_times);
+        let json = ci_usn_mutation_proof::append_to_analyze_json(base, ci_usn_proof_json.as_deref())
+            .expect("reviewed mutation proof JSON");
+        write_text_atomic(&storage.root.join("analyze_benchmark.json"), &json);
+    }
 }
 
 /// Diagnostic only. The harness also verifies the owned VHDX image, GUID and nonce before and
@@ -2187,6 +2231,12 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--bench") => run_bench(&mut engine),
         Some("--analyze") => {
+            #[cfg(all(windows, feature = "ci-usn-mutation-proof"))]
+            let ci_usn_requested = wants_ci_usn_mutation_proof(&args, &engine.storage)
+                .unwrap_or_else(|error| {
+                    eprintln!("{error}");
+                    std::process::exit(3);
+                });
             #[cfg(all(windows, feature = "ci-walk-profile"))]
             let walk_capture =
                 begin_ci_walk_profile(&args, &engine.storage).unwrap_or_else(|error| {
@@ -2203,7 +2253,36 @@ fn main() {
                 let result =
                     engine.analyze_with_inventory_observer(|_, _| phase_clock.inventory_returned());
                 let phase_times = phase_clock.terminal_returned();
-                write_analyze_benchmark(&engine.storage, result.0.elapsed_ms, phase_times);
+                // Diagnostic proof is computed after the original Analyze clock.
+                #[cfg(feature = "ci-usn-mutation-proof")]
+                let ci_usn_json = ci_usn_requested.then(|| {
+                    let index = engine.cached_index.as_ref().unwrap_or_else(|| {
+                        eprintln!("Reviewed mutation proof index missing");
+                        std::process::exit(3);
+                    });
+                    let report = engine.last_completeness.as_ref().unwrap_or_else(|| {
+                        eprintln!("Reviewed mutation proof completeness missing");
+                        std::process::exit(3);
+                    });
+                    let inventory = engine.last_inventory.as_ref().unwrap_or_else(|| {
+                        eprintln!("Reviewed mutation proof inventory missing");
+                        std::process::exit(3);
+                    });
+                    let root = Path::new(ci_usn_mutation_proof::ROOT);
+                    let fixture_tokens = engine.last_tokens.iter()
+                        .filter(|token| token.path().starts_with(root)).count();
+                    ci_usn_mutation_proof::build_proof(
+                        index, report, inventory, &engine.last_items, fixture_tokens,
+                    ).unwrap_or_else(|error| {
+                        eprintln!("Reviewed mutation proof refused: {error}");
+                        std::process::exit(3);
+                    })
+                });
+                write_analyze_benchmark(
+                    &engine.storage,result.0.elapsed_ms,phase_times,
+                    #[cfg(feature = "ci-usn-mutation-proof")]
+                    ci_usn_json,
+                );
                 result
             } else {
                 engine.analyze()
