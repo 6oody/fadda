@@ -721,7 +721,12 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
         }
         (
             ActiveTab::Transfer,
-            UiAction::ArchiveSourcePathReader { request_id, row, page, command },
+            UiAction::ArchiveSourcePathReader {
+                request_id,
+                row,
+                page,
+                command,
+            },
         ) => state.can_archive_path_reader_action(*request_id, *row, *page, *command),
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
             state.transfer_subtab == TransferSubTab::BackupRestore
@@ -5055,13 +5060,21 @@ fn build_archive_path_reader(
     let page = viewer.reader.page();
     let piece_height = |units| archive_path_text_height(w, units);
     let h = 68.0
-        + page.pieces.iter().map(|piece| 24.0 + piece_height(piece.display_units)).sum::<f32>()
+        + page
+            .pieces
+            .iter()
+            .map(|piece| 24.0 + piece_height(piece.display_units))
+            .sum::<f32>()
         + 44.0;
     let card = Rect::new(x, y, w, h);
     b.card(card);
     b.archive_path_reader_card = Some((viewer.request_id, viewer.row, card));
     b.text(
-        format!("المسار الكامل · جزء {} من {}", viewer.reader.current() + 1, viewer.reader.page_count()),
+        format!(
+            "المسار الكامل · جزء {} من {}",
+            viewer.reader.current() + 1,
+            viewer.reader.page_count()
+        ),
         Rect::new(x + 12.0, y + 6.0, w - 24.0, 22.0),
         13.0,
         TextWeight::SemiBold,
@@ -5111,7 +5124,12 @@ fn build_archive_path_reader(
         } else if piece.part_count == 1 {
             format!("الاسم {}", piece.component)
         } else {
-            format!("الاسم {} · جزء {} من {}", piece.component, piece.part + 1, piece.part_count)
+            format!(
+                "الاسم {} · جزء {} من {}",
+                piece.component,
+                piece.part + 1,
+                piece.part_count
+            )
         };
         let reserve = if piece.separator_after { 108.0 } else { 0.0 };
         b.text(
@@ -5170,7 +5188,10 @@ fn build_archive_path_reader(
         ("التالي", ArchivePathCommand::Next),
         ("آخر", ArchivePathCommand::Last),
         ("إغلاق", ArchivePathCommand::Close),
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let action = UiAction::ArchiveSourcePathReader {
             request_id: viewer.request_id,
             row: viewer.row,
@@ -5178,15 +5199,22 @@ fn build_archive_path_reader(
             command,
         };
         b.button(
-            Rect::new(x + w - 12.0 - control_w * (index as f32 + 1.0) - 4.0 * index as f32,
-                py + 4.0, control_w, 32.0),
+            Rect::new(
+                x + w - 12.0 - control_w * (index as f32 + 1.0) - 4.0 * index as f32,
+                py + 4.0,
+                control_w,
+                32.0,
+            ),
             label,
             p.ghost_bg,
             p.ghost_hover,
             p.ink,
             Some(p.border),
             state.can_archive_path_reader_action(
-                viewer.request_id, viewer.row, Some(viewer.reader.current()), command,
+                viewer.request_id,
+                viewer.row,
+                Some(viewer.reader.current()),
+                command,
             ),
             action,
         );
@@ -5231,7 +5259,11 @@ fn build_archive_source_review(
         state.archive_source_path_rows(),
         state.archive_source_path_generation(),
     ) {
-        for ((label, observation), row) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows).zip(ArchivePathRow::ALL) {
+        for ((label, observation), row) in ARCHIVE_SOURCE_LABELS
+            .into_iter()
+            .zip(rows)
+            .zip(ArchivePathRow::ALL)
+        {
             let raw = observation.display_path();
             let long = raw.is_some_and(is_long);
             let summary = raw.and_then(compact_summary);
@@ -5301,43 +5333,98 @@ fn build_archive_source_review(
                 b.text(
                     "جذر المسار",
                     Rect::new(x + 132.0, y + 74.0, w - 144.0, 19.0),
-                    11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Center, false,
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
                 );
                 b.text(
                     summary.root,
                     Rect::new(x + 12.0, y + 74.0, 110.0, 19.0),
-                    11.5, TextWeight::Regular, p.ink, false, TextAlign::Left, VAlign::Center, false,
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
                 );
                 b.text(
-                    if summary.name_shortened { "بداية آخر اسم (مختصر)" } else { "آخر اسم" },
+                    if summary.name_shortened {
+                        "بداية آخر اسم (مختصر)"
+                    } else {
+                        "آخر اسم"
+                    },
                     Rect::new(x + 12.0, y + 94.0, w - 24.0, 19.0),
-                    11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Center, false,
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
                 );
                 b.text(
                     summary.last_name,
                     Rect::new(x + 12.0, y + 114.0, w - 24.0, last_h),
-                    11.5, TextWeight::Regular, p.ink, false, TextAlign::Left, VAlign::Top, true,
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Top,
+                    true,
                 );
                 let opener = Rect::new(x + 12.0, y + 120.0 + last_h, 160.0, 30.0);
-                b.archive_path_reader_openers.push((request_id, row, opener));
+                b.archive_path_reader_openers
+                    .push((request_id, row, opener));
                 let action = UiAction::ArchiveSourcePathReader {
-                    request_id, row, page: None, command: ArchivePathCommand::Open,
+                    request_id,
+                    row,
+                    page: None,
+                    command: ArchivePathCommand::Open,
                 };
-                let enabled = state.can_archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open);
+                let enabled = state.can_archive_path_reader_action(
+                    request_id,
+                    row,
+                    None,
+                    ArchivePathCommand::Open,
+                );
                 b.button(
                     opener,
-                    if enabled { ARCHIVE_PATH_OPEN } else { "المسار مفتوح" },
-                    p.ghost_bg, p.ghost_hover, p.ink, Some(p.border), enabled, action,
+                    if enabled {
+                        ARCHIVE_PATH_OPEN
+                    } else {
+                        "المسار مفتوح"
+                    },
+                    p.ghost_bg,
+                    p.ghost_hover,
+                    p.ink,
+                    Some(p.border),
+                    enabled,
+                    action,
                 );
             } else if long {
                 b.text(
                     "تعذّر عرض المسار بالكامل.",
                     Rect::new(x + 12.0, y + 46.0, w - 24.0, 30.0),
-                    11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
                 );
             }
             y += card.h + 6.0;
-            if let Some(viewer) = state.archive_path_viewer().filter(|viewer| viewer.row == row && viewer.request_id == request_id) {
+            if let Some(viewer) = state
+                .archive_path_viewer()
+                .filter(|viewer| viewer.row == row && viewer.request_id == request_id)
+            {
                 if let Some(raw) = raw {
                     y = build_archive_path_reader(b, state, raw, viewer, x, y, w);
                 }
@@ -10998,7 +11085,11 @@ mod tests {
                     text(&received, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).unwrap();
                 assert!(disclaimer.bottom() <= availability.y);
                 let mut previous_bottom = availability.bottom();
-                for ((label, observation), row) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows).zip(ArchivePathRow::ALL) {
+                for ((label, observation), row) in ARCHIVE_SOURCE_LABELS
+                    .into_iter()
+                    .zip(rows)
+                    .zip(ArchivePathRow::ALL)
+                {
                     let role = text(&received, label, true).expect("canonical folder label");
                     assert_finite(role);
                     assert!(previous_bottom <= role.y);
@@ -11024,7 +11115,12 @@ mod tests {
                             assert!(text(&received, path, false).is_none());
                             assert!(text(&received, &summary.root, false).is_some());
                             assert!(text(&received, &summary.last_name, false).is_some());
-                            let opener = received.archive_path_reader_openers.iter().find(|(id, source, _)| *id == request_id && *source == row).unwrap().2;
+                            let opener = received
+                                .archive_path_reader_openers
+                                .iter()
+                                .find(|(id, source, _)| *id == request_id && *source == row)
+                                .unwrap()
+                                .2;
                             assert_finite(opener);
                             assert!(previous_bottom <= opener.y);
                             assert!(opener.bottom() - role.y <= 209.0);
@@ -11048,12 +11144,23 @@ mod tests {
 
                 // Open one explicitly shortened observation without changing its original.
                 // Reveal against the actual content viewport, then inspect bounded page data.
-                if let Some(row) = ArchivePathRow::ALL.into_iter().find(|row| {
-                    rows[row.index()].display_path().is_some_and(is_long)
-                }) {
+                if let Some(row) = ArchivePathRow::ALL
+                    .into_iter()
+                    .find(|row| rows[row.index()].display_path().is_some_and(is_long))
+                {
                     assert!(text(&received, ARCHIVE_PATH_SHORTENED, true).is_some());
-                    assert!(!state.archive_path_reader_action(request_id + 1, row, None, ArchivePathCommand::Open));
-                    assert!(state.archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open));
+                    assert!(!state.archive_path_reader_action(
+                        request_id + 1,
+                        row,
+                        None,
+                        ArchivePathCommand::Open
+                    ));
+                    assert!(state.archive_path_reader_action(
+                        request_id,
+                        row,
+                        None,
+                        ArchivePathCommand::Open
+                    ));
                     let opened = build(&state);
                     let (id, active_row, card) = opened.archive_path_reader_card.unwrap();
                     assert_eq!((id, active_row), (request_id, row));
@@ -11062,21 +11169,51 @@ mod tests {
                     let viewer = state.archive_path_viewer().unwrap();
                     assert_eq!(viewer.reader.current(), 0);
                     for piece in &viewer.reader.page().pieces {
-                        assert!(text(&opened, &display_fragment(&raw[piece.start..piece.end]), false).is_some());
+                        assert!(text(
+                            &opened,
+                            &display_fragment(&raw[piece.start..piece.end]),
+                            false
+                        )
+                        .is_some());
                     }
-                    state.set_current_scroll(opened.reveal_archive_path_reader(request_id, row, true).unwrap());
+                    state.set_current_scroll(
+                        opened
+                            .reveal_archive_path_reader(request_id, row, true)
+                            .unwrap(),
+                    );
                     let visible = build(&state);
-                    assert!(visible.content_viewport.intersect(visible.archive_path_reader_card.unwrap().2).is_some());
+                    assert!(visible
+                        .content_viewport
+                        .intersect(visible.archive_path_reader_card.unwrap().2)
+                        .is_some());
                     let close = UiAction::ArchiveSourcePathReader {
-                        request_id, row, page: Some(0), command: ArchivePathCommand::Close,
+                        request_id,
+                        row,
+                        page: Some(0),
+                        command: ArchivePathCommand::Close,
                     };
                     assert!(visible.keyboard_target(&close).is_some());
                     if state.archive_path_viewer().unwrap().reader.page_count() > 1 {
-                        assert!(state.archive_path_reader_action(request_id, row, Some(0), ArchivePathCommand::Last));
-                        assert!(!state.archive_path_reader_action(request_id, row, Some(0), ArchivePathCommand::Close));
+                        assert!(state.archive_path_reader_action(
+                            request_id,
+                            row,
+                            Some(0),
+                            ArchivePathCommand::Last
+                        ));
+                        assert!(!state.archive_path_reader_action(
+                            request_id,
+                            row,
+                            Some(0),
+                            ArchivePathCommand::Close
+                        ));
                     }
                     let page = state.archive_path_viewer().unwrap().reader.current();
-                    assert!(state.archive_path_reader_action(request_id, row, Some(page), ArchivePathCommand::Close));
+                    assert!(state.archive_path_reader_action(
+                        request_id,
+                        row,
+                        Some(page),
+                        ArchivePathCommand::Close
+                    ));
                     assert!(state.archive_path_viewer().is_none());
                     state.set_current_scroll(0.0);
                 }
@@ -11104,10 +11241,16 @@ mod tests {
                 assert!(confirmed.keyboard_target(&create).is_none());
                 assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
-                if let Some(row) = ArchivePathRow::ALL.into_iter().find(|row| {
-                    rows[row.index()].display_path().is_some_and(is_long)
-                }) {
-                    assert!(state.archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open));
+                if let Some(row) = ArchivePathRow::ALL
+                    .into_iter()
+                    .find(|row| rows[row.index()].display_path().is_some_and(is_long))
+                {
+                    assert!(state.archive_path_reader_action(
+                        request_id,
+                        row,
+                        None,
+                        ArchivePathCommand::Open
+                    ));
                     assert!(state.archive_path_viewer().is_some());
                 }
                 state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
