@@ -7506,7 +7506,7 @@ mod tests {
                 selected: false,
             };
             let summary = UiSummary::from_items(
-                &[item.clone()],
+                std::slice::from_ref(&item),
                 40,
                 false,
                 Some(format!("{label}-fallback-sentinel")),
