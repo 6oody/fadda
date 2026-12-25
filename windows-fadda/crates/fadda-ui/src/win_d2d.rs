@@ -1194,15 +1194,21 @@ impl WindowHost {
     fn poll_worker(&mut self) {
         let mut changed = false;
         let receive_error = loop {
-            let DesktopWorkerMessage {
-                event: ev,
-                archive_written_prefix,
-                archive_stop_evidence,
-                analyze_ready_at,
-            } = match self.evt_rx.try_recv() {
-                Ok(event) => event,
-                Err(err) => break err,
-            };
+            let (ev, archive_written_prefix, archive_stop_evidence, analyze_ready_at) =
+                match self.evt_rx.try_recv() {
+                    Ok(DesktopWorkerMessage::InventoryReturned(notice)) => {
+                        // A phase is not an accepted result or a timing receipt.
+                        changed |= self.state.apply_inventory_returned(notice);
+                        continue;
+                    }
+                    Ok(DesktopWorkerMessage::Event {
+                        event,
+                        archive_written_prefix,
+                        archive_stop_evidence,
+                        analyze_ready_at,
+                    }) => (event, archive_written_prefix, archive_stop_evidence, analyze_ready_at),
+                    Err(err) => break err,
+                };
             let timing_event = if self.review_timing.is_some() {
                 match &ev {
                     WorkerEvent::Analyzed { drive, scan_id, .. } => Some((
@@ -1306,6 +1312,7 @@ impl WindowHost {
             }
         }
         if receive_error == std::sync::mpsc::TryRecvError::Disconnected {
+            changed |= self.state.retire_inventory_progress();
             changed |= self.state.handle_archive_refresh_disconnect();
             changed |= self.state.note_transfer_hub_disconnect();
         }
@@ -2950,7 +2957,7 @@ mod tests {
             };
             let origin = host.review_timing.as_ref().expect("timing trace").origin;
             let message =
-                |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| DesktopWorkerMessage {
+                |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| DesktopWorkerMessage::Event {
                     event: WorkerEvent::Analyzed {
                         drive: result_drive,
                         scan_id,
@@ -3466,7 +3473,7 @@ mod tests {
         let move_focus = move |backward| unsafe { (*ptr).move_cleaner_keyboard_focus(backward) };
         let post = |event: WorkerEvent| {
             evt_tx
-                .send(DesktopWorkerMessage {
+                .send(DesktopWorkerMessage::Event {
                     event,
                     archive_written_prefix: None,
                     archive_stop_evidence: None,
@@ -3592,7 +3599,7 @@ mod tests {
         let focus = move || unsafe { (*ptr).keyboard_focus.clone() };
         let post = |epoch, update| {
             evt_tx
-                .send(DesktopWorkerMessage {
+                .send(DesktopWorkerMessage::Event {
                     event: WorkerEvent::FastOverview(OverviewEvent {
                         epoch: ScanEpoch(epoch),
                         update,
@@ -3882,7 +3889,7 @@ mod tests {
         host.handle_action(stale.clone());
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         evt_tx
-            .send(DesktopWorkerMessage {
+            .send(DesktopWorkerMessage::Event {
                 event: WorkerEvent::Drives(vec![c, h]),
                 archive_written_prefix: None,
                 archive_stop_evidence: None,
@@ -3894,7 +3901,7 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         assert!(!host.state.drives_busy && host.state.transfer_busy);
         evt_tx
-            .send(DesktopWorkerMessage {
+            .send(DesktopWorkerMessage::Event {
                 event: WorkerEvent::TransferHubLoaded {
                     backups: vec![],
                     keys: vec![],
