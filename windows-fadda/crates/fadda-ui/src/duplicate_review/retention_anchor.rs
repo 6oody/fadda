@@ -15,8 +15,7 @@ const MIN_MATCH_BYTES: u64 = 1024 * 1024;
 const MAX_INTENT_PATH_UNITS: usize = 128;
 pub(crate) const SCOPE_AR: &str =
     "نية الاحتفاظ للمراجعة فقط، مش حفظ أو حذف أو حجر. التطابق كان وقت التحقق للبيانات الأساسية؛ خصائص الملفات والمراجع والمساحة المستردّة مش مثبتة.";
-pub(crate) const UNMARKED_AR: &str =
-    "مفيش نسخة مختارة للاحتفاظ. مش هنختار عنك.";
+pub(crate) const UNMARKED_AR: &str = "مفيش نسخة مختارة للاحتفاظ. مش هنختار عنك.";
 pub(crate) const OTHER_AR: &str =
     "باقي مطابقات المجموعة اللي فيها نية احتفاظ للمراجعة فقط، مش ترشيح للحذف أو الحجر.";
 
@@ -69,7 +68,8 @@ pub(crate) struct RetentionAnchorPlan(Option<Receipt>);
 
 fn valid_report(paths: &[PathBuf], report: &DuplicateReview) -> bool {
     let count = paths.len();
-    if !(2..=MAX_PICKED_FILES).contains(&count) || report.groups.is_empty()
+    if !(2..=MAX_PICKED_FILES).contains(&count)
+        || report.groups.is_empty()
         || report.accepted_inputs.checked_add(report.rejected.len()) != Some(count)
     {
         return false;
@@ -89,7 +89,10 @@ fn valid_report(paths: &[PathBuf], report: &DuplicateReview) -> bool {
         if group.input_numbers.len() < 2
             || !(MIN_MATCH_BYTES..=fadda_core::DUPLICATE_MAX_FILE_BYTES)
                 .contains(&group.logical_bytes_per_file)
-            || group.input_numbers.windows(2).any(|pair| pair[0] >= pair[1])
+            || group
+                .input_numbers
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
         {
             return false;
         }
@@ -107,7 +110,8 @@ fn valid_report(paths: &[PathBuf], report: &DuplicateReview) -> bool {
     }
     // A partial report can still carry a verified group; nothing outside it
     // is inferred or added. Exclusions/rejections must not be group members.
-    group_members.checked_add(report.below_minimum)
+    group_members
+        .checked_add(report.below_minimum)
         .and_then(|n| n.checked_add(report.above_maximum))
         .and_then(|n| n.checked_add(report.unverified))
         .is_some_and(|n| n <= report.accepted_inputs)
@@ -118,7 +122,9 @@ impl RetentionAnchorPlan {
         if state.pending() {
             return None;
         }
-        let Some(Ok(report)) = &state.outcome else { return None; };
+        let Some(Ok(report)) = &state.outcome else {
+            return None;
+        };
         if !valid_report(&state.paths, report) {
             return None;
         }
@@ -131,11 +137,12 @@ impl RetentionAnchorPlan {
     }
 
     fn current_receipt(&self, state: &DuplicateReviewState) -> Option<&Receipt> {
-        self.0.as_ref().filter(|receipt|
+        self.0.as_ref().filter(|receipt| {
             !state.pending()
                 && receipt.report_id == state.sequence
                 && receipt.paths == state.paths
-                && matches!(state.outcome.as_ref(), Some(Ok(report)) if report == &receipt.report))
+                && matches!(state.outcome.as_ref(), Some(Ok(report)) if report == &receipt.report)
+        })
     }
 
     fn current(&mut self, state: &DuplicateReviewState) -> Option<&mut Receipt> {
@@ -153,20 +160,31 @@ impl RetentionAnchorPlan {
     /// This is display admission only, never identity proof or a verifier limit.
     /// The historical verification result remains unchanged.
     pub(crate) fn offer(
-        &self, state: &DuplicateReviewState, input_number: usize,
+        &self,
+        state: &DuplicateReviewState,
+        input_number: usize,
     ) -> Option<RetentionOffer> {
         let receipt = self.current_receipt(state)?;
-        let (group_index, group) = receipt.report.groups.iter().enumerate()
+        let (group_index, group) = receipt
+            .report
+            .groups
+            .iter()
+            .enumerate()
             .find(|(_, group)| group.input_numbers.contains(&input_number))?;
-        if !group.input_numbers.iter().all(|n| receipt.paths[*n - 1].to_str()
-            .is_some_and(|path| path.encode_utf16().count() <= MAX_INTENT_PATH_UNITS))
-        {
+        if !group.input_numbers.iter().all(|n| {
+            receipt.paths[*n - 1]
+                .to_str()
+                .is_some_and(|path| path.encode_utf16().count() <= MAX_INTENT_PATH_UNITS)
+        }) {
             return None;
         }
         let (revision, anchor) = receipt.anchors[group_index];
         Some(RetentionOffer {
             intent: RetentionIntent {
-                report_id: receipt.report_id, group_index, revision, input_number,
+                report_id: receipt.report_id,
+                group_index,
+                revision,
+                input_number,
                 keep: anchor != Some(input_number),
             },
             anchor,
@@ -175,15 +193,19 @@ impl RetentionAnchorPlan {
 
     /// Recheck the exact rendered intent against the current receipt/group.
     /// Changing or clearing the anchor creates a new group revision.
-    pub(crate) fn apply(
-        &mut self, state: &DuplicateReviewState, intent: RetentionIntent,
-    ) -> bool {
-        if self.offer(state, intent.input_number).map(|offer| offer.intent) != Some(intent) {
+    pub(crate) fn apply(&mut self, state: &DuplicateReviewState, intent: RetentionIntent) -> bool {
+        if self
+            .offer(state, intent.input_number)
+            .map(|offer| offer.intent)
+            != Some(intent)
+        {
             // Stale offered keys do not erase unrelated valid choices.
             let _ = self.current(state);
             return false;
         }
-        let Some(receipt) = self.current(state) else { return false; };
+        let Some(receipt) = self.current(state) else {
+            return false;
+        };
         let slot = &mut receipt.anchors[intent.group_index];
         let Some(revision) = slot.0.checked_add(1) else {
             self.0 = None;
@@ -204,11 +226,15 @@ impl RetentionAnchorPlan {
         group_index: usize,
         number: Option<usize>,
     ) -> bool {
-        let Some(receipt) = self.current(state) else { return false; };
+        let Some(receipt) = self.current(state) else {
+            return false;
+        };
         if receipt.report_id != report_id {
             return false;
         }
-        let Some(group) = receipt.report.groups.get(group_index) else { return false; };
+        let Some(group) = receipt.report.groups.get(group_index) else {
+            return false;
+        };
         if number.is_some_and(|n| !group.input_numbers.contains(&n)) {
             return false;
         }
@@ -241,14 +267,23 @@ impl RetentionAnchorPlan {
             group_index,
             revision,
             keep: anchor.map(&member),
-            review_only: anchor.map_or_else(Vec::new, |keep| group.input_numbers.iter()
-                .copied().filter(|&n| n != keep).map(&member).collect()),
+            review_only: anchor.map_or_else(Vec::new, |keep| {
+                group
+                    .input_numbers
+                    .iter()
+                    .copied()
+                    .filter(|&n| n != keep)
+                    .map(&member)
+                    .collect()
+            }),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn view_still_current(
-        &mut self, state: &DuplicateReviewState, view: &RetentionGroupView,
+        &mut self,
+        state: &DuplicateReviewState,
+        view: &RetentionGroupView,
     ) -> bool {
         self.view(state, view.group_index).as_ref() == Some(view)
     }
@@ -256,15 +291,20 @@ impl RetentionAnchorPlan {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::{MatchGroup, RejectedInput};
+    use super::*;
 
     fn paths(count: usize) -> Vec<PathBuf> {
-        (1..=count).map(|n| PathBuf::from(format!(r"G:\Fixture\file-{n}.bin"))).collect()
+        (1..=count)
+            .map(|n| PathBuf::from(format!(r"G:\Fixture\file-{n}.bin")))
+            .collect()
     }
 
     fn group(numbers: &[usize], logical_bytes_per_file: u64) -> MatchGroup {
-        MatchGroup { input_numbers: numbers.to_vec(), logical_bytes_per_file }
+        MatchGroup {
+            input_numbers: numbers.to_vec(),
+            logical_bytes_per_file,
+        }
     }
 
     fn accepted(paths: Vec<PathBuf>, report: DuplicateReview) -> (DuplicateReviewState, u64) {
@@ -279,9 +319,17 @@ mod tests {
     fn report_scoped_anchor_is_explicit_per_group_and_preserves_exact_ordinals() {
         let chosen = paths(7);
         let report = DuplicateReview {
-            groups: vec![group(&[1, 3], MIN_MATCH_BYTES), group(&[2, 5, 6], 2 * MIN_MATCH_BYTES)],
-            rejected: vec![RejectedInput { input_number: 4, reason: "same file or hard-link alias".into() }],
-            accepted_inputs: 6, unverified: 1, limit_reached: true,
+            groups: vec![
+                group(&[1, 3], MIN_MATCH_BYTES),
+                group(&[2, 5, 6], 2 * MIN_MATCH_BYTES),
+            ],
+            rejected: vec![RejectedInput {
+                input_number: 4,
+                reason: "same file or hard-link alias".into(),
+            }],
+            accepted_inputs: 6,
+            unverified: 1,
+            limit_reached: true,
             ..Default::default()
         };
         let (state, id) = accepted(chosen.clone(), report.clone());
@@ -297,16 +345,43 @@ mod tests {
         assert!(!plan.mark(&state, id, 2, Some(1))); // No such group.
         assert!(plan.mark(&state, id, 0, Some(3)));
         let first = plan.view(&state, 0).unwrap();
-        assert_eq!(first.keep, Some(ReviewOrdinal { number: 3, path: chosen[2].clone() }));
-        assert_eq!(first.review_only, vec![ReviewOrdinal { number: 1, path: chosen[0].clone() }]);
+        assert_eq!(
+            first.keep,
+            Some(ReviewOrdinal {
+                number: 3,
+                path: chosen[2].clone()
+            })
+        );
+        assert_eq!(
+            first.review_only,
+            vec![ReviewOrdinal {
+                number: 1,
+                path: chosen[0].clone()
+            }]
+        );
         assert!(plan.view(&state, 1).unwrap().keep.is_none());
         assert!(plan.mark(&state, id, 1, Some(5)));
         let second = plan.view(&state, 1).unwrap();
-        assert_eq!(second.keep, Some(ReviewOrdinal { number: 5, path: chosen[4].clone() }));
-        assert_eq!(second.review_only, vec![
-            ReviewOrdinal { number: 2, path: chosen[1].clone() },
-            ReviewOrdinal { number: 6, path: chosen[5].clone() },
-        ]);
+        assert_eq!(
+            second.keep,
+            Some(ReviewOrdinal {
+                number: 5,
+                path: chosen[4].clone()
+            })
+        );
+        assert_eq!(
+            second.review_only,
+            vec![
+                ReviewOrdinal {
+                    number: 2,
+                    path: chosen[1].clone()
+                },
+                ReviewOrdinal {
+                    number: 6,
+                    path: chosen[5].clone()
+                },
+            ]
+        );
         assert!(plan.mark(&state, id, 1, Some(5)));
         assert!(plan.view_still_current(&state, &second));
         assert!(plan.mark(&state, id, 0, Some(1)));
@@ -329,9 +404,13 @@ mod tests {
         let chosen = paths(4);
         let positive = DuplicateReview {
             groups: vec![group(&[1, 2], MIN_MATCH_BYTES)],
-            accepted_inputs: 4, ..Default::default()
+            accepted_inputs: 4,
+            ..Default::default()
         };
-        assert!(RetentionAnchorPlan::from_current(&accepted(chosen.clone(), positive.clone()).0).is_some());
+        assert!(
+            RetentionAnchorPlan::from_current(&accepted(chosen.clone(), positive.clone()).0)
+                .is_some()
+        );
         let cases = [
             vec![],
             vec![group(&[1], MIN_MATCH_BYTES)],
@@ -343,36 +422,73 @@ mod tests {
             vec![group(&[1, 5], MIN_MATCH_BYTES)],
             vec![group(&[1, 1], MIN_MATCH_BYTES)],
             vec![group(&[2, 1], MIN_MATCH_BYTES)],
-            vec![group(&[1, 2], MIN_MATCH_BYTES), group(&[2, 3], MIN_MATCH_BYTES)],
+            vec![
+                group(&[1, 2], MIN_MATCH_BYTES),
+                group(&[2, 3], MIN_MATCH_BYTES),
+            ],
         ];
         for groups in cases {
-            let suspect = DuplicateReview { groups, ..positive.clone() };
-            assert!(RetentionAnchorPlan::from_current(&accepted(chosen.clone(), suspect).0).is_none());
+            let suspect = DuplicateReview {
+                groups,
+                ..positive.clone()
+            };
+            assert!(
+                RetentionAnchorPlan::from_current(&accepted(chosen.clone(), suspect).0).is_none()
+            );
         }
         // Structural contradiction: the alias/rejected ordinal may never
         // appear inside the supposed verified group.
         let rejected_member = DuplicateReview {
             accepted_inputs: 3,
-            rejected: vec![RejectedInput { input_number: 2, reason: "alias rejected".into() }],
+            rejected: vec![RejectedInput {
+                input_number: 2,
+                reason: "alias rejected".into(),
+            }],
             ..positive.clone()
         };
         let duplicate_rejection = DuplicateReview {
             accepted_inputs: 2,
-            rejected: vec![RejectedInput { input_number: 3, reason: "refused".into() }; 2],
+            rejected: vec![
+                RejectedInput {
+                    input_number: 3,
+                    reason: "refused".into()
+                };
+                2
+            ],
             ..positive.clone()
         };
         let invalid_rejection = DuplicateReview {
             accepted_inputs: 3,
-            rejected: vec![RejectedInput { input_number: 5, reason: "refused".into() }],
+            rejected: vec![RejectedInput {
+                input_number: 5,
+                reason: "refused".into(),
+            }],
             ..positive.clone()
         };
-        let missing_accepted = DuplicateReview { accepted_inputs: 3, ..positive.clone() };
-        let impossible_coverage = DuplicateReview { unverified: 3, ..positive.clone() };
+        let missing_accepted = DuplicateReview {
+            accepted_inputs: 3,
+            ..positive.clone()
+        };
+        let impossible_coverage = DuplicateReview {
+            unverified: 3,
+            ..positive.clone()
+        };
         // Ensure count overflow is conservative without arithmetic wrapping.
-        let overflow_coverage = DuplicateReview { below_minimum: usize::MAX, ..positive.clone() };
-        for suspect in [rejected_member, duplicate_rejection, invalid_rejection, missing_accepted,
-            impossible_coverage, overflow_coverage] {
-            assert!(RetentionAnchorPlan::from_current(&accepted(chosen.clone(), suspect).0).is_none());
+        let overflow_coverage = DuplicateReview {
+            below_minimum: usize::MAX,
+            ..positive.clone()
+        };
+        for suspect in [
+            rejected_member,
+            duplicate_rejection,
+            invalid_rejection,
+            missing_accepted,
+            impossible_coverage,
+            overflow_coverage,
+        ] {
+            assert!(
+                RetentionAnchorPlan::from_current(&accepted(chosen.clone(), suspect).0).is_none()
+            );
         }
         let mut same_path = chosen.clone();
         same_path[1] = same_path[0].clone();
@@ -391,7 +507,9 @@ mod tests {
     fn stale_report_and_input_change_drop_held_anchor_snapshot() {
         let chosen = paths(2);
         let report = DuplicateReview {
-            groups: vec![group(&[1, 2], MIN_MATCH_BYTES)], accepted_inputs: 2, ..Default::default()
+            groups: vec![group(&[1, 2], MIN_MATCH_BYTES)],
+            accepted_inputs: 2,
+            ..Default::default()
         };
         let (mut state, id) = accepted(chosen.clone(), report.clone());
         let mut plan = RetentionAnchorPlan::from_current(&state).unwrap();

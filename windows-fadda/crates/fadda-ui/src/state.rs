@@ -4464,23 +4464,44 @@ mod tests {
             let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
             state.tab = ActiveTab::Cleaner;
             state.cleaner_subtab = CleanerSubTab::Duplicates;
-            let paths = vec![PathBuf::from(r"G:\Fixture\original.bin"), PathBuf::from(r"G:\Fixture\copy.bin")];
+            let paths = vec![
+                PathBuf::from(r"G:\Fixture\original.bin"),
+                PathBuf::from(r"G:\Fixture\copy.bin"),
+            ];
             assert!(state.duplicate_review.select(paths.clone()));
             let request = state.duplicate_review.begin().unwrap();
             let report = DuplicateReview {
-                groups: vec![MatchGroup { input_numbers: vec![1, 2], logical_bytes_per_file: 2 * 1024 * 1024 }],
-                accepted_inputs: 2, ..Default::default()
+                groups: vec![MatchGroup {
+                    input_numbers: vec![1, 2],
+                    logical_bytes_per_file: 2 * 1024 * 1024,
+                }],
+                accepted_inputs: 2,
+                ..Default::default()
             };
-            assert!(state.duplicate_review.finish(request.id, Ok(report.clone())));
+            assert!(state
+                .duplicate_review
+                .finish(request.id, Ok(report.clone())));
             let offer = state.duplicate_review.retention_offer(1).unwrap();
             assert!(state.duplicate_review.apply_retention_intent(offer.intent));
             let old_key = state.duplicate_review.retention_offer(1).unwrap().intent;
             let result = ActionResult::Err("synthetic possibly-partial operation receipt".into());
             let drives = state.drives.clone();
             let event = match operation {
-                0 => WorkerEvent::DeletedSafe { result, drives, has_quarantine: false },
-                1 => WorkerEvent::QuarantinedSmart { result, drives, has_quarantine: false },
-                _ => WorkerEvent::Undone { result, drives, has_quarantine: false },
+                0 => WorkerEvent::DeletedSafe {
+                    result,
+                    drives,
+                    has_quarantine: false,
+                },
+                1 => WorkerEvent::QuarantinedSmart {
+                    result,
+                    drives,
+                    has_quarantine: false,
+                },
+                _ => WorkerEvent::Undone {
+                    result,
+                    drives,
+                    has_quarantine: false,
+                },
             };
             state.apply_event(event); // pure event, no worker or mutation
             assert!(state.duplicate_review.retention_offer(1).is_none());

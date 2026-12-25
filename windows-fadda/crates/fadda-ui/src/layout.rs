@@ -323,7 +323,11 @@ pub enum UiAction {
     PickDuplicateFiles,
     VerifyDuplicateFiles,
     SetDuplicateRetentionIntent {
-        report_id: u64, group_index: usize, revision: u64, input_number: usize, keep: bool,
+        report_id: u64,
+        group_index: usize,
+        revision: u64,
+        input_number: usize,
+        keep: bool,
     },
     SafePagePrevious,
     SafePageNext,
@@ -527,7 +531,8 @@ impl Scene {
     fn keyboard_evidence_rect(&self, action: &UiAction) -> Option<Rect> {
         let button = self.keyboard_target(action)?.rect;
         if matches!(action, UiAction::SetDuplicateRetentionIntent { .. }) {
-            self.retention_focus_rows.iter()
+            self.retention_focus_rows
+                .iter()
                 .find_map(|(key, row)| (key == action).then_some(*row))
         } else {
             Some(button)
@@ -3026,31 +3031,52 @@ fn duplicate_retention_scope(state: &AppState) -> bool {
         && !state.duplicate_review.pending()
 }
 
-fn retention_action(intent: crate::duplicate_review::retention_anchor::RetentionIntent) -> UiAction {
+fn retention_action(
+    intent: crate::duplicate_review::retention_anchor::RetentionIntent,
+) -> UiAction {
     UiAction::SetDuplicateRetentionIntent {
-        report_id: intent.report_id, group_index: intent.group_index, revision: intent.revision,
-        input_number: intent.input_number, keep: intent.keep,
+        report_id: intent.report_id,
+        group_index: intent.group_index,
+        revision: intent.revision,
+        input_number: intent.input_number,
+        keep: intent.keep,
     }
 }
 
 /// Native dispatch uses this pure local route (no Sender/backend/writer).
 /// Return the newly scoped key only after an admissible local intent change.
-pub(crate) fn apply_duplicate_retention_local(state: &mut AppState, action: &UiAction) -> Option<UiAction> {
+pub(crate) fn apply_duplicate_retention_local(
+    state: &mut AppState,
+    action: &UiAction,
+) -> Option<UiAction> {
     use crate::duplicate_review::retention_anchor::RetentionIntent;
-    let UiAction::SetDuplicateRetentionIntent { report_id, group_index, revision, input_number, keep } = action else {
+    let UiAction::SetDuplicateRetentionIntent {
+        report_id,
+        group_index,
+        revision,
+        input_number,
+        keep,
+    } = action
+    else {
         return None;
     };
     if !duplicate_retention_scope(state) {
         return None;
     }
     let intent = RetentionIntent {
-        report_id: *report_id, group_index: *group_index, revision: *revision,
-        input_number: *input_number, keep: *keep,
+        report_id: *report_id,
+        group_index: *group_index,
+        revision: *revision,
+        input_number: *input_number,
+        keep: *keep,
     };
     if !state.duplicate_review.apply_retention_intent(intent) {
         return None;
     }
-    state.duplicate_review.retention_offer(*input_number).map(|offer| retention_action(offer.intent))
+    state
+        .duplicate_review
+        .retention_offer(*input_number)
+        .map(|offer| retention_action(offer.intent))
 }
 
 fn build_cleaner_duplicates_panel(
@@ -3229,37 +3255,73 @@ fn build_cleaner_duplicates_panel(
     // Intent controls are tied to the historical current report only. A
     // rejected/unverified input, malformed result, or unrepresentable group
     // remains a normal read-only input row without a local intent control.
-    use crate::duplicate_review::retention_anchor::{SCOPE_AR, UNMARKED_AR, OTHER_AR};
-    let show_intents = duplicate_retention_scope(state) && review.paths().iter().enumerate()
-        .any(|(i, _)| review.retention_offer(i + 1).is_some());
+    use crate::duplicate_review::retention_anchor::{OTHER_AR, SCOPE_AR, UNMARKED_AR};
+    let show_intents = duplicate_retention_scope(state)
+        && review
+            .paths()
+            .iter()
+            .enumerate()
+            .any(|(i, _)| review.retention_offer(i + 1).is_some());
     if show_intents {
-        let any_marked = review.paths().iter().enumerate()
-            .any(|(i, _)| review.retention_offer(i + 1).is_some_and(|offer| offer.anchor.is_some()));
+        let any_marked = review.paths().iter().enumerate().any(|(i, _)| {
+            review
+                .retention_offer(i + 1)
+                .is_some_and(|offer| offer.anchor.is_some())
+        });
         let scope_h = if w < 460.0 { 80.0 } else { 60.0 };
-        b.text(SCOPE_AR, Rect::new(x + 12.0, y, w - 24.0, scope_h), 12.0,
-            TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+        b.text(
+            SCOPE_AR,
+            Rect::new(x + 12.0, y, w - 24.0, scope_h),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
         y += scope_h + 4.0;
-        b.text(if any_marked { OTHER_AR } else { UNMARKED_AR },
-            Rect::new(x + 12.0, y, w - 24.0, 40.0), 12.0,
-            TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+        b.text(
+            if any_marked { OTHER_AR } else { UNMARKED_AR },
+            Rect::new(x + 12.0, y, w - 24.0, 40.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
         y += 44.0;
     } else if duplicate_retention_scope(state)
         && matches!(review.outcome(), Some(Ok(report)) if !report.groups.is_empty())
     {
         b.text(
             "نية الاحتفاظ غير متاحة للتقرير ده. نتائج التحقق للعرض فقط؛ ممكن تحتاج تحقق جديد.",
-            Rect::new(x + 12.0, y, w - 24.0, 40.0), 12.0,
-            TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
+            Rect::new(x + 12.0, y, w - 24.0, 40.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
         );
         y += 44.0;
     }
     for (index, path) in review.paths().iter().enumerate() {
         let input_number = index + 1;
-        let offer = if show_intents { review.retention_offer(input_number) } else { None };
+        let offer = if show_intents {
+            review.retention_offer(input_number)
+        } else {
+            None
+        };
         // Preserve path width, and reserve extra wrapping space in an offered row.
         // The existing path is never rewritten; live glyph/long-path fit needs a separate gate.
         let path_h = if offer.is_some() {
-            let units = path.to_str().map_or(0, |value| value.encode_utf16().count());
+            let units = path
+                .to_str()
+                .map_or(0, |value| value.encode_utf16().count());
             let per_line = (((w - 70.0) / 14.0).floor() as usize).max(1);
             20.0 * units.div_ceil(per_line).clamp(2, 8) as f32
         } else {
@@ -3300,8 +3362,17 @@ fn build_cleaner_duplicates_panel(
             } else {
                 format!("اختيار اختياري • مجموعة {}", offer.intent.group_index + 1)
             };
-            b.text(text, Rect::new(x + 12.0, button_y, w - 180.0, 34.0), 11.5,
-                TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Center, true);
+            b.text(
+                text,
+                Rect::new(x + 12.0, button_y, w - 180.0, 34.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                true,
+            );
             let label = if marked {
                 format!("إلغاء نية رقم {input_number}")
             } else {
@@ -3312,14 +3383,24 @@ fn build_cleaner_duplicates_panel(
             // can reveal the whole row before a distinct activation.
             let key = retention_action(offer.intent);
             let button = Rect::new(row.right() - 160.0, button_y, 148.0, 34.0);
-            let row_visible = b.clip_rect.is_none_or(|clip| row.intersect(clip) == Some(row));
+            let row_visible = b
+                .clip_rect
+                .is_none_or(|clip| row.intersect(clip) == Some(row));
             b.button(
-                button, &label,
-                if marked { p.accent_soft } else { p.ghost_bg }, p.ghost_hover,
-                p.ink, Some(p.border), row_visible, key.clone(),
+                button,
+                &label,
+                if marked { p.accent_soft } else { p.ghost_bg },
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                row_visible,
+                key.clone(),
             );
             if !row_visible {
-                b.keyboard_targets.push(HitRegion { rect: button, action: key.clone() });
+                b.keyboard_targets.push(HitRegion {
+                    rect: button,
+                    action: key.clone(),
+                });
             }
             b.retention_focus_rows.push((key, row));
         }
@@ -11797,15 +11878,27 @@ mod tests {
         let mut local = Vec::new();
         for hit in &b.hits {
             match &hit.action {
-                UiAction::PickDuplicateFiles | UiAction::VerifyDuplicateFiles => operational.push(hit.action.clone()),
+                UiAction::PickDuplicateFiles | UiAction::VerifyDuplicateFiles => {
+                    operational.push(hit.action.clone())
+                }
                 UiAction::SetDuplicateRetentionIntent { .. } => local.push(hit.action.clone()),
                 unexpected => panic!("unexpected duplicate review target: {unexpected:?}"),
             }
         }
-        assert_eq!(operational, [UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles]);
-        assert_eq!(local, [1, 2].map(|input_number| UiAction::SetDuplicateRetentionIntent {
-            report_id: request.id, group_index: 0, revision: 0, input_number, keep: true,
-        }));
+        assert_eq!(
+            operational,
+            [UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles]
+        );
+        assert_eq!(
+            local,
+            [1, 2].map(|input_number| UiAction::SetDuplicateRetentionIntent {
+                report_id: request.id,
+                group_index: 0,
+                revision: 0,
+                input_number,
+                keep: true,
+            })
+        );
     }
 
     #[test]
@@ -11814,13 +11907,23 @@ mod tests {
         let mut state = AppState::new("synthetic".into(), false, false, false);
         state.tab = ActiveTab::Cleaner;
         state.cleaner_subtab = CleanerSubTab::Duplicates;
-        let paths: Vec<_> = (1..=16).map(|n| PathBuf::from(format!(r"G:\Fixture\file-{n}.bin"))).collect();
+        let paths: Vec<_> = (1..=16)
+            .map(|n| PathBuf::from(format!(r"G:\Fixture\file-{n}.bin")))
+            .collect();
         assert!(state.duplicate_review.select(paths.clone()));
         let id = state.duplicate_review.begin().unwrap().id;
-        assert!(state.duplicate_review.finish(id, Ok(DuplicateReview {
-            groups: vec![MatchGroup { input_numbers: vec![1, 16], logical_bytes_per_file: 2 * 1024 * 1024 }],
-            accepted_inputs: 16, unverified: 14, ..Default::default()
-        })));
+        assert!(state.duplicate_review.finish(
+            id,
+            Ok(DuplicateReview {
+                groups: vec![MatchGroup {
+                    input_numbers: vec![1, 16],
+                    logical_bytes_per_file: 2 * 1024 * 1024
+                }],
+                accepted_inputs: 16,
+                unverified: 14,
+                ..Default::default()
+            })
+        ));
         let key = retention_action(state.duplicate_review.retention_offer(1).unwrap().intent);
         let top = build_scene(&state, 640.0, 460.0, None, None);
         let button = top.keyboard_target(&key).unwrap().rect;
@@ -11836,9 +11939,15 @@ mod tests {
         assert_eq!(clipped.keyboard_activation(&key, false), None);
         assert_eq!(clipped.keyboard_activation(&key, true), None);
         assert!(!clipped.hits.iter().any(|hit| hit.action == key));
-        assert_ne!(clipped.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0), Some(&key));
+        assert_ne!(
+            clipped.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0),
+            Some(&key)
+        );
         for operational in [UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles] {
-            assert_eq!(clipped.keyboard_evidence_rect(&operational), Some(clipped.keyboard_target(&operational).unwrap().rect));
+            assert_eq!(
+                clipped.keyboard_evidence_rect(&operational),
+                Some(clipped.keyboard_target(&operational).unwrap().rect)
+            );
         }
         let anchor = state.duplicate_review.retention_offer(1).unwrap().anchor;
         assert!(anchor.is_none());
@@ -11846,24 +11955,40 @@ mod tests {
         let revealed = build_scene(&state, 640.0, 460.0, None, None);
         let button = revealed.keyboard_target(&key).unwrap().rect;
         let whole_row = revealed.keyboard_evidence_rect(&key).unwrap();
-        assert_eq!(revealed.content_viewport.intersect(whole_row), Some(whole_row));
-        assert!(revealed.hits.iter().any(|hit| hit.action == key && hit.rect == button));
-        assert_eq!(revealed.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0), Some(&key));
+        assert_eq!(
+            revealed.content_viewport.intersect(whole_row),
+            Some(whole_row)
+        );
+        assert!(revealed
+            .hits
+            .iter()
+            .any(|hit| hit.action == key && hit.rect == button));
+        assert_eq!(
+            revealed.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0),
+            Some(&key)
+        );
         assert_eq!(revealed.keyboard_activation(&key, false), Some(key.clone()));
-        assert!(state.duplicate_review.retention_offer(1).unwrap().anchor.is_none());
+        assert!(state
+            .duplicate_review
+            .retention_offer(1)
+            .unwrap()
+            .anchor
+            .is_none());
         println!("RETENTION_ROW_POINTER_GATE clipped_identity_no_pointer_or_enter=true full_row_reveal_then_separate_activation=true other_operational_geometry_unchanged=true no_worker_or_action_invoked=true");
     }
 
     #[test]
     fn duplicate_local_intent_scene_keys_are_exact_read_only_and_scope_bound() {
+        use crate::duplicate_review::retention_anchor::{OTHER_AR, SCOPE_AR, UNMARKED_AR};
         use crate::duplicate_review::{DuplicateReview, MatchGroup, RejectedInput};
-        use crate::duplicate_review::retention_anchor::{SCOPE_AR, UNMARKED_AR, OTHER_AR};
         use crate::state::TransferSubTab;
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Cleaner;
         state.cleaner_subtab = CleanerSubTab::Duplicates;
         state.selected_smart_ids.insert("independent-smart".into());
-        state.selected_safe_paths.insert(PathBuf::from(r"G:\Fixture\independent-safe"));
+        state
+            .selected_safe_paths
+            .insert(PathBuf::from(r"G:\Fixture\independent-safe"));
         let original_smart = state.selected_smart_ids.clone();
         let original_safe = state.selected_safe_paths.clone();
         let paths = vec![
@@ -11878,28 +12003,62 @@ mod tests {
         let request = state.duplicate_review.begin().unwrap();
         let report = DuplicateReview {
             groups: vec![
-                MatchGroup { input_numbers: vec![1, 2], logical_bytes_per_file: 2 * 1024 * 1024 },
-                MatchGroup { input_numbers: vec![4, 5], logical_bytes_per_file: 3 * 1024 * 1024 },
+                MatchGroup {
+                    input_numbers: vec![1, 2],
+                    logical_bytes_per_file: 2 * 1024 * 1024,
+                },
+                MatchGroup {
+                    input_numbers: vec![4, 5],
+                    logical_bytes_per_file: 3 * 1024 * 1024,
+                },
             ],
-            rejected: vec![RejectedInput { input_number: 3, reason: "same file or hard-link alias".into() }],
-            accepted_inputs: 5, unverified: 1, limit_reached: true, ..Default::default()
+            rejected: vec![RejectedInput {
+                input_number: 3,
+                reason: "same file or hard-link alias".into(),
+            }],
+            accepted_inputs: 5,
+            unverified: 1,
+            limit_reached: true,
+            ..Default::default()
         };
-        assert!(state.duplicate_review.finish(request.id, Ok(report.clone())));
-        let action_for = |state: &AppState, n| retention_action(state.duplicate_review.retention_offer(n).unwrap().intent);
+        assert!(state
+            .duplicate_review
+            .finish(request.id, Ok(report.clone())));
+        let action_for = |state: &AppState, n| {
+            retention_action(state.duplicate_review.retention_offer(n).unwrap().intent)
+        };
         let two = action_for(&state, 2);
         let other_group = action_for(&state, 4);
         let old_one = action_for(&state, 1);
-        let has_text = |scene: &Scene, needle: &str| scene.cmds.iter().any(|cmd|
-            matches!(cmd, DrawCmd::Text { text, .. } if text == needle));
-        let local_keys = |scene: &Scene| scene.keyboard_targets.iter().filter_map(|target|
-            match &target.action { UiAction::SetDuplicateRetentionIntent { input_number, .. } => Some(*input_number), _ => None }
-        ).collect::<Vec<_>>();
+        let has_text = |scene: &Scene, needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == needle))
+        };
+        let local_keys = |scene: &Scene| {
+            scene
+                .keyboard_targets
+                .iter()
+                .filter_map(|target| match &target.action {
+                    UiAction::SetDuplicateRetentionIntent { input_number, .. } => {
+                        Some(*input_number)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
 
         // Existing operational actions can never enter the local dispatcher.
-        for action in [UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles,
-            UiAction::RequestConfirmClean, UiAction::ConfirmClean,
-            UiAction::QuarantineSelectedSmart, UiAction::ToggleSmartSelectAll,
-            UiAction::QuarantineTreePath(PathBuf::from(r"G:\Fixture\benign"))] {
+        for action in [
+            UiAction::PickDuplicateFiles,
+            UiAction::VerifyDuplicateFiles,
+            UiAction::RequestConfirmClean,
+            UiAction::ConfirmClean,
+            UiAction::QuarantineSelectedSmart,
+            UiAction::ToggleSmartSelectAll,
+            UiAction::QuarantineTreePath(PathBuf::from(r"G:\Fixture\benign")),
+        ] {
             assert_eq!(apply_duplicate_retention_local(&mut state, &action), None);
         }
         for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1200.0, 800.0)] {
@@ -11909,10 +12068,14 @@ mod tests {
             assert!(has_text(&top, SCOPE_AR) && has_text(&top, UNMARKED_AR));
             assert!(!has_text(&top, OTHER_AR));
             let path_text = paths[1].to_string_lossy();
-            let path_rect = top.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, .. } if text == path_text.as_ref() => Some(*rect),
-                _ => None,
-            }).expect("original Unicode path projection");
+            let path_rect = top
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == path_text.as_ref() => Some(*rect),
+                    _ => None,
+                })
+                .expect("original Unicode path projection");
             let target = top.keyboard_target(&two).unwrap();
             assert!(path_rect.bottom() < target.rect.y);
             let scroll = top.reveal_keyboard_target(&two).unwrap();
@@ -11920,7 +12083,10 @@ mod tests {
             let visible = build_scene(&state, width, height, None, None);
             let rect = visible.keyboard_target(&two).unwrap().rect;
             assert_eq!(visible.content_viewport.intersect(rect), Some(rect));
-            assert_eq!(visible.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), Some(&two));
+            assert_eq!(
+                visible.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                Some(&two)
+            );
             assert_eq!(visible.keyboard_activation(&two, true), None);
             assert_eq!(visible.keyboard_activation(&two, false), Some(two.clone()));
         }
@@ -11929,8 +12095,14 @@ mod tests {
         let updated = apply_duplicate_retention_local(&mut state, &two).unwrap();
         assert_eq!(updated, action_for(&state, 2));
         assert_ne!(updated, two);
-        assert_eq!(state.duplicate_review.retention_offer(2).unwrap().anchor, Some(2));
-        assert_eq!(state.duplicate_review.retention_offer(1).unwrap().anchor, Some(2));
+        assert_eq!(
+            state.duplicate_review.retention_offer(2).unwrap().anchor,
+            Some(2)
+        );
+        assert_eq!(
+            state.duplicate_review.retention_offer(1).unwrap().anchor,
+            Some(2)
+        );
         assert_eq!(action_for(&state, 4), other_group);
         assert_eq!(apply_duplicate_retention_local(&mut state, &old_one), None);
         assert_eq!(apply_duplicate_retention_local(&mut state, &two), None);
@@ -11951,7 +12123,9 @@ mod tests {
         assert!(local_keys(&build_scene(&state, 820.0, 560.0, None, None)).is_empty());
         state.cleaner_busy = false;
         state.pending_clean = Some(crate::state::CleanupSelection {
-            scan_id: 42, drive: "G".into(), paths: vec![PathBuf::from(r"G:\Fixture\unrelated")],
+            scan_id: 42,
+            drive: "G".into(),
+            paths: vec![PathBuf::from(r"G:\Fixture\unrelated")],
             estimated_bytes: 10,
         });
         assert_eq!(apply_duplicate_retention_local(&mut state, &updated), None);
@@ -11979,7 +12153,12 @@ mod tests {
         let fresh = action_for(&state, 2);
         assert_ne!(fresh, updated);
         assert_eq!(apply_duplicate_retention_local(&mut state, &updated), None);
-        assert!(state.duplicate_review.retention_offer(2).unwrap().anchor.is_none());
+        assert!(state
+            .duplicate_review
+            .retention_offer(2)
+            .unwrap()
+            .anchor
+            .is_none());
         assert!(apply_duplicate_retention_local(&mut state, &fresh).is_some());
         println!("LOCAL_RETENTION_SCENE three_viewports=true exact_ordinal_path_geometry_and_reveal=true repeat_and_stale_keys_refused=true only_local_dispatch=true busy_confirm_other_subtab_refused=true independent_smart_safe_unchanged=true navigation_retires_intent_not_report=true no_worker_picker_or_live_render=true");
     }

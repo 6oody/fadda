@@ -1648,9 +1648,14 @@ impl WindowHost {
                 // input; the previous key cannot activate on the updated report view.
                 // Rebuild current geometry rather than trusting a hit from
                 // before a manual scroll. No action with a clipped identifying row.
-                let visible = self.cleaner_keyboard_scene().keyboard_activation(&action, false).is_some();
+                let visible = self
+                    .cleaner_keyboard_scene()
+                    .keyboard_activation(&action, false)
+                    .is_some();
                 if visible {
-                    if let Some(next) = crate::layout::apply_duplicate_retention_local(&mut self.state, &action) {
+                    if let Some(next) =
+                        crate::layout::apply_duplicate_retention_local(&mut self.state, &action)
+                    {
                         if self.keyboard_focus.as_ref() == Some(&action) {
                             self.keyboard_focus = Some(next);
                         }
@@ -4751,75 +4756,135 @@ mod tests {
 
     #[test]
     fn native_duplicate_local_retention_text_and_row_reveal_at_default_scale() {
+        use crate::duplicate_review::retention_anchor::{OTHER_AR, SCOPE_AR, UNMARKED_AR};
         use crate::duplicate_review::{DuplicateReview, MatchGroup, RejectedInput};
-        use crate::duplicate_review::retention_anchor::{SCOPE_AR, UNMARKED_AR, OTHER_AR};
-        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
         const EPS: f32 = 0.75;
         let _com = init_com();
         let mut d2d = D2dResources::new().expect("headless native DirectWrite resources");
-        let wic: IWICImagingFactory = unsafe {
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-        }.expect("headless in-memory WIC");
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .expect("headless in-memory WIC");
 
         fn run<'a>(scene: &'a Scene, exact: &str) -> &'a DrawCmd {
-            scene.cmds.iter().find(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == exact))
+            scene
+                .cmds
+                .iter()
+                .find(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == exact))
                 .unwrap_or_else(|| panic!("missing exact text: {exact}"))
         }
         fn rect_of(run: &DrawCmd) -> Rect {
-            let DrawCmd::Text { rect, .. } = run else { unreachable!() };
+            let DrawCmd::Text { rect, .. } = run else {
+                unreachable!()
+            };
             *rect
         }
         fn measure(d2d: &mut D2dResources, draw: &DrawCmd) -> (bool, String) {
-            let DrawCmd::Text { text, rect, size, weight, rtl, align, valign, wrap, .. } = draw
-                else { unreachable!() };
-            let format = d2d.text_format(TextFormatKey {
-                size_tenths: (*size * 10.0).round() as u32, weight: *weight,
-                rtl: *rtl, align: *align, valign: *valign, wrap: *wrap,
-            }).expect("production font key");
+            let DrawCmd::Text {
+                text,
+                rect,
+                size,
+                weight,
+                rtl,
+                align,
+                valign,
+                wrap,
+                ..
+            } = draw
+            else {
+                unreachable!()
+            };
+            let format = d2d
+                .text_format(TextFormatKey {
+                    size_tenths: (*size * 10.0).round() as u32,
+                    weight: *weight,
+                    rtl: *rtl,
+                    align: *align,
+                    valign: *valign,
+                    wrap: *wrap,
+                })
+                .expect("production font key");
             let utf16 = to_utf16(text);
             unsafe {
-                let layout = d2d.dwrite_factory.CreateTextLayout(&utf16, &format, rect.w.max(1.0), rect.h.max(1.0))
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, rect.w.max(1.0), rect.h.max(1.0))
                     .expect("DirectWrite layout");
                 let mut m = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut m).expect("actual text metrics");
                 assert!(m.lineCount > 0);
                 let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
                 let mut actual = 0;
-                layout.GetLineMetrics(Some(&mut lines), &mut actual).expect("line metrics");
+                layout
+                    .GetLineMetrics(Some(&mut lines), &mut actual)
+                    .expect("line metrics");
                 let ink = layout.GetOverhangMetrics().expect("ink overhang");
                 let covered: usize = lines.iter().map(|line| line.length as usize).sum();
                 let trimmed = lines.iter().any(|line| line.isTrimmed.as_bool());
-                let ok = actual == m.lineCount && covered == utf16.len() && !trimmed
-                    && m.top >= -EPS && m.top + m.height <= rect.h + EPS
-                    && m.left >= -EPS && m.left + m.width <= rect.w + EPS
-                    && [ink.left, ink.top, ink.right, ink.bottom].iter().all(|edge| *edge <= EPS);
-                (ok, format!("{}x{} DIP, units={}/{}, lines={}, trimmed={}, metrics={m:?}, ink={ink:?}",
-                    rect.w, rect.h, covered, utf16.len(), m.lineCount, trimmed))
+                let ok = actual == m.lineCount
+                    && covered == utf16.len()
+                    && !trimmed
+                    && m.top >= -EPS
+                    && m.top + m.height <= rect.h + EPS
+                    && m.left >= -EPS
+                    && m.left + m.width <= rect.w + EPS
+                    && [ink.left, ink.top, ink.right, ink.bottom]
+                        .iter()
+                        .all(|edge| *edge <= EPS);
+                (
+                    ok,
+                    format!(
+                        "{}x{} DIP, units={}/{}, lines={}, trimmed={}, metrics={m:?}, ink={ink:?}",
+                        rect.w,
+                        rect.h,
+                        covered,
+                        utf16.len(),
+                        m.lineCount,
+                        trimmed
+                    ),
+                )
             }
         }
 
         fn action_for(state: &AppState, number: usize) -> UiAction {
-            let offer = state.duplicate_review.retention_offer(number).expect("admitted intent");
+            let offer = state
+                .duplicate_review
+                .retention_offer(number)
+                .expect("admitted intent");
             let intent = offer.intent;
             UiAction::SetDuplicateRetentionIntent {
-                report_id: intent.report_id, group_index: intent.group_index,
-                revision: intent.revision, input_number: intent.input_number, keep: intent.keep,
+                report_id: intent.report_id,
+                group_index: intent.group_index,
+                revision: intent.revision,
+                input_number: intent.input_number,
+                keep: intent.keep,
             }
         }
         fn local_keys(scene: &Scene) -> Vec<usize> {
-            let Some(first) = scene.next_keyboard_target(None, false) else { return vec![]; };
+            let Some(first) = scene.next_keyboard_target(None, false) else {
+                return vec![];
+            };
             let mut keys = Vec::new();
             let mut traversed = Vec::new();
             let mut action = first.action.clone();
             loop {
-                assert!(!traversed.contains(&action), "non-cyclic keyboard traversal");
+                assert!(
+                    !traversed.contains(&action),
+                    "non-cyclic keyboard traversal"
+                );
                 traversed.push(action.clone());
                 if let UiAction::SetDuplicateRetentionIntent { input_number, .. } = &action {
                     keys.push(*input_number);
                 }
-                let next = scene.next_keyboard_target(Some(&action), false).unwrap().action.clone();
-                if next == first.action { break; }
+                let next = scene
+                    .next_keyboard_target(Some(&action), false)
+                    .unwrap()
+                    .action
+                    .clone();
+                if next == first.action {
+                    break;
+                }
                 action = next;
             }
             keys
@@ -4832,7 +4897,9 @@ mod tests {
         assert_eq!(boundary.encode_utf16().count(), 128);
         let arabic = r"G:\Fixture\ليلى\نسخة.bin";
         let mixed = r"G:\Fixture\صور\Archive_2026_😀\ملف A.bin";
-        let mut paths: Vec<PathBuf> = (1..=16).map(|n| PathBuf::from(format!(r"G:\Fixture\unused-{n}.bin"))).collect();
+        let mut paths: Vec<PathBuf> = (1..=16)
+            .map(|n| PathBuf::from(format!(r"G:\Fixture\unused-{n}.bin")))
+            .collect();
         paths[0] = PathBuf::from(arabic);
         paths[1] = PathBuf::from(mixed);
         paths[15] = PathBuf::from(boundary.as_str());
@@ -4851,24 +4918,44 @@ mod tests {
             let request = state.duplicate_review.begin().unwrap();
             assert_eq!(request.id, 1);
             let report = DuplicateReview {
-                groups: vec![MatchGroup { input_numbers: vec![1, 2, 16], logical_bytes_per_file: 2 * 1024 * 1024 }],
-                accepted_inputs: 15, unverified: 12, limit_reached: true,
-                rejected: vec![RejectedInput { input_number: 3, reason: "same file or hard-link alias".into() }],
+                groups: vec![MatchGroup {
+                    input_numbers: vec![1, 2, 16],
+                    logical_bytes_per_file: 2 * 1024 * 1024,
+                }],
+                accepted_inputs: 15,
+                unverified: 12,
+                limit_reached: true,
+                rejected: vec![RejectedInput {
+                    input_number: 3,
+                    reason: "same file or hard-link alias".into(),
+                }],
                 ..Default::default()
             };
             assert!(state.duplicate_review.finish(request.id, Ok(report)));
             for (phase, active) in [("unmarked", None), ("marked", Some(16)), ("cleared", None)] {
                 if phase != "unmarked" {
                     let key = action_for(&state, 16);
-                    assert!(crate::layout::apply_duplicate_retention_local(&mut state, &key).is_some());
-                    assert_eq!(state.duplicate_review.retention_offer(16).unwrap().anchor, active);
+                    assert!(
+                        crate::layout::apply_duplicate_retention_local(&mut state, &key).is_some()
+                    );
+                    assert_eq!(
+                        state.duplicate_review.retention_offer(16).unwrap().anchor,
+                        active
+                    );
                 }
                 state.set_current_scroll(0.0);
                 let top = build_scene(&state, width, height, None, None);
                 assert_eq!(local_keys(&top), [1, 2, 16]);
                 assert!(top.keyboard_target(&UiAction::PickDuplicateFiles).is_some());
-                assert!(top.keyboard_target(&UiAction::VerifyDuplicateFiles).is_some());
-                for forbidden in [UiAction::RequestConfirmClean, UiAction::ConfirmClean, UiAction::QuarantineSelectedSmart, UiAction::ToggleSmartSelectAll] {
+                assert!(top
+                    .keyboard_target(&UiAction::VerifyDuplicateFiles)
+                    .is_some());
+                for forbidden in [
+                    UiAction::RequestConfirmClean,
+                    UiAction::ConfirmClean,
+                    UiAction::QuarantineSelectedSmart,
+                    UiAction::ToggleSmartSelectAll,
+                ] {
                     assert!(top.keyboard_target(&forbidden).is_none());
                     assert!(!top.hits.iter().any(|hit| hit.action == forbidden));
                 }
@@ -4877,10 +4964,26 @@ mod tests {
                     if text.starts_with("1 مجموعة تطابقت بياناتها الأساسية وقت التحقق • للعرض فقط\n"))).expect("historical comparison receipt");
                 let mut all = vec![
                     ("intent-scope", run(&top, SCOPE_AR)),
-                    ("intent-status", run(&top, if active.is_some() { OTHER_AR } else { UNMARKED_AR })),
+                    (
+                        "intent-status",
+                        run(
+                            &top,
+                            if active.is_some() {
+                                OTHER_AR
+                            } else {
+                                UNMARKED_AR
+                            },
+                        ),
+                    ),
                     ("historical-receipt", historical),
-                    ("no-reclaim", run(&top, "المساحة اللي ممكن تتحرّر مش محسوبة.")),
-                    ("alias-not-copy", run(&top, "الأسماء المختلفة لنفس الملف مش نسخ منفصلة.")),
+                    (
+                        "no-reclaim",
+                        run(&top, "المساحة اللي ممكن تتحرّر مش محسوبة."),
+                    ),
+                    (
+                        "alias-not-copy",
+                        run(&top, "الأسماء المختلفة لنفس الملف مش نسخ منفصلة."),
+                    ),
                     ("pick", run(&top, "اختار الملفات")),
                     ("verify", run(&top, "تحقّق")),
                 ];
@@ -4889,21 +4992,36 @@ mod tests {
                 for &(name, draw) in &all {
                     let (ok, detail) = measure(&mut d2d, draw);
                     measured += 1;
-                    if !ok { failures.push(format!("{context} {name}: {detail}")); }
+                    if !ok {
+                        failures.push(format!("{context} {name}: {detail}"));
+                    }
                 }
                 // Real DWrite negative witness: same production font and text,
                 // an intentionally tiny text box must not pass the fit check.
                 if !witness {
                     let mut tiny = run(&top, SCOPE_AR).clone();
-                    if let DrawCmd::Text { rect, .. } = &mut tiny { rect.w = 16.0; rect.h = 12.0; }
+                    if let DrawCmd::Text { rect, .. } = &mut tiny {
+                        rect.w = 16.0;
+                        rect.h = 12.0;
+                    }
                     witness = !measure(&mut d2d, &tiny).0;
                     assert!(witness, "tiny-box clipping witness");
                 }
 
                 for number in [1, 2, 16] {
                     let key = action_for(&state, number);
-                    let button_label = if active == Some(number) { format!("إلغاء نية رقم {number}") } else { format!("أنوي الاحتفاظ برقم {number}") };
-                    let status = if active == Some(number) { "نية احتفاظك • مجموعة 1" } else if active.is_some() { "للمراجعة فقط • مجموعة 1" } else { "اختيار اختياري • مجموعة 1" };
+                    let button_label = if active == Some(number) {
+                        format!("إلغاء نية رقم {number}")
+                    } else {
+                        format!("أنوي الاحتفاظ برقم {number}")
+                    };
+                    let status = if active == Some(number) {
+                        "نية احتفاظك • مجموعة 1"
+                    } else if active.is_some() {
+                        "للمراجعة فقط • مجموعة 1"
+                    } else {
+                        "اختيار اختياري • مجموعة 1"
+                    };
                     let path = paths[number - 1].to_str().unwrap();
                     let ordinal = format!("{number}.");
                     let target = top.keyboard_target(&key).expect("current intent key").rect;
@@ -4911,10 +5029,17 @@ mod tests {
                     let path_run = run(&top, path);
                     let ordinal_run = run(&top, &ordinal);
                     let label_run = run(&top, &button_label);
-                    for (name, draw) in [("path", path_run), ("ordinal", ordinal_run), ("button", label_run), ("status", status_run)] {
+                    for (name, draw) in [
+                        ("path", path_run),
+                        ("ordinal", ordinal_run),
+                        ("button", label_run),
+                        ("status", status_run),
+                    ] {
                         let (ok, detail) = measure(&mut d2d, draw);
                         measured += 1;
-                        if !ok { failures.push(format!("{context} input={number} {name}: {detail}")); }
+                        if !ok {
+                            failures.push(format!("{context} input={number} {name}: {detail}"));
+                        }
                     }
                     assert!(rect_of(path_run).bottom() < target.y);
                     assert!(rect_of(ordinal_run).bottom() < target.y);
@@ -4922,27 +5047,42 @@ mod tests {
                     for (origin, initial) in [("top", 0.0), ("bottom", top.max_scroll)] {
                         state.set_current_scroll(initial);
                         let before = build_scene(&state, width, height, None, None);
-                        state.set_current_scroll(before.reveal_keyboard_target(&key).expect("intent reveal"));
+                        state.set_current_scroll(
+                            before.reveal_keyboard_target(&key).expect("intent reveal"),
+                        );
                         let visible = build_scene(&state, width, height, None, None);
                         let button = visible.keyboard_target(&key).unwrap().rect;
                         let vp = visible.content_viewport;
                         let path_rect = rect_of(run(&visible, path));
                         let ordinal_rect = rect_of(run(&visible, &ordinal));
                         let label_rect = rect_of(run(&visible, &button_label));
-                        let whole_row_evidence = [path_rect, ordinal_rect, button, label_rect].iter()
+                        let whole_row_evidence = [path_rect, ordinal_rect, button, label_rect]
+                            .iter()
                             .all(|rect| vp.intersect(*rect) == Some(*rect));
                         if !whole_row_evidence {
                             failures.push(format!("{context} input={number} from-{origin} row evidence clipped: path={path_rect:?} ordinal={ordinal_rect:?} button={button:?} vp={vp:?}"));
                         }
                         assert_eq!(vp.intersect(button), Some(button));
-                        assert!(visible.hits.iter().any(|hit| hit.action == key && hit.rect == button));
-                        assert_eq!(visible.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0), Some(&key));
+                        assert!(visible
+                            .hits
+                            .iter()
+                            .any(|hit| hit.action == key && hit.rect == button));
+                        assert_eq!(
+                            visible.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0),
+                            Some(&key)
+                        );
                         assert_eq!(visible.keyboard_activation(&key, true), None);
                         assert_eq!(visible.keyboard_activation(&key, false), Some(key.clone()));
                         if number == 16 && origin == "top" {
                             unsafe {
-                                render_scene_to_bitmap(&mut d2d, &wic, &visible, width as u32, height as u32)
-                                    .expect("headless WIC scene EndDraw");
+                                render_scene_to_bitmap(
+                                    &mut d2d,
+                                    &wic,
+                                    &visible,
+                                    width as u32,
+                                    height as u32,
+                                )
+                                .expect("headless WIC scene EndDraw");
                             }
                             rendered += 1;
                         }
@@ -4955,7 +5095,8 @@ mod tests {
                     let vp = manual.content_viewport;
                     let btn = manual.keyboard_target(&key).unwrap().rect;
                     let path_rect = rect_of(run(&manual, path));
-                    if vp.intersect(btn) == Some(btn) && vp.intersect(path_rect) != Some(path_rect) {
+                    if vp.intersect(btn) == Some(btn) && vp.intersect(path_rect) != Some(path_rect)
+                    {
                         if manual.keyboard_activation(&key, false).is_some() {
                             failures.push(format!("{context} input={number} manual key activates with identifying path clipped"));
                         }
@@ -4970,37 +5111,72 @@ mod tests {
             let lossy = PathBuf::from(OsString::from_wide(&[0xD800]));
             assert!(lossy.to_str().is_none());
             for (label, chosen, bytes) in [
-                ("zero", vec![PathBuf::from("zero-a"), PathBuf::from("zero-b")], 0),
-                ("long", vec![PathBuf::from("ordinary"), PathBuf::from(long)], 2 * 1024 * 1024),
-                ("lossy", vec![PathBuf::from("ordinary"), lossy], 2 * 1024 * 1024),
+                (
+                    "zero",
+                    vec![PathBuf::from("zero-a"), PathBuf::from("zero-b")],
+                    0,
+                ),
+                (
+                    "long",
+                    vec![PathBuf::from("ordinary"), PathBuf::from(long)],
+                    2 * 1024 * 1024,
+                ),
+                (
+                    "lossy",
+                    vec![PathBuf::from("ordinary"), lossy],
+                    2 * 1024 * 1024,
+                ),
             ] {
                 let mut withheld = AppState::new("synthetic".into(), false, false, false);
                 withheld.tab = ActiveTab::Cleaner;
                 withheld.cleaner_subtab = CleanerSubTab::Duplicates;
                 assert!(withheld.duplicate_review.select(chosen.clone()));
                 let id = withheld.duplicate_review.begin().unwrap().id;
-                assert!(withheld.duplicate_review.finish(id, Ok(DuplicateReview {
-                    groups: vec![MatchGroup { input_numbers: vec![1, 2], logical_bytes_per_file: bytes }],
-                    accepted_inputs: 2, ..Default::default()
-                })));
+                assert!(withheld.duplicate_review.finish(
+                    id,
+                    Ok(DuplicateReview {
+                        groups: vec![MatchGroup {
+                            input_numbers: vec![1, 2],
+                            logical_bytes_per_file: bytes
+                        }],
+                        accepted_inputs: 2,
+                        ..Default::default()
+                    })
+                ));
                 let scene = build_scene(&withheld, width, height, None, None);
                 assert!(local_keys(&scene).is_empty());
-                assert!(scene.keyboard_target(&UiAction::PickDuplicateFiles).is_some());
-                assert!(scene.keyboard_target(&UiAction::VerifyDuplicateFiles).is_some());
+                assert!(scene
+                    .keyboard_target(&UiAction::PickDuplicateFiles)
+                    .is_some());
+                assert!(scene
+                    .keyboard_target(&UiAction::VerifyDuplicateFiles)
+                    .is_some());
                 let unavailable = run(&scene, "نية الاحتفاظ غير متاحة للتقرير ده. نتائج التحقق للعرض فقط؛ ممكن تحتاج تحقق جديد.");
                 let (ok, detail) = measure(&mut d2d, unavailable);
                 measured += 1;
-                if !ok { failures.push(format!("{width}x{height} {label} unavailable copy: {detail}")); }
+                if !ok {
+                    failures.push(format!(
+                        "{width}x{height} {label} unavailable copy: {detail}"
+                    ));
+                }
                 for path in chosen {
                     let display = path.to_string_lossy();
                     let (fits, _) = measure(&mut d2d, run(&scene, display.as_ref()));
-                    if !fits { withheld_path_overflows += 1; }
+                    if !fits {
+                        withheld_path_overflows += 1;
+                    }
                 }
             }
         }
-        for failure in &failures { println!("RETENTION_DWRITE_FAILURE {failure}"); }
+        for failure in &failures {
+            println!("RETENTION_DWRITE_FAILURE {failure}");
+        }
         println!("RETENTION_DWRITE_SUMMARY measured_runs={measured} in_memory_enddraw={rendered} admitted_fit_or_reveal_failures={} withheld_readonly_path_overflows={withheld_path_overflows} tiny_box_negative={witness} widths=640,820,1060 states=unmarked,marked,cleared historical_scope=true actual_device_worker=false", failures.len());
-        assert!(failures.is_empty(), "retention DWrite/row reveal failures: {}", failures.len());
+        assert!(
+            failures.is_empty(),
+            "retention DWrite/row reveal failures: {}",
+            failures.len()
+        );
     }
 
     #[test]
