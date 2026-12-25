@@ -18,9 +18,9 @@ jobs:
       matrix:
         include:
           - lane: archive
-            snapshot: 9aa2286ea72e528262ba21811fffbdf77176749b
+            snapshot: ddcde7a063a8a3a062c2b09819d3a5d9d3a4baa9
           - lane: cleaner
-            snapshot: 656d4093f935de5697c62c314deeaf91e2448749
+            snapshot: 445f69bc78a274e7f7fd5a6c4a771041e93e58ac
     defaults:
       run:
         working-directory: windows-fadda
