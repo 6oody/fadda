@@ -32,6 +32,19 @@ pub enum TransferTextRole {
     ArchivePrivacyWarning,
     ArchivePathLabel,
     ArchivePath,
+    RestoreNoReplacementWarning,
+    RestoreSpaceWarning,
+    RestoreSourceLabel,
+    RestoreSourcePath,
+    RestoreTargetLabel,
+    RestoreTargetPath,
+    RestoreArchiveSize,
+    RestoreEntryCount,
+    RestoreReceiptProof,
+    RestoreReceiptUnread,
+    RestoreNotice,
+    RestoreReceiptPath,
+    RestoreListPath,
     RescueDestinationWarning,
     RescueDestinationRoot,
     RescueSourcePath,
@@ -72,7 +85,15 @@ impl TransferTextRole {
             ArchivePrivacyWarning | ArchivePathLabel => {
                 (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right)
             }
-            ArchivePath => (12.0, 1.0, TextWeight::Regular, false, TextAlign::Left),
+            ArchivePath | RestoreSourcePath | RestoreTargetPath | RestoreReceiptPath | RestoreListPath => {
+                (12.0, 1.0, TextWeight::Regular, false, TextAlign::Left)
+            }
+            RestoreNoReplacementWarning | RestoreSourceLabel | RestoreTargetLabel | RestoreReceiptProof | RestoreReceiptUnread | RestoreNotice => {
+                (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right)
+            }
+            RestoreSpaceWarning | RestoreArchiveSize | RestoreEntryCount => {
+                (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
             RescueDestinationWarning | RescuePathLabel => {
                 (11.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
             }
@@ -168,6 +189,16 @@ fn required_readouts(action: &UiAction) -> Option<&'static [TransferTextRole]> {
             ArchivePrivacyWarning,
             ArchivePathLabel,
             ArchivePath,
+        ]),
+        UiAction::RestoreBackup(_, _) => Some(&[
+            RestoreNoReplacementWarning,
+            RestoreSpaceWarning,
+            RestoreSourceLabel,
+            RestoreSourcePath,
+            RestoreTargetLabel,
+            RestoreTargetPath,
+            RestoreArchiveSize,
+            RestoreEntryCount,
         ]),
         UiAction::RescueOfflineProfile(_) => Some(&[
             RescueDestinationWarning,
@@ -274,7 +305,7 @@ pub fn measure_safety_flow<'a>(
             y + BUTTON_PAD,
             &mut measure,
         )?;
-        let min_height = if matches!(action.action, UiAction::RescueOfflineProfile(_)) {
+        let min_height = if matches!(action.action, UiAction::RescueOfflineProfile(_) | UiAction::RestoreBackup(_, _)) {
             32.0
         } else {
             36.0
@@ -832,4 +863,72 @@ mod tests {
         assert!(flow.view(0.0, 0.0).is_none());
         assert!(flow.view(460.0, f32::NAN).is_none());
     }
+
+    #[test]
+    fn restore_action_requires_each_safety_readout_and_preserves_identity() {
+        use std::path::PathBuf;
+        let source = r"G:\FaddaData\backups\أرشيف صناعي\long-candidate.faddabak";
+        let target = r"H:\FaddaRestored";
+        let rows = [
+            row(CardTitle, "نسخة تجريبية"),
+            row(RestoreNoReplacementWarning, "لو ملف موجود في الوجهة، مش هيتستبدل."),
+            row(RestoreSpaceWarning, "المساحة المطلوبة للاستعادة مش مقاسة"),
+            row(RestoreArchiveSize, "حجم ملف النسخة: 1234 B"),
+            row(RestoreEntryCount, "3 ملف مُسجّل"),
+            row(RestoreSourceLabel, "ملف النسخة اللي هنستعيد منه:"),
+            row(RestoreSourcePath, source),
+            row(RestoreTargetLabel, "وجهة الاستعادة المعتمدة:"),
+            row(RestoreTargetPath, target),
+        ];
+        let identity = UiAction::RestoreBackup(PathBuf::from(source), "H".into());
+        let action = SafetyAction { label: "استعادة النسخة", action: &identity, enabled: true };
+        for (width, viewport) in [(532.0, 560.0), (352.0, 460.0)] {
+            assert_flow(&rows, action, width, viewport);
+        }
+        for role in required_readouts(&identity).unwrap() {
+            let incomplete: Vec<_> = rows.iter().copied().filter(|r| r.role != *role).collect();
+            assert_eq!(
+                measure_safety_flow(&incomplete, Some(action), scale(225.0), 352.0,
+                    |_| panic!("missing safety role must reject before measuring")),
+                Err(FlowError::MissingRequiredReadout)
+            );
+            let disabled = measure_safety_flow(&incomplete,
+                Some(SafetyAction { enabled: false, ..action }), scale(225.0), 352.0, mock_measure).unwrap();
+            assert!(disabled.view(460.0, f32::MAX).unwrap().pointer_target().is_none());
+        }
+    }
+
+    #[test]
+    fn restore_receipt_readout_stays_non_actionable_at_all_sizes() {
+        let rows = [
+            row(Body, "اتحفظ 2 ملف."),
+            row(RestoreReceiptProof, "بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ."),
+            row(RestoreReceiptUnread, "الناتج ما اتقراش تاني."),
+            row(ArchivePathLabel, "مجلد الحفظ"),
+            row(RestoreReceiptPath, r"H:\FaddaRestored\ملفات عربية\مشروع طويل"),
+        ];
+        let roles = [
+            RestoreNoReplacementWarning, RestoreSpaceWarning, RestoreSourceLabel, RestoreSourcePath,
+            RestoreTargetLabel, RestoreTargetPath, RestoreArchiveSize, RestoreEntryCount,
+            RestoreReceiptProof, RestoreReceiptUnread, RestoreNotice, RestoreReceiptPath, RestoreListPath,
+        ];
+        for (index, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
+            for role in roles {
+                let style = role.style(scale(percent));
+                assert_eq!(style.size_tenths, [120, 180, 270, 120][index]);
+                assert!(style.full_wrap);
+                let path = matches!(role, RestoreSourcePath | RestoreTargetPath | RestoreReceiptPath | RestoreListPath);
+                assert_eq!(style.rtl, !path);
+                assert_eq!(style.align, if path { TextAlign::Left } else { TextAlign::Right });
+            }
+            let flow = measure_safety_flow(&rows, None, scale(percent), 352.0, mock_measure).unwrap();
+            assert!(flow.action.is_none());
+            for (row, placed) in rows.iter().zip(&flow.text) {
+                assert_eq!((row.role, row.text), (placed.role, placed.text));
+            }
+            let view = flow.view(460.0, f32::MAX).unwrap();
+            assert!(view.pointer_target().is_none() && view.scroll_to_action().is_none());
+        }
+    }
+
 }

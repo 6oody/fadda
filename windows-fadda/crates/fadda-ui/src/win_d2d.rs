@@ -3110,6 +3110,79 @@ mod tests {
     }
 
     #[test]
+    fn measured_restore_requires_current_frame_and_never_gains_keyboard_write() {
+        use crate::state::{archive_test_drive, TransferSubTab};
+        use crate::transfer_text_flow::TextScale;
+        use super::text_size_snapshot::ProbeFailure;
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+        }.unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.transfer_loaded = true;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("H")], false);
+        let archive = PathBuf::from(r"G:\Fixture\backups\نسخة عربية صناعية.faddabak");
+        state.backups.push(fadda_mover::BackupArchiveSummary {
+            archive_path: archive.clone(), label: "نسخة صناعية".into(),
+            created_unix: 1, entry_count: 2, archive_bytes: 1234,
+        });
+        state.confirm_archive_destination("H");
+        let restore = UiAction::RestoreBackup(archive, "H".into());
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let scale150 = TextScale::from_percent(150.0).unwrap();
+        let scale225 = TextScale::from_percent(225.0).unwrap();
+        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence:1, result:Ok(scale150) }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let initial = host.interactive_scene().unwrap();
+        let label = initial.cmds.iter().find_map(|cmd| match cmd {
+            DrawCmd::MeasuredTransferText {text, rect,..} if text == "استعادة النسخة" => Some(*rect),
+            _ => None,
+        }).unwrap();
+        let scroll = (label.bottom()+20.0-initial.height).clamp(0.0,initial.max_scroll);
+        host.state.set_current_scroll(scroll);
+        host.retire_scaled_scroll();
+        host.handle_action(restore.clone()); // invalidated frame: must not enqueue
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let visible = host.interactive_scene().unwrap().hits.iter().find(|h| h.action==restore)
+            .expect("measured reviewed restore hit").rect;
+        assert_eq!(host.interactive_scene().unwrap().hit_test(visible.x+2.0,visible.y+2.0),Some(&restore));
+        let keyboard = host.keyboard_scene_for_input().unwrap();
+        assert!(keyboard.keyboard_target(&restore).is_none());
+        assert!(keyboard.keyboard_activation(&restore,false).is_none());
+        host.keyboard_focus = Some(restore.clone()); // synthetic invalid focus cannot grant write
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.pressed=Some(restore.clone());
+        assert!(host.apply_text_size_receipt(ScaleReceipt {sequence:2,result:Ok(scale225)}));
+        assert!(host.pressed.is_none() && host.keyboard_focus.is_none());
+        assert!(host.interactive_scene().is_none() && host.keyboard_scene_for_input().is_none());
+        host.handle_action(restore.clone());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+        assert!(host.interactive_scene().is_none());
+        host.handle_action(restore.clone());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {sequence:3,result:Err(ProbeFailure::Read)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().hits.iter().all(|h| !is_transfer_safety_action(&h.action)));
+        host.handle_action(restore);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        println!("MEASURED_RESTORE_STALE_KEYBOARD_AND_FRAME_PASS");
+    }
+
+    #[test]
     fn transfer_keyboard_switches_views_without_loading_or_listening() {
         use crate::state::TransferSubTab;
         use std::sync::mpsc::{self, TryRecvError};

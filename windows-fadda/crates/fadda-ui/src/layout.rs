@@ -852,11 +852,27 @@ impl<'a> Builder<'a> {
         action: SafetyAction<'_>,
         fill: Color,
     ) -> f32 {
+        self.transfer_measured_card(x, y, w, rows, Some(action), fill).0
+    }
+
+    // Receipt/list readouts share the complete measured-text path, but never
+    // publish an action. Callers can withhold a later restore on incomplete
+    // receipt/list evidence rather than silently proceeding.
+    fn transfer_readout_card(
+        &mut self, x: f32, y: f32, w: f32, rows: &[SafetyText<'_>],
+    ) -> (f32, bool) {
+        self.transfer_measured_card(x, y, w, rows, None, self.p.card)
+    }
+
+    fn transfer_measured_card(
+        &mut self, x: f32, y: f32, w: f32, rows: &[SafetyText<'_>],
+        action: Option<SafetyAction<'_>>, fill: Color,
+    ) -> (f32, bool) {
         let Some(ctx) = self.transfer_measure.as_mut() else {
-            return y;
+            return (y, false);
         };
         let stale_rows;
-        let (rows, action) = if ctx.allow_safety_actions {
+        let (rows, action) = if ctx.allow_safety_actions || action.is_none() {
             (rows, action)
         } else {
             let mut with_notice = rows.to_vec();
@@ -867,20 +883,18 @@ impl<'a> Builder<'a> {
             stale_rows = with_notice;
             (
                 stale_rows.as_slice(),
-                SafetyAction {
-                    enabled: false,
-                    ..action
-                },
+                action.map(|action| SafetyAction { enabled: false, ..action }),
             )
         };
-        let measured = measure_safety_flow(rows, Some(action), ctx.scale, w, |request| {
+        let measured = measure_safety_flow(rows, action, ctx.scale, w, |request| {
             (ctx.measure)(request)
         });
         let Ok(flow) = measured else {
             let blocked = Rect::new(x, y, w, 64.0);
             self.card(blocked);
             self.text(
-                "تعذّر عرض تفاصيل العملية. العملية غير متاحة.",
+                if action.is_some() { "تعذّر عرض تفاصيل العملية. العملية غير متاحة." }
+                else { "تعذّر عرض التفاصيل كاملة. الاستعادة غير متاحة." },
                 Rect::new(x + 14.0, y + 8.0, w - 28.0, 48.0),
                 13.0,
                 TextWeight::SemiBold,
@@ -890,7 +904,7 @@ impl<'a> Builder<'a> {
                 VAlign::Top,
                 true,
             );
-            return blocked.bottom() + 12.0;
+            return (blocked.bottom() + 12.0, false);
         };
         let shifted = |rect: Rect| Rect::new(rect.x + x, rect.y + y, rect.w, rect.h);
         self.card(shifted(flow.card));
@@ -900,6 +914,10 @@ impl<'a> Builder<'a> {
                 TransferTextRole::ArchivePrivacyWarning
                     | TransferTextRole::ArchiveFidelityNote
                     | TransferTextRole::RescueDestinationWarning
+                    | TransferTextRole::RestoreNoReplacementWarning
+                    | TransferTextRole::RestoreSpaceWarning
+                    | TransferTextRole::RestoreReceiptUnread
+                    | TransferTextRole::RestoreNotice
             ) {
                 self.p.warning_fg
             } else {
@@ -940,7 +958,7 @@ impl<'a> Builder<'a> {
                 self.push_pointer_hit(rect, placed.identity.clone());
             }
         }
-        y + flow.card.h + 12.0
+        (y + flow.card.h + 12.0, true)
     }
 
     fn badge(&mut self, rect: Rect, label: &str, bg: Color, fg: Color, rtl: bool) {
@@ -4662,6 +4680,81 @@ fn build_personal_folders_panel(
     y + card.h + 12.0
 }
 
+/// Enlarged Archive receipt/list evidence: use the existing typed state
+/// receipts, not the intended next destination, and no pointer targets.
+fn build_measured_archive_readouts(
+    b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32,
+) -> (f32, bool) {
+    use TransferTextRole::*;
+    let mut all_ok = true;
+    let archive_restore = state.displayed_archive_restore();
+    if let Some(receipt) = archive_restore.filter(|receipt| receipt.files_saved > 0) {
+        let summary = format!("اتحفظ {} ملف.", receipt.files_saved);
+        let destination = path_display(&receipt.destination.to_string_lossy());
+        let rows = [
+            SafetyText { role: Body, text: &summary },
+            SafetyText { role: RestoreReceiptProof, text: "بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ." },
+            SafetyText { role: RestoreReceiptUnread, text: "الناتج ما اتقراش تاني." },
+            SafetyText { role: ArchivePathLabel, text: "مجلد الحفظ" },
+            SafetyText { role: RestoreReceiptPath, text: &destination },
+        ];
+        let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
+        y = next;
+        all_ok &= ok;
+    } else if archive_restore.is_some() {
+        let (next, ok) = b.transfer_readout_card(x, y, w, &[
+            SafetyText { role: Body, text: "مفيش ملفات مسجّلة للاستعادة." },
+        ]);
+        y = next;
+        all_ok &= ok;
+    } else if let Some(status) = state.displayed_transfer_status() {
+        let role = if matches!(status.tone, StatusTone::Error | StatusTone::Warning) {
+            RestoreNotice
+        } else { Body };
+        let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText { role, text: &status.text }]);
+        y = next;
+        all_ok &= ok;
+    }
+    if let Some(prefix) = state.displayed_archive_written_prefix() {
+        let files = format!("ملفات اتكتبت قبل التوقف: {}", prefix.files_written);
+        let bytes = format!("حجمها المنطقي: {} B", prefix.logical_bytes);
+        let mut rows = vec![
+            SafetyText { role: Body, text: &files },
+            SafetyText { role: Body, text: &bytes },
+        ];
+        if prefix.files_written > 0 {
+            rows.push(SafetyText { role: RestoreReceiptUnread, text: "الناتج ما اتقراش تاني." });
+        }
+        let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
+        y = next;
+        all_ok &= ok;
+    }
+    if let Some(path) = state.displayed_created_archive_path() {
+        let display = path_display(&path.to_string_lossy());
+        let rows = [
+            SafetyText { role: ArchivePathLabel, text: "ملف النسخة اللي اتحفظ" },
+            SafetyText { role: RestoreReceiptPath, text: &display },
+        ];
+        let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
+        y = next;
+        all_ok &= ok;
+    }
+    if let Some(bytes) = state.displayed_archive_logical_bytes() {
+        let display = format!("حجم الملفات المنطقي في آخر عملية: {}", format_bytes_human(bytes));
+        let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText { role: Body, text: &display }]);
+        y = next;
+        all_ok &= ok;
+    }
+    if let Some(notice) = state.displayed_archive_refresh_notice() {
+        let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText {
+            role: RestoreNotice, text: &notice.text,
+        }]);
+        y = next;
+        all_ok &= ok;
+    }
+    (y, all_ok)
+}
+
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -4721,96 +4814,128 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
     y += 58.0;
 
-    let archive_restore = state.displayed_archive_restore();
-    if let Some(receipt) = archive_restore.filter(|receipt| receipt.files_saved > 0) {
-        b.status_banner(
-            Rect::new(x, y, w, 38.0),
-            &StatusBanner {
-                tone: StatusTone::Success,
-                text: format!("اتحفظ {} ملف.", receipt.files_saved),
-            },
-        );
-        y += 44.0;
-        for (text, height) in [
-            ("بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.", 34.0),
-            ("الناتج ما اتقراش تاني.", 22.0),
-        ] {
+    let mut restore_readout_ok = true;
+    if b.transfer_measure.is_some() && state.transfer_subtab == TransferSubTab::BackupRestore {
+        (y, restore_readout_ok) = build_measured_archive_readouts(b, state, x, y, w);
+    } else {
+        let archive_restore = state.displayed_archive_restore();
+        if let Some(receipt) = archive_restore.filter(|receipt| receipt.files_saved > 0) {
+            b.status_banner(
+                Rect::new(x, y, w, 38.0),
+                &StatusBanner {
+                    tone: StatusTone::Success,
+                    text: format!("اتحفظ {} ملف.", receipt.files_saved),
+                },
+            );
+            y += 44.0;
+            for (text, height) in [
+                ("بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.", 34.0),
+                ("الناتج ما اتقراش تاني.", 22.0),
+            ] {
+                b.text(
+                    text,
+                    Rect::new(x + 12.0, y, w - 24.0, height),
+                    12.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
+                );
+                y += height + 4.0;
+            }
+            y = build_recovery_receipt_detail(
+                b,
+                x,
+                y,
+                w,
+                "مجلد الحفظ",
+                &receipt.destination.to_string_lossy(),
+                false,
+            );
+        } else if archive_restore.is_some() {
+            // An empty archive has no output file to describe or verify.
+            b.status_banner(
+                Rect::new(x, y, w, 38.0),
+                &StatusBanner {
+                    tone: StatusTone::Info,
+                    text: "مفيش ملفات مسجّلة للاستعادة.".into(),
+                },
+            );
+            y += 44.0;
+        } else if let Some(status) = state.displayed_transfer_status() {
+            b.status_banner(Rect::new(x, y, w, 42.0), status);
+            y += 54.0;
+        }
+        if let Some(prefix) = state.displayed_archive_written_prefix() {
+            let reread_note = prefix.files_written > 0;
+            let card = Rect::new(x, y, w, if reread_note { 76.0 } else { 54.0 });
+            b.card(card);
+            for (idx, (label, value)) in [
+                ("ملفات اتكتبت قبل التوقف", prefix.files_written.to_string()),
+                ("حجمها المنطقي", format!("{} B", prefix.logical_bytes)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row_y = y + 5.0 + idx as f32 * 22.0;
+                b.text(
+                    label,
+                    Rect::new(x + 148.0, row_y, w - 160.0, 21.0),
+                    11.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    value,
+                    Rect::new(x + 12.0, row_y, 130.0, 21.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+            }
+            if reread_note {
+                b.text(
+                    "الناتج ما اتقراش تاني.",
+                    Rect::new(x + 12.0, y + 51.0, w - 24.0, 19.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+            }
+            y = card.bottom() + 12.0;
+        }
+        if let Some(path) = state.displayed_created_archive_path() {
+            y = build_recovery_receipt_detail(
+                b,
+                x,
+                y,
+                w,
+                "ملف النسخة اللي اتحفظ",
+                &path.to_string_lossy(),
+                false,
+            );
+        }
+        if let Some(bytes) = state.displayed_archive_logical_bytes() {
+            let receipt = Rect::new(x, y, w, 32.0);
+            b.card(receipt);
             b.text(
-                text,
-                Rect::new(x + 12.0, y, w - 24.0, height),
+                "حجم الملفات المنطقي في آخر عملية",
+                Rect::new(receipt.x + 132.0, receipt.y, receipt.w - 148.0, receipt.h),
                 12.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Top,
-                true,
-            );
-            y += height + 4.0;
-        }
-        y = build_recovery_receipt_detail(
-            b,
-            x,
-            y,
-            w,
-            "مجلد الحفظ",
-            &receipt.destination.to_string_lossy(),
-            false,
-        );
-    } else if archive_restore.is_some() {
-        // An empty archive has no output file to describe or verify.
-        b.status_banner(
-            Rect::new(x, y, w, 38.0),
-            &StatusBanner {
-                tone: StatusTone::Info,
-                text: "مفيش ملفات مسجّلة للاستعادة.".into(),
-            },
-        );
-        y += 44.0;
-    } else if let Some(status) = state.displayed_transfer_status() {
-        b.status_banner(Rect::new(x, y, w, 42.0), status);
-        y += 54.0;
-    }
-    if let Some(prefix) = state.displayed_archive_written_prefix() {
-        let reread_note = prefix.files_written > 0;
-        let card = Rect::new(x, y, w, if reread_note { 76.0 } else { 54.0 });
-        b.card(card);
-        for (idx, (label, value)) in [
-            ("ملفات اتكتبت قبل التوقف", prefix.files_written.to_string()),
-            ("حجمها المنطقي", format!("{} B", prefix.logical_bytes)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let row_y = y + 5.0 + idx as f32 * 22.0;
-            b.text(
-                label,
-                Rect::new(x + 148.0, row_y, w - 160.0, 21.0),
-                11.5,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                value,
-                Rect::new(x + 12.0, row_y, 130.0, 21.0),
-                11.5,
-                TextWeight::Regular,
-                p.ink,
-                false,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
-        }
-        if reread_note {
-            b.text(
-                "الناتج ما اتقراش تاني.",
-                Rect::new(x + 12.0, y + 51.0, w - 24.0, 19.0),
-                11.5,
                 TextWeight::Regular,
                 p.muted,
                 true,
@@ -4818,51 +4943,25 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
+            b.text(
+                format_bytes_human(bytes),
+                Rect::new(receipt.x + 16.0, receipt.y, 108.0, receipt.h),
+                12.0,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            y += receipt.h + 12.0;
         }
-        y = card.bottom() + 12.0;
-    }
-    if let Some(path) = state.displayed_created_archive_path() {
-        y = build_recovery_receipt_detail(
-            b,
-            x,
-            y,
-            w,
-            "ملف النسخة اللي اتحفظ",
-            &path.to_string_lossy(),
-            false,
-        );
-    }
-    if let Some(bytes) = state.displayed_archive_logical_bytes() {
-        let receipt = Rect::new(x, y, w, 32.0);
-        b.card(receipt);
-        b.text(
-            "حجم الملفات المنطقي في آخر عملية",
-            Rect::new(receipt.x + 132.0, receipt.y, receipt.w - 148.0, receipt.h),
-            12.0,
-            TextWeight::Regular,
-            p.muted,
-            true,
-            TextAlign::Right,
-            VAlign::Center,
-            false,
-        );
-        b.text(
-            format_bytes_human(bytes),
-            Rect::new(receipt.x + 16.0, receipt.y, 108.0, receipt.h),
-            12.0,
-            TextWeight::SemiBold,
-            p.ink,
-            false,
-            TextAlign::Left,
-            VAlign::Center,
-            false,
-        );
-        y += receipt.h + 12.0;
-    }
-
-    if let Some(notice) = state.displayed_archive_refresh_notice() {
-        b.status_banner(Rect::new(x, y, w, 42.0), notice);
-        y += 54.0;
+    
+        if let Some(notice) = state.displayed_archive_refresh_notice() {
+            b.status_banner(Rect::new(x, y, w, 42.0), notice);
+            y += 54.0;
+        }
+    
     }
 
     match state.transfer_subtab {
@@ -5031,26 +5130,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             }
 
             let count = state.backups.len();
-            let row_h = 74.0;
-            let heading_h = if count == 0 { 108.0 } else { 130.0 };
-            let card = Rect::new(x, y, w, heading_h + count as f32 * row_h);
-            b.card(card);
-            let right_line = |dy, h| Rect::new(card.x + 16.0, card.y + dy, card.w - 32.0, h);
-            b.text(
-                "استعد من نسخة موجودة",
-                right_line(10.0, 24.0),
-                16.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                if b.transfer_measure.is_some() && count > 0 {
-                    "مراجعة الاستعادة بحجم النص ده غير متاحة في مسار العرض التجريبي."
-                } else if state.archive_refresh_pending() {
+            if b.transfer_measure.is_some() {
+                use TransferTextRole::*;
+                let guidance = if state.archive_refresh_pending() {
                     "جارٍ تحديث الأقراص وقائمة النسخ..."
                 } else if !state.transfer_loaded && state.transfer_busy {
                     "جارٍ تحميل قائمة النسخ..."
@@ -5060,131 +5142,211 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
                 } else {
                     "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
-                },
-                right_line(38.0, 36.0),
-                13.0,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Top,
-                true,
-            );
-            if count == 0 {
-                b.text(
-                    list_dir.to_string_lossy(),
-                    right_line(78.0, 20.0),
-                    12.0,
-                    TextWeight::Regular,
-                    p.ink,
-                    false,
-                    TextAlign::Right,
-                    VAlign::Center,
-                    false,
-                );
+                };
+                let list_display = path_display(&list_dir.to_string_lossy());
+                let heading_rows = [
+                    SafetyText { role: CardTitle, text: "استعد من نسخة موجودة" },
+                    SafetyText { role: Body, text: guidance },
+                    SafetyText { role: ArchivePathLabel, text: "مجلد قائمة النسخ" },
+                    SafetyText { role: RestoreListPath, text: &list_display },
+                ];
+                let (next, ok) = b.transfer_readout_card(x, y, w, &heading_rows);
+                y = next;
+                restore_readout_ok &= ok;
+
+                // Bind the displayed proposed output to the same reviewed
+                // drive passed to the existing RestoreBackup action, not a
+                // suggested drive that may disappear during refresh.
+                let reviewed_path = reviewed.map(|target| {
+                    if cfg!(windows) {
+                        PathBuf::from(format!(r"{}:\FaddaRestored", target.to_ascii_uppercase()))
+                    } else {
+                        storage.join("restored")
+                    }
+                });
+                let destination_display = reviewed_path.as_ref()
+                    .map(|path| path_display(&path.to_string_lossy()));
+                for bk in &state.backups {
+                    let source_display = path_display(&bk.archive_path.to_string_lossy());
+                    let size = format!("حجم ملف النسخة: {}", format_bytes_human(bk.archive_bytes));
+                    let entry_count = format!("{} ملف مُسجّل", bk.entry_count);
+                    let rows = [
+                        SafetyText { role: CardTitle, text: &bk.label },
+                        SafetyText { role: RestoreArchiveSize, text: &size },
+                        SafetyText { role: RestoreEntryCount, text: &entry_count },
+                        SafetyText { role: RestoreNoReplacementWarning, text: "لو ملف موجود في الوجهة، مش هيتستبدل." },
+                        SafetyText { role: RestoreSpaceWarning, text: "المساحة المطلوبة للاستعادة مش مقاسة" },
+                        SafetyText { role: RestoreSourceLabel, text: "ملف النسخة اللي هنستعيد منه:" },
+                        SafetyText { role: RestoreSourcePath, text: &source_display },
+                        SafetyText { role: RestoreTargetLabel, text: "وجهة الاستعادة المعتمدة:" },
+                        SafetyText {
+                            role: if destination_display.is_some() { RestoreTargetPath } else { Body },
+                            text: destination_display.as_deref().unwrap_or("مفيش وجهة معتمدة"),
+                        },
+                    ];
+                    let identity = UiAction::RestoreBackup(
+                        bk.archive_path.clone(), reviewed.unwrap_or_default().to_owned());
+                    let action = SafetyAction {
+                        label: "استعادة النسخة",
+                        action: &identity,
+                        enabled: !state.transfer_busy && reviewed.is_some() && restore_readout_ok,
+                    };
+                    y = b.transfer_safety_card(x, y, w, &rows, action, p.success_btn);
+                }
             } else {
+                let row_h = 74.0;
+                let heading_h = if count == 0 { 108.0 } else { 130.0 };
+                let card = Rect::new(x, y, w, heading_h + count as f32 * row_h);
+                b.card(card);
+                let right_line = |dy, h| Rect::new(card.x + 16.0, card.y + dy, card.w - 32.0, h);
                 b.text(
-                    preview_dirs.as_ref().map_or_else(
-                        || "مفيش وجهة محددة".into(),
-                        |(_, restore_dir)| restore_dir.to_string_lossy(),
-                    ),
-                    right_line(78.0, 20.0),
-                    12.0,
-                    TextWeight::Regular,
+                    "استعد من نسخة موجودة",
+                    right_line(10.0, 24.0),
+                    16.0,
+                    TextWeight::SemiBold,
                     p.ink,
-                    preview_dirs.is_none(),
-                    TextAlign::Right,
-                    VAlign::Center,
-                    false,
-                );
-                b.text(
-                    "المساحة المطلوبة للاستعادة مش مقاسة",
-                    right_line(100.0, 18.0),
-                    11.5,
-                    TextWeight::Regular,
-                    p.muted,
                     true,
                     TextAlign::Right,
                     VAlign::Center,
                     false,
                 );
-                let mut ry = card.y + heading_h;
-                for bk in &state.backups {
-                    b.hairline(card.x + 14.0, card.right() - 14.0, ry);
-                    b.button(
-                        Rect::new(card.x + 14.0, ry + 21.0, 118.0, 32.0),
-                        "استعادة النسخة",
-                        p.success_bg,
-                        p.ghost_hover,
-                        p.success_fg,
-                        Some(p.success_fg),
-                        !state.transfer_busy && reviewed.is_some() && b.transfer_measure.is_none(),
-                        UiAction::RestoreBackup(
-                            bk.archive_path.clone(),
-                            reviewed.unwrap_or_default().to_owned(),
+                b.text(
+                    if state.archive_refresh_pending() {
+                        "جارٍ تحديث الأقراص وقائمة النسخ..."
+                    } else if !state.transfer_loaded && state.transfer_busy {
+                        "جارٍ تحميل قائمة النسخ..."
+                    } else if count == 0 {
+                        "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
+                    } else if reviewed.is_none() {
+                        "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
+                    } else {
+                        "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
+                    },
+                    right_line(38.0, 36.0),
+                    13.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
+                );
+                if count == 0 {
+                    b.text(
+                        list_dir.to_string_lossy(),
+                        right_line(78.0, 20.0),
+                        12.0,
+                        TextWeight::Regular,
+                        p.ink,
+                        false,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                } else {
+                    b.text(
+                        preview_dirs.as_ref().map_or_else(
+                            || "مفيش وجهة محددة".into(),
+                            |(_, restore_dir)| restore_dir.to_string_lossy(),
                         ),
-                    );
-                    b.text(
-                        "حجم ملف النسخة",
-                        Rect::new(card.x + 140.0, ry + 6.0, 96.0, 18.0),
-                        11.0,
+                        right_line(78.0, 20.0),
+                        12.0,
                         TextWeight::Regular,
-                        p.muted,
-                        true,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        false,
-                    );
-                    b.text(
-                        format_bytes_human(bk.archive_bytes),
-                        Rect::new(card.x + 140.0, ry + 25.0, 96.0, 22.0),
-                        12.5,
-                        TextWeight::Bold,
                         p.ink,
-                        false,
-                        TextAlign::Left,
-                        VAlign::Center,
-                        false,
-                    );
-                    b.text(
-                        format!("{} ملف مُسجّل", bk.entry_count),
-                        Rect::new(card.x + 140.0, ry + 49.0, 96.0, 18.0),
-                        11.0,
-                        TextWeight::Regular,
-                        p.muted,
-                        true,
-                        TextAlign::Left,
-                        VAlign::Center,
-                        false,
-                    );
-                    let nx = card.x + 244.0;
-                    let nw = card.right() - 16.0 - nx;
-                    b.text(
-                        &bk.label,
-                        Rect::new(nx, ry + 10.0, nw, 22.0),
-                        13.0,
-                        TextWeight::SemiBold,
-                        p.ink,
-                        true,
+                        preview_dirs.is_none(),
                         TextAlign::Right,
                         VAlign::Center,
                         false,
                     );
                     b.text(
-                        bk.archive_path.to_string_lossy().as_ref(),
-                        Rect::new(nx, ry + 34.0, nw, 18.0),
-                        11.0,
+                        "المساحة المطلوبة للاستعادة مش مقاسة",
+                        right_line(100.0, 18.0),
+                        11.5,
                         TextWeight::Regular,
                         p.muted,
-                        false,
+                        true,
                         TextAlign::Right,
                         VAlign::Center,
                         false,
                     );
-                    ry += row_h;
+                    let mut ry = card.y + heading_h;
+                    for bk in &state.backups {
+                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                        b.button(
+                            Rect::new(card.x + 14.0, ry + 21.0, 118.0, 32.0),
+                            "استعادة النسخة",
+                            p.success_bg,
+                            p.ghost_hover,
+                            p.success_fg,
+                            Some(p.success_fg),
+                            !state.transfer_busy && reviewed.is_some(),
+                            UiAction::RestoreBackup(
+                                bk.archive_path.clone(),
+                                reviewed.unwrap_or_default().to_owned(),
+                            ),
+                        );
+                        b.text(
+                            "حجم ملف النسخة",
+                            Rect::new(card.x + 140.0, ry + 6.0, 96.0, 18.0),
+                            11.0,
+                            TextWeight::Regular,
+                            p.muted,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                        b.text(
+                            format_bytes_human(bk.archive_bytes),
+                            Rect::new(card.x + 140.0, ry + 25.0, 96.0, 22.0),
+                            12.5,
+                            TextWeight::Bold,
+                            p.ink,
+                            false,
+                            TextAlign::Left,
+                            VAlign::Center,
+                            false,
+                        );
+                        b.text(
+                            format!("{} ملف مُسجّل", bk.entry_count),
+                            Rect::new(card.x + 140.0, ry + 49.0, 96.0, 18.0),
+                            11.0,
+                            TextWeight::Regular,
+                            p.muted,
+                            true,
+                            TextAlign::Left,
+                            VAlign::Center,
+                            false,
+                        );
+                        let nx = card.x + 244.0;
+                        let nw = card.right() - 16.0 - nx;
+                        b.text(
+                            &bk.label,
+                            Rect::new(nx, ry + 10.0, nw, 22.0),
+                            13.0,
+                            TextWeight::SemiBold,
+                            p.ink,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                        b.text(
+                            bk.archive_path.to_string_lossy().as_ref(),
+                            Rect::new(nx, ry + 34.0, nw, 18.0),
+                            11.0,
+                            TextWeight::Regular,
+                            p.muted,
+                            false,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                        ry += row_h;
+                    }
                 }
+                y += card.h + 12.0;
             }
-            y += card.h + 12.0;
         }
         TransferSubTab::LanTransfer => {
             let card = Rect::new(x, y, w, 104.0);
