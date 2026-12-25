@@ -1,0 +1,30 @@
+name: Native notice provenance QA (isolated, no release)
+
+on:
+  push:
+    branches:
+      - 'dot/fadda-release-notices-review-20261225'
+
+permissions:
+  contents: read
+
+jobs:
+  native-notice-provenance:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Existing Windows MSVC Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Verify frozen native build and inert notice stage
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/qa_release_notice_provenance.ps1
