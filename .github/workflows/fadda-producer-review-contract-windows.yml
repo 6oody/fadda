@@ -1,0 +1,75 @@
+name: Private producer evidence projection (inert Review-only contract)
+on:
+  push:
+    branches: [dot/fadda-producer-review-contract-20261225]
+permissions:
+  contents: read
+jobs:
+  exact-private-contract:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact stage8-derived test-only snapshot
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '3019216a478e2f00d89f974294cdbbc551b50b82') { throw 'Test-only lib hook pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/producer_review.rs').Trim() -cne '2c63799f1cb5473d75973fe88e3ce6d1c06a25fd') { throw 'Private contract module pin mismatch' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '6a0f95b9653123f43adc116d7d44033ba722d8c5') { throw 'Stage8 product baseline pin mismatch' }
+      - name: Exact installed toolchain, new-module formatting, locked compile, named pure tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          $fmt=Join-Path $tc 'rustfmt.exe'
+          foreach($f in @($rustc,$cargo,$fmt)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Exact installed tools unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:RUSTC=$rustc
+          $env:CARGO_TERM_COLOR='never'
+          & $fmt --check --edition 2021 crates/fadda-proof/src/producer_review.rs
+          if ($LASTEXITCODE -ne 0) { throw 'New private test-only module formatting failed' }
+          Write-Output 'PRODUCER_REVIEW_FMT_OK'
+          & $cargo check --locked -p fadda-proof --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Locked production library compile failed' }
+          Write-Output 'PRODUCER_REVIEW_LOCKED_LIB_CHECK_OK'
+          $tests=@(
+            'producer_review::tests::producer_review_exact_current_pair_is_review_only',
+            'producer_review::tests::producer_review_missing_or_stale_current_binding_refuses',
+            'producer_review::tests::producer_review_each_missing_or_changed_identity_refuses',
+            'producer_review::tests::producer_review_fresh_complete_roles_and_scope_are_exact',
+            'producer_review::tests::producer_review_other_file_or_stale_observation_refuses',
+            'producer_review::tests::producer_review_raw_receipt_and_independent_ledger_are_bound',
+            'producer_review::tests::producer_review_exact_bytes_not_merely_supplied_hashes',
+            'producer_review::tests::producer_review_tiny_bound_and_nonempty_artifact_are_required',
+            'producer_review::tests::producer_review_unknown_cost_is_not_measured_zero'
+          )
+          $count=0
+          foreach($test in $tests) {
+            $output=@(& $cargo test --locked -p fadda-proof --lib $test -- --exact --nocapture 2>&1)
+            $code=$LASTEXITCODE
+            $output | Write-Output
+            $str=$output | Out-String
+            if ($code -ne 0 -or $str -notmatch 'running 1 test' -or $str -notmatch '1 passed; 0 failed;') { throw "Named focused pure test failed or did not execute: $test" }
+            $count += 1
+          }
+          if ($count -ne 9) { throw 'Named test census mismatch' }
+          Write-Output "PRODUCER_REVIEW_CONTRACT_OK named=$count test_only=true safe_authority=false real_issuer=false"

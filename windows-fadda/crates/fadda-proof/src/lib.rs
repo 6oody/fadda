@@ -25,6 +25,9 @@ mod grshader_review_regression;
 #[cfg(test)]
 mod gpucache_review_regression;
 
+#[cfg(test)]
+mod producer_review;
+
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
