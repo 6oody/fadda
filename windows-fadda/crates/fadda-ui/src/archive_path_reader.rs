@@ -246,8 +246,7 @@ mod tests {
     #[test]
     fn archive_path_reader_roundtrip_preserves_every_original_unit_and_escape_token() {
         let ordinary = format!(r"D:\Synthetic\{}مستندات", "folder\\".repeat(200));
-        let escaped_and_supplementary =
-            format!(r"E:\{}\آخر", "ع\u{202e}🙂e\u{301}".repeat(120));
+        let escaped_and_supplementary = format!(r"E:\{}\آخر", "ع\u{202e}🙂e\u{301}".repeat(120));
         let mut maximum = String::from(r"G:\");
         while maximum.len() + 129 < 32_767 {
             maximum.push_str(&"x".repeat(128));
