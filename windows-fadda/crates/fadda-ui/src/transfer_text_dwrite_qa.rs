@@ -3430,299 +3430,723 @@ fn measured_cleaner_safe_pagination_and_uncertain_readouts_never_publish_destruc
     println!("MEASURED_CLEANER_SAFE_PAGES_STALE_AND_UNCERTAIN_HOLD_PASS");
 }
 
-
-pub(super) fn synthetic_smart_review_state()->AppState{
+pub(super) fn synthetic_smart_review_state() -> AppState {
     use crate::state::CleanerSubTab;
-    use fadda_core::{DriveInventoryReport,SmartFileCategory as C,SmartFinding,DuplicateGroup,DuplicateScanCoverage};
-    let mut state=synthetic_cleaner_safe_state(3);
-    state.cleaner_subtab=CleanerSubTab::Smart;
-    let categories=[
-        ("installer",C::OldInstaller),("archive",C::ArchiveOrBackup),("large",C::LargeForgotten),
-        ("duplicate",C::DuplicateCopy),("leftover",C::DeadLeftover),("log",C::LogOrDump),
-        ("system",C::SystemReview),("cache",C::TempOrCache),("observation",C::ObservationOnly),
+    use fadda_core::{
+        DriveInventoryReport, DuplicateGroup, DuplicateScanCoverage, SmartFileCategory as C,
+        SmartFinding,
+    };
+    let mut state = synthetic_cleaner_safe_state(3);
+    state.cleaner_subtab = CleanerSubTab::Smart;
+    let categories = [
+        ("installer", C::OldInstaller),
+        ("archive", C::ArchiveOrBackup),
+        ("large", C::LargeForgotten),
+        ("duplicate", C::DuplicateCopy),
+        ("leftover", C::DeadLeftover),
+        ("log", C::LogOrDump),
+        ("system", C::SystemReview),
+        ("cache", C::TempOrCache),
+        ("observation", C::ObservationOnly),
     ];
-    state.inventory=Some(DriveInventoryReport{
-        drive_letter:"C".into(),
-        smart_findings:categories.into_iter().enumerate().map(|(i,(id,category))|SmartFinding{
-            id:id.into(),path:PathBuf::from(format!(r"C:\Users\ليلى\مريم\{id}")),name:format!("synthetic-{id}"),
-            size_bytes:1024*(i as u64+1),file_count:1,age_days:1,category,reason_ar:format!("سبب مراجعة صناعي {id}"),
-            is_dir:false,selected:true, // Never the person's actual selection.
-        }).collect(),
-        duplicate_groups:vec![DuplicateGroup{sha256_hex:"synthetic".into(),file_size:1024,wasted_bytes:2048,paths:vec![PathBuf::from(r"C:\Synthetic\duplicate1"),PathBuf::from(r"C:\Synthetic\duplicate2")]}],
-        duplicate_coverage:Some(DuplicateScanCoverage{large_candidates_skipped:2,unverified_candidates:3,limit_reached:true}),
+    state.inventory = Some(DriveInventoryReport {
+        drive_letter: "C".into(),
+        smart_findings: categories
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, category))| SmartFinding {
+                id: id.into(),
+                path: PathBuf::from(format!(r"C:\Users\ليلى\مريم\{id}")),
+                name: format!("synthetic-{id}"),
+                size_bytes: 1024 * (i as u64 + 1),
+                file_count: 1,
+                age_days: 1,
+                category,
+                reason_ar: format!("سبب مراجعة صناعي {id}"),
+                is_dir: false,
+                selected: true, // Never the person's actual selection.
+            })
+            .collect(),
+        duplicate_groups: vec![DuplicateGroup {
+            sha256_hex: "synthetic".into(),
+            file_size: 1024,
+            wasted_bytes: 2048,
+            paths: vec![
+                PathBuf::from(r"C:\Synthetic\duplicate1"),
+                PathBuf::from(r"C:\Synthetic\duplicate2"),
+            ],
+        }],
+        duplicate_coverage: Some(DuplicateScanCoverage {
+            large_candidates_skipped: 2,
+            unverified_candidates: 3,
+            limit_reached: true,
+        }),
         ..Default::default()
     });
-    state.selected_smart_ids.extend(["installer".into(),"duplicate".into(),"observation".into()]);
+    state
+        .selected_smart_ids
+        .extend(["installer".into(), "duplicate".into(), "observation".into()]);
     state
 }
 
-pub(super) fn synthetic_tree_review_state()->AppState{
+pub(super) fn synthetic_tree_review_state() -> AppState {
     use crate::state::CleanerSubTab;
-    use fadda_core::{DriveInventoryReport,TreeNodeSummary};
-    let mut state=synthetic_cleaner_safe_state(3);
-    state.cleaner_subtab=CleanerSubTab::Tree;
-    let mib=1u64<<20;let tib=1u64<<40;
-    state.inventory=Some(DriveInventoryReport{drive_letter:"C".into(),total_files:123,total_dirs:7,total_bytes:tib,elapsed_ms:11,..Default::default()});
-    state.tree_stack=vec![(10,"ليلى".into()),(11,"مريم".into())];
+    use fadda_core::{DriveInventoryReport, TreeNodeSummary};
+    let mut state = synthetic_cleaner_safe_state(3);
+    state.cleaner_subtab = CleanerSubTab::Tree;
+    let mib = 1u64 << 20;
+    let tib = 1u64 << 40;
+    state.inventory = Some(DriveInventoryReport {
+        drive_letter: "C".into(),
+        total_files: 123,
+        total_dirs: 7,
+        total_bytes: tib,
+        elapsed_ms: 11,
+        ..Default::default()
+    });
+    state.tree_stack = vec![(10, "ليلى".into()), (11, "مريم".into())];
     // Arithmetic edge fixtures are independent displayed shares, not a
     // claim that this synthetic set sums to a real volume's total.
-    state.tree_nodes=[
-        ("tiny",mib,Some(0.0),true),("near-full",tib-mib,Some(100.0),true),
-        ("unknown",5,None,false),("zero",0,Some(0.0),false),("full",tib,Some(100.0),false),
-    ].into_iter().enumerate().map(|(i,(name,bytes,pct,is_dir))|TreeNodeSummary{
-        frn:20+i as u64,parent_frn:11,name:name.into(),full_path:PathBuf::from(format!(r"C:\ليلى\مريم\{name}")),
-        size_bytes:bytes,pct_of_drive:pct,file_count:1,is_dir,mtime_secs:0,
-    }).collect();
-    state.tree_tracked_count=Some(128);
+    state.tree_nodes = [
+        ("tiny", mib, Some(0.0), true),
+        ("near-full", tib - mib, Some(100.0), true),
+        ("unknown", 5, None, false),
+        ("zero", 0, Some(0.0), false),
+        ("full", tib, Some(100.0), false),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, bytes, pct, is_dir))| TreeNodeSummary {
+        frn: 20 + i as u64,
+        parent_frn: 11,
+        name: name.into(),
+        full_path: PathBuf::from(format!(r"C:\ليلى\مريم\{name}")),
+        size_bytes: bytes,
+        pct_of_drive: pct,
+        file_count: 1,
+        is_dir,
+        mtime_secs: 0,
+    })
+    .collect();
+    state.tree_tracked_count = Some(128);
     state
 }
 
 #[test]
-fn measured_smart_review_categories_reasons_paths_and_local_selection_only(){
+fn measured_smart_review_categories_reasons_paths_and_local_selection_only() {
     use crate::state::ThemeMode;
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let mut state=synthetic_smart_review_state();
-    let findings=state.inventory.as_ref().unwrap().smart_findings.clone();
-    let eligible=findings.iter().filter(|f|f.offers_manual_quarantine()).map(|f|ToggleSmartFinding(f.id.clone())).collect::<Vec<_>>();
-    assert_eq!(eligible.len(),7);
-    let expected=cleaner_common_fixture_actions().into_iter().chain(eligible.iter().cloned()).chain([ToggleSmartSelectAll]).collect::<Vec<_>>();
-    for(width,height,theme)in[(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
-        state.theme=theme;
+    let (_com, mut native, wic) = headless();
+    let mut state = synthetic_smart_review_state();
+    let findings = state.inventory.as_ref().unwrap().smart_findings.clone();
+    let eligible = findings
+        .iter()
+        .filter(|f| f.offers_manual_quarantine())
+        .map(|f| ToggleSmartFinding(f.id.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(eligible.len(), 7);
+    let expected = cleaner_common_fixture_actions()
+        .into_iter()
+        .chain(eligible.iter().cloned())
+        .chain([ToggleSmartSelectAll])
+        .collect::<Vec<_>>();
+    for (width, height, theme) in [
+        (820.0, 560.0, ThemeMode::Light),
+        (640.0, 460.0, ThemeMode::Dark),
+    ] {
+        state.theme = theme;
         state.set_current_scroll(0.0);
-        assert_default_scene_exact(&mut native,&state,width,height);
-        for percent in[150.0,225.0]{
-            let scale=TextScale::from_percent(percent).unwrap();
+        assert_default_scene_exact(&mut native, &state, width, height);
+        for percent in [150.0, 225.0] {
+            let scale = TextScale::from_percent(percent).unwrap();
             state.set_current_scroll(0.0);
-            let first=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None);
-            let max=first.scene.max_scroll;
-            let rail=first.scene.sidebar.as_ref().unwrap().max_scroll.min(55.0);
-            let mut offset=0.0;let mut seen=Vec::<UiAction>::new();
-            let mut names=vec![false;findings.len()];let mut categories=names.clone();let mut reasons=names.clone();
-            let mut paths=names.clone();let mut values=names.clone();
-            let evidence=["المراجعة الذكية — للعرض والاختيار فقط","التخصيص على القرص والمساحة القابلة للاسترجاع غير مقاسين",
-                "7 مرشح للاختيار والمراجعة فقط","المختار للمراجعة: 1","في اختيارات قديمة أو هويات",
-                "حجم منطقي مرصود للتكرار: 2.0 KB","فوق الحد: 2","لم تُفحص كل المجموعات بسبب حدود الفحص","تعذّر التحقق: 3",
-                "حجر المختار غير متاح","ملاحظة للعرض فقط"];
-            let mut evidence_seen=vec![false;evidence.len()];
-            loop{
+            let first = NativeTransferFrame::build_with_sidebar_scroll(
+                &mut native,
+                &state,
+                width,
+                height,
+                None,
+                None,
+                Some(scale),
+                false,
+                0.0,
+                None,
+            );
+            let max = first.scene.max_scroll;
+            let rail = first.scene.sidebar.as_ref().unwrap().max_scroll.min(55.0);
+            let mut offset = 0.0;
+            let mut seen = Vec::<UiAction>::new();
+            let mut names = vec![false; findings.len()];
+            let mut categories = names.clone();
+            let mut reasons = names.clone();
+            let mut paths = names.clone();
+            let mut values = names.clone();
+            let evidence = [
+                "المراجعة الذكية — للعرض والاختيار فقط",
+                "التخصيص على القرص والمساحة القابلة للاسترجاع غير مقاسين",
+                "7 مرشح للاختيار والمراجعة فقط",
+                "المختار للمراجعة: 1",
+                "في اختيارات قديمة أو هويات",
+                "حجم منطقي مرصود للتكرار: 2.0 KB",
+                "فوق الحد: 2",
+                "لم تُفحص كل المجموعات بسبب حدود الفحص",
+                "تعذّر التحقق: 3",
+                "حجر المختار غير متاح",
+                "ملاحظة للعرض فقط",
+            ];
+            let mut evidence_seen = vec![false; evidence.len()];
+            loop {
                 state.set_current_scroll(offset);
-                let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail,None);
-                render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-                let scene=&frame.scene;let cmds=transfer_content_commands(scene);
-                assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset,rail);
-                assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})));
-                assert_eq!(content_keyboard_order(scene),vec![SetCleanerSubTab(crate::state::CleanerSubTab::Safe),SetCleanerSubTab(crate::state::CleanerSubTab::Duplicates)]);
-                for cmd in cmds{
-                    if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
-                        let run=matching_run(&frame.runs,text,*rect,*style).expect("exact checked Smart text");
-                        assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
-                        if cleaner_contains_exact(scene.content_viewport,*rect){
-                            for(i,f)in findings.iter().enumerate(){
-                                names[i]|=run.role==TransferTextRole::SmartReviewName&&text==&f.name;
-                                categories[i]|=run.role==TransferTextRole::SmartCategoryLabel&&text==f.category.label_ar();
-                                reasons[i]|=run.role==TransferTextRole::SmartReviewReason&&text==&f.reason_ar;
-                                paths[i]|=run.role==TransferTextRole::SmartReviewPath&&text==f.path.to_string_lossy().as_ref();
-                                values[i]|=run.role==TransferTextRole::CleanerLogicalValue&&text==&crate::state::format_bytes_human(f.size_bytes);
+                let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                    &mut native,
+                    &state,
+                    width,
+                    height,
+                    None,
+                    None,
+                    Some(scale),
+                    false,
+                    rail,
+                    None,
+                );
+                render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+                let scene = &frame.scene;
+                let cmds = transfer_content_commands(scene);
+                assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset, rail);
+                assert!(cmds.iter().all(|cmd| !matches!(cmd, DrawCmd::Text { .. })));
+                assert_eq!(
+                    content_keyboard_order(scene),
+                    vec![
+                        SetCleanerSubTab(crate::state::CleanerSubTab::Safe),
+                        SetCleanerSubTab(crate::state::CleanerSubTab::Duplicates)
+                    ]
+                );
+                for cmd in cmds {
+                    if let DrawCmd::MeasuredTransferText {
+                        text, rect, style, ..
+                    } = cmd
+                    {
+                        let run = matching_run(&frame.runs, text, *rect, *style)
+                            .expect("exact checked Smart text");
+                        assert!(style.full_wrap && run.utf16_count == text.encode_utf16().count());
+                        if cleaner_contains_exact(scene.content_viewport, *rect) {
+                            for (i, f) in findings.iter().enumerate() {
+                                names[i] |= run.role == TransferTextRole::SmartReviewName
+                                    && text == &f.name;
+                                categories[i] |= run.role == TransferTextRole::SmartCategoryLabel
+                                    && text == f.category.label_ar();
+                                reasons[i] |= run.role == TransferTextRole::SmartReviewReason
+                                    && text == &f.reason_ar;
+                                paths[i] |= run.role == TransferTextRole::SmartReviewPath
+                                    && text == f.path.to_string_lossy().as_ref();
+                                values[i] |= run.role == TransferTextRole::CleanerLogicalValue
+                                    && text == &crate::state::format_bytes_human(f.size_bytes);
                             }
-                            for(i,want)in evidence.iter().enumerate(){if text.contains(*want){evidence_seen[i]=true;}}
-                            if run.role==TransferTextRole::TreeOrderedPath{
-                                assert!(!style.rtl&&run.line_count>=text.lines().count() as u32);
+                            for (i, want) in evidence.iter().enumerate() {
+                                if text.contains(*want) {
+                                    evidence_seen[i] = true;
+                                }
+                            }
+                            if run.role == TransferTextRole::TreeOrderedPath {
+                                assert!(
+                                    !style.rtl && run.line_count >= text.lines().count() as u32
+                                );
                             }
                         }
                     }
                 }
-                for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
-                    assert!(expected.contains(&hit.action),"unexpected Smart action {:?}",hit.action);
-                    assert!(cleaner_contains_exact(scene.content_viewport,hit.rect));
-                    if let ToggleSmartFinding(id)=&hit.action{
-                        let finding=findings.iter().find(|f|&f.id==id).unwrap();
+                for hit in scene
+                    .hits
+                    .iter()
+                    .filter(|h| scene.content_viewport.intersect(h.rect).is_some())
+                {
+                    assert!(
+                        expected.contains(&hit.action),
+                        "unexpected Smart action {:?}",
+                        hit.action
+                    );
+                    assert!(cleaner_contains_exact(scene.content_viewport, hit.rect));
+                    if let ToggleSmartFinding(id) = &hit.action {
+                        let finding = findings.iter().find(|f| &f.id == id).unwrap();
                         assert!(finding.offers_manual_quarantine());
-                        let name=finding.name.as_str();
-                        let path=finding.path.to_string_lossy();
+                        let name = finding.name.as_str();
+                        let path = finding.path.to_string_lossy();
                         assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,style,..}
                             if text.contains(name)&&text.contains(path.as_ref())&&style.align==TextAlign::Center&&cleaner_contains_exact(hit.rect,*rect))));
-                        assert!(scene.keyboard_target(&hit.action).is_none(),"no new Smart keyboard authority");
+                        assert!(
+                            scene.keyboard_target(&hit.action).is_none(),
+                            "no new Smart keyboard authority"
+                        );
                     }
-                    assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
-                    if !seen.contains(&hit.action){seen.push(hit.action.clone());}
+                    assert_eq!(
+                        scene
+                            .hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+                        Some(&hit.action)
+                    );
+                    if !seen.contains(&hit.action) {
+                        seen.push(hit.action.clone());
+                    }
                 }
-                if offset==max{break;}
-                offset=(offset+height*0.27).min(max);
+                if offset == max {
+                    break;
+                }
+                offset = (offset + height * 0.27).min(max);
             }
-            for set in [&names,&categories,&reasons,&paths,&values]{assert!(set.iter().all(|v|*v),"Smart unreadable {width} {percent} {set:?}");}
-            assert!(evidence_seen.iter().all(|v|*v),"Smart evidence missing {:?}",evidence.iter().zip(&evidence_seen).filter(|(_,seen)|!**seen).map(|(text,_)|text).collect::<Vec<_>>());
-            assert!(expected.iter().all(|act|seen.contains(act))&&expected.len()==seen.len(),"Smart action identities not reachable");
+            for set in [&names, &categories, &reasons, &paths, &values] {
+                assert!(
+                    set.iter().all(|v| *v),
+                    "Smart unreadable {width} {percent} {set:?}"
+                );
+            }
+            assert!(
+                evidence_seen.iter().all(|v| *v),
+                "Smart evidence missing {:?}",
+                evidence
+                    .iter()
+                    .zip(&evidence_seen)
+                    .filter(|(_, seen)| !**seen)
+                    .map(|(text, _)| text)
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                expected.iter().all(|act| seen.contains(act)) && expected.len() == seen.len(),
+                "Smart action identities not reachable"
+            );
             println!("MEASURED_SMART_REVIEW_PASS width={width} percent={percent} actions={} logical_scroll={max}",seen.len());
         }
     }
 }
 
 #[test]
-fn measured_smart_cap_ambiguous_identity_and_failed_measurement_hold_bulk_or_row_actions(){
+fn measured_smart_cap_ambiguous_identity_and_failed_measurement_hold_bulk_or_row_actions() {
     use crate::state::CleanerSubTab;
     use fadda_core::SmartFileCategory;
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let scale=TextScale::from_percent(225.0).unwrap();
-    let mut state=synthetic_smart_review_state();
+    let (_com, mut native, wic) = headless();
+    let scale = TextScale::from_percent(225.0).unwrap();
+    let mut state = synthetic_smart_review_state();
     // An observation-only or duplicate-category id never gets a selection
     // target; failed role or stale snapshot exposes no new one.
-    for rejected in[Some(TransferTextRole::SmartReviewReason),Some(TransferTextRole::SmartReviewPath),None]{
-        let stale=rejected.is_none();
-        let mut offset=0.0;let mut fallback=false;
-        loop{
+    for rejected in [
+        Some(TransferTextRole::SmartReviewReason),
+        Some(TransferTextRole::SmartReviewPath),
+        None,
+    ] {
+        let stale = rejected.is_none();
+        let mut offset = 0.0;
+        let mut fallback = false;
+        loop {
             state.set_current_scroll(offset);
-            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,rejected);
-            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-            let scene=&frame.scene;
-            assert!(scene.hits.iter().all(|h|!matches!(h.action,ToggleSmartFinding(_)|ToggleSmartSelectAll|QuarantineSelectedSmart)));
-            fallback|=transfer_content_commands(scene).iter().any(|cmd|match cmd{
-                DrawCmd::Text{text,rect,..}=>text.contains("غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
-                DrawCmd::MeasuredTransferText{text,rect,..}=>stale&&text.contains("إجراءات الفحص والاختيار غير متاحة")&&scene.content_viewport.intersect(*rect).is_some(),
-                _=>false,
-            });
-            if offset==scene.max_scroll{break;}
-            offset=(offset+120.0).min(scene.max_scroll);
+            let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                &mut native,
+                &state,
+                640.0,
+                460.0,
+                None,
+                None,
+                Some(scale),
+                stale,
+                0.0,
+                rejected,
+            );
+            render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+            let scene = &frame.scene;
+            assert!(scene.hits.iter().all(|h| !matches!(
+                h.action,
+                ToggleSmartFinding(_) | ToggleSmartSelectAll | QuarantineSelectedSmart
+            )));
+            fallback |= transfer_content_commands(scene)
+                .iter()
+                .any(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } => {
+                        text.contains("غير متاح")
+                            && scene.content_viewport.intersect(*rect).is_some()
+                    }
+                    DrawCmd::MeasuredTransferText { text, rect, .. } => {
+                        stale
+                            && text.contains("إجراءات الفحص والاختيار غير متاحة")
+                            && scene.content_viewport.intersect(*rect).is_some()
+                    }
+                    _ => false,
+                });
+            if offset == scene.max_scroll {
+                break;
+            }
+            offset = (offset + 120.0).min(scene.max_scroll);
         }
         assert!(fallback);
     }
-    let finding=state.inventory.as_ref().unwrap().smart_findings[0].clone();
-    state.inventory.as_mut().unwrap().smart_findings=vec![finding.clone(),finding];
+    let finding = state.inventory.as_ref().unwrap().smart_findings[0].clone();
+    state.inventory.as_mut().unwrap().smart_findings = vec![finding.clone(), finding];
     state.set_current_scroll(0.0);
-    let duplicate_id=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-    assert!(duplicate_id.scene.hits.iter().all(|h|!matches!(h.action,ToggleSmartFinding(_)|ToggleSmartSelectAll|QuarantineSelectedSmart)));
-    assert!(transfer_content_commands(&duplicate_id.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("هوية غير مؤكدة"))));
+    let duplicate_id = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    assert!(duplicate_id.scene.hits.iter().all(|h| !matches!(
+        h.action,
+        ToggleSmartFinding(_) | ToggleSmartSelectAll | QuarantineSelectedSmart
+    )));
+    assert!(transfer_content_commands(&duplicate_id.scene).iter().any(
+        |cmd| matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("هوية غير مؤكدة"))
+    ));
     // 151 synthetic eligible ids; display cap explicitly discloses that 1
     // is unshown. Bulk selection is held independent of scroll position.
-    let template=state.inventory.as_ref().unwrap().smart_findings[0].clone();
-    state.inventory.as_mut().unwrap().smart_findings=(0..151).map(|i|fadda_core::SmartFinding{
-        id:format!("id-{i}"),name:format!("fixture-{i}"),path:PathBuf::from(format!(r"C:\fixture-{i}")),
-        category:SmartFileCategory::OldInstaller,..template.clone()
-    }).collect();
+    let template = state.inventory.as_ref().unwrap().smart_findings[0].clone();
+    state.inventory.as_mut().unwrap().smart_findings = (0..151)
+        .map(|i| fadda_core::SmartFinding {
+            id: format!("id-{i}"),
+            name: format!("fixture-{i}"),
+            path: PathBuf::from(format!(r"C:\fixture-{i}")),
+            category: SmartFileCategory::OldInstaller,
+            ..template.clone()
+        })
+        .collect();
     state.selected_smart_ids.insert("id-150".into());
-    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-    let cmds=transfer_content_commands(&frame.scene);
+    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+    let cmds = transfer_content_commands(&frame.scene);
     assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="المعروض 150 من 151 نتيجة مرصودة، مش كل الملفات.")));
     assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("منها 1 خارج العرض الحالي"))));
-    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="fixture-150")));
+    assert!(cmds
+        .iter()
+        .all(|cmd| !matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="fixture-150")));
     assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("اختيار الكل غير متاح"))));
-    assert!(frame.scene.hits.iter().all(|h|!matches!(h.action,ToggleSmartSelectAll|QuarantineSelectedSmart)));
+    assert!(frame
+        .scene
+        .hits
+        .iter()
+        .all(|h| !matches!(h.action, ToggleSmartSelectAll | QuarantineSelectedSmart)));
     // Wrong volume's inventory is never presented as current Smart results.
-    state.inventory.as_mut().unwrap().drive_letter="D".into();
-    state.cleaner_subtab=CleanerSubTab::Smart;
-    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
+    state.inventory.as_mut().unwrap().drive_letter = "D".into();
+    state.cleaner_subtab = CleanerSubTab::Smart;
+    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
     assert!(transfer_content_commands(&frame.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="نتائج المراجعة مش متاحة للقرص المختار.")));
-    assert!(transfer_content_commands(&frame.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.starts_with("fixture-"))));
+    assert!(transfer_content_commands(&frame.scene).iter().all(
+        |cmd| !matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.starts_with("fixture-"))
+    ));
     println!("MEASURED_SMART_CAP_IDENTITY_STALE_AND_SCOPE_HOLD_PASS");
 }
 
 #[test]
-fn measured_tree_read_only_paths_share_arithmetic_and_scroll_are_exact(){
+fn measured_tree_read_only_paths_share_arithmetic_and_scroll_are_exact() {
     use crate::layout::Palette;
     use crate::state::ThemeMode;
-    let (_com,mut native,wic)=headless();
-    let mut state=synthetic_tree_review_state();
-    let expected=["<0.1%",">99.9%","غير متاح","0.0%","100.0%"];
-    for(width,height,theme)in[(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
-        state.theme=theme;state.set_current_scroll(0.0);
-        assert_default_scene_exact(&mut native,&state,width,height);
-        for percent in[150.0,225.0]{
-            let scale=TextScale::from_percent(percent).unwrap();
-            let initial=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None);
-            let max=initial.scene.max_scroll;
-            let mut offset=0.0;
-            let mut labels=[false;5];let mut paths=[false;5];let mut order=[false;5];
-            let mut scope=false;let mut count=false;let mut held=false;let mut crumb=false;let mut crumb_order=false;
-            let rail=initial.scene.sidebar.as_ref().unwrap().max_scroll.min(57.0);
-            loop{
+    let (_com, mut native, wic) = headless();
+    let mut state = synthetic_tree_review_state();
+    let expected = ["<0.1%", ">99.9%", "غير متاح", "0.0%", "100.0%"];
+    for (width, height, theme) in [
+        (820.0, 560.0, ThemeMode::Light),
+        (640.0, 460.0, ThemeMode::Dark),
+    ] {
+        state.theme = theme;
+        state.set_current_scroll(0.0);
+        assert_default_scene_exact(&mut native, &state, width, height);
+        for percent in [150.0, 225.0] {
+            let scale = TextScale::from_percent(percent).unwrap();
+            let initial = NativeTransferFrame::build_with_sidebar_scroll(
+                &mut native,
+                &state,
+                width,
+                height,
+                None,
+                None,
+                Some(scale),
+                false,
+                0.0,
+                None,
+            );
+            let max = initial.scene.max_scroll;
+            let mut offset = 0.0;
+            let mut labels = [false; 5];
+            let mut paths = [false; 5];
+            let mut order = [false; 5];
+            let mut scope = false;
+            let mut count = false;
+            let mut held = false;
+            let mut crumb = false;
+            let mut crumb_order = false;
+            let rail = initial.scene.sidebar.as_ref().unwrap().max_scroll.min(57.0);
+            loop {
                 state.set_current_scroll(offset);
-                let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail,None);
-                render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-                let scene=&frame.scene;let cmds=transfer_content_commands(scene);
-                assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset,rail);
-                assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})));
-                assert!(scene.hits.iter().filter(|hit|scene.content_viewport.intersect(hit.rect).is_some()).all(|hit|matches!(hit.action,UiAction::SetCleanerSubTab(_))));
-                assert_eq!(content_keyboard_order(scene),vec![UiAction::SetCleanerSubTab(crate::state::CleanerSubTab::Safe),UiAction::SetCleanerSubTab(crate::state::CleanerSubTab::Duplicates)]);
-                for cmd in cmds{
-                    if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
-                        let run=matching_run(&frame.runs,text,*rect,*style).expect("exact checked Tree text");
-                        assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
-                        if cleaner_contains_exact(scene.content_viewport,*rect){
-                            scope|=text.contains("مش استخدام القرص")&&text.contains("غير مقاسين");
-                            count|=text=="المعروض: 5 من 128 عنصر مسجّل هنا";
-                            held|=text.contains("فتح مجلدات جديدة والرجوع للأعلى");
-                            crumb|=run.role==TransferTextRole::TreeReviewPath&&text==r"C:\ليلى\مريم\";
-                            crumb_order|=run.role==TransferTextRole::TreeOrderedPath&&text=="C:\\\nليلى\\\nمريم\\";
-                            for(i,node)in state.tree_nodes.iter().enumerate(){
-                                labels[i]|=text==expected[i]&&matches!(run.role,TransferTextRole::TreeShareKnown|TransferTextRole::TreeShareUnknown);
-                                paths[i]|=run.role==TransferTextRole::TreeReviewPath&&text==node.full_path.to_string_lossy().as_ref();
-                                let ordered=crate::transfer_text_flow::ordered_path_display(&node.full_path.to_string_lossy()).unwrap();
-                                order[i]|=run.role==TransferTextRole::TreeOrderedPath&&text==&ordered;
+                let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                    &mut native,
+                    &state,
+                    width,
+                    height,
+                    None,
+                    None,
+                    Some(scale),
+                    false,
+                    rail,
+                    None,
+                );
+                render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+                let scene = &frame.scene;
+                let cmds = transfer_content_commands(scene);
+                assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset, rail);
+                assert!(cmds.iter().all(|cmd| !matches!(cmd, DrawCmd::Text { .. })));
+                assert!(scene
+                    .hits
+                    .iter()
+                    .filter(|hit| scene.content_viewport.intersect(hit.rect).is_some())
+                    .all(|hit| matches!(hit.action, UiAction::SetCleanerSubTab(_))));
+                assert_eq!(
+                    content_keyboard_order(scene),
+                    vec![
+                        UiAction::SetCleanerSubTab(crate::state::CleanerSubTab::Safe),
+                        UiAction::SetCleanerSubTab(crate::state::CleanerSubTab::Duplicates)
+                    ]
+                );
+                for cmd in cmds {
+                    if let DrawCmd::MeasuredTransferText {
+                        text, rect, style, ..
+                    } = cmd
+                    {
+                        let run = matching_run(&frame.runs, text, *rect, *style)
+                            .expect("exact checked Tree text");
+                        assert!(style.full_wrap && run.utf16_count == text.encode_utf16().count());
+                        if cleaner_contains_exact(scene.content_viewport, *rect) {
+                            scope |=
+                                text.contains("مش استخدام القرص") && text.contains("غير مقاسين");
+                            count |= text == "المعروض: 5 من 128 عنصر مسجّل هنا";
+                            held |= text.contains("فتح مجلدات جديدة والرجوع للأعلى");
+                            crumb |= run.role == TransferTextRole::TreeReviewPath
+                                && text == r"C:\ليلى\مريم\";
+                            crumb_order |= run.role == TransferTextRole::TreeOrderedPath
+                                && text == "C:\\\nليلى\\\nمريم\\";
+                            for (i, node) in state.tree_nodes.iter().enumerate() {
+                                labels[i] |= text == expected[i]
+                                    && matches!(
+                                        run.role,
+                                        TransferTextRole::TreeShareKnown
+                                            | TransferTextRole::TreeShareUnknown
+                                    );
+                                paths[i] |= run.role == TransferTextRole::TreeReviewPath
+                                    && text == node.full_path.to_string_lossy().as_ref();
+                                let ordered = crate::transfer_text_flow::ordered_path_display(
+                                    &node.full_path.to_string_lossy(),
+                                )
+                                .unwrap();
+                                order[i] |= run.role == TransferTextRole::TreeOrderedPath
+                                    && text == &ordered;
                             }
-                            if run.role==TransferTextRole::TreeOrderedPath{assert!(!style.rtl&&run.line_count>=text.lines().count() as u32);}
-                            if run.role==TransferTextRole::TreeShareKnown{assert!(!style.rtl&&style.align==TextAlign::Left);}
+                            if run.role == TransferTextRole::TreeOrderedPath {
+                                assert!(
+                                    !style.rtl && run.line_count >= text.lines().count() as u32
+                                );
+                            }
+                            if run.role == TransferTextRole::TreeShareKnown {
+                                assert!(!style.rtl && style.align == TextAlign::Left);
+                            }
                         }
                     }
                 }
                 // Four known shares, no unknown track; tiny share gets its
                 // true proportional width, not the former 4 DIP floor.
-                let p=Palette::for_theme(theme);
-                let tracks=cmds.iter().filter_map(|cmd|match cmd{
-                    DrawCmd::FillRoundedRect{rect,color,..}if rect.h==7.0&&*color==p.track=>Some(*rect),_=>None,
-                }).collect::<Vec<_>>();
-                let fills=cmds.iter().filter_map(|cmd|match cmd{
-                    DrawCmd::FillRoundedRect{rect,color,..}if rect.h==7.0&&(*color==p.accent||*color==p.warning_fg)=>Some(*rect),_=>None,
-                }).collect::<Vec<_>>();
-                assert_eq!(tracks.len(),4);assert_eq!(fills.len(),3);
-                assert_eq!(fills[0].w,(f64::from(tracks[0].w)/1_048_576.0)as f32);assert!(fills[0].w<0.001);
-                assert_eq!(fills[1].w,(f64::from(tracks[1].w)*(1.0-1.0/1_048_576.0))as f32);
-                assert_eq!(fills[2].w,tracks[3].w);
-                if offset==max{break;}
-                offset=(offset+height*0.27).min(max);
+                let p = Palette::for_theme(theme);
+                let tracks = cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect { rect, color, .. }
+                            if rect.h == 7.0 && *color == p.track =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let fills = cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect { rect, color, .. }
+                            if rect.h == 7.0 && (*color == p.accent || *color == p.warning_fg) =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(tracks.len(), 4);
+                assert_eq!(fills.len(), 3);
+                assert_eq!(fills[0].w, (f64::from(tracks[0].w) / 1_048_576.0) as f32);
+                assert!(fills[0].w < 0.001);
+                assert_eq!(
+                    fills[1].w,
+                    (f64::from(tracks[1].w) * (1.0 - 1.0 / 1_048_576.0)) as f32
+                );
+                assert_eq!(fills[2].w, tracks[3].w);
+                if offset == max {
+                    break;
+                }
+                offset = (offset + height * 0.27).min(max);
             }
-            assert!(labels.into_iter().all(|v|v)&&paths.into_iter().all(|v|v)&&order.into_iter().all(|v|v));
-            assert!(scope&&count&&held&&crumb&&crumb_order);
+            assert!(
+                labels.into_iter().all(|v| v)
+                    && paths.into_iter().all(|v| v)
+                    && order.into_iter().all(|v| v)
+            );
+            assert!(scope && count && held && crumb && crumb_order);
             println!("MEASURED_TREE_READONLY_PASS width={width} percent={percent} exact_shares=5 scroll_max={max}");
         }
     }
 }
 
 #[test]
-fn measured_tree_unknown_cap_loading_and_stale_preserve_read_only_boundary(){
-    let (_com,mut native,wic)=headless();
-    let scale=TextScale::from_percent(225.0).unwrap();
-    let mut state=synthetic_tree_review_state();
-    state.inventory.as_mut().unwrap().drive_letter="D".into();
-    let unknown=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-    let cmds=transfer_content_commands(&unknown.scene);
+fn measured_tree_unknown_cap_loading_and_stale_preserve_read_only_boundary() {
+    let (_com, mut native, wic) = headless();
+    let scale = TextScale::from_percent(225.0).unwrap();
+    let mut state = synthetic_tree_review_state();
+    state.inventory.as_mut().unwrap().drive_letter = "D".into();
+    let unknown = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    let cmds = transfer_content_commands(&unknown.scene);
     assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("فهرس القرص المختار مش متاح"))));
-    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="<0.1%")));
-    state.inventory.as_mut().unwrap().drive_letter="C".into();
-    state.inventory.as_mut().unwrap().total_bytes=0;
-    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-    assert!(transfer_content_commands(&frame.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="غير متاح")));
+    assert!(cmds
+        .iter()
+        .all(|cmd| !matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="<0.1%")));
+    state.inventory.as_mut().unwrap().drive_letter = "C".into();
+    state.inventory.as_mut().unwrap().total_bytes = 0;
+    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    assert!(transfer_content_commands(&frame.scene)
+        .iter()
+        .any(|cmd| matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="غير متاح")));
     assert!(transfer_content_commands(&frame.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if matches!(text.as_str(),"<0.1%"|">99.9%"|"100.0%"|"0.0%"))));
-    assert!(transfer_content_commands(&frame.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::FillRoundedRect{rect,..}if rect.h==7.0)));
-    state.tree_loading=true;
-    let loading=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-    assert!(transfer_content_commands(&loading.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="جارٍ تحميل عناصر المجلد…")));
-    assert!(transfer_content_commands(&loading.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="tiny")));
-    state.tree_loading=false;
-    let sample=state.tree_nodes[0].clone();
-    state.tree_nodes=(0..121).map(|i|fadda_core::TreeNodeSummary{name:format!("node-{i}"),full_path:PathBuf::from(format!(r"C:\node-{i}")),frn:i as u64+1,..sample.clone()}).collect();
-    state.tree_tracked_count=Some(130);
-    let capped=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-    render_prepared_app_scene(&mut native,&wic,&capped.scene,&capped.runs).unwrap();
-    let cmds=transfer_content_commands(&capped.scene);
+    assert!(transfer_content_commands(&frame.scene)
+        .iter()
+        .all(|cmd| !matches!(cmd,DrawCmd::FillRoundedRect{rect,..}if rect.h==7.0)));
+    state.tree_loading = true;
+    let loading = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    assert!(transfer_content_commands(&loading.scene).iter().any(
+        |cmd| matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="جارٍ تحميل عناصر المجلد…")
+    ));
+    assert!(transfer_content_commands(&loading.scene)
+        .iter()
+        .all(|cmd| !matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="tiny")));
+    state.tree_loading = false;
+    let sample = state.tree_nodes[0].clone();
+    state.tree_nodes = (0..121)
+        .map(|i| fadda_core::TreeNodeSummary {
+            name: format!("node-{i}"),
+            full_path: PathBuf::from(format!(r"C:\node-{i}")),
+            frn: i as u64 + 1,
+            ..sample.clone()
+        })
+        .collect();
+    state.tree_tracked_count = Some(130);
+    let capped = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    render_prepared_app_scene(&mut native, &wic, &capped.scene, &capped.runs).unwrap();
+    let cmds = transfer_content_commands(&capped.scene);
     assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="المعروض: 120 من 130 عنصر مسجّل هنا")));
-    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="node-120")));
-    state.tree_nodes.truncate(2);state.tree_tracked_count=None;
-    let stale=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),true,0.0,None);
-    assert!(stale.scene.hits.is_empty()&&content_keyboard_order(&stale.scene).is_empty());
-    let rejected=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,Some(TransferTextRole::TreeOrderedPath));
-    assert!(rejected.scene.hits.iter().all(|h|!matches!(h.action,UiAction::TreeGoUp|UiAction::DrillTreeNode(_,_)|UiAction::QuarantineTreePath(_))));
-    assert!(transfer_content_commands(&rejected.scene).iter().any(|cmd|matches!(cmd,DrawCmd::Text{text,..}if text.contains("غير متاح"))));
+    assert!(cmds
+        .iter()
+        .all(|cmd| !matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="node-120")));
+    state.tree_nodes.truncate(2);
+    state.tree_tracked_count = None;
+    let stale = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        true,
+        0.0,
+        None,
+    );
+    assert!(stale.scene.hits.is_empty() && content_keyboard_order(&stale.scene).is_empty());
+    let rejected = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        640.0,
+        460.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        Some(TransferTextRole::TreeOrderedPath),
+    );
+    assert!(rejected.scene.hits.iter().all(|h| !matches!(
+        h.action,
+        UiAction::TreeGoUp | UiAction::DrillTreeNode(_, _) | UiAction::QuarantineTreePath(_)
+    )));
+    assert!(transfer_content_commands(&rejected.scene)
+        .iter()
+        .any(|cmd| matches!(cmd,DrawCmd::Text{text,..}if text.contains("غير متاح"))));
     println!("MEASURED_TREE_CAP_UNKNOWN_LOADING_AND_HELD_ACTION_PASS");
 }

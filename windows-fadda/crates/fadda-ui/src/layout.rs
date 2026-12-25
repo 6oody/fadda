@@ -12,8 +12,9 @@ use crate::state::{
     UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
 };
 use crate::transfer_text_flow::{
-    indexed_logical_share_display, ordered_path_display, measure_safety_flow, measure_text, MeasureRequest, SafetyAction, SafetyText, TextMeasurement,
-    TextScale, TransferTextRole, TransferTextStyle,
+    indexed_logical_share_display, measure_safety_flow, measure_text, ordered_path_display,
+    MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale, TransferTextRole,
+    TransferTextStyle,
 };
 use fadda_core::{SmartFileCategory, VerdictTier};
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
@@ -4655,8 +4656,10 @@ fn cleaner_action(
         return (cleaner_unavailable(b, x, y, w), false);
     };
     let rect = Rect::new(x, y, w, (height + 12.0).max(40.0));
-    if b.clip_rect.is_some_and(|clip|rect.h>clip.h||rect.w>clip.w){
-        return (cleaner_unavailable(b,x,y,w),false);
+    if b.clip_rect
+        .is_some_and(|clip| rect.h > clip.h || rect.w > clip.w)
+    {
+        return (cleaner_unavailable(b, x, y, w), false);
     }
     let fill = if !enabled {
         p.track
@@ -4941,7 +4944,7 @@ fn build_measured_cleaner_tab(
         CleanerScope,
         if supported {
             "مراجعة عناصر الكاش والملفات المؤقتة التي رشّحها الفحص للحجر. مفيش حذف تلقائي."
-        }else{
+        } else {
             "استعراض نتائج المراجعة والملفات المفهرسة فقط. الحجر والحذف غير متاحين في عرض النص المكبّر هنا. مفيش حذف تلقائي."
         },
         p.muted,
@@ -5540,108 +5543,290 @@ fn build_cleaner_duplicates_panel(
 
 // Smart is a review-only enlarged display. The existing eligibility
 // predicate is retained for local selection only, not cleanup authority.
-fn build_measured_smart_review(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,enabled:bool)->f32{
+fn build_measured_smart_review(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    enabled: bool,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let(next,scope_ok)=cleaner_heading(b,x,y,w,SmartReviewTitle,"المراجعة الذكية — للعرض والاختيار فقط",p.ink);
-    y=next;
+    let p = b.p;
+    let (next, scope_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        SmartReviewTitle,
+        "المراجعة الذكية — للعرض والاختيار فقط",
+        p.ink,
+    );
+    y = next;
     let(next,logic_ok)=cleaner_heading(b,x,y,w,SmartReviewStatus,
         "الأحجام منطقية مرصودة. التخصيص على القرص والمساحة القابلة للاسترجاع غير مقاسين. التصنيف مش حكم إنه آمن للحذف.",p.muted);
-    y=next;
-    let mut enabled=enabled&&scope_ok&&logic_ok&&state.summary.is_some()&&state.completed_clean_scan.is_some();
-    if state.cleaner_busy{
-        return cleaner_heading(b,x,y,w,SmartReviewStatus,"نتائج المراجعة والاختيارات متوقفة لحد نتيجة الطلب الجاري.",p.muted).0;
+    y = next;
+    let mut enabled = enabled
+        && scope_ok
+        && logic_ok
+        && state.summary.is_some()
+        && state.completed_clean_scan.is_some();
+    if state.cleaner_busy {
+        return cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            SmartReviewStatus,
+            "نتائج المراجعة والاختيارات متوقفة لحد نتيجة الطلب الجاري.",
+            p.muted,
+        )
+        .0;
     }
-    let Some(inventory)=state.inventory.as_ref().filter(|inv|inv.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
-    else{return cleaner_heading(b,x,y,w,SmartReviewStatus,"نتائج المراجعة مش متاحة للقرص المختار.",p.muted).0;};
-    if state.summary.is_none()||state.completed_clean_scan.is_none(){
-        y=cleaner_heading(b,x,y,w,SmartReviewStatus,"النتيجة للعرض فقط؛ لا يوجد فحص مُسلّم مرتبط بالاختيار الحالي.",p.warning_fg).0;
+    let Some(inventory) = state
+        .inventory
+        .as_ref()
+        .filter(|inv| inv.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+    else {
+        return cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            SmartReviewStatus,
+            "نتائج المراجعة مش متاحة للقرص المختار.",
+            p.muted,
+        )
+        .0;
+    };
+    if state.summary.is_none() || state.completed_clean_scan.is_none() {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            SmartReviewStatus,
+            "النتيجة للعرض فقط؛ لا يوجد فحص مُسلّم مرتبط بالاختيار الحالي.",
+            p.warning_fg,
+        )
+        .0;
     }
-    let findings=&inventory.smart_findings;
-    let mut identities=std::collections::BTreeMap::<&str,usize>::new();
-    for finding in findings{*identities.entry(finding.id.as_str()).or_default()+=1;}
-    let unique=|finding:&fadda_core::SmartFinding|!finding.id.trim().is_empty()&&identities.get(finding.id.as_str())==Some(&1);
-    let eligible=|finding:&fadda_core::SmartFinding|finding.offers_manual_quarantine()&&unique(finding);
-    let eligible_count=findings.iter().filter(|f|eligible(f)).count();
-    let selected_count=findings.iter().filter(|f|eligible(f)&&state.selected_smart_ids.contains(&f.id)).count();
-    let selected_bytes=findings.iter().filter(|f|eligible(f)&&state.selected_smart_ids.contains(&f.id))
-        .try_fold(0u64,|total,f|total.checked_add(f.size_bytes));
-    let cap=150;
-    let count=findings.len().min(cap);
-    let visible_selected=findings.iter().take(count).filter(|f|eligible(f)&&state.selected_smart_ids.contains(&f.id)).count();
-    let mut summary=vec![
-        (SmartReviewStatus,if findings.is_empty(){"مفيش ملاحظات في النتيجة المرصودة.".into()}else{format!("{eligible_count} مرشح للاختيار والمراجعة فقط • {} بدون اختيار",findings.len()-eligible_count)},p.ink),
-        (SmartReviewStatus,format!("المعروض {count} من {} نتيجة مرصودة، مش كل الملفات.",findings.len()),p.muted),
-        (CleanerSelectionState,format!("المختار للمراجعة: {selected_count} • منها {} خارج العرض الحالي",selected_count.saturating_sub(visible_selected)),p.ink),
+    let findings = &inventory.smart_findings;
+    let mut identities = std::collections::BTreeMap::<&str, usize>::new();
+    for finding in findings {
+        *identities.entry(finding.id.as_str()).or_default() += 1;
+    }
+    let unique = |finding: &fadda_core::SmartFinding| {
+        !finding.id.trim().is_empty() && identities.get(finding.id.as_str()) == Some(&1)
+    };
+    let eligible =
+        |finding: &fadda_core::SmartFinding| finding.offers_manual_quarantine() && unique(finding);
+    let eligible_count = findings.iter().filter(|f| eligible(f)).count();
+    let selected_count = findings
+        .iter()
+        .filter(|f| eligible(f) && state.selected_smart_ids.contains(&f.id))
+        .count();
+    let selected_bytes = findings
+        .iter()
+        .filter(|f| eligible(f) && state.selected_smart_ids.contains(&f.id))
+        .try_fold(0u64, |total, f| total.checked_add(f.size_bytes));
+    let cap = 150;
+    let count = findings.len().min(cap);
+    let visible_selected = findings
+        .iter()
+        .take(count)
+        .filter(|f| eligible(f) && state.selected_smart_ids.contains(&f.id))
+        .count();
+    let mut summary = vec![
+        (
+            SmartReviewStatus,
+            if findings.is_empty() {
+                "مفيش ملاحظات في النتيجة المرصودة.".into()
+            } else {
+                format!(
+                    "{eligible_count} مرشح للاختيار والمراجعة فقط • {} بدون اختيار",
+                    findings.len() - eligible_count
+                )
+            },
+            p.ink,
+        ),
+        (
+            SmartReviewStatus,
+            format!(
+                "المعروض {count} من {} نتيجة مرصودة، مش كل الملفات.",
+                findings.len()
+            ),
+            p.muted,
+        ),
+        (
+            CleanerSelectionState,
+            format!(
+                "المختار للمراجعة: {selected_count} • منها {} خارج العرض الحالي",
+                selected_count.saturating_sub(visible_selected)
+            ),
+            p.ink,
+        ),
     ];
-    if let Some(bytes)=selected_bytes{
-        summary.push((CleanerScope,"الحجم المنطقي المختار للمراجعة:".into(),p.muted));
-        summary.push((CleanerLogicalValue,format_bytes_human(bytes),p.ink));
-    }else{summary.push((SmartReviewStatus,"الحجم المنطقي المختار غير متاح.".into(),p.muted));}
-    if state.selected_smart_ids.len()>selected_count{
-        summary.push((SmartReviewStatus,"في اختيارات قديمة أو هويات مش مرتبطة بمرشح متاح هنا؛ مش محسوبة ضمن الاختيار الحالي.".into(),p.warning_fg));
+    if let Some(bytes) = selected_bytes {
+        summary.push((
+            CleanerScope,
+            "الحجم المنطقي المختار للمراجعة:".into(),
+            p.muted,
+        ));
+        summary.push((CleanerLogicalValue, format_bytes_human(bytes), p.ink));
+    } else {
+        summary.push((
+            SmartReviewStatus,
+            "الحجم المنطقي المختار غير متاح.".into(),
+            p.muted,
+        ));
     }
-    summary.push((SmartReviewStatus,"حجر المختار غير متاح في عرض النص المكبّر حاليًا. الاختيار هنا للمراجعة فقط.".into(),p.warning_fg));
-    let(next,rect)=cleaner_stacked_card(b,x,y,w,&summary,false);
-    y=next;
+    if state.selected_smart_ids.len() > selected_count {
+        summary.push((
+            SmartReviewStatus,
+            "في اختيارات قديمة أو هويات مش مرتبطة بمرشح متاح هنا؛ مش محسوبة ضمن الاختيار الحالي."
+                .into(),
+            p.warning_fg,
+        ));
+    }
+    summary.push((
+        SmartReviewStatus,
+        "حجر المختار غير متاح في عرض النص المكبّر حاليًا. الاختيار هنا للمراجعة فقط.".into(),
+        p.warning_fg,
+    ));
+    let (next, rect) = cleaner_stacked_card(b, x, y, w, &summary, false);
+    y = next;
     enabled &= rect.is_some();
-    let duplicate_notice=match &inventory.duplicate_coverage{
-        None=>"فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي.".into(),
-        Some(coverage)=>{
-            let cap_mib=fadda_core::DUPLICATE_MAX_FILE_BYTES/(1024*1024);
-            let sum=inventory.duplicate_groups.iter().try_fold(0u64,|total,g|total.checked_add(g.wasted_bytes));
-            let value=sum.map_or_else(||"غير متاح".into(),format_bytes_human);
+    let duplicate_notice = match &inventory.duplicate_coverage {
+        None => "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي.".into(),
+        Some(coverage) => {
+            let cap_mib = fadda_core::DUPLICATE_MAX_FILE_BYTES / (1024 * 1024);
+            let sum = inventory
+                .duplicate_groups
+                .iter()
+                .try_fold(0u64, |total, g| total.checked_add(g.wasted_bytes));
+            let value = sum.map_or_else(|| "غير متاح".into(), format_bytes_human);
             let mut text=format!("فحص التكرار للملفات المرشحة فقط (حتى {cap_mib} MiB للملف) • حجم منطقي مرصود للتكرار: {value}.");
-            if coverage.large_candidates_skipped>0{text.push_str(&format!(" • فوق الحد: {}",coverage.large_candidates_skipped));}
-            if coverage.limit_reached{text.push_str(" • لم تُفحص كل المجموعات بسبب حدود الفحص");}
-            if coverage.unverified_candidates>0{text.push_str(&format!(" • تعذّر التحقق: {}",coverage.unverified_candidates));}
+            if coverage.large_candidates_skipped > 0 {
+                text.push_str(&format!(
+                    " • فوق الحد: {}",
+                    coverage.large_candidates_skipped
+                ));
+            }
+            if coverage.limit_reached {
+                text.push_str(" • لم تُفحص كل المجموعات بسبب حدود الفحص");
+            }
+            if coverage.unverified_candidates > 0 {
+                text.push_str(&format!(
+                    " • تعذّر التحقق: {}",
+                    coverage.unverified_candidates
+                ));
+            }
             text
         }
     };
-    let(next,coverage_ok)=cleaner_heading(b,x,y,w,SmartReviewStatus,&duplicate_notice,p.muted);
-    y=next;
+    let (next, coverage_ok) =
+        cleaner_heading(b, x, y, w, SmartReviewStatus, &duplicate_notice, p.muted);
+    y = next;
     enabled &= coverage_ok;
-    let mut all_rows_ok=true;
-    for finding in findings.iter().take(count){
-        let can_select=eligible(finding);
-        let checked=can_select&&state.selected_smart_ids.contains(&finding.id);
-        let status=if !finding.offers_manual_quarantine(){"ملاحظة للعرض فقط"}
-            else if !unique(finding){"هوية غير مؤكدة؛ الاختيار غير متاح"}
-            else if checked{"مختار للمراجعة فقط"}else{"غير مختار؛ متاح للمراجعة اليدوية فقط"};
-        let category_color=match finding.category{
-            SmartFileCategory::DuplicateCopy=>p.danger_fg,
-            SmartFileCategory::OldInstaller|SmartFileCategory::ArchiveOrBackup=>p.warning_fg,
-            SmartFileCategory::LogOrDump|SmartFileCategory::TempOrCache=>p.success_fg,
-            _=>p.accent,
+    let mut all_rows_ok = true;
+    for finding in findings.iter().take(count) {
+        let can_select = eligible(finding);
+        let checked = can_select && state.selected_smart_ids.contains(&finding.id);
+        let status = if !finding.offers_manual_quarantine() {
+            "ملاحظة للعرض فقط"
+        } else if !unique(finding) {
+            "هوية غير مؤكدة؛ الاختيار غير متاح"
+        } else if checked {
+            "مختار للمراجعة فقط"
+        } else {
+            "غير مختار؛ متاح للمراجعة اليدوية فقط"
         };
-        let raw=finding.path.to_string_lossy();
-        let mut rows=vec![
-            (SmartReviewName,finding.name.clone(),p.ink),
-            (SmartCategoryLabel,finding.category.label_ar().into(),category_color),
-            (SmartReviewReason,finding.reason_ar.clone(),p.ink),
-            (SmartReviewStatus,format!("{} ملف • حجم منطقي مرصود:",finding.file_count),p.muted),
-            (CleanerLogicalValue,format_bytes_human(finding.size_bytes),p.ink),
-            (SmartReviewPath,path_display(&raw),p.muted),
-            (CleanerSelectionState,status.into(),p.muted),
+        let category_color = match finding.category {
+            SmartFileCategory::DuplicateCopy => p.danger_fg,
+            SmartFileCategory::OldInstaller | SmartFileCategory::ArchiveOrBackup => p.warning_fg,
+            SmartFileCategory::LogOrDump | SmartFileCategory::TempOrCache => p.success_fg,
+            _ => p.accent,
+        };
+        let raw = finding.path.to_string_lossy();
+        let mut rows = vec![
+            (SmartReviewName, finding.name.clone(), p.ink),
+            (
+                SmartCategoryLabel,
+                finding.category.label_ar().into(),
+                category_color,
+            ),
+            (SmartReviewReason, finding.reason_ar.clone(), p.ink),
+            (
+                SmartReviewStatus,
+                format!("{} ملف • حجم منطقي مرصود:", finding.file_count),
+                p.muted,
+            ),
+            (
+                CleanerLogicalValue,
+                format_bytes_human(finding.size_bytes),
+                p.ink,
+            ),
+            (SmartReviewPath, path_display(&raw), p.muted),
+            (CleanerSelectionState, status.into(), p.muted),
         ];
-        if let Some(order)=ordered_path_display(&raw).filter(|text|text.contains('\n')){
-            rows.push((SmartReviewStatus,"مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),p.muted));
-            rows.push((TreeOrderedPath,order,p.muted));
+        if let Some(order) = ordered_path_display(&raw).filter(|text| text.contains('\n')) {
+            rows.push((
+                SmartReviewStatus,
+                "مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),
+                p.muted,
+            ));
+            rows.push((TreeOrderedPath, order, p.muted));
         }
-        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,checked);y=next;
+        let (next, rect) = cleaner_stacked_card(b, x, y, w, &rows, checked);
+        y = next;
         all_rows_ok &= rect.is_some();
-        if rect.is_some()&&can_select{
-            let caption=format!("{} {} للمراجعة\n{}",if checked{"إلغاء اختيار"}else{"اختيار"},path_display(&finding.name),path_display(&raw));
-            let(next,ok)=cleaner_action(b,x,y,w,&caption,
-                UiAction::ToggleSmartFinding(finding.id.clone()),enabled,false);
-            y=next;all_rows_ok&=ok;
+        if rect.is_some() && can_select {
+            let caption = format!(
+                "{} {} للمراجعة\n{}",
+                if checked {
+                    "إلغاء اختيار"
+                } else {
+                    "اختيار"
+                },
+                path_display(&finding.name),
+                path_display(&raw)
+            );
+            let (next, ok) = cleaner_action(
+                b,
+                x,
+                y,
+                w,
+                &caption,
+                UiAction::ToggleSmartFinding(finding.id.clone()),
+                enabled,
+                false,
+            );
+            y = next;
+            all_rows_ok &= ok;
         }
     }
-    let exact_all=findings.len()<=cap&&all_rows_ok&&findings.iter().all(|f|unique(f))&&eligible_count>0;
-    if exact_all{
-        y=cleaner_action(b,x,y,w,if selected_count==eligible_count{"إلغاء اختيار كل المرشحات للمراجعة"}else{"اختيار كل المرشحات للمراجعة"},
-            UiAction::ToggleSmartSelectAll,enabled,false).0;
-    }else if eligible_count>0&&!exact_all{
+    let exact_all = findings.len() <= cap
+        && all_rows_ok
+        && findings.iter().all(|f| unique(f))
+        && eligible_count > 0;
+    if exact_all {
+        y = cleaner_action(
+            b,
+            x,
+            y,
+            w,
+            if selected_count == eligible_count {
+                "إلغاء اختيار كل المرشحات للمراجعة"
+            } else {
+                "اختيار كل المرشحات للمراجعة"
+            },
+            UiAction::ToggleSmartSelectAll,
+            enabled,
+            false,
+        )
+        .0;
+    } else if eligible_count > 0 && !exact_all {
         y=cleaner_heading(b,x,y,w,SmartReviewStatus,
             "اختيار الكل غير متاح؛ بعض النتائج خارج العرض أو تفاصيلها أو هويتها غير مؤكدة. اختار المرشحات الظاهرة المؤكدة واحدًا واحدًا.",p.warning_fg).0;
     }
@@ -5651,82 +5836,220 @@ fn build_measured_smart_review(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f3
 // Tree review here does not issue a worker request. Exact current indexed
 // snapshot, path ordering and logical share are measured; worker-backed
 // drilling/back and all quarantine actions are explicitly held.
-fn build_measured_tree_review(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+fn build_measured_tree_review(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    y=cleaner_heading(b,x,y,w,TreeReviewTitle,"شجرة الملفات المفهرسة — للعرض فقط",p.ink).0;
-    y=cleaner_heading(b,x,y,w,TreeShareUnknown,
-        "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص. التخصيص ومساحة الاسترجاع غير مقاسين.",p.muted).0;
-    y=cleaner_heading(b,x,y,w,SmartReviewStatus,
-        "فتح مجلدات جديدة والرجوع للأعلى ونقل العناصر للحجر غير متاحين في عرض النص المكبّر حاليًا.",p.warning_fg).0;
-    if state.cleaner_busy{
-        return cleaner_heading(b,x,y,w,TreeShareUnknown,"مراجعة الشجرة متوقفة لحين نتيجة الطلب الجاري.",p.muted).0;
+    let p = b.p;
+    y = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        TreeReviewTitle,
+        "شجرة الملفات المفهرسة — للعرض فقط",
+        p.ink,
+    )
+    .0;
+    y = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        TreeShareUnknown,
+        "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص. التخصيص ومساحة الاسترجاع غير مقاسين.",
+        p.muted,
+    )
+    .0;
+    y = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        SmartReviewStatus,
+        "فتح مجلدات جديدة والرجوع للأعلى ونقل العناصر للحجر غير متاحين في عرض النص المكبّر حاليًا.",
+        p.warning_fg,
+    )
+    .0;
+    if state.cleaner_busy {
+        return cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            TreeShareUnknown,
+            "مراجعة الشجرة متوقفة لحين نتيجة الطلب الجاري.",
+            p.muted,
+        )
+        .0;
     }
-    let Some(inv)=state.inventory.as_ref().filter(|inv|inv.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
-    else{return cleaner_heading(b,x,y,w,TreeShareUnknown,"فهرس القرص المختار مش متاح هنا. النسبة غير متاحة.",p.muted).0;};
-    if state.summary.is_none()||state.completed_clean_scan.is_none(){
-        y=cleaner_heading(b,x,y,w,TreeShareUnknown,"الفهرس للعرض فقط؛ ملخص الفحص المرتبط غير مؤكد.",p.muted).0;
+    let Some(inv) = state
+        .inventory
+        .as_ref()
+        .filter(|inv| inv.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+    else {
+        return cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            TreeShareUnknown,
+            "فهرس القرص المختار مش متاح هنا. النسبة غير متاحة.",
+            p.muted,
+        )
+        .0;
+    };
+    if state.summary.is_none() || state.completed_clean_scan.is_none() {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            TreeShareUnknown,
+            "الفهرس للعرض فقط؛ ملخص الفحص المرتبط غير مؤكد.",
+            p.muted,
+        )
+        .0;
     }
-    let index_info=if inv.total_dirs==0&&inv.total_files==0&&inv.total_bytes==0{
+    let index_info = if inv.total_dirs == 0 && inv.total_files == 0 && inv.total_bytes == 0 {
         "حجم الملفات المفهرسة مش متاح".into()
-    }else{format!("فهرس الملفات ({:.2} ث) • {} ملف • {} مجلد • إجمالي منطقي مرصود:",inv.elapsed_ms as f64/1000.0,inv.total_files,inv.total_dirs)};
-    let mut header=vec![(TreeShareUnknown,index_info,p.ink)];
-    if inv.total_dirs!=0||inv.total_files!=0||inv.total_bytes!=0{
-        header.push((CleanerLogicalValue,format_bytes_human(inv.total_bytes),p.ink));
+    } else {
+        format!(
+            "فهرس الملفات ({:.2} ث) • {} ملف • {} مجلد • إجمالي منطقي مرصود:",
+            inv.elapsed_ms as f64 / 1000.0,
+            inv.total_files,
+            inv.total_dirs
+        )
+    };
+    let mut header = vec![(TreeShareUnknown, index_info, p.ink)];
+    if inv.total_dirs != 0 || inv.total_files != 0 || inv.total_bytes != 0 {
+        header.push((
+            CleanerLogicalValue,
+            format_bytes_human(inv.total_bytes),
+            p.ink,
+        ));
     }
-    let mut crumb=format!("{}:\\",state.cleaner_drive);
-    for(_,name) in &state.tree_stack{crumb.push_str(name);crumb.push('\\');}
-    header.push((TreeReviewPath,path_display(&crumb),p.muted));
-    if let Some(order)=ordered_path_display(&crumb).filter(|text|text.contains('\n')){
-        header.push((SmartReviewStatus,"مكونات المسار الحالي بالترتيب من الجذر، كل سطر جزء متتابع:".into(),p.muted));
-        header.push((TreeOrderedPath,order,p.muted));
+    let mut crumb = format!("{}:\\", state.cleaner_drive);
+    for (_, name) in &state.tree_stack {
+        crumb.push_str(name);
+        crumb.push('\\');
     }
-    let count=if state.tree_loading{0}else{state.tree_nodes.len().min(120)};
-    let tracked=state.tree_tracked_count.filter(|&n|n>=state.tree_nodes.len());
-    header.push((TreeShareUnknown,if state.tree_loading{"عدد عناصر الطلب الجاري غير مؤكد بعد.".into()}
-        else if let Some(n)=tracked{format!("المعروض: {count} من {n} عنصر مسجّل هنا")}
-        else{format!("المعروض {count} عنصر؛ العدد المسجّل هنا مش متاح.")},p.muted));
-    y=cleaner_stacked_card(b,x,y,w,&header,false).0;
-    if count==0{
-        let text=if state.tree_loading{"جارٍ تحميل عناصر المجلد…"}
-            else if tracked==Some(0){"مافيش عناصر مسجّلة للعرض هنا"}
-            else{"القائمة مش متاحة هنا"};
-        return cleaner_heading(b,x,y,w,TreeShareUnknown,text,p.muted).0;
+    header.push((TreeReviewPath, path_display(&crumb), p.muted));
+    if let Some(order) = ordered_path_display(&crumb).filter(|text| text.contains('\n')) {
+        header.push((
+            SmartReviewStatus,
+            "مكونات المسار الحالي بالترتيب من الجذر، كل سطر جزء متتابع:".into(),
+            p.muted,
+        ));
+        header.push((TreeOrderedPath, order, p.muted));
     }
-    for node in state.tree_nodes.iter().take(count){
-        let (label,fraction)=indexed_logical_share_display(node.size_bytes,node.pct_of_drive,Some(inv.total_bytes));
-        let path=node.full_path.to_string_lossy();
-        let mut rows=vec![
-            (TreeReviewName,node.name.clone(),p.ink),
-            (SmartReviewStatus,if node.is_dir{format!("مجلد مفهرس • {} ملف",node.file_count)}else{"ملف مفهرس".into()},p.muted),
-            (CleanerScope,"الحجم المنطقي الظاهر للعنصر:".into(),p.muted),
-            (CleanerLogicalValue,format_bytes_human(node.size_bytes),p.ink),
-            (TreeReviewPath,path_display(&path),p.muted),
+    let count = if state.tree_loading {
+        0
+    } else {
+        state.tree_nodes.len().min(120)
+    };
+    let tracked = state
+        .tree_tracked_count
+        .filter(|&n| n >= state.tree_nodes.len());
+    header.push((
+        TreeShareUnknown,
+        if state.tree_loading {
+            "عدد عناصر الطلب الجاري غير مؤكد بعد.".into()
+        } else if let Some(n) = tracked {
+            format!("المعروض: {count} من {n} عنصر مسجّل هنا")
+        } else {
+            format!("المعروض {count} عنصر؛ العدد المسجّل هنا مش متاح.")
+        },
+        p.muted,
+    ));
+    y = cleaner_stacked_card(b, x, y, w, &header, false).0;
+    if count == 0 {
+        let text = if state.tree_loading {
+            "جارٍ تحميل عناصر المجلد…"
+        } else if tracked == Some(0) {
+            "مافيش عناصر مسجّلة للعرض هنا"
+        } else {
+            "القائمة مش متاحة هنا"
+        };
+        return cleaner_heading(b, x, y, w, TreeShareUnknown, text, p.muted).0;
+    }
+    for node in state.tree_nodes.iter().take(count) {
+        let (label, fraction) = indexed_logical_share_display(
+            node.size_bytes,
+            node.pct_of_drive,
+            Some(inv.total_bytes),
+        );
+        let path = node.full_path.to_string_lossy();
+        let mut rows = vec![
+            (TreeReviewName, node.name.clone(), p.ink),
+            (
+                SmartReviewStatus,
+                if node.is_dir {
+                    format!("مجلد مفهرس • {} ملف", node.file_count)
+                } else {
+                    "ملف مفهرس".into()
+                },
+                p.muted,
+            ),
+            (CleanerScope, "الحجم المنطقي الظاهر للعنصر:".into(), p.muted),
+            (
+                CleanerLogicalValue,
+                format_bytes_human(node.size_bytes),
+                p.ink,
+            ),
+            (TreeReviewPath, path_display(&path), p.muted),
         ];
-        if let Some(order)=ordered_path_display(&path).filter(|text|text.contains('\n')){
-            rows.push((SmartReviewStatus,"مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),p.muted));
-            rows.push((TreeOrderedPath,order,p.muted));
+        if let Some(order) = ordered_path_display(&path).filter(|text| text.contains('\n')) {
+            rows.push((
+                SmartReviewStatus,
+                "مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),
+                p.muted,
+            ));
+            rows.push((TreeOrderedPath, order, p.muted));
         }
-        rows.push((TreeShareUnknown,"نصيبه من الحجم المنطقي المفهرس المرصود:".into(),p.muted));
-        rows.push((if fraction.is_some(){TreeShareKnown}else{TreeShareUnknown},label,p.ink));
-        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,false);
-        y=next;
-        if rect.is_some(){
+        rows.push((
+            TreeShareUnknown,
+            "نصيبه من الحجم المنطقي المفهرس المرصود:".into(),
+            p.muted,
+        ));
+        rows.push((
+            if fraction.is_some() {
+                TreeShareKnown
+            } else {
+                TreeShareUnknown
+            },
+            label,
+            p.ink,
+        ));
+        let (next, rect) = cleaner_stacked_card(b, x, y, w, &rows, false);
+        y = next;
+        if rect.is_some() {
             // Unknown share has *no* track or fill. Exact zero is known and
             // may show an empty track. A tiny positive share never gets a
             // fabricated minimum-width visual allocation.
-            if let Some(fraction)=fraction{
-                let bar=Rect::new(x+12.0,y,w-24.0,7.0);
-                b.fill_rounded(bar,3.5,p.track);
-                let fill=(f64::from(bar.w)*fraction) as f32;
-                if fill>0.0{
-                    b.fill_rounded(Rect::new(bar.right()-fill,bar.y,fill,bar.h),
-                        3.5f32.min(fill/2.0),if fraction>=0.25{p.warning_fg}else{p.accent});
+            if let Some(fraction) = fraction {
+                let bar = Rect::new(x + 12.0, y, w - 24.0, 7.0);
+                b.fill_rounded(bar, 3.5, p.track);
+                let fill = (f64::from(bar.w) * fraction) as f32;
+                if fill > 0.0 {
+                    b.fill_rounded(
+                        Rect::new(bar.right() - fill, bar.y, fill, bar.h),
+                        3.5f32.min(fill / 2.0),
+                        if fraction >= 0.25 {
+                            p.warning_fg
+                        } else {
+                            p.accent
+                        },
+                    );
                 }
-                y+=15.0;
+                y += 15.0;
             }
         }
-        y+=4.0;
+        y += 4.0;
     }
     y
 }

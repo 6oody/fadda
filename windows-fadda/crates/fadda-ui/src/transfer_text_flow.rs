@@ -202,13 +202,21 @@ impl TransferTextRole {
             CleanerPath => (11.0, 1.0, TextWeight::Regular, false, TextAlign::Left),
             CleanerSelectionState => (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             CleanerAction => (13.0, 1.0, TextWeight::SemiBold, true, TextAlign::Center),
-            SmartReviewTitle | TreeReviewTitle => (14.5,0.8,TextWeight::Bold,true,TextAlign::Right),
-            SmartCategoryLabel => (12.0,1.0,TextWeight::SemiBold,true,TextAlign::Right),
-            SmartReviewReason | SmartReviewStatus => (12.0,1.0,TextWeight::Regular,true,TextAlign::Right),
-            SmartReviewName | TreeReviewName => (13.0,1.0,TextWeight::SemiBold,false,TextAlign::Right),
-            SmartReviewPath | TreeReviewPath | TreeOrderedPath => (11.5,1.0,TextWeight::Regular,false,TextAlign::Left),
-            TreeShareKnown => (12.0,1.0,TextWeight::SemiBold,false,TextAlign::Left),
-            TreeShareUnknown => (12.0,1.0,TextWeight::Regular,true,TextAlign::Right),
+            SmartReviewTitle | TreeReviewTitle => {
+                (14.5, 0.8, TextWeight::Bold, true, TextAlign::Right)
+            }
+            SmartCategoryLabel => (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
+            SmartReviewReason | SmartReviewStatus => {
+                (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
+            SmartReviewName | TreeReviewName => {
+                (13.0, 1.0, TextWeight::SemiBold, false, TextAlign::Right)
+            }
+            SmartReviewPath | TreeReviewPath | TreeOrderedPath => {
+                (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left)
+            }
+            TreeShareKnown => (12.0, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
+            TreeShareUnknown => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ArchiveFidelityNote => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ArchivePrivacyWarning | ArchivePathLabel => {
                 (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right)
@@ -247,33 +255,57 @@ impl TransferTextRole {
 /// still gates it; exact underlying bytes (not a rounded f32) set endpoints.
 /// Neither the label nor ratio is physical utilization or reclaimability.
 pub(crate) fn indexed_logical_share_display(
-    row_bytes:u64,reported_share:Option<f32>,indexed_total:Option<u64>,
-)->(String,Option<f64>){
-    let Some(total)=indexed_total.filter(|&total|total!=0&&row_bytes<=total)
-    else{return("غير متاح".into(),None);};
-    if !reported_share.is_some_and(|share|share.is_finite()&&(0.0..=100.0).contains(&share)){
-        return("غير متاح".into(),None);
+    row_bytes: u64,
+    reported_share: Option<f32>,
+    indexed_total: Option<u64>,
+) -> (String, Option<f64>) {
+    let Some(total) = indexed_total.filter(|&total| total != 0 && row_bytes <= total) else {
+        return ("غير متاح".into(), None);
+    };
+    if !reported_share.is_some_and(|share| share.is_finite() && (0.0..=100.0).contains(&share)) {
+        return ("غير متاح".into(), None);
     }
-    let label=if row_bytes==0{"0.0%".into()}
-        else if row_bytes==total{"100.0%".into()}
-        else{
-            let tenths=(u128::from(row_bytes)*1000+u128::from(total)/2)/u128::from(total);
-            match tenths{0=>"<0.1%".into(),1000=>">99.9%".into(),_=>format!("{}.{}%",tenths/10,tenths%10)}
-        };
-    (label,Some(row_bytes as f64/total as f64))
+    let label = if row_bytes == 0 {
+        "0.0%".into()
+    } else if row_bytes == total {
+        "100.0%".into()
+    } else {
+        let tenths = (u128::from(row_bytes) * 1000 + u128::from(total) / 2) / u128::from(total);
+        match tenths {
+            0 => "<0.1%".into(),
+            1000 => ">99.9%".into(),
+            _ => format!("{}.{}%", tenths / 10, tenths % 10),
+        }
+    };
+    (label, Some(row_bytes as f64 / total as f64))
 }
 
 /// Preserve logical path component order visually as separate paragraphs.
 /// Split *before* escaping any controls, so raw bidi marks/newlines cannot
 /// manufacture a new display component. This is display-only; no path is
 /// normalized, parsed for access, or used to construct an action.
-pub(crate) fn ordered_path_display(raw:&str)->Option<String>{
-    if raw.is_empty(){return None;}
-    Some(raw.split_inclusive(|ch|ch=='\\'||ch=='/').map(|part|{
-        part.chars().map(|ch|if ch.is_control()||matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'){
-            format!("\\u{{{:x}}}",u32::from(ch))
-        }else{ch.to_string()}).collect::<String>()
-    }).collect::<Vec<_>>().join("\n"))
+pub(crate) fn ordered_path_display(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    Some(
+        raw.split_inclusive(|ch| ch == '\\' || ch == '/')
+            .map(|part| {
+                part.chars()
+                    .map(|ch| {
+                        if ch.is_control()
+                            || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                        {
+                            format!("\\u{{{:x}}}", u32::from(ch))
+                        } else {
+                            ch.to_string()
+                        }
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -636,56 +668,156 @@ mod tests {
 
     #[test]
     fn indexed_share_exact_bytes_distinguish_rounding_and_unknown() {
-        let mib=1u64<<20;let tib=1u64<<40;
-        for (bytes,total,reported,expected) in [
-            (1,None,Some(1.0),"غير متاح"),(mib,Some(tib),None,"غير متاح"),
-            (0,Some(0),Some(0.0),"غير متاح"),(11,Some(10),Some(100.0),"غير متاح"),
-            (1,Some(10),Some(f32::NAN),"غير متاح"),(1,Some(10),Some(-1.0),"غير متاح"),(1,Some(10),Some(101.0),"غير متاح"),
-            (0,Some(tib),Some(0.0),"0.0%"),(mib,Some(tib),Some(0.0),"<0.1%"),
-            (tib-mib,Some(tib),Some(100.0),">99.9%"),(u64::MAX-1,Some(u64::MAX),Some(100.0),">99.9%"),
-            (tib/4,Some(tib),Some(25.0),"25.0%"),(tib,Some(tib),Some(100.0),"100.0%"),
-            (u64::MAX,Some(u64::MAX),Some(100.0),"100.0%"),(1,Some(3),Some(33.33333),"33.3%"),
-            (9994,Some(10000),Some(99.94),"99.9%"),(1,Some(1000),Some(0.1),"0.1%"),
-            (5,Some(10000),Some(0.05),"0.1%"),
-        ]{
-            let (label,fraction)=indexed_logical_share_display(bytes,reported,total);
-            assert_eq!(label,expected);
-            assert_eq!(fraction.is_none(),expected=="غير متاح");
-            if let Some(fraction)=fraction{assert_eq!(fraction,bytes as f64/total.unwrap() as f64);assert!((0.0..=1.0).contains(&fraction));}
+        let mib = 1u64 << 20;
+        let tib = 1u64 << 40;
+        for (bytes, total, reported, expected) in [
+            (1, None, Some(1.0), "غير متاح"),
+            (mib, Some(tib), None, "غير متاح"),
+            (0, Some(0), Some(0.0), "غير متاح"),
+            (11, Some(10), Some(100.0), "غير متاح"),
+            (1, Some(10), Some(f32::NAN), "غير متاح"),
+            (1, Some(10), Some(-1.0), "غير متاح"),
+            (1, Some(10), Some(101.0), "غير متاح"),
+            (0, Some(tib), Some(0.0), "0.0%"),
+            (mib, Some(tib), Some(0.0), "<0.1%"),
+            (tib - mib, Some(tib), Some(100.0), ">99.9%"),
+            (u64::MAX - 1, Some(u64::MAX), Some(100.0), ">99.9%"),
+            (tib / 4, Some(tib), Some(25.0), "25.0%"),
+            (tib, Some(tib), Some(100.0), "100.0%"),
+            (u64::MAX, Some(u64::MAX), Some(100.0), "100.0%"),
+            (1, Some(3), Some(33.33333), "33.3%"),
+            (9994, Some(10000), Some(99.94), "99.9%"),
+            (1, Some(1000), Some(0.1), "0.1%"),
+            (5, Some(10000), Some(0.05), "0.1%"),
+        ] {
+            let (label, fraction) = indexed_logical_share_display(bytes, reported, total);
+            assert_eq!(label, expected);
+            assert_eq!(fraction.is_none(), expected == "غير متاح");
+            if let Some(fraction) = fraction {
+                assert_eq!(fraction, bytes as f64 / total.unwrap() as f64);
+                assert!((0.0..=1.0).contains(&fraction));
+            }
         }
     }
 
     #[test]
     fn ordered_path_parts_preserve_raw_windows_separators_and_escape_control_marks() {
-        assert_eq!(ordered_path_display("").as_deref(),None);
-        assert_eq!(ordered_path_display(r"C:\Users\ليلى\مريم\file.txt").as_deref(),
-            Some("C:\\\nUsers\\\nليلى\\\nمريم\\\nfile.txt"));
-        assert_eq!(ordered_path_display(r"\\server\share\مجلد\").as_deref(),
-            Some("\\\n\\\nserver\\\nshare\\\nمجلد\\"));
-        assert_eq!(ordered_path_display("C:/a\n\u{202e}/ب").as_deref(),
-            Some("C:/\na\\u{a}\\u{202e}/\nب"));
+        assert_eq!(ordered_path_display("").as_deref(), None);
+        assert_eq!(
+            ordered_path_display(r"C:\Users\ليلى\مريم\file.txt").as_deref(),
+            Some("C:\\\nUsers\\\nليلى\\\nمريم\\\nfile.txt")
+        );
+        assert_eq!(
+            ordered_path_display(r"\\server\share\مجلد\").as_deref(),
+            Some("\\\n\\\nserver\\\nshare\\\nمجلد\\")
+        );
+        assert_eq!(
+            ordered_path_display("C:/a\n\u{202e}/ب").as_deref(),
+            Some("C:/\na\\u{a}\\u{202e}/\nب")
+        );
     }
 
     #[test]
     fn smart_tree_roles_measure_labels_paths_and_share_direction() {
-        for (i,percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate(){
-            let scale=TextScale::from_percent(percent).unwrap();
-            for (role,expected,rtl,weight,align) in [
-                (SmartReviewTitle,[145,203,290,145],true,TextWeight::Bold,TextAlign::Right),
-                (TreeReviewTitle,[145,203,290,145],true,TextWeight::Bold,TextAlign::Right),
-                (SmartCategoryLabel,[120,180,270,120],true,TextWeight::SemiBold,TextAlign::Right),
-                (SmartReviewReason,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
-                (SmartReviewStatus,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
-                (SmartReviewName,[130,195,293,130],false,TextWeight::SemiBold,TextAlign::Right),
-                (TreeReviewName,[130,195,293,130],false,TextWeight::SemiBold,TextAlign::Right),
-                (SmartReviewPath,[115,173,259,115],false,TextWeight::Regular,TextAlign::Left),
-                (TreeReviewPath,[115,173,259,115],false,TextWeight::Regular,TextAlign::Left),
-                (TreeOrderedPath,[115,173,259,115],false,TextWeight::Regular,TextAlign::Left),
-                (TreeShareKnown,[120,180,270,120],false,TextWeight::SemiBold,TextAlign::Left),
-                (TreeShareUnknown,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
-            ]{
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths,style.rtl,style.weight,style.align,style.full_wrap),(expected[i],rtl,weight,align,true));
+        for (i, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
+            let scale = TextScale::from_percent(percent).unwrap();
+            for (role, expected, rtl, weight, align) in [
+                (
+                    SmartReviewTitle,
+                    [145, 203, 290, 145],
+                    true,
+                    TextWeight::Bold,
+                    TextAlign::Right,
+                ),
+                (
+                    TreeReviewTitle,
+                    [145, 203, 290, 145],
+                    true,
+                    TextWeight::Bold,
+                    TextAlign::Right,
+                ),
+                (
+                    SmartCategoryLabel,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    SmartReviewReason,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    SmartReviewStatus,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    SmartReviewName,
+                    [130, 195, 293, 130],
+                    false,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    TreeReviewName,
+                    [130, 195, 293, 130],
+                    false,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    SmartReviewPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Left,
+                ),
+                (
+                    TreeReviewPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Left,
+                ),
+                (
+                    TreeOrderedPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Left,
+                ),
+                (
+                    TreeShareKnown,
+                    [120, 180, 270, 120],
+                    false,
+                    TextWeight::SemiBold,
+                    TextAlign::Left,
+                ),
+                (
+                    TreeShareUnknown,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+            ] {
+                let style = role.style(scale);
+                assert_eq!(
+                    (
+                        style.size_tenths,
+                        style.rtl,
+                        style.weight,
+                        style.align,
+                        style.full_wrap
+                    ),
+                    (expected[i], rtl, weight, align, true)
+                );
             }
         }
     }
