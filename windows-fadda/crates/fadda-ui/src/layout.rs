@@ -14271,7 +14271,10 @@ mod tests {
         const UNKNOWN: &str = "المسار الأصلي غير معروف";
         let in_card = |scene: &Scene, card: Rect, expected: &str, direction: bool| {
             scene.cmds.iter().find_map(|cmd| {
-                let DrawCmd::Text { text, rect, rtl, .. } = cmd else {
+                let DrawCmd::Text {
+                    text, rect, rtl, ..
+                } = cmd
+                else {
                     return None;
                 };
                 let inside = card.intersect(*rect) == Some(*rect);

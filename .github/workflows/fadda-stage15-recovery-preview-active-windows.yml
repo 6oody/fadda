@@ -16,19 +16,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact presentation-only scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'f05969a026a6721c129d05b3666b827e9c0f7603') { throw 'Unexpected snapshot or parent' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'd7a144be70423516af06148ebf034fe33efe350a') { throw 'Unexpected prior layout' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '1ef6b18bc61cb5cc16b0ba91a2737cc0a7709087') { throw 'Unexpected candidate layout' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4fa11afea24863fe7a79848c2541bfc4610014ab' -or (git rev-parse HEAD~2).Trim() -cne 'f05969a026a6721c129d05b3666b827e9c0f7603') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse 'HEAD~2:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'd7a144be70423516af06148ebf034fe33efe350a') { throw 'Unexpected prior layout' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '1ef6b18bc61cb5cc16b0ba91a2737cc0a7709087') { throw 'Unexpected pre-fmt candidate layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '00453991e1a1de84e6d96bf8529ad1a011fd2f66') { throw 'Unexpected candidate layout' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '14db25fcca592ec4160fd565a218fc30c34b34be') { throw 'Recovery state changed' }
-          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
+          $paths = @(git diff --name-only HEAD~2 HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-stage15-recovery-preview-active-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs') | Sort-Object
           if (($paths -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed file set' }
-          Write-Output 'PRESENTATION_ONLY_PATHS=2; PRIOR_ACTIVE_PREVIEW_GREEN=51865968577; RETAINED_FMT_RED=51865772439'
+          Write-Output 'PRESENTATION_ONLY_PATHS=2; RETAINED_LOCATION_FMT_RED=51866585414; PRIOR_ACTIVE_PREVIEW_GREEN=51865968577; RETAINED_FMT_RED=51865772439'
       - name: Pinned toolchain, format and compile
         run: |
           $toolchain = '1.100.1-x86_64-pc-windows-msvc'
