@@ -1630,6 +1630,9 @@ impl WindowHost {
                 }
             }
             UiAction::SetUndeleteSubTab(sub) => {
+                if sub != self.state.undelete_subtab {
+                    self.state.clear_undelete_preview();
+                }
                 self.state.undelete_subtab = sub;
                 self.state.set_current_scroll(0.0);
                 if sub == crate::state::UndeleteSubTab::DiskHealth
@@ -1640,7 +1643,7 @@ impl WindowHost {
                 }
             }
             UiAction::SetUndeleteFilter(f) => self.state.set_undelete_filter(f),
-            UiAction::ToggleUndeletePreview(id) => self.state.toggle_undelete_preview(id),
+            UiAction::ToggleUndeletePreview(id) => self.toggle_recovery_preview(id),
             UiAction::RefreshDiskHealth => {
                 if !self.state.undelete_busy() {
                     self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
@@ -1742,6 +1745,44 @@ impl WindowHost {
         }
         self.sync_busy_timer();
         self.invalidate();
+    }
+
+    fn toggle_recovery_preview(&mut self, id: String) {
+        if self.state.tab != ActiveTab::Undelete
+            || self.state.undelete_subtab != crate::state::UndeleteSubTab::Recovery
+            || self.state.undelete_busy()
+        {
+            return;
+        }
+        let current = self.cleaner_keyboard_scene();
+        let action = UiAction::ToggleUndeletePreview(id.clone());
+        if !current.hits.iter().any(|hit| hit.action == action) {
+            return;
+        }
+
+        if self.state.undelete_preview_id.as_deref() == Some(id.as_str()) {
+            let anchor = self.state.undelete_preview_return.clone();
+            if !self.state.toggle_undelete_preview(id.clone()) {
+                return;
+            }
+            let closed = self.cleaner_keyboard_scene();
+            let offset = anchor
+                .filter(|(row_id, _)| row_id == &id)
+                .and_then(|(row_id, y)| closed.restore_recovery_preview_row(&row_id, y))
+                .unwrap_or_else(|| self.state.current_scroll().clamp(0.0, closed.max_scroll));
+            self.state.set_current_scroll(offset);
+        } else {
+            let Some(origin_y) = current.recovery_preview_origin_y(&id) else {
+                return;
+            };
+            if !self.state.toggle_undelete_preview(id.clone()) {
+                return;
+            }
+            self.state.undelete_preview_return = Some((id, origin_y));
+            if let Some(offset) = self.cleaner_keyboard_scene().reveal_recovery_preview_card() {
+                self.state.set_current_scroll(offset);
+            }
+        }
     }
 
     fn open_undelete_folder_dialog(&mut self) -> Result<Option<PathBuf>, std::io::ErrorKind> {
@@ -2675,6 +2716,189 @@ mod tests {
             cursor_arrow: HCURSOR::default(),
             cursor_hand: HCURSOR::default(),
         }
+    }
+
+    #[test]
+    fn recovery_preview_reveals_card_restores_latest_row_and_retires_scope() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use fadda_undelete::{PayloadLocation, Recoverability};
+        use std::sync::mpsc::{self, TryRecvError};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
+
+        struct MessageWindow(HWND);
+        impl Drop for MessageWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().expect("synthetic report");
+        let seed = report.files[0].clone();
+        report.files = (0..40)
+            .map(|i| {
+                let mut row = seed.clone();
+                row.id = format!("review-{i:02}");
+                row.name = format!("ملف-{i:02}.{}", if i % 2 == 0 { "png" } else { "txt" });
+                row.extension = if i % 2 == 0 { "png" } else { "txt" }.into();
+                row.category = if i % 2 == 0 { "image" } else { "document" }.into();
+                row.recoverability = Recoverability::Recoverable;
+                row.payload = PayloadLocation::Missing;
+                row.original_path = None;
+                row
+            })
+            .collect();
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert("review-01".into());
+        let selected = state.selected_undelete_ids.clone();
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let window = MessageWindow(
+            unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR::null(),
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    HMENU::default(),
+                    instance,
+                    None,
+                )
+            }
+            .expect("owned message-only Recovery test window"),
+        );
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.hwnd = window.0;
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+
+        let position = |host: &mut WindowHost, id: &str, y: f32| {
+            let scene = host.cleaner_keyboard_scene();
+            let offset = scene
+                .restore_recovery_preview_row(id, y)
+                .expect("uncut synthetic row geometry");
+            host.state.set_current_scroll(offset);
+        };
+        let visible_action = |scene: &Scene, id: &str| {
+            let action = UiAction::ToggleUndeletePreview(id.into());
+            let hit = scene.hits.iter().find(|hit| hit.action == action).expect("visible Preview or Close");
+            assert_eq!(
+                scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+                Some(&action)
+            );
+            (action, hit.rect)
+        };
+        let click = |host: &mut WindowHost, id: &str| {
+            let scene = host.cleaner_keyboard_scene();
+            let (action, rect) = visible_action(&scene, id);
+            host.handle_action(action);
+            rect
+        };
+        let card_visible = |host: &WindowHost, id: &str, name: &str| {
+            let scene = host.cleaner_keyboard_scene();
+            let title = scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl: true, .. } if text == "معاينة دليل الفحص" => Some(*rect),
+                _ => None,
+            }).expect("evidence heading");
+            let shown_name = scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. }
+                    if text == name && rect.y >= title.bottom() && rect.y <= title.bottom() + 32.0 => Some(*rect),
+                _ => None,
+            }).expect("name in evidence card");
+            let (_, close) = visible_action(&scene, id);
+            for rect in [title, shown_name, close] {
+                assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            }
+            assert_eq!(host.state.undelete_preview_id.as_deref(), Some(id));
+            assert_eq!(host.state.selected_undelete_ids, selected);
+            assert!(scene.reveal_recovery_preview_card()
+                .is_some_and(|offset| (offset - host.state.current_scroll()).abs() < 0.5));
+        };
+
+        let late = "review-35";
+        let second = "review-20";
+        position(&mut host, late, 120.0);
+        let original_scroll = host.state.current_scroll();
+        let original_y = click(&mut host, late).y;
+        assert!((original_y - 120.0).abs() < 0.5);
+        card_visible(&host, late, "ملف-35.txt");
+        assert!(host.state.current_scroll() < original_scroll);
+        click(&mut host, late); // Close, with the original opener far below the card.
+        assert!(host.state.undelete_preview_id.is_none());
+        assert!(host.state.undelete_preview_return.is_none());
+        assert!((host.state.current_scroll() - original_scroll).abs() < 0.5);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), late).1.y - original_y).abs() < 0.5);
+        assert_eq!(host.state.selected_undelete_ids, selected);
+
+        // Switch to a different row while the earlier card exists. Close must
+        // restore the latest opener, not the first row or the card's scroll.
+        click(&mut host, late);
+        position(&mut host, second, 180.0);
+        assert!((click(&mut host, second).y - 180.0).abs() < 0.5);
+        card_visible(&host, second, "ملف-20.png");
+        assert_eq!(host.state.undelete_preview_return.as_ref().map(|a| a.0.as_str()), Some(second));
+        click(&mut host, second);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 180.0).abs() < 0.5);
+        assert_eq!(host.state.selected_undelete_ids, selected);
+
+        // A partially clipped opener still restores a fully reachable button.
+        position(&mut host, late, 8.0);
+        host.state.set_current_scroll(host.state.current_scroll() + 18.0);
+        assert_eq!(click(&mut host, late).y, 0.0);
+        card_visible(&host, late, "ملف-35.txt");
+        click(&mut host, late);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), late).1.y - 8.0).abs() < 0.5);
+
+        // Navigating away clears the page-local card and return anchor. A stale
+        // click cannot alter the other page or revive the former selection.
+        click(&mut host, late);
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Settings));
+        let away_scroll = host.state.current_scroll();
+        host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
+        assert_eq!(host.state.current_scroll(), away_scroll);
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete));
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Protection));
+        host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery));
+        assert_eq!(host.state.selected_undelete_ids, selected);
+
+        // Simulate an accepted pending event without dispatching any actual
+        // Scan/Save or opening a file. Old report and stale clicks cannot show a card.
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        let replacement = host.state.undelete_report.as_ref().unwrap().clone();
+        host.state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, true);
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
+        assert!(host.state.undelete_preview_id.is_none());
+        host.state.undelete_preview_id = Some(late.into()); // Independently test the busy render guard.
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        host.state.apply_event(WorkerEvent::UndeleteScanned(Ok(replacement)));
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        host.handle_action(UiAction::SetUndeleteFilter(UndeleteCategoryFilter::Images));
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]
