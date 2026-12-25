@@ -1,0 +1,56 @@
+name: Frozen pending rescan scene freshness acceptance
+
+on:
+  push:
+    branches:
+      - dot/fadda-first-useful-pending-scene-review-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  pending-rescan:
+    if: github.ref == 'refs/heads/dot/fadda-first-useful-pending-scene-review-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Execute frozen pure native pending-rescan scene
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current'
+          $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $name -- --exact --nocapture 2>&1)
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_ }
+          $log = $output -join "`n"
+          if ($log -notmatch '(?m)^running 1 test\s*$' -or $log -notmatch '(?m)^PENDING_RESCAN_ACCEPTANCE ') {
+            throw 'Frozen pending-rescan fixture did not execute'
+          }
+          if ($code -ne 0) { throw 'Pending rescan freshness acceptance failed; preserve baseline' }
+          if ($log -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) { throw 'Missing exact pass' }
+          Write-Output "Verified exact test: $name"

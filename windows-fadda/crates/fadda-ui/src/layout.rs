@@ -7349,6 +7349,146 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn frozen_pending_rescan_never_presents_previous_analysis_as_current() {
+        use crate::state::{HomeGoal, WorkerCmd, WorkerEvent};
+        use crate::UiSummary;
+        use fadda_core::{drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
+            NetRefVerdict, SmartFileCategory, SmartFinding, TreeNodeSummary, VerdictTier};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        assert!(state.open_home_goal(HomeGoal::Clean));
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![NativeDriveInfo {
+                letter: "G".into(), label: "Synthetic".into(), drive_type: "SSD".into(),
+                filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048,
+                used_bytes: 2048, is_system_drive: false,
+            }],
+            has_quarantine: false,
+            settings: FaddaSettings::default(),
+        });
+        let (tx, inbox) = std::sync::mpsc::channel();
+        let build = |state: &AppState| build_scene(state, 1100.0, 900.0, None, None);
+        let contains = |scene: &Scene, needle: &str| scene.cmds.iter().any(
+            |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)));
+        let result = |scan_id, label: &str, files| {
+            let item = AnalyzedItem {
+                path: PathBuf::from(format!("{label}-safe-sentinel")),
+                size_bytes: 8192, file_count: 1, tier: VerdictTier::Safe,
+                rule_id: None, owner_app: None, reason_ar: "synthetic review".into(),
+                reason_en: "synthetic review".into(), ai: None, netref: NetRefVerdict::default(),
+                selected: false,
+            };
+            let summary = UiSummary::from_items(&[item.clone()], 40, false,
+                Some(format!("{label}-fallback-sentinel")), None, Some(format!("{label}-coverage-sentinel")));
+            WorkerEvent::Analyzed {
+                drive: "G".into(), scan_id, summary, items: vec![item],
+                inventory: Some(DriveInventoryReport {
+                    drive_letter: "G".into(), total_files: files, total_dirs: 1,
+                    total_bytes: 1000, elapsed_ms: 40,
+                    smart_findings: vec![SmartFinding {
+                        id: format!("{label}-smart-id"),
+                        path: PathBuf::from(format!("{label}-smart-sentinel")),
+                        name: format!("{label}-smart-sentinel"), size_bytes: 512,
+                        file_count: 1, age_days: 10, category: SmartFileCategory::TempOrCache,
+                        reason_ar: "synthetic observation".into(), is_dir: false, selected: false,
+                    }],
+                    top_dirs: vec![TreeNodeSummary {
+                        frn: 2, parent_frn: 1, name: format!("{label}-tree-sentinel"),
+                        full_path: PathBuf::from(format!("{label}-tree-sentinel")),
+                        size_bytes: 1000, pct_of_drive: None, file_count: files as u32,
+                        is_dir: true, mtime_secs: 0,
+                    }],
+                    top_dirs_tracked_count: Some(1), ..Default::default()
+                }),
+                has_quarantine: false,
+            }
+        };
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { drive, scan_id: prior_id } = inbox.try_recv().unwrap() else {
+            panic!("inert first Analyze request not emitted");
+        };
+        assert_eq!(drive, "G");
+        state.apply_event(result(prior_id, "prior", 77));
+        assert_eq!(state.completed_clean_scan, Some(prior_id));
+        state.toggle_safe_item(0);
+        assert_eq!(state.selected_safe_paths.len(), 1);
+        for (tab, marker) in [
+            (CleanerSubTab::Safe, "prior-safe-sentinel"),
+            (CleanerSubTab::Smart, "prior-smart-sentinel"),
+            (CleanerSubTab::Tree, "77 ملف"),
+        ] {
+            state.cleaner_subtab = tab;
+            let prior = build(&state);
+            assert!(contains(&prior, marker), "prior accepted result fixture: {tab:?}");
+            assert!(contains(&prior, "prior-coverage-sentinel"));
+        }
+
+        // Normal same-drive rescan through the same UI submission; no backend.
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { drive, scan_id: new_id } = inbox.try_recv().unwrap() else {
+            panic!("inert second Analyze request not emitted");
+        };
+        assert_eq!(drive, "G");
+        assert_ne!(new_id, prior_id);
+        assert!(state.cleaner_busy && state.pending_clean_scan_drive() == Some("G"));
+        assert!(state.completed_clean_scan.is_none());
+        assert!(state.selected_safe_paths.is_empty());
+        // The display policy must not erase retained prior data or manufacture
+        // a new receipt while the worker has not returned.
+        assert!(state.summary.is_some());
+        assert_eq!(state.analyzed_items.len(), 1);
+        assert_eq!(state.inventory.as_ref().unwrap().total_files, 77);
+
+        let mut stale_notices = 0;
+        let mut stale_tab_counts = 0;
+        let mut stale_result_panels = 0;
+        for (tab, marker) in [
+            (CleanerSubTab::Safe, "prior-safe-sentinel"),
+            (CleanerSubTab::Smart, "prior-smart-sentinel"),
+            (CleanerSubTab::Tree, "77 ملف"),
+        ] {
+            state.cleaner_subtab = tab;
+            let pending = build(&state);
+            assert!(contains(&pending, "في انتظار نتيجة فحص القرص G:"));
+            assert!(contains(&pending, "النتائج الجديدة لسه مش جاهزة."));
+            let notices = contains(&pending, "prior-coverage-sentinel")
+                || contains(&pending, "prior-fallback-sentinel");
+            let counts = contains(&pending, &format!("{} (1)", CleanerSubTab::Safe.label_ar()))
+                || contains(&pending, &format!("{} (1)", CleanerSubTab::Smart.label_ar()));
+            let panel = contains(&pending, marker);
+            if notices { stale_notices += 1; }
+            if counts { stale_tab_counts += 1; }
+            if panel { stale_result_panels += 1; }
+            assert!(pending.keyboard_target(&UiAction::RunAnalyze).is_none());
+            assert!(pending.keyboard_target(&UiAction::RequestConfirmClean).is_none());
+            assert!(pending.keyboard_target(&UiAction::ConfirmClean).is_none());
+            assert!(pending.keyboard_target(&UiAction::ToggleSafeItem(0)).is_none());
+            assert!(pending.keyboard_target(&UiAction::QuarantineSelectedSmart).is_none());
+            println!("PENDING_RESCAN_FROZEN tab={tab:?} stale_notice={notices} stale_tab_count={counts} stale_result_panel={panel}");
+        }
+
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        let independent = build(&state);
+        assert!(contains(&independent, "التحقق من تطابق البيانات الأساسية"));
+        assert!(independent.keyboard_target(&UiAction::VerifyDuplicateFiles).is_none());
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.apply_event(result(new_id, "new", 18));
+        assert_eq!(state.completed_clean_scan, Some(new_id));
+        assert!(state.pending_clean_scan_drive().is_none());
+        let fresh = build(&state);
+        assert!(contains(&fresh, "new-safe-sentinel"));
+        assert!(contains(&fresh, "new-coverage-sentinel"));
+        assert!(!contains(&fresh, "prior-safe-sentinel"));
+        assert!(!contains(&fresh, "prior-coverage-sentinel"));
+        assert!(!contains(&fresh, "النتائج الجديدة لسه مش جاهزة."));
+        assert!(state.selected_safe_paths.is_empty());
+
+        println!("PENDING_RESCAN_ACCEPTANCE stale_notice_tabs={stale_notices} stale_count_tabs={stale_tab_counts} stale_result_tabs={stale_result_panels} preserved_prior_state=true fresh_only_after_result=true");
+        assert_eq!((stale_notices, stale_tab_counts, stale_result_panels), (0, 0, 0));
+    }
+
     #[test]
     fn compact_home_distinguishes_single_drive_recommendations_from_ntfs_inventory() {
         let state = AppState::new(r"G:\FaddaData".into(), false, false, false);
