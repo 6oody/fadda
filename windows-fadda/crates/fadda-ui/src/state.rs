@@ -3,7 +3,8 @@
 //! All disk, MFT, USN, registry, move, and undelete work runs on a dedicated worker thread
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
-use crate::archive_source_review::{unresolved_rows, ArchiveSourcePathReview};
+pub use crate::archive_path_reader::{ArchivePathCommand, ArchivePathRow};
+use crate::archive_source_review::{unresolved_rows, ArchivePathViewer, ArchiveSourcePathReview};
 pub use crate::archive_source_review::{
     ArchiveSourcePathIssue, ArchiveSourcePathObservation, ArchiveSourcePaths,
 };
@@ -1652,6 +1653,38 @@ impl AppState {
         self.archive_source_path_review.rows()
     }
 
+    pub(crate) fn archive_source_path_generation(&self) -> Option<u64> {
+        self.archive_source_path_review.received_generation()
+    }
+
+    pub(crate) fn archive_path_viewer(&self) -> Option<&ArchivePathViewer> {
+        self.archive_source_path_review.viewer()
+    }
+
+    pub(crate) fn can_archive_path_reader_action(
+        &self,
+        request_id: u64,
+        row: ArchivePathRow,
+        page: Option<usize>,
+        command: ArchivePathCommand,
+    ) -> bool {
+        self.tab == ActiveTab::Transfer
+            && self.transfer_subtab == TransferSubTab::BackupRestore
+            && self.archive_source_path_review.can_reader_action(request_id, row, page, command)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn archive_path_reader_action(
+        &mut self,
+        request_id: u64,
+        row: ArchivePathRow,
+        page: Option<usize>,
+        command: ArchivePathCommand,
+    ) -> bool {
+        self.can_archive_path_reader_action(request_id, row, page, command)
+            && self.archive_source_path_review.reader_action(request_id, row, page, command)
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn request_archive_source_paths(&mut self, tx: &Sender<WorkerCmd>) {
         if !self.can_request_archive_source_paths() {
@@ -1670,7 +1703,7 @@ impl AppState {
 
     #[cfg(any(windows, test))]
     pub(crate) fn note_archive_source_review_disconnect(&mut self) -> bool {
-        self.archive_source_path_review.fail_pending()
+        self.archive_source_path_review.disconnect()
     }
 
     pub(crate) fn archive_refresh_pending(&self) -> bool {
@@ -3757,7 +3790,7 @@ mod tests {
         state.tab = ActiveTab::Home;
         let (tx, rx) = mpsc::channel();
         let rows = [
-            ArchiveSourcePathObservation::ResolvedPathOnly(r"D:\Synthetic\مستندات".into()),
+            ArchiveSourcePathObservation::ResolvedPathOnly(format!(r"D:\Synthetic\{}مستندات", "nested\\".repeat(20))),
             ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
             ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
         ];
@@ -3797,7 +3830,12 @@ mod tests {
         state.request_archive_operation(&tx, None, "G");
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
+        assert!(state.archive_path_reader_action(first, ArchivePathRow::Documents, None, ArchivePathCommand::Open));
+        assert!(state.archive_path_viewer().is_some());
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         state.request_archive_source_paths(&tx);
+        assert!(state.archive_path_viewer().is_none());
+        assert!(!state.archive_path_reader_action(first, ArchivePathRow::Documents, Some(0), ArchivePathCommand::Close));
         let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id: second }) = rx.try_recv() else {
             panic!("refresh should enqueue only the read-only command");
         };
