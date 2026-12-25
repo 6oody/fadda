@@ -5095,11 +5095,11 @@ mod tests {
                     let vp = manual.content_viewport;
                     let btn = manual.keyboard_target(&key).unwrap().rect;
                     let path_rect = rect_of(run(&manual, path));
-                    if vp.intersect(btn) == Some(btn) && vp.intersect(path_rect) != Some(path_rect)
+                    if vp.intersect(btn) == Some(btn)
+                        && vp.intersect(path_rect) != Some(path_rect)
+                        && manual.keyboard_activation(&key, false).is_some()
                     {
-                        if manual.keyboard_activation(&key, false).is_some() {
-                            failures.push(format!("{context} input={number} manual key activates with identifying path clipped"));
-                        }
+                        failures.push(format!("{context} input={number} manual key activates with identifying path clipped"));
                     }
                 }
             }
