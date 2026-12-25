@@ -2599,6 +2599,10 @@ unsafe fn render_scene_to_png(
 }
 
 #[cfg(test)]
+#[path = "transfer_text_dwrite_qa.rs"]
+mod transfer_text_dwrite_qa;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::duplicate_review::{DuplicateReview, MatchGroup};
