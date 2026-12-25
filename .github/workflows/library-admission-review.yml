@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Exact parent and narrow admission diff
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '177952035cfa48006b8d3833aa7a2904d45655aa') {throw 'Exact consumer parent required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '2dbfcf27f025e7cc408cdc037bbdba828a12dbf2' -or (git rev-parse HEAD^^).Trim() -cne '177952035cfa48006b8d3833aa7a2904d45655aa') {throw 'Exact consumer parent required'}
           $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','.github/workflows/library-admission-review.yml','docs/wayfinder/library-admission-review.md')
-          $changed=@(git diff --name-only HEAD^ HEAD)
+          $changed=@(git diff --name-only HEAD^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source scope'}}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs).Trim() -cne '8977233db6d845ee94151dd1fd1e4d133b23b4fb') {throw 'FAT source changed'}

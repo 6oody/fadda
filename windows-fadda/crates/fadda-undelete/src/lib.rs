@@ -2669,7 +2669,10 @@ mod tests {
         }
     }
 
-    fn synthetic_admission_entry(recoverability: Recoverability, payload: PayloadLocation) -> DeletedFileEntry {
+    fn synthetic_admission_entry(
+        recoverability: Recoverability,
+        payload: PayloadLocation,
+    ) -> DeletedFileEntry {
         DeletedFileEntry {
             id: "synthetic-admission".into(),
             source_drive: "X".into(),
@@ -2700,12 +2703,39 @@ mod tests {
         );
         let no_payload = "لا توجد بيانات قابلة للقراءة لهذا الملف";
         let cases = [
-            (Recoverability::Unrecoverable, PayloadLocation::Missing, denied_status.as_str()),
-            (Recoverability::Unrecoverable, PayloadLocation::Resident(vec![b'A'; 12]), denied_status.as_str()),
-            (Recoverability::Unrecoverable, PayloadLocation::DataRuns(vec![(3, 1)]), denied_status.as_str()),
-            (Recoverability::Unrecoverable, PayloadLocation::CarvedSpan { cluster_offset: 3, byte_length: 12 }, denied_status.as_str()),
-            (Recoverability::Recoverable, PayloadLocation::Missing, no_payload),
-            (Recoverability::PartiallyOverwritten, PayloadLocation::Missing, no_payload),
+            (
+                Recoverability::Unrecoverable,
+                PayloadLocation::Missing,
+                denied_status.as_str(),
+            ),
+            (
+                Recoverability::Unrecoverable,
+                PayloadLocation::Resident(vec![b'A'; 12]),
+                denied_status.as_str(),
+            ),
+            (
+                Recoverability::Unrecoverable,
+                PayloadLocation::DataRuns(vec![(3, 1)]),
+                denied_status.as_str(),
+            ),
+            (
+                Recoverability::Unrecoverable,
+                PayloadLocation::CarvedSpan {
+                    cluster_offset: 3,
+                    byte_length: 12,
+                },
+                denied_status.as_str(),
+            ),
+            (
+                Recoverability::Recoverable,
+                PayloadLocation::Missing,
+                no_payload,
+            ),
+            (
+                Recoverability::PartiallyOverwritten,
+                PayloadLocation::Missing,
+                no_payload,
+            ),
         ];
         for (recoverability, payload, expected) in cases {
             let entry = synthetic_admission_entry(recoverability, payload);
@@ -2719,7 +2749,8 @@ mod tests {
                     open_attempts.set(open_attempts.get() + 1);
                 }
                 Ok(())
-            }).expect_err("known unavailable data cannot enter dispatch");
+            })
+            .expect_err("known unavailable data cannot enter dispatch");
             assert_eq!(error, expected);
             assert_eq!((open_attempts.get(), resident_dispatches.get()), (0, 0));
         }
@@ -2728,29 +2759,42 @@ mod tests {
         // even when an entry is independently unavailable.
         let same_drive = Path::new(r"x:\Synthetic");
         for (status, payload) in [
-            (Recoverability::Recoverable, PayloadLocation::Resident(vec![b'B'; 12])),
-            (Recoverability::Recoverable, PayloadLocation::DataRuns(vec![(3, 1)])),
+            (
+                Recoverability::Recoverable,
+                PayloadLocation::Resident(vec![b'B'; 12]),
+            ),
+            (
+                Recoverability::Recoverable,
+                PayloadLocation::DataRuns(vec![(3, 1)]),
+            ),
             (Recoverability::Unrecoverable, PayloadLocation::Missing),
         ] {
             let entry = synthetic_admission_entry(status, payload);
-            let expected = validate_recovery_destination(&entry.source_drive, same_drive).unwrap_err();
+            let expected =
+                validate_recovery_destination(&entry.source_drive, same_drive).unwrap_err();
             let dispatches = Cell::new(0usize);
             let error = with_recovery_admission(&entry, same_drive, |_, _| {
                 dispatches.set(dispatches.get() + 1);
                 Ok(())
-            }).unwrap_err();
+            })
+            .unwrap_err();
             assert_eq!(error, expected);
             assert_eq!(dispatches.get(), 0);
         }
 
-        let mut invalid_source = synthetic_admission_entry(Recoverability::Recoverable, PayloadLocation::Resident(vec![b'C'; 12]));
+        let mut invalid_source = synthetic_admission_entry(
+            Recoverability::Recoverable,
+            PayloadLocation::Resident(vec![b'C'; 12]),
+        );
         invalid_source.source_drive.clear();
-        let expected = validate_recovery_destination(&invalid_source.source_drive, dest).unwrap_err();
+        let expected =
+            validate_recovery_destination(&invalid_source.source_drive, dest).unwrap_err();
         let dispatches = Cell::new(0usize);
         let error = with_recovery_admission(&invalid_source, dest, |_, _| {
             dispatches.set(dispatches.get() + 1);
             Ok(())
-        }).unwrap_err();
+        })
+        .unwrap_err();
         assert_eq!(error, expected);
         assert_eq!(dispatches.get(), 0);
     }
@@ -2760,11 +2804,17 @@ mod tests {
         use std::cell::Cell;
 
         let dest = Path::new(r"G:\Synthetic");
-        for status in [Recoverability::Recoverable, Recoverability::PartiallyOverwritten] {
+        for status in [
+            Recoverability::Recoverable,
+            Recoverability::PartiallyOverwritten,
+        ] {
             for payload in [
                 PayloadLocation::Resident(vec![b'A'; 12]),
                 PayloadLocation::DataRuns(vec![(3, 1)]),
-                PayloadLocation::CarvedSpan { cluster_offset: 3, byte_length: 12 },
+                PayloadLocation::CarvedSpan {
+                    cluster_offset: 3,
+                    byte_length: 12,
+                },
             ] {
                 let entry = synthetic_admission_entry(status, payload);
                 let open_attempts = Cell::new(0usize);
@@ -2779,18 +2829,25 @@ mod tests {
                         open_attempts.set(open_attempts.get() + 1);
                     }
                     Ok("model only")
-                }).unwrap();
+                })
+                .unwrap();
                 assert_eq!(result, "model only");
-                assert_eq!((open_attempts.get(), resident_dispatches.get()),
-                    if resident { (0, 1) } else { (1, 0) });
+                assert_eq!(
+                    (open_attempts.get(), resident_dispatches.get()),
+                    if resident { (0, 1) } else { (1, 0) }
+                );
             }
         }
-        let entry = synthetic_admission_entry(Recoverability::Recoverable, PayloadLocation::DataRuns(vec![(3, 1)]));
+        let entry = synthetic_admission_entry(
+            Recoverability::Recoverable,
+            PayloadLocation::DataRuns(vec![(3, 1)]),
+        );
         let attempts = Cell::new(0usize);
         let error = with_recovery_admission(&entry, dest, |_, _| {
             attempts.set(attempts.get() + 1);
             Err::<(), String>("synthetic dispatch error".into())
-        }).unwrap_err();
+        })
+        .unwrap_err();
         assert_eq!(attempts.get(), 1);
         assert_eq!(error, "synthetic dispatch error");
     }
