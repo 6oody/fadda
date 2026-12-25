@@ -1033,8 +1033,8 @@ impl WindowHost {
     fn scaled_overview_active(&self) -> bool {
         self.text_size.enlarged() && self.state.tab == ActiveTab::Overview
     }
-    fn scaled_cleaner_active(&self)->bool{
-        self.text_size.enlarged() && self.state.tab==ActiveTab::Cleaner
+    fn scaled_cleaner_active(&self) -> bool {
+        self.text_size.enlarged() && self.state.tab == ActiveTab::Cleaner
     }
     fn scaled_scene_active(&self) -> bool {
         self.text_size.enlarged()
@@ -1091,7 +1091,10 @@ impl WindowHost {
         }
         self.retire_geometry(
             true,
-            !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner),
+            !matches!(
+                self.state.tab,
+                ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+            ),
         );
         if !self.text_size.enlarged() {
             self.sidebar_scroll = 0.0;
@@ -1203,7 +1206,10 @@ impl WindowHost {
         if self.scaled_scene_active() {
             self.retire_geometry(
                 true,
-                !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner),
+                !matches!(
+                    self.state.tab,
+                    ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                ),
             );
         }
         self.invalidate();
@@ -1310,7 +1316,10 @@ impl WindowHost {
             if self.scaled_scene_active() {
                 self.retire_geometry(
                     true,
-                    !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner),
+                    !matches!(
+                        self.state.tab,
+                        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                    ),
                 );
             }
             self.sync_busy_timer();
@@ -1326,24 +1335,38 @@ impl WindowHost {
 
     fn handle_action(&mut self, action: UiAction) {
         let was_scaled = self.scaled_scene_active();
-        if self.scaled_cleaner_active(){
+        if self.scaled_cleaner_active() {
             // In the enlarged pilot, only the measured Safe review and its
             // navigation are exposed. No ConfirmClean, Undo, Smart/Tree
             // quarantine, duplicate picker or other unmeasured mutation
             // can be dispatched through this path. Existing Ctrl+digit
             // navigation and safe Escape cancellation remain.
-            let allowed=match &action{
-                UiAction::SwitchTab(_)|UiAction::ToggleTheme|UiAction::ElevateAdmin|UiAction::CancelConfirmClean=>true,
+            let allowed = match &action {
+                UiAction::SwitchTab(_)
+                | UiAction::ToggleTheme
+                | UiAction::ElevateAdmin
+                | UiAction::CancelConfirmClean => true,
                 // Existing explicit F5 scan shortcut is safe only with
                 // a current scoped and measured action target. Keyboard
                 // focus/activation still requires a fully revealed row.
-                UiAction::RunAnalyze=>self.interactive_scene().is_some_and(|scene|scene.keyboard_target(&action).is_some()),
-                UiAction::RefreshDrives|UiAction::SelectCleanerDrive(_)|UiAction::SetCleanerSubTab(_)
-                |UiAction::RequestConfirmClean|UiAction::ToggleSafeItem(_)|UiAction::ToggleExpandItem(_)
-                |UiAction::SafePagePrevious|UiAction::SafePageNext=>self.interactive_scene().is_some_and(|scene|scene.hits.iter().any(|hit|hit.action==action)),
-                _=>false,
+                UiAction::RunAnalyze => self
+                    .interactive_scene()
+                    .is_some_and(|scene| scene.keyboard_target(&action).is_some()),
+                UiAction::RefreshDrives
+                | UiAction::SelectCleanerDrive(_)
+                | UiAction::SetCleanerSubTab(_)
+                | UiAction::RequestConfirmClean
+                | UiAction::ToggleSafeItem(_)
+                | UiAction::ToggleExpandItem(_)
+                | UiAction::SafePagePrevious
+                | UiAction::SafePageNext => self
+                    .interactive_scene()
+                    .is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action)),
+                _ => false,
             };
-            if !allowed{return;}
+            if !allowed {
+                return;
+            }
         }
         let is_measured_safety = (self.scaled_transfer_active()
             && is_transfer_safety_action(&action))
@@ -1371,7 +1394,10 @@ impl WindowHost {
         if was_scaled {
             self.retire_geometry(
                 true,
-                !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner),
+                !matches!(
+                    self.state.tab,
+                    ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                ),
             );
         }
         match action {
@@ -1540,8 +1566,10 @@ impl WindowHost {
                     self.state.reset_safe_selection();
                     self.state.duplicate_review.invalidate();
                     self.state.cleaner_status = None;
-                    if self.scaled_cleaner_active(){
-                        self.restore_scaled_cleaner_focus(&UiAction::SelectCleanerDrive(drv.clone()));
+                    if self.scaled_cleaner_active() {
+                        self.restore_scaled_cleaner_focus(&UiAction::SelectCleanerDrive(
+                            drv.clone(),
+                        ));
                     }
                 }
             }
@@ -1549,15 +1577,16 @@ impl WindowHost {
                 if self.state.cleaner_subtab != sub {
                     self.state.cancel_safe_preview();
                     self.state.cleaner_subtab = sub;
-                    let offset = if sub == CleanerSubTab::Duplicates && !self.scaled_cleaner_active() {
-                        self.cleaner_keyboard_scene()
-                            .reveal_duplicate_entry()
-                            .unwrap_or(0.0)
-                    } else {
-                        0.0
-                    };
+                    let offset =
+                        if sub == CleanerSubTab::Duplicates && !self.scaled_cleaner_active() {
+                            self.cleaner_keyboard_scene()
+                                .reveal_duplicate_entry()
+                                .unwrap_or(0.0)
+                        } else {
+                            0.0
+                        };
                     self.state.set_current_scroll(offset);
-                    if self.scaled_cleaner_active(){
+                    if self.scaled_cleaner_active() {
                         self.restore_scaled_cleaner_focus(&UiAction::SetCleanerSubTab(sub));
                     }
                 }
@@ -1677,7 +1706,9 @@ impl WindowHost {
             }
             UiAction::ToggleSafeItem(idx) => {
                 self.state.toggle_safe_item(idx);
-                if self.scaled_cleaner_active(){self.restore_scaled_cleaner_focus(&UiAction::ToggleSafeItem(idx));}
+                if self.scaled_cleaner_active() {
+                    self.restore_scaled_cleaner_focus(&UiAction::ToggleSafeItem(idx));
+                }
             }
             page_action @ (UiAction::SafePagePrevious | UiAction::SafePageNext) => {
                 let forward = page_action == UiAction::SafePageNext;
@@ -1712,9 +1743,13 @@ impl WindowHost {
             UiAction::CancelConfirmClean => {
                 self.state.cancel_safe_preview();
                 let scene = self.cleaner_navigation_scene();
-                if self.scaled_cleaner_active()&&scene.keyboard_target(&UiAction::RequestConfirmClean).is_none(){
-                    self.keyboard_focus=None;
-                }else{
+                if self.scaled_cleaner_active()
+                    && scene
+                        .keyboard_target(&UiAction::RequestConfirmClean)
+                        .is_none()
+                {
+                    self.keyboard_focus = None;
+                } else {
                     self.focus_cleaner_target(&scene, &UiAction::RequestConfirmClean);
                 }
             }
@@ -1751,7 +1786,9 @@ impl WindowHost {
                 } else {
                     Some(idx)
                 };
-                if self.scaled_cleaner_active(){self.restore_scaled_cleaner_focus(&UiAction::ToggleExpandItem(idx));}
+                if self.scaled_cleaner_active() {
+                    self.restore_scaled_cleaner_focus(&UiAction::ToggleExpandItem(idx));
+                }
             }
             UiAction::SetAppSubTab(sub) => {
                 self.state.app_subtab = sub;
@@ -2097,15 +2134,23 @@ impl WindowHost {
 
     // Only measured geometry for focus repair after an enlarged Cleaner
     // local state change. This preflight never publishes actionable hits.
-    fn cleaner_navigation_scene(&mut self)->Scene{
-        if self.scaled_cleaner_active(){self.prepare_scene_frame().scene}
-        else{self.cleaner_keyboard_scene()}
+    fn cleaner_navigation_scene(&mut self) -> Scene {
+        if self.scaled_cleaner_active() {
+            self.prepare_scene_frame().scene
+        } else {
+            self.cleaner_keyboard_scene()
+        }
     }
-    fn restore_scaled_cleaner_focus(&mut self,action:&UiAction){
-        if self.keyboard_focus.as_ref()!=Some(action){return;}
-        let scene=self.cleaner_navigation_scene();
-        if scene.keyboard_target(action).is_some(){self.focus_cleaner_target(&scene,action);}
-        else{self.keyboard_focus=None;}
+    fn restore_scaled_cleaner_focus(&mut self, action: &UiAction) {
+        if self.keyboard_focus.as_ref() != Some(action) {
+            return;
+        }
+        let scene = self.cleaner_navigation_scene();
+        if scene.keyboard_target(action).is_some() {
+            self.focus_cleaner_target(&scene, action);
+        } else {
+            self.keyboard_focus = None;
+        }
     }
 
     fn cleaner_keyboard_scene(&self) -> Scene {
@@ -2321,7 +2366,10 @@ unsafe extern "system" fn wnd_proc(
             if host.scaled_scene_active() {
                 host.retire_geometry(
                     true,
-                    !matches!(host.state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner),
+                    !matches!(
+                        host.state.tab,
+                        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                    ),
                 );
             }
             if let Some(ref rt) = host.render_target {
@@ -3519,168 +3567,265 @@ mod tests {
         println!("TRANSFER_INFORMATIONAL_HOLD_AND_STALE_FRAME_PASS");
     }
 
-    fn synthetic_safe_cleaner_host_state(count:usize)->AppState{
+    fn synthetic_safe_cleaner_host_state(count: usize) -> AppState {
         use crate::state::archive_test_drive;
-        use fadda_core::{AnalyzedItem,VerdictTier};
-        let mut state=AppState::new("synthetic".into(),false,false,false);
-        state.tab=ActiveTab::Cleaner;
-        state.cleaner_subtab=CleanerSubTab::Safe;
-        state.apply_drives(vec![archive_test_drive("C")],true);
-        if count>0{
-            state.analyzed_items=(0..count).map(|i|AnalyzedItem{
-                path:PathBuf::from(format!(r"C:\Synthetic\Cache\entry-{i}")),size_bytes:10+i as u64,
-                file_count:1,tier:VerdictTier::Safe,rule_id:Some("synthetic".into()),
-                owner_app:Some("Synthetic".into()),reason_ar:"مثال مراجعة عنصر كاش صناعي".into(),
-                reason_en:"synthetic".into(),ai:None,netref:Default::default(),selected:true,
-            }).collect();
-            state.summary=Some(crate::UiSummary::from_items(&state.analyzed_items,4,false,None,None,Some("تغطية جزئية صناعية".into())));
-            state.completed_clean_scan=Some(11);
-            state.can_undo=true;
+        use fadda_core::{AnalyzedItem, VerdictTier};
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.apply_drives(vec![archive_test_drive("C")], true);
+        if count > 0 {
+            state.analyzed_items = (0..count)
+                .map(|i| AnalyzedItem {
+                    path: PathBuf::from(format!(r"C:\Synthetic\Cache\entry-{i}")),
+                    size_bytes: 10 + i as u64,
+                    file_count: 1,
+                    tier: VerdictTier::Safe,
+                    rule_id: Some("synthetic".into()),
+                    owner_app: Some("Synthetic".into()),
+                    reason_ar: "مثال مراجعة عنصر كاش صناعي".into(),
+                    reason_en: "synthetic".into(),
+                    ai: None,
+                    netref: Default::default(),
+                    selected: true,
+                })
+                .collect();
+            state.summary = Some(crate::UiSummary::from_items(
+                &state.analyzed_items,
+                4,
+                false,
+                None,
+                None,
+                Some("تغطية جزئية صناعية".into()),
+            ));
+            state.completed_clean_scan = Some(11);
+            state.can_undo = true;
         }
         state
     }
 
     #[test]
-    fn enlarged_cleaner_host_safe_selection_crosses_pages_into_frozen_review_without_cleanup(){
+    fn enlarged_cleaner_host_safe_selection_crosses_pages_into_frozen_review_without_cleanup() {
         use super::text_size_snapshot::ProbeFailure;
         use crate::transfer_text_flow::TextScale;
-        use std::sync::mpsc::{self,TryRecvError};
-        let _com=init_com();
-        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
-        let (cmd_tx,cmd_rx)=mpsc::channel();
-        let (_evt_tx,evt_rx)=mpsc::channel();
-        let mut host=synthetic_host(synthetic_safe_cleaner_host_state(42),cmd_tx,evt_rx);
-        host.width_dip=640.0;host.height_dip=460.0;
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(TextScale::from_percent(225.0).unwrap())}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        use std::sync::mpsc::{self, TryRecvError};
+        let _com = init_com();
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = synthetic_host(synthetic_safe_cleaner_host_state(42), cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 1,
+            result: Ok(TextScale::from_percent(225.0).unwrap())
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         assert!(host.scaled_cleaner_active());
-        let first=UiAction::ToggleSafeItem(0);
-        let second=UiAction::ToggleSafeItem(41);
-        let page_next=UiAction::SafePageNext;
-        let review=UiAction::RequestConfirmClean;
-        let scene=host.interactive_scene().unwrap().clone();
+        let first = UiAction::ToggleSafeItem(0);
+        let second = UiAction::ToggleSafeItem(41);
+        let page_next = UiAction::SafePageNext;
+        let review = UiAction::RequestConfirmClean;
+        let scene = host.interactive_scene().unwrap().clone();
         assert!(scene.keyboard_target(&second).is_none());
-        host.focus_cleaner_target(&scene,&first);
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&first,false),Some(first.clone()));
-        let content_scroll=host.state.current_scroll();
+        host.focus_cleaner_target(&scene, &first);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert_eq!(
+            host.interactive_scene()
+                .unwrap()
+                .keyboard_activation(&first, false),
+            Some(first.clone())
+        );
+        let content_scroll = host.state.current_scroll();
         host.scroll_sidebar_by(52.0);
-        assert_eq!(host.state.current_scroll(),content_scroll);
-        assert_eq!(host.keyboard_focus.as_ref(),Some(&first));
+        assert_eq!(host.state.current_scroll(), content_scroll);
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&first));
         assert!(host.interactive_scene().is_none());
         host.handle_action(first.clone());
         assert!(host.state.selected_safe_paths.is_empty());
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         host.activate_cleaner_keyboard_focus(true);
         assert!(host.state.selected_safe_paths.is_empty());
         host.activate_cleaner_keyboard_focus(false);
-        assert_eq!(host.state.selected_safe_paths.len(),1);
-        assert!(host.state.selected_safe_paths.contains(&host.state.analyzed_items[0].path));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert_eq!(host.state.selected_safe_paths.len(), 1);
+        assert!(host
+            .state
+            .selected_safe_paths
+            .contains(&host.state.analyzed_items[0].path));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         // Direct off-page index never acquires authority.
         host.handle_action(second.clone());
-        assert_eq!(host.state.selected_safe_paths.len(),1);
-        let scene=host.interactive_scene().unwrap().clone();
-        host.focus_cleaner_target(&scene,&page_next);
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert_eq!(host.state.selected_safe_paths.len(), 1);
+        let scene = host.interactive_scene().unwrap().clone();
+        host.focus_cleaner_target(&scene, &page_next);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         host.activate_cleaner_keyboard_focus(false);
-        assert_eq!(host.state.safe_page,1);
-        assert_eq!(host.keyboard_focus,Some(UiAction::SafePagePrevious));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap().clone();
+        assert_eq!(host.state.safe_page, 1);
+        assert_eq!(host.keyboard_focus, Some(UiAction::SafePagePrevious));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap().clone();
         assert!(scene.keyboard_target(&first).is_none());
-        host.focus_cleaner_target(&scene,&second);
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        host.focus_cleaner_target(&scene, &second);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         host.activate_cleaner_keyboard_focus(false);
-        assert_eq!(host.state.selected_safe_paths.len(),2);
-        assert!(host.state.selected_safe_paths.contains(&host.state.analyzed_items[41].path));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap().clone();
-        host.focus_cleaner_target(&scene,&review);
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&review,false),Some(review.clone()));
+        assert_eq!(host.state.selected_safe_paths.len(), 2);
+        assert!(host
+            .state
+            .selected_safe_paths
+            .contains(&host.state.analyzed_items[41].path));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap().clone();
+        host.focus_cleaner_target(&scene, &review);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert_eq!(
+            host.interactive_scene()
+                .unwrap()
+                .keyboard_activation(&review, false),
+            Some(review.clone())
+        );
         host.activate_cleaner_keyboard_focus(false);
-        let snapshot=host.state.pending_clean.clone().expect("frozen explicit review");
-        assert_eq!(snapshot.scan_id,11);
-        assert_eq!(snapshot.drive,"C");
-        assert_eq!(snapshot.paths,[PathBuf::from(r"C:\Synthetic\Cache\entry-0"),PathBuf::from(r"C:\Synthetic\Cache\entry-41")]);
-        assert_eq!(snapshot.estimated_bytes,61);
-        assert_eq!(host.keyboard_focus,Some(UiAction::CancelConfirmClean));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert!(host.interactive_scene().unwrap().keyboard_target(&UiAction::ConfirmClean).is_none());
-        assert_eq!(host.state.safe_page_rows().map(|(i,_)|i).collect::<Vec<_>>(),[0,41]);
-        for action in [UiAction::ConfirmClean,UiAction::RunUndo,UiAction::QuarantineSelectedSmart,
-            UiAction::QuarantineTreePath(PathBuf::from(r"C:\Synthetic")),UiAction::PickDuplicateFiles,UiAction::VerifyDuplicateFiles]{
+        let snapshot = host
+            .state
+            .pending_clean
+            .clone()
+            .expect("frozen explicit review");
+        assert_eq!(snapshot.scan_id, 11);
+        assert_eq!(snapshot.drive, "C");
+        assert_eq!(
+            snapshot.paths,
+            [
+                PathBuf::from(r"C:\Synthetic\Cache\entry-0"),
+                PathBuf::from(r"C:\Synthetic\Cache\entry-41")
+            ]
+        );
+        assert_eq!(snapshot.estimated_bytes, 61);
+        assert_eq!(host.keyboard_focus, Some(UiAction::CancelConfirmClean));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(host
+            .interactive_scene()
+            .unwrap()
+            .keyboard_target(&UiAction::ConfirmClean)
+            .is_none());
+        assert_eq!(
+            host.state
+                .safe_page_rows()
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            [0, 41]
+        );
+        for action in [
+            UiAction::ConfirmClean,
+            UiAction::RunUndo,
+            UiAction::QuarantineSelectedSmart,
+            UiAction::QuarantineTreePath(PathBuf::from(r"C:\Synthetic")),
+            UiAction::PickDuplicateFiles,
+            UiAction::VerifyDuplicateFiles,
+        ] {
             host.handle_action(action);
         }
-        assert_eq!(host.state.pending_clean,Some(snapshot.clone()));
+        assert_eq!(host.state.pending_clean, Some(snapshot.clone()));
         assert!(!host.state.cleaner_busy);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 2,
+            result: Err(ProbeFailure::Read)
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         assert!(host.interactive_scene().unwrap().hits.is_empty());
         host.handle_action(UiAction::ConfirmClean);
-        assert_eq!(host.state.pending_clean,Some(snapshot.clone()));
+        assert_eq!(host.state.pending_clean, Some(snapshot.clone()));
         // Existing Escape cancellation path remains usable when text size
         // becomes uncertain; cannot issue a cleanup or alter selections.
         host.handle_action(UiAction::CancelConfirmClean);
         assert!(host.state.pending_clean.is_none());
-        assert_eq!(host.state.selected_safe_paths.len(),2);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(TextScale::from_percent(100.0).unwrap())}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let baseline=build_scene(&host.state,640.0,460.0,None,None);
-        assert_eq!(host.last_scene.as_ref().unwrap().cmds,baseline.cmds);
+        assert_eq!(host.state.selected_safe_paths.len(), 2);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 3,
+            result: Ok(TextScale::from_percent(100.0).unwrap())
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let baseline = build_scene(&host.state, 640.0, 460.0, None, None);
+        assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
         assert!(host.last_scene.as_ref().unwrap().sidebar.is_none());
         println!("ENLARGED_CLEANER_EXACT_CROSS_PAGE_SAFE_PREVIEW_NO_MUTATION_PASS");
     }
 
     #[test]
-    fn enlarged_cleaner_stale_or_failed_frame_refuses_actions_and_explicit_scan_is_inert(){
+    fn enlarged_cleaner_stale_or_failed_frame_refuses_actions_and_explicit_scan_is_inert() {
         use super::text_size_snapshot::ProbeFailure;
         use crate::transfer_text_flow::TextScale;
-        use std::sync::mpsc::{self,TryRecvError};
-        let _com=init_com();
-        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
-        let (cmd_tx,cmd_rx)=mpsc::channel();
-        let (_evt_tx,evt_rx)=mpsc::channel();
-        let mut host=synthetic_host(synthetic_safe_cleaner_host_state(0),cmd_tx,evt_rx);
-        host.width_dip=640.0;host.height_dip=460.0;
-        let scale=TextScale::from_percent(150.0).unwrap();
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let old_epoch=host.scene_epoch;
-        let old=host.prepare_scene_frame();
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
-        assert!(!host.publish_scene_frame(old_epoch,old.scene,true));
-        for action in [UiAction::RunAnalyze,UiAction::RefreshDrives,UiAction::ConfirmClean,UiAction::RunUndo]{host.handle_action(action);}
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        use std::sync::mpsc::{self, TryRecvError};
+        let _com = init_com();
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = synthetic_host(synthetic_safe_cleaner_host_state(0), cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let scale = TextScale::from_percent(150.0).unwrap();
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 1,
+            result: Ok(scale)
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let old_epoch = host.scene_epoch;
+        let old = host.prepare_scene_frame();
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 2,
+            result: Err(ProbeFailure::Read)
+        }));
+        assert!(!host.publish_scene_frame(old_epoch, old.scene, true));
+        for action in [
+            UiAction::RunAnalyze,
+            UiAction::RefreshDrives,
+            UiAction::ConfirmClean,
+            UiAction::RunUndo,
+        ] {
+            host.handle_action(action);
+        }
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         assert!(host.interactive_scene().unwrap().hits.is_empty());
         host.handle_action(UiAction::RunAnalyze);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
-        host.handle_action(UiAction::RunAnalyze);host.handle_action(UiAction::ConfirmClean);
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 3,
+            result: Ok(scale)
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(!paint_snapshot_headless(&mut host, &wic, true, false));
+        host.handle_action(UiAction::RunAnalyze);
+        host.handle_action(UiAction::ConfirmClean);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(!paint_snapshot_headless(&mut host, &wic, false, true));
         host.handle_action(UiAction::RunAnalyze);
         assert!(!host.state.cleaner_busy);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         // Existing explicit F5 path may send exactly one inert read-only
         // scan command when its scoped measured target is established.
         // No worker exists, no native volume read or cleanup occurs.
-        assert!(host.interactive_scene().unwrap().keyboard_target(&UiAction::RunAnalyze).is_some());
+        assert!(host
+            .interactive_scene()
+            .unwrap()
+            .keyboard_target(&UiAction::RunAnalyze)
+            .is_some());
         host.handle_action(UiAction::RunAnalyze);
         assert!(matches!(cmd_rx.try_recv(),Ok(WorkerCmd::Analyze{drive, ..}) if drive=="C"));
         assert!(host.state.cleaner_busy);
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap();
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap();
         assert!(scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="في انتظار نتيجة فحص القرص C:")));
         assert!(scene.keyboard_target(&UiAction::RunAnalyze).is_none());
-        assert!(scene.hits.iter().all(|h|!matches!(h.action,UiAction::ConfirmClean|UiAction::RunUndo|UiAction::QuarantineSelectedSmart)));
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        assert!(scene.hits.iter().all(|h| !matches!(
+            h.action,
+            UiAction::ConfirmClean | UiAction::RunUndo | UiAction::QuarantineSelectedSmart
+        )));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         println!("ENLARGED_CLEANER_STALE_FAILED_DRAW_AND_EXPLICIT_INERT_SCAN_PASS");
     }
 
