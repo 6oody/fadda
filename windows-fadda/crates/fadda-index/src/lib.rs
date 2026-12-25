@@ -31,6 +31,8 @@ pub mod smart;
 #[cfg(test)]
 mod batched_dir_page_fixture;
 #[cfg(test)]
+mod candidate_cold_observer;
+#[cfg(test)]
 #[allow(dead_code)] // Standalone witness tests also exercise the relative-path interface.
 #[path = "../tests/support/scoped_path_witness.rs"]
 mod scoped_path_witness;
