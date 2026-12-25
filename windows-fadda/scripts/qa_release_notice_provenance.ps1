@@ -268,7 +268,12 @@ $entries = [Collections.Generic.List[object]]::new()
 $notices = [Collections.Generic.List[string]]::new()
 $notices.Add('Fadda native package — internal QA source and notice provenance, not a legal-compliance certification.')
 $notices.Add('Host build inputs and target-link inputs are separate; listing is not a claim about literal redistributed machine code.')
-foreach ($r in @($expected | Sort-Object name)) {
+$names = [Collections.Generic.List[string]]::new()
+$expectedByName = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+foreach ($row in $expected) { $names.Add([string]$row.name); $expectedByName.Add([string]$row.name,$row) }
+$names.Sort([StringComparer]::Ordinal)
+foreach ($name in $names) {
+    $r = $expectedByName[$name]
     $ids = @($built.Keys | Where-Object {
         $p = $packages[$_]
         $p.name -ceq $r.name -and $p.version -ceq $r.version -and $p.source -ceq $r.source
@@ -340,8 +345,29 @@ function Test-Stage([string]$Root,[object[]]$Expected) {
     }
     return $true
 }
-$manifest = @($entries.ToArray() | Sort-Object path)
+function Sort-StageManifest([object[]]$Items) {
+    $paths = [Collections.Generic.List[string]]::new()
+    $byPath = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    foreach ($item in $Items) {
+        $path = [string]$item.path
+        $byPath.Add($path,$item)
+        $paths.Add($path)
+    }
+    $paths.Sort([StringComparer]::Ordinal)
+    foreach ($path in $paths) { $byPath[$path] }
+}
+$manifest = @(Sort-StageManifest ($entries.ToArray()))
 if (-not (Test-Stage $stage $manifest)) { throw 'Local staged byte inventory mismatch.' }
+$reversed = $entries.ToArray()
+[Array]::Reverse($reversed)
+$reordered = @(Sort-StageManifest $reversed)
+$manifestText = ConvertTo-Json -InputObject $manifest -Depth 4 -Compress
+if ($manifestText -cne (ConvertTo-Json -InputObject $reordered -Depth 4 -Compress)) {
+    throw 'Canonical manifest changes when its input order is reversed.'
+}
+$manifestPath = Join-Path $fixture 'stage_manifest.json'
+Set-Content -LiteralPath $manifestPath -Value $manifestText -Encoding utf8NoBOM -NoNewline
+Write-Output 'NOTICE_MANIFEST_ORDINAL_ORDER_STABILITY_PASS'
 $unicode = 'licenses/unicode-ident-1.0.27/LICENSE-UNICODE'
 if (@($manifest | Where-Object { $_.path -ceq $unicode }).Count -ne 1) { throw 'Missing conjunctive Unicode notice.' }
 $missing = @($manifest | Where-Object { $_.path -cne $unicode })
@@ -358,7 +384,7 @@ Write-Output 'NOTICE_STAGE_MANIFEST_POSITIVE_AND_NEGATIVE_CONTROLS_PASS'
     release_flags=@('-p','fadda','--release','--bin','fadda','--target',$target,'--frozen')
     metadata_sha256=(Hash $metaPath); tree_sha256=(Hash $treePath); build_ledger_sha256=(Hash $buildPath)
     generated_assets_sha256=(Hash $assets[0].FullName); embedded_assets='generated_none'
-    registry_packages=$rows.ToArray(); native_exe_sha256=(Hash $exe); staged_file_manifest=$manifest
+    registry_packages=$rows.ToArray(); native_exe_sha256=(Hash $exe); staged_file_manifest_sha256=(Hash $manifestPath); staged_file_manifest=$manifest
     exclusions=@('installer/uninstaller','toolchain/runtime/native-import inventory','actual network-disabled install','legal compliance','signed/published release')
 } | ConvertTo-Json -Depth 12 -Compress | Write-Output
 Write-Output 'RELEASE_NOTICE_NATIVE_BUILD_QA_PASS'
