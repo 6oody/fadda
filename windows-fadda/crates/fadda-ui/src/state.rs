@@ -497,6 +497,26 @@ pub(crate) fn archive_test_drive(letter: &str) -> NativeDriveInfo {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn appmove_test_outcome(junction_created: bool) -> MoveOutcome {
+    MoveOutcome {
+        app_id: "synthetic-app".into(),
+        app_name: "برنامج تجريبي".into(),
+        source_path: r"D:\Synthetic\App".into(),
+        destination_path: r"G:\Synthetic\App".into(),
+        junction_path: r"D:\Synthetic\App".into(),
+        moved_bytes: 19,
+        elapsed_ms: 4,
+        junction_created,
+        steps: vec![],
+        message_ar: if junction_created {
+            "نقل مجلد تجريبي."
+        } else {
+            "إرجاع مجلد تجريبي."
+        }.into(),
+    }
+}
+
 pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String {
     for d in drives {
         if !d.letter.eq_ignore_ascii_case(exclude) && !d.letter.eq_ignore_ascii_case("C") {
@@ -1187,6 +1207,13 @@ enum ArchiveListRequest {
     ReplyLost,
 }
 
+/// A completed same-computer app relocation is not a launch/license check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalAppMoveReceipt {
+    Moved,
+    Restored,
+}
+
 /// Complete UI state rendered by the Direct2D layout engine.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -1239,6 +1266,7 @@ pub struct AppState {
     pub appmove_target_drive: String,
     pub pending_move_idx: Option<usize>,
     pub appmove_status: Option<StatusBanner>,
+    local_appmove_receipt: Option<LocalAppMoveReceipt>,
 
     // Transfer & Backup Suite (PCTrans Pro replacement)
     pub transfer_subtab: TransferSubTab,
@@ -1337,6 +1365,7 @@ impl AppState {
             appmove_target_drive: "G".into(),
             pending_move_idx: None,
             appmove_status: None,
+            local_appmove_receipt: None,
             transfer_subtab: TransferSubTab::BackupRestore,
             transfer_loaded: false,
             transfer_busy: false,
@@ -1450,6 +1479,29 @@ impl AppState {
         };
         self.set_current_scroll(0.0);
         true
+    }
+
+    pub(crate) fn displayed_appmove_status(&self) -> Option<&StatusBanner> {
+        if self.local_appmove_receipt.is_some()
+            && (self.tab != ActiveTab::AppMove
+                || self.app_subtab != AppSubTab::Move
+                || self.apps_busy)
+        {
+            return None;
+        }
+        self.appmove_status.as_ref()
+    }
+
+    /// Scope and verification boundary of a completed local app relocation.
+    pub(crate) fn displayed_appmove_fidelity(&self) -> Option<(&'static str, &'static str)> {
+        if self.displayed_appmove_status()?.tone != StatusTone::Success {
+            return None;
+        }
+        let scope = match self.local_appmove_receipt? {
+            LocalAppMoveReceipt::Moved => "اتنقل مجلد البرنامج على الجهاز ده بس.",
+            LocalAppMoveReceipt::Restored => "رجع مجلد البرنامج على الجهاز ده بس.",
+        };
+        Some((scope, "تشغيل البرنامج وتفعيله ما اتختبروش."))
     }
 
     /// Logical payload of the last completed archive operation, not a size
@@ -2148,6 +2200,7 @@ impl AppState {
                 drives,
             } => {
                 self.apps_busy = false;
+                self.local_appmove_receipt = result.is_ok().then_some(LocalAppMoveReceipt::Moved);
                 self.pending_move_idx = None;
                 self.apps = movable_apps;
                 self.all_apps = all_apps;
@@ -2170,6 +2223,7 @@ impl AppState {
                 drives,
             } => {
                 self.apps_busy = false;
+                self.local_appmove_receipt = result.is_ok().then_some(LocalAppMoveReceipt::Restored);
                 self.apps = movable_apps;
                 self.all_apps = all_apps;
                 self.apply_drives(drives, false);
@@ -2186,6 +2240,7 @@ impl AppState {
             }
             WorkerEvent::AppManaged(res) => {
                 self.apps_busy = false;
+                self.local_appmove_receipt = None;
                 self.appmove_status = Some(match res {
                     Ok(msg) => StatusBanner {
                         tone: StatusTone::Info,
@@ -2203,6 +2258,7 @@ impl AppState {
                 drives,
             } => {
                 self.apps_busy = false;
+                self.local_appmove_receipt = None;
                 self.personal_folders = personal_folders;
                 self.apply_drives(drives, false);
                 self.appmove_status = Some(match result {

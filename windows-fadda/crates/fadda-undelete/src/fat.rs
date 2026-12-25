@@ -34,6 +34,34 @@ pub fn detect_filesystem_from_boot_sector(boot: &[u8]) -> VolumeFilesystem {
     }
 }
 
+// The Quick fallback does not resolve allocation chains or prove ownership of
+// deleted clusters. Do not turn a contiguous guess or a clipped slice into a
+// complete-looking payload. Retaining an entire single-cluster slice preserves
+// the existing heuristic only; it still does not establish original content.
+fn complete_single_cluster_payload(
+    volume: &[u8],
+    offset: Option<usize>,
+    size: u64,
+    cluster_size: u64,
+) -> PayloadLocation {
+    if size == 0 || size > cluster_size {
+        return PayloadLocation::Missing;
+    }
+    let Some(start) = offset else {
+        return PayloadLocation::Missing;
+    };
+    let Ok(len) = usize::try_from(size) else {
+        return PayloadLocation::Missing;
+    };
+    let Some(end) = start.checked_add(len) else {
+        return PayloadLocation::Missing;
+    };
+    match volume.get(start..end) {
+        Some(data) => PayloadLocation::Resident(data.to_vec()),
+        None => PayloadLocation::Missing,
+    }
+}
+
 /// Scans an in-memory or slice-backed FAT32 image for deleted (`0xE5`) files in the root cluster.
 pub fn scan_fat32_image(
     drive_letter: &str,
@@ -107,16 +135,8 @@ pub fn scan_fat32_image(
             format!("_{base}.{ext}")
         };
 
-        let payload = if let Some(data_off) = cluster_to_offset(first_clus) {
-            let avail_end = (data_off + size as usize).min(volume.len());
-            if avail_end > data_off {
-                PayloadLocation::Resident(volume[data_off..avail_end].to_vec())
-            } else {
-                PayloadLocation::Missing
-            }
-        } else {
-            PayloadLocation::Missing
-        };
+        let payload =
+            complete_single_cluster_payload(volume, cluster_to_offset(first_clus), size, cluster_size);
 
         let recov = if matches!(payload, PayloadLocation::Resident(_)) {
             Recoverability::Recoverable
@@ -138,7 +158,12 @@ pub fn scan_fat32_image(
             recoverability: recov,
             total_clusters: size.div_ceil(cluster_size),
             overwritten_clusters: 0,
-            note_ar: "ملف محذوف على قرص FAT32 (USB / SD)".into(),
+            note_ar: if recov == Recoverability::Unrecoverable {
+                "أثر ملف محذوف على FAT32؛ البيانات مش مؤكدة، الحفظ غير متاح من الفحص ده."
+            } else {
+                "أثر ملف محذوف على FAT32؛ مرشّح من كلاستر واحد، المحتوى الأصلي مش مؤكد."
+            }
+            .into(),
             payload,
         });
         if files.len() >= limit {
@@ -220,9 +245,15 @@ pub fn scan_exfat_image(
                 let stream = entries[i + 1];
                 if stream[0] == 0x40 {
                     let name_len = stream[3] as usize;
-                    let data_len = u64::from_le_bytes([
+                    // Stream Extension: ValidDataLength is at offset 8;
+                    // DataLength, the declared logical stream size, is at offset 24.
+                    let valid_data_len = u64::from_le_bytes([
                         stream[8], stream[9], stream[10], stream[11], stream[12], stream[13],
                         stream[14], stream[15],
+                    ]);
+                    let data_len = u64::from_le_bytes([
+                        stream[24], stream[25], stream[26], stream[27], stream[28], stream[29],
+                        stream[30], stream[31],
                     ]);
                     let first_clus =
                         u32::from_le_bytes([stream[20], stream[21], stream[22], stream[23]]) as u64;
@@ -244,17 +275,16 @@ pub fn scan_exfat_image(
                         .unwrap_or("")
                         .to_ascii_lowercase();
 
-                    let payload = if data_len > 0 {
-                        if let Some(off) = cluster_to_offset(first_clus) {
-                            let end = (off + data_len as usize).min(volume.len());
-                            if end > off {
-                                PayloadLocation::Resident(volume[off..end].to_vec())
-                            } else {
-                                PayloadLocation::Missing
-                            }
-                        } else {
-                            PayloadLocation::Missing
-                        }
+                    // A shorter initialized prefix is not a complete smaller file.
+                    // Reject inconsistent or uninitialized lengths; do not invent
+                    // data for the tail or trust a deleted multi-cluster marker.
+                    let payload = if valid_data_len == data_len {
+                        complete_single_cluster_payload(
+                            volume,
+                            cluster_to_offset(first_clus),
+                            data_len,
+                            cluster_size,
+                        )
                     } else {
                         PayloadLocation::Missing
                     };
@@ -263,7 +293,9 @@ pub fn scan_exfat_image(
                     } else {
                         Recoverability::Unrecoverable
                     };
-                    if !name.is_empty() && data_len > 0 {
+                    // Preserve a malformed nonempty stream marker as metadata only.
+                    // Ordinary zero-length entries remain outside this fallback.
+                    if !name.is_empty() && (data_len > 0 || valid_data_len > 0) {
                         files.push(DeletedFileEntry {
                             id: format!("exfat-{i}-{first_clus}"),
                             source_drive: drive_letter.to_ascii_uppercase(),
@@ -281,7 +313,12 @@ pub fn scan_exfat_image(
                             recoverability: recov,
                             total_clusters: data_len.div_ceil(cluster_size),
                             overwritten_clusters: 0,
-                            note_ar: "ملف محذوف على قرص exFAT (USB / بطاقة كاميرا)".into(),
+                            note_ar: if recov == Recoverability::Unrecoverable {
+                                "أثر ملف محذوف على exFAT؛ البيانات مش مؤكدة، الحفظ غير متاح من الفحص ده."
+                            } else {
+                                "أثر ملف محذوف على exFAT؛ مرشّح من كلاستر واحد، المحتوى الأصلي مش مؤكد."
+                            }
+                            .into(),
                             payload,
                         });
                     }
@@ -331,6 +368,131 @@ fn classify_ext(ext: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_fat32(size: u32, first_cluster: u16, len: usize) -> Vec<u8> {
+        let mut volume = vec![0u8; len];
+        volume[11..13].copy_from_slice(&512u16.to_le_bytes());
+        volume[13] = 1;
+        volume[14..16].copy_from_slice(&1u16.to_le_bytes());
+        volume[16] = 1;
+        volume[36..40].copy_from_slice(&1u32.to_le_bytes());
+        volume[44..48].copy_from_slice(&2u32.to_le_bytes());
+        volume[82..90].copy_from_slice(b"FAT32   ");
+        let root = 1024;
+        volume[root] = 0xE5;
+        volume[root + 1..root + 8].copy_from_slice(b"HOTO   ");
+        volume[root + 8..root + 11].copy_from_slice(b"JPG");
+        volume[root + 11] = 0x20;
+        volume[root + 26..root + 28].copy_from_slice(&first_cluster.to_le_bytes());
+        volume[root + 28..root + 32].copy_from_slice(&size.to_le_bytes());
+        // Harmless marker bytes only. A contiguous reader could incorrectly
+        // include the first byte of the adjacent cluster for a 513-byte row.
+        let end = len.min(2048);
+        volume[1536..end].fill(b'A');
+        if len > 2048 {
+            volume[2048] = b'N';
+        }
+        volume
+    }
+
+    #[test]
+    fn fat32_multi_cluster_and_clipped_payloads_are_review_only() {
+        for (size, first_cluster, len) in [
+            (513u32, 3u16, 4096usize), // same-length contiguous neighbor would be included
+            (12, 3, 1536 + 11),       // clipped one-cluster data
+            (12, 1, 4096),            // invalid first cluster
+            (12, 65535, 4096),        // beyond supplied slice
+        ] {
+            let volume = synthetic_fat32(size, first_cluster, len);
+            let report = scan_fat32_image("E", &volume, 10).unwrap();
+            assert_eq!(report.files.len(), 1);
+            let entry = &report.files[0];
+            assert_eq!(entry.size_bytes, u64::from(size));
+            assert_eq!(entry.total_clusters, u64::from(size).div_ceil(512));
+            assert_eq!(entry.payload, PayloadLocation::Missing);
+            assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
+            assert_eq!((report.recoverable_count, report.partial_count, report.unrecoverable_count), (0, 0, 1));
+        }
+
+        // Existing one-cluster complete-slice heuristic remains a candidate,
+        // not evidence that these marker bytes belong to the deleted file.
+        let volume = synthetic_fat32(512, 3, 2048);
+        let report = scan_fat32_image("E", &volume, 10).unwrap();
+        assert_eq!(report.files[0].payload, PayloadLocation::Resident(vec![b'A'; 512]));
+        assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
+        assert_eq!((report.recoverable_count, report.unrecoverable_count), (1, 0));
+    }
+
+    fn synthetic_exfat(
+        valid_data_len: u64,
+        data_len: u64,
+        flags: u8,
+        first_cluster: u32,
+        len: usize,
+    ) -> Vec<u8> {
+        let mut volume = vec![0u8; len];
+        volume[3..11].copy_from_slice(b"EXFAT   ");
+        volume[88..92].copy_from_slice(&2u32.to_le_bytes());
+        volume[96..100].copy_from_slice(&2u32.to_le_bytes());
+        volume[108] = 9;
+        volume[109] = 0;
+        let root = 1024;
+        volume[root] = 0x05;
+        volume[root + 1] = 2;
+        let stream = root + 32;
+        volume[stream] = 0x40;
+        volume[stream + 1] = flags;
+        volume[stream + 3] = 8;
+        volume[stream + 8..stream + 16].copy_from_slice(&valid_data_len.to_le_bytes());
+        volume[stream + 20..stream + 24].copy_from_slice(&first_cluster.to_le_bytes());
+        volume[stream + 24..stream + 32].copy_from_slice(&data_len.to_le_bytes());
+        volume[root + 64] = 0x41;
+        for (idx, ch) in "note.pdf".encode_utf16().enumerate() {
+            let off = root + 64 + 2 + idx * 2;
+            volume[off..off + 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        let end = len.min(2048);
+        volume[1536..end].fill(b'X');
+        if len > 2048 {
+            volume[2048] = b'N';
+        }
+        volume
+    }
+
+    #[test]
+    fn exfat_initialized_prefix_is_not_a_complete_shorter_file() {
+        for (valid_data_len, data_len, flags, first_cluster, len) in [
+            (7u64, 11u64, 1u8, 3u32, 4096usize), // initialized prefix only
+            (0, 11, 1, 3, 4096),                 // no initialized contents
+            (11, 7, 1, 3, 4096),                 // inconsistent stream lengths
+            (11, 0, 1, 3, 4096),                 // malformed zero logical length
+            (513, 513, 1, 3, 4096),               // missing allocation chain
+            (513, 513, 3, 3, 4096),               // stale NoFatChain marker is not proof
+            (11, 11, 1, 3, 1536 + 10),           // clipped initialized bytes
+            (11, 11, 1, 1, 4096),                // invalid first cluster
+            (u64::MAX, u64::MAX, 3, 3, 4096),    // oversized declaration, no allocation
+        ] {
+            let volume = synthetic_exfat(valid_data_len, data_len, flags, first_cluster, len);
+            let report = scan_exfat_image("F", &volume, 10).unwrap();
+            assert_eq!(report.files.len(), 1);
+            let entry = &report.files[0];
+            assert_eq!(entry.name, "note.pdf");
+            assert_eq!(entry.size_bytes, data_len);
+            assert_eq!(entry.total_clusters, data_len.div_ceil(512));
+            assert_eq!(entry.payload, PayloadLocation::Missing);
+            assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
+            assert_eq!((report.recoverable_count, report.partial_count, report.unrecoverable_count), (0, 0, 1));
+        }
+
+        // Matching initialized and logical lengths with a complete one-cluster
+        // test slice retain the old heuristic, not a recovery guarantee.
+        let volume = synthetic_exfat(11, 11, 1, 3, 1536 + 11);
+        let report = scan_exfat_image("F", &volume, 10).unwrap();
+        assert_eq!(report.files[0].size_bytes, 11);
+        assert_eq!(report.files[0].payload, PayloadLocation::Resident(vec![b'X'; 11]));
+        assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
+        assert_eq!((report.recoverable_count, report.unrecoverable_count), (1, 0));
+    }
 
     #[test]
     fn parses_synthetic_fat32_and_exfat_deleted_files() {
@@ -382,11 +544,12 @@ mod tests {
         // 0x05 deleted file entry, 2 secondary entries
         exfat[ro] = 0x05;
         exfat[ro + 1] = 2;
-        // 0x40 deleted stream entry: name_len=8, data_len=11, first_cluster=3
+        // 0x40 deleted stream entry: name_len=8, both lengths=11, first_cluster=3
         exfat[ro + 32] = 0x40;
         exfat[ro + 32 + 3] = 8;
         exfat[ro + 32 + 8..ro + 32 + 16].copy_from_slice(&11u64.to_le_bytes());
         exfat[ro + 32 + 20..ro + 32 + 24].copy_from_slice(&3u32.to_le_bytes());
+        exfat[ro + 32 + 24..ro + 32 + 32].copy_from_slice(&11u64.to_le_bytes());
         // 0x41 deleted filename: "note.pdf"
         exfat[ro + 64] = 0x41;
         for (idx, ch) in "note.pdf".encode_utf16().enumerate() {

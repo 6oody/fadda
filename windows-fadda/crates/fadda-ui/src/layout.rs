@@ -3693,9 +3693,30 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     y = build_appmove_target_step(b, state, x, y, w);
 
-    if let Some(ref status) = state.appmove_status {
+    if let Some(status) = state.displayed_appmove_status() {
         b.status_banner(Rect::new(x, y, w, 42.0), status);
         y += 54.0;
+    }
+    if let Some((scope, unverified)) = state.displayed_appmove_fidelity() {
+        let receipt = Rect::new(x, y, w, 86.0);
+        b.card(receipt);
+        for (text, dy, weight) in [
+            (scope, 7.0, TextWeight::SemiBold),
+            (unverified, 44.0, TextWeight::Regular),
+        ] {
+            b.text(
+                text,
+                Rect::new(x + 14.0, y + dy, w - 28.0, 34.0),
+                12.0,
+                weight,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+        }
+        y += receipt.h + 12.0;
     }
 
     if state.app_subtab == AppSubTab::UnusedAndManage {
@@ -4659,8 +4680,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         y += 44.0;
     } else if let Some(status) = state.displayed_transfer_status() {
-        b.status_banner(Rect::new(x, y, w, 42.0), status);
-        y += 54.0;
+        // Keep explicit failure/residue lines readable without shrinking the
+        // Archive banner. Arbitrarily long backend detail may still wrap.
+        let extra_lines = status.text.lines().count().saturating_sub(2).min(4);
+        let status_height = 42.0 + 22.0 * extra_lines as f32;
+        b.status_banner(Rect::new(x, y, w, status_height), status);
+        y += status_height + 12.0;
     }
     if let Some(prefix) = state.displayed_archive_written_prefix() {
         let reread_note = prefix.files_written > 0;
@@ -8227,6 +8252,106 @@ mod tests {
                 .collect();
             assert_eq!(confirmations, vec![expected]);
         }
+    }
+
+    #[test]
+    fn appmove_fidelity_receipt_is_scoped_to_completed_local_app_operations() {
+        use crate::state::{appmove_test_outcome, archive_test_drive, WorkerEvent};
+
+        const MOVED: &str = "اتنقل مجلد البرنامج على الجهاز ده بس.";
+        const RESTORED: &str = "رجع مجلد البرنامج على الجهاز ده بس.";
+        const UNVERIFIED: &str = "تشغيل البرنامج وتفعيله ما اتختبروش.";
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        let drives = || vec![archive_test_drive("C"), archive_test_drive("G")];
+        let scene = |st: &AppState| build_scene(st, 820.0, 720.0, None, None);
+        let run = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl: true, wrap: true, .. } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let assert_absent = |st: &AppState| {
+            assert!(st.displayed_appmove_fidelity().is_none());
+            let view = scene(st);
+            for label in [MOVED, RESTORED, UNVERIFIED] {
+                assert!(run(&view, label).is_none());
+            }
+        };
+        let assert_receipt = |st: &AppState, expected: &str, absent: &str| {
+            assert_eq!(st.displayed_appmove_fidelity(), Some((expected, UNVERIFIED)));
+            let view = scene(st);
+            let scope = run(&view, expected).unwrap();
+            let detail = run(&view, UNVERIFIED).unwrap();
+            assert!(scope.bottom() < detail.y);
+            assert!(run(&view, absent).is_none());
+            for rect in [scope, detail] {
+                assert_eq!(view.content_viewport.intersect(rect), Some(rect));
+                assert_eq!(view.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+            }
+        };
+        assert_absent(&state);
+
+        state.apply_event(WorkerEvent::AppMoved {
+            result: Ok(appmove_test_outcome(true)),
+            movable_apps: vec![],
+            all_apps: vec![],
+            drives: drives(),
+        });
+        assert!(matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Success && s.text == "نقل مجلد تجريبي."));
+        assert_receipt(&state, MOVED, RESTORED);
+
+        // The previous local receipt must not announce completion during a
+        // new operation or in the unrelated personal-folders view.
+        state.apps_busy = true;
+        assert_absent(&state);
+        assert!(state.displayed_appmove_status().is_none());
+        state.apps_busy = false;
+        state.app_subtab = AppSubTab::PersonalFolders;
+        assert_absent(&state);
+        assert!(state.displayed_appmove_status().is_none());
+        state.app_subtab = AppSubTab::Move;
+        assert_receipt(&state, MOVED, RESTORED);
+
+        state.apply_event(WorkerEvent::AppRestored {
+            result: Ok(appmove_test_outcome(false)),
+            movable_apps: vec![],
+            all_apps: vec![],
+            drives: drives(),
+        });
+        assert_receipt(&state, RESTORED, MOVED);
+
+        state.apply_event(WorkerEvent::AppManaged(Ok("إدارة برنامج تجريبي.".into())));
+        assert_absent(&state);
+        assert!(matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Info && s.text == "إدارة برنامج تجريبي."));
+
+        state.apply_event(WorkerEvent::AppMoved {
+            result: Ok(appmove_test_outcome(true)),
+            movable_apps: vec![],
+            all_apps: vec![],
+            drives: drives(),
+        });
+        state.apply_event(WorkerEvent::PersonalFolderMoved {
+            result: Ok(appmove_test_outcome(false)),
+            personal_folders: vec![],
+            drives: drives(),
+        });
+        assert_absent(&state);
+        state.apply_event(WorkerEvent::AppRestored {
+            result: Err("توقف الاختبار الصناعي.".into()),
+            movable_apps: vec![],
+            all_apps: vec![],
+            drives: drives(),
+        });
+        assert_absent(&state);
+        assert!(matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Error && s.text == "توقف الاختبار الصناعي."));
+
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::LanTransfer;
+        let paused = scene(&state);
+        assert!(paused.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == LAN_RECEIVE_PAUSED_AR)));
+        assert!(!paused.hits.iter().any(|hit| hit.action == UiAction::StartLanReceive));
     }
 
     #[test]

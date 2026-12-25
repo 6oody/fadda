@@ -5645,6 +5645,37 @@ mod tests {
     }
 
     #[test]
+    fn compact_local_app_fidelity_scope_and_unverified_launch_fit() {
+        use crate::state::{appmove_test_outcome, archive_test_drive, AppSubTab};
+
+        const MOVED: &str = "اتنقل مجلد البرنامج على الجهاز ده بس.";
+        const RESTORED: &str = "رجع مجلد البرنامج على الجهاز ده بس.";
+        const UNVERIFIED: &str = "تشغيل البرنامج وتفعيله ما اتختبروش.";
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        let drives = || vec![archive_test_drive("C"), archive_test_drive("G")];
+        for (event, scope) in [
+            (WorkerEvent::AppMoved {
+                result: Ok(appmove_test_outcome(true)),
+                movable_apps: vec![],
+                all_apps: vec![],
+                drives: drives(),
+            }, MOVED),
+            (WorkerEvent::AppRestored {
+                result: Ok(appmove_test_outcome(false)),
+                movable_apps: vec![],
+                all_apps: vec![],
+                drives: drives(),
+            }, RESTORED),
+        ] {
+            state.apply_event(event);
+            let scene = build_scene(&state, 640.0, 720.0, None, None);
+            assert_receipt_text_fits(&scene, "Local AppMove fidelity", &[(scope, true), (UNVERIFIED, true)]);
+        }
+    }
+
+    #[test]
     fn compact_data_rescue_receipt_and_arabic_destination_fit_separately() {
         use crate::state::TransferSubTab;
 
@@ -5772,6 +5803,49 @@ mod tests {
             });
             let scene = build_scene(&state, 640.0, 460.0, None, None);
             assert_ordered_text_fits(&scene, "Archive stop status", &[(phase_copy, true)], true);
+        }
+    }
+
+    #[test]
+    fn compact_archive_publication_failure_receipts_fit_native_text_metrics() {
+        // Synthetic completion events only. Existing archive list is historical,
+        // not evidence a new publication succeeded.
+        const FINAL: &str = "اسم النسخة موجود؛ ما اتبدّلش.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.";
+        const STAGE: &str = "الملف المؤقت موجود؛ ما اتبدّلش.\nما حاولناش تثبيت النسخة.";
+        const CAPTURE: &str = "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
+        const UNKNOWN: &str = "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        let existing = fadda_mover::BackupArchiveSummary {
+            archive_path: PathBuf::from(r"G:\Fixture\backups\existing.faddabak"),
+            label: "نسخة موجودة".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 32,
+        };
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Ok(fadda_mover::BackupOutcome {
+                archive_path: existing.archive_path.clone(),
+                files_processed: 1,
+                total_bytes: 7,
+                message_ar: "synthetic prior success".into(),
+            }),
+            backups: vec![existing.clone()],
+        });
+        assert_eq!(state.displayed_created_archive_path(), Some(existing.archive_path.as_path()));
+        for receipt in [FINAL, STAGE, CAPTURE, UNKNOWN] {
+            state.apply_event(WorkerEvent::BackupDone {
+                result: Err(receipt.into()),
+                backups: vec![existing.clone()],
+            });
+            assert!(state.displayed_created_archive_path().is_none());
+            assert!(state.displayed_archive_logical_bytes().is_none());
+            assert_eq!(state.backups.len(), 1);
+            assert_eq!(state.backups[0].archive_path, existing.archive_path);
+            assert_eq!(state.displayed_transfer_status().unwrap().tone, StatusTone::Error);
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            assert_ordered_text_fits(&scene, "Archive publication refusal", &[(receipt, true)], true);
         }
     }
 

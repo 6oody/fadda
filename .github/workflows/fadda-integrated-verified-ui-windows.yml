@@ -46,7 +46,7 @@ jobs:
             throw "Formatting must be committed before validation"
           }
       - name: Lint integrated UI, mover, and CLI
-        run: cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda --all-targets -- -D warnings
+        run: cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda-undelete -p fadda --all-targets -- -D warnings
       - name: Require all exact UI, mover, and CLI regressions
         shell: pwsh
         run: |
@@ -89,13 +89,55 @@ jobs:
           Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::undelete_discards_a_stale_source_or_mismatched_scan_response'
           Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::home_focus_survives_synthetic_background_completions'
           Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::overview_static_timer_polls_events_without_timer_only_redraws'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_payload_receipt_is_distinct_from_listed_container_bytes_and_headroom'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_create_receipt_keeps_returned_file_separate_from_future_paths'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_publication_failure_receipts_fit_native_text_metrics'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::appmove_fidelity_receipt_is_scoped_to_completed_local_app_operations'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_local_app_fidelity_scope_and_unverified_launch_fit'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::appmove_walks_from_local_destination_to_explicit_app_review'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_archive_zero_records_is_neutral_but_one_empty_file_is_a_restore'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::transfer_keyboard_switches_views_without_loading_or_listening'
           Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::counted_generic_stop_keeps_legacy_conversion_untyped'
           Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_restore_receipt_distinguishes_checked_input_from_unread_output'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_publication_stop_evidence_keeps_attempt_and_residue_distinct'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_handle_publication_accepts_only_ordinary_absolute_target_name'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_capture_length_rejects_grow_and_shrink_with_exact_observations'
+          Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only'
+          Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file'
+          Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::parses_synthetic_fat32_and_exfat_deleted_files'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::ordinary_missing_g_is_only_information_route'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::info_route_never_falls_through_or_rechecks'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::information_only_copy_discloses_disabled_tasks'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_preserves_error_stage_and_exact_existing_message'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_passes_the_resolved_workspace_to_bootstrap_once'
+      - name: Verify the single approved owned hosted Archive publication fixture
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          if (Test-Path Env:FADDA_ARCHIVE_PUBLICATION_FIXTURE_ROOT) { throw 'Unexpected existing fixture authorization' }
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+          if (-not $temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              $temp.FullName -match '^[Cc]:') { throw 'Ordinary owned non-C hosted temp unavailable' }
+          $env:FADDA_ARCHIVE_PUBLICATION_FIXTURE_ROOT = $env:RUNNER_TEMP
+          $name = 'backup::tests::hosted_archive_publication_preserves_occupied_names_and_publishes_fresh'
+          try {
+            Write-Output "NAMED_OWNED_TEST_BEGIN $name"
+            $out = cargo test --locked -p fadda-mover --lib $name -- --exact --ignored 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $text = $out -join "`n"
+            if ($code -ne 0 -or $text -notmatch "running 1 test" -or
+                $text -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") {
+              throw "Approved owned fixture did not execute exactly one successful test"
+            }
+            Write-Output "NAMED_OWNED_TEST_PASS $name"
+          } finally {
+            Remove-Item Env:FADDA_ARCHIVE_PUBLICATION_FIXTURE_ROOT -ErrorAction SilentlyContinue
+          }
       - name: Full UI unit suite (default, no ignored tests)
         run: cargo test --locked -p fadda-ui --lib
       - name: Full CLI unit suite (default, no ignored tests)
