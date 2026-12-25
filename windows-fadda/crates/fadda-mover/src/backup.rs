@@ -1243,3 +1243,408 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 }
+
+/// Synthetic contract for an Archive read-only review probe. These fake
+/// records do not call Windows, a storage provider, a path API, or a writer.
+/// A positive result is evidence only, never a mutation capability.
+#[cfg(test)]
+mod archive_review_probe_contract {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ProbeOperation {
+        Create,
+        Restore,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct ProbeRequest {
+        selected_letter: char,
+        operation: ProbeOperation,
+        expected_scope: u64,
+        actual_scope: u64,
+        exact_components: bool,
+        within_deadline: bool,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct MappingEvidence {
+        direct: bool,
+        fixed_local: bool,
+        before: Option<u64>,
+        after: Option<u64>,
+        windows_installation: Option<u64>,
+        literal_c: Option<u64>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum FileSystem {
+        Ntfs,
+        Refs,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RoleProvider {
+        LocalStorage,
+        Unavailable,
+        UnverifiedRemote,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PartitionKind {
+        GptBasicData,
+        Efi,
+        Recovery,
+        Msr,
+        Ldm,
+    }
+
+    // All identifiers are fake fixture numbers. An absent/zero identity
+    // represents unavailable evidence, not a real OS identity convention.
+    #[derive(Clone, Copy, Debug)]
+    struct RoleEvidence {
+        provider: RoleProvider,
+        volume_matches: usize,
+        partition_associations: usize,
+        provider_device: Option<u64>,
+        provider_fs: Option<FileSystem>,
+        role_stable: bool,
+        kind: Option<PartitionKind>,
+        partition_before: Option<u64>,
+        partition_after: Option<u64>,
+        // Boot, System, Hidden, Offline, ReadOnly, ShadowCopy, NoDefaultLetter.
+        flags: [Option<bool>; 7],
+        provider_path_allowed: bool,
+        provider_bound_to_held_root: bool,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct DirectoryWitness {
+        volume: Option<u64>,
+        file_id: Option<u64>,
+        ordinary: bool,
+        reparse: Option<bool>,
+        read_only_handle: bool,
+        held: bool,
+        no_delete_share: bool,
+        filesystem: Option<FileSystem>,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct OrdinaryDirectoryEvidence {
+        root: Option<DirectoryWitness>,
+        parent: Option<DirectoryWitness>,
+        expected_root_id: Option<u64>,
+        observed_root_id: Option<u64>,
+        expected_parent_id: Option<u64>,
+        observed_parent_id: Option<u64>,
+        complete_chain: bool,
+        ancestors_held: bool,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Fixture {
+        request: ProbeRequest,
+        mapping: MappingEvidence,
+        role: RoleEvidence,
+        directories: OrdinaryDirectoryEvidence,
+    }
+
+    const BASE: Fixture = Fixture {
+        request: ProbeRequest {
+            selected_letter: 'G',
+            operation: ProbeOperation::Create,
+            expected_scope: 1,
+            actual_scope: 1,
+            exact_components: true,
+            within_deadline: true,
+        },
+        mapping: MappingEvidence {
+            direct: true,
+            fixed_local: true,
+            before: Some(10),
+            after: Some(10),
+            windows_installation: Some(20),
+            literal_c: Some(21),
+        },
+        role: RoleEvidence {
+            provider: RoleProvider::LocalStorage,
+            volume_matches: 1,
+            partition_associations: 1,
+            provider_device: Some(10),
+            provider_fs: Some(FileSystem::Ntfs),
+            role_stable: true,
+            kind: Some(PartitionKind::GptBasicData),
+            partition_before: Some(100),
+            partition_after: Some(100),
+            flags: [Some(false); 7],
+            provider_path_allowed: true,
+            provider_bound_to_held_root: true,
+        },
+        directories: OrdinaryDirectoryEvidence {
+            root: Some(DirectoryWitness {
+                volume: Some(10),
+                file_id: Some(201),
+                ordinary: true,
+                reparse: Some(false),
+                read_only_handle: true,
+                held: true,
+                no_delete_share: true,
+                filesystem: Some(FileSystem::Ntfs),
+            }),
+            parent: Some(DirectoryWitness {
+                volume: Some(10),
+                file_id: Some(202),
+                ordinary: true,
+                reparse: Some(false),
+                read_only_handle: true,
+                held: true,
+                no_delete_share: true,
+                filesystem: Some(FileSystem::Ntfs),
+            }),
+            expected_root_id: Some(201),
+            observed_root_id: Some(201),
+            expected_parent_id: Some(202),
+            observed_parent_id: Some(202),
+            complete_chain: true,
+            ancestors_held: true,
+        },
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ProbeObservation {
+        ReviewEvidenceOnly(ProbeOperation),
+        SelectionUnavailable,
+        VolumeUnverified,
+        DataRoleUnverified,
+        ParentUnverified,
+    }
+
+    fn known_identity(value: Option<u64>) -> bool {
+        value.is_some_and(|id| id != 0)
+    }
+
+    fn provider_binding_known(role: &RoleEvidence) -> bool {
+        role.provider_path_allowed
+            && role.provider_bound_to_held_root
+            && known_identity(role.partition_before)
+            && role.partition_before == role.partition_after
+    }
+
+    fn directory_binding_known(d: &OrdinaryDirectoryEvidence) -> bool {
+        let (Some(root), Some(parent)) = (d.root, d.parent) else {
+            return false;
+        };
+        known_identity(root.file_id)
+            && root.file_id == d.expected_root_id
+            && root.file_id == d.observed_root_id
+            && known_identity(parent.file_id)
+            && parent.file_id == d.expected_parent_id
+            && parent.file_id == d.observed_parent_id
+    }
+
+    fn valid_read_only_directory(e: DirectoryWitness, volume: u64) -> bool {
+        e.volume == Some(volume)
+            && e.ordinary
+            && e.reparse == Some(false)
+            && e.read_only_handle
+            && e.held
+            && e.no_delete_share
+            && e.filesystem == Some(FileSystem::Ntfs)
+    }
+
+    fn evaluate_probe(f: &Fixture) -> ProbeObservation {
+        use ProbeObservation::*;
+        let m = f.mapping;
+        if f.request.selected_letter != 'G' || !m.direct || !m.fixed_local {
+            return SelectionUnavailable;
+        }
+        let (Some(volume), Some(after), Some(windows), Some(c)) =
+            (m.before, m.after, m.windows_installation, m.literal_c)
+        else {
+            return VolumeUnverified;
+        };
+        if volume == 0
+            || windows == 0
+            || c == 0
+            || volume != after
+            || volume == windows
+            || volume == c
+        {
+            return VolumeUnverified;
+        }
+        let r = f.role;
+        if r.provider != RoleProvider::LocalStorage
+            || r.volume_matches != 1
+            || r.partition_associations != 1
+            || r.provider_device != Some(volume)
+            || r.provider_fs != Some(FileSystem::Ntfs)
+            || !r.role_stable
+            || r.kind != Some(PartitionKind::GptBasicData)
+            || !provider_binding_known(&r)
+            || !r.flags.iter().all(|flag| *flag == Some(false))
+        {
+            return DataRoleUnverified;
+        }
+        let d = f.directories;
+        let (Some(root), Some(parent)) = (d.root, d.parent) else {
+            return ParentUnverified;
+        };
+        if !valid_read_only_directory(root, volume)
+            || !valid_read_only_directory(parent, volume)
+            || !directory_binding_known(&d)
+            || !d.complete_chain
+            || !d.ancestors_held
+            || f.request.actual_scope != f.request.expected_scope
+            || !f.request.exact_components
+            || !f.request.within_deadline
+        {
+            return ParentUnverified;
+        }
+        ReviewEvidenceOnly(f.request.operation)
+    }
+
+    fn check_probe_case(expected: ProbeObservation, change: impl FnOnce(&mut Fixture)) {
+        let mut fixture = BASE;
+        change(&mut fixture);
+        assert_eq!(evaluate_probe(&fixture), expected, "{fixture:?}");
+    }
+
+    #[test]
+    fn read_only_probe_requires_independent_role_and_retained_directory_evidence() {
+        use ProbeObservation::*;
+        let mut cases = 0;
+        macro_rules! case {
+            ($expected:expr, $change:expr) => {{
+                check_probe_case($expected, $change);
+                cases += 1;
+            }};
+        }
+        assert_eq!(
+            evaluate_probe(&BASE),
+            ReviewEvidenceOnly(ProbeOperation::Create)
+        );
+        cases += 1;
+        case!(
+            ReviewEvidenceOnly(ProbeOperation::Restore),
+            |f: &mut Fixture| {
+                f.mapping.literal_c = f.mapping.windows_installation;
+                f.request.operation = ProbeOperation::Restore;
+            }
+        );
+        case!(SelectionUnavailable, |f: &mut Fixture| f.request.selected_letter = 'H');
+        case!(SelectionUnavailable, |f: &mut Fixture| f.mapping.direct = false);
+        case!(SelectionUnavailable, |f: &mut Fixture| f.mapping.fixed_local = false);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.before = None);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.after = None);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.after = Some(11));
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.windows_installation = None);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.literal_c = None);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.windows_installation = Some(10));
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.literal_c = Some(10));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider = RoleProvider::Unavailable);
+        case!(DataRoleUnverified, |f: &mut Fixture| {
+            f.role.provider = RoleProvider::UnverifiedRemote;
+        });
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.volume_matches = 0);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.volume_matches = 2);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.partition_associations = 0);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.partition_associations = 2);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider_device = Some(11));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider_fs = None);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.role_stable = false);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = None);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Efi));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Recovery));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Msr));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Ldm));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.partition_before = None);
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.root = None);
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.parent = None);
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.root.as_mut().unwrap().filesystem = Some(FileSystem::Refs);
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.root.as_mut().unwrap().ordinary = false;
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().reparse = Some(true);
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().reparse = None;
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.root.as_mut().unwrap().read_only_handle = false;
+        });
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.observed_parent_id = Some(999));
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.observed_root_id = Some(999));
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().held = false;
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().no_delete_share = false;
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().volume = Some(11);
+        });
+        case!(ParentUnverified, |f: &mut Fixture| {
+            f.directories.root.as_mut().unwrap().volume = Some(11);
+        });
+        case!(ParentUnverified, |f: &mut Fixture| f.request.actual_scope = 2);
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.complete_chain = false);
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.ancestors_held = false);
+        case!(ParentUnverified, |f: &mut Fixture| f.request.exact_components = false);
+        case!(ParentUnverified, |f: &mut Fixture| f.request.within_deadline = false);
+        for position in 0..BASE.role.flags.len() {
+            for bad in [Some(true), None] {
+                case!(DataRoleUnverified, |f: &mut Fixture| f.role.flags[position] = bad);
+            }
+        }
+        assert_eq!(cases, 59);
+    }
+
+    fn strict_source_binding(f: &Fixture) -> bool {
+        provider_binding_known(&f.role) && directory_binding_known(&f.directories)
+    }
+
+    fn check_binding_case(expected: bool, change: impl FnOnce(&mut Fixture)) {
+        let mut fixture = BASE;
+        change(&mut fixture);
+        assert_eq!(strict_source_binding(&fixture), expected, "{fixture:?}");
+    }
+
+    #[test]
+    fn read_only_probe_never_accepts_unbound_provider_or_matching_unknown_ids() {
+        let mut cases = 0;
+        macro_rules! check {
+            ($expected:expr, $change:expr) => {{
+                check_binding_case($expected, $change);
+                cases += 1;
+            }};
+        }
+        assert!(strict_source_binding(&BASE));
+        cases += 1;
+        check!(false, |f: &mut Fixture| f.role.provider_bound_to_held_root = false);
+        check!(false, |f: &mut Fixture| f.role.provider_path_allowed = false);
+        check!(false, |f: &mut Fixture| {
+            f.role.partition_before = None;
+            f.role.partition_after = None;
+        });
+        check!(false, |f: &mut Fixture| f.role.partition_after = Some(101));
+        check!(false, |f: &mut Fixture| {
+            f.directories.root.as_mut().unwrap().file_id = None;
+            f.directories.expected_root_id = None;
+            f.directories.observed_root_id = None;
+        });
+        check!(false, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().file_id = None;
+            f.directories.expected_parent_id = None;
+            f.directories.observed_parent_id = None;
+        });
+        check!(false, |f: &mut Fixture| {
+            f.directories.parent.as_mut().unwrap().file_id = Some(0);
+            f.directories.expected_parent_id = Some(0);
+            f.directories.observed_parent_id = Some(0);
+        });
+        check!(false, |f: &mut Fixture| f.directories.observed_parent_id = Some(999));
+        assert_eq!(cases, 9);
+    }
+}
