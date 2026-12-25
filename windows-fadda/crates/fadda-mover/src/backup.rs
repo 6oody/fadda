@@ -215,6 +215,177 @@ fn validate_archive_capture_length(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveCreateStop {
+    StageOccupied,
+    StageCreateFailed,
+    CaptureStopped,
+    FinalOccupied,
+    PublicationUnconfirmed,
+}
+
+fn archive_create_stop_message(stage: ArchiveCreateStop, detail: &str) -> String {
+    let summary = match stage {
+        ArchiveCreateStop::StageOccupied =>
+            "الملف المؤقت موجود؛ ما اتبدّلش.\nما حاولناش تثبيت النسخة.",
+        ArchiveCreateStop::StageCreateFailed =>
+            "تعذّر إنشاء ملف مؤقت جديد.\nما حاولناش تثبيت النسخة.",
+        ArchiveCreateStop::CaptureStopped =>
+            "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.",
+        ArchiveCreateStop::FinalOccupied =>
+            "اسم النسخة موجود؛ ما اتبدّلش.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.",
+        ArchiveCreateStop::PublicationUnconfirmed =>
+            "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.",
+    };
+    // The typed occupancy result is precise without relying on OS error wording.
+    if matches!(stage, ArchiveCreateStop::StageOccupied | ArchiveCreateStop::FinalOccupied) {
+        summary.into()
+    } else {
+        format!("{summary}\n{detail}")
+    }
+}
+
+fn stage_create_failure(error: &io::Error) -> ArchiveCreateStop {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        ArchiveCreateStop::StageOccupied
+    } else {
+        ArchiveCreateStop::StageCreateFailed
+    }
+}
+
+fn publication_failure(error: &io::Error) -> ArchiveCreateStop {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        ArchiveCreateStop::FinalOccupied
+    } else {
+        ArchiveCreateStop::PublicationUnconfirmed
+    }
+}
+
+// The Windows handle-based rename accepts full names, including stream names.
+// Restrict this new API to ordinary absolute drive paths; never broaden the
+// existing C: guard or reinterpret relative, UNC, verbatim or stream names.
+#[cfg(windows)]
+fn windows_archive_target_name(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    if !path.is_absolute()
+        || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ordinary absolute drive path required"));
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.len() < 4 || wide.len() > 32767 || wide.contains(&0)
+        || wide.iter().skip(2).any(|&c| c == u16::from(b':'))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid archive destination name"));
+    }
+    Ok(wide)
+}
+
+#[cfg(windows)]
+fn open_archive_stage(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    // DELETE access is exclusively for renaming this just-created file by its
+    // retained handle. Never request it on an existing leaf or delete a path.
+    File::options()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_WRITE | DELETE)
+        .share_mode(0)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_archive_stage(path: &Path) -> io::Result<File> {
+    File::create_new(path)
+}
+
+/// Windows: rename precisely the still-open, exclusively created stage. The
+/// documented FileRenameInfo contract refuses an existing target when
+/// ReplaceIfExists is FALSE. Never retry using a replace-capable API.
+/// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info
+/// Returns false (no retained temporary link from this operation).
+#[cfg(windows)]
+fn publish_archive_stage(file: &File, _stage_path: &Path, destination: &Path) -> io::Result<bool> {
+    use std::ffi::c_void;
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr;
+
+    const FILE_RENAME_INFO_CLASS: i32 = 3;
+    // FILE_RENAME_INFO's union occupies a DWORD. Class 3 interprets its
+    // first BOOLEAN as ReplaceIfExists: zero. The tail is UTF-16.
+    #[repr(C)]
+    struct FileRenameInfo {
+        replace_if_exists_or_flags: u32,
+        root_directory: *mut c_void,
+        file_name_length: u32,
+        file_name: [u16; 1],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            h_file: *mut c_void,
+            file_information_class: i32,
+            lp_file_information: *const c_void,
+            dw_buffer_size: u32,
+        ) -> i32;
+    }
+
+    let name = windows_archive_target_name(destination)?;
+    let name_bytes = name.len() * size_of::<u16>();
+    let name_offset = offset_of!(FileRenameInfo, file_name);
+    // Include initialized room for a terminator, while FileNameLength excludes it.
+    let buffer_bytes = (name_offset + name_bytes + size_of::<u16>())
+        .max(size_of::<FileRenameInfo>());
+    let mut storage = vec![0usize; buffer_bytes.div_ceil(size_of::<usize>())];
+    let base = storage.as_mut_ptr().cast::<u8>();
+    let header = base.cast::<FileRenameInfo>();
+    // SAFETY: pointer-aligned zeroed storage covers the fixed repr(C) header
+    // and the entire initialized UTF-16 tail including its zero terminator.
+    // FileNameLength and buffer size fit u32 (validated <= 32,767 code units).
+    // The File owns the live handle; no replacement or delete operation is requested.
+    let ok = unsafe {
+        ptr::addr_of_mut!((*header).replace_if_exists_or_flags).write(0);
+        ptr::addr_of_mut!((*header).root_directory).write(ptr::null_mut());
+        ptr::addr_of_mut!((*header).file_name_length).write(name_bytes as u32);
+        ptr::copy_nonoverlapping(name.as_ptr(), base.add(name_offset).cast::<u16>(), name.len());
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_RENAME_INFO_CLASS,
+            base.cast::<c_void>(),
+            buffer_bytes as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(false)
+    }
+}
+
+/// Non-Windows development builds cannot use the Windows handle rename.
+/// Publish a new hard link without replacing an existing final and leave the
+/// temporary alias untouched rather than perform path-based cleanup.
+#[cfg(not(windows))]
+fn publish_archive_stage(_file: &File, stage_path: &Path, destination: &Path) -> io::Result<bool> {
+    fs::hard_link(stage_path, destination)?;
+    Ok(true)
+}
+
+fn archive_creation_receipt(files: usize, retained_alias: bool) -> String {
+    let mut message = format!(
+        "اتحفظت نسخة ملفات محلية غير مشفّرة ({files} ملف). فضّي ما بعتهاش لجهاز تاني، ومش بتثبّت برامج."
+    );
+    if retained_alias {
+        message.push_str(" النسخة المؤقتة قد تبقى باسم تاني؛ فضّي ما حاولش يحذفها.");
+    }
+    message
+}
+
 /// Creates an unencrypted `.faddabak` archive with per-file checksums into a non-`C:` archive path.
 pub fn create_backup_archive(
     sources: &[(String, PathBuf)],
@@ -227,6 +398,9 @@ pub fn create_backup_archive(
     if sources.is_empty() {
         return Err("لم يتم تحديد أي مجلد للنسخ الاحتياطي".into());
     }
+    #[cfg(windows)]
+    windows_archive_target_name(dest_archive_path)
+        .map_err(|e| format!("مسار النسخة النهائية غير مدعوم: {e}"))?;
 
     // Collect regular files first so we can write exact entry_count in the header.
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
@@ -245,69 +419,76 @@ pub fn create_backup_archive(
     }
 
     let tmp_path = dest_archive_path.with_extension("faddabak.tmp");
-    let f = File::create(&tmp_path).map_err(|e| format!("تعذّر إنشاء ملف النسخة: {e}"))?;
+    let f = open_archive_stage(&tmp_path).map_err(|e| {
+        archive_create_stop_message(stage_create_failure(&e), &e.to_string())
+    })?;
     let mut w = BufWriter::with_capacity(64 * 1024, f);
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let captured = (|| -> Result<u64, String> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
 
-    w.write_all(BACKUP_MAGIC)
-        .map_err(|e| format!("خطأ كتابة الترويسة: {e}"))?;
-    w.write_all(&BACKUP_VERSION.to_le_bytes())
-        .map_err(|e| format!("خطأ كتابة الإصدار: {e}"))?;
-    w.write_all(&now.to_le_bytes())
-        .map_err(|e| format!("خطأ كتابة التاريخ: {e}"))?;
-    let lbl_bytes = label.as_bytes();
-    w.write_all(&(lbl_bytes.len() as u32).to_le_bytes())
-        .map_err(|e| format!("خطأ كتابة الاسم: {e}"))?;
-    w.write_all(lbl_bytes)
-        .map_err(|e| format!("خطأ كتابة الاسم: {e}"))?;
-    w.write_all(&(files.len() as u64).to_le_bytes())
-        .map_err(|e| format!("خطأ كتابة العدد: {e}"))?;
+        w.write_all(BACKUP_MAGIC)
+            .map_err(|e| format!("خطأ كتابة الترويسة: {e}"))?;
+        w.write_all(&BACKUP_VERSION.to_le_bytes())
+            .map_err(|e| format!("خطأ كتابة الإصدار: {e}"))?;
+        w.write_all(&now.to_le_bytes())
+            .map_err(|e| format!("خطأ كتابة التاريخ: {e}"))?;
+        let lbl_bytes = label.as_bytes();
+        w.write_all(&(lbl_bytes.len() as u32).to_le_bytes())
+            .map_err(|e| format!("خطأ كتابة الاسم: {e}"))?;
+        w.write_all(lbl_bytes)
+            .map_err(|e| format!("خطأ كتابة الاسم: {e}"))?;
+        w.write_all(&(files.len() as u64).to_le_bytes())
+            .map_err(|e| format!("خطأ كتابة العدد: {e}"))?;
 
-    let mut total_bytes = 0u64;
-    let mut buf = vec![0u8; 64 * 1024];
-    for (rel_path, src_path, listed_bytes) in &files {
-        let data =
-            fs::read(src_path).map_err(|e| format!("تعذّر قراءة {}: {e}", src_path.display()))?;
-        // Compare observed lengths only. Equality doesn't establish that the
-        // source contents were unchanged or that capture was a snapshot.
-        let captured_bytes = validate_archive_capture_length(*listed_bytes, data.len() as u64)
-            .map_err(ObservedSourceLengthMismatch::into_message_ar)?;
-        let digest = sha256_hex(&data);
-        let rel_b = rel_path.as_bytes();
-        w.write_all(&(rel_b.len() as u32).to_le_bytes())
-            .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
-        w.write_all(rel_b)
-            .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
-        w.write_all(&captured_bytes.to_le_bytes())
-            .map_err(|e| format!("خطأ كتابة الحجم: {e}"))?;
-        w.write_all(digest.as_bytes())
-            .map_err(|e| format!("خطأ كتابة SHA-256: {e}"))?;
-        // Stream out in 64 KB chunks
-        for chunk in data.chunks(buf.len()) {
-            buf[..chunk.len()].copy_from_slice(chunk);
-            w.write_all(&buf[..chunk.len()])
-                .map_err(|e| format!("خطأ كتابة البيانات: {e}"))?;
+        let mut total_bytes = 0u64;
+        let mut buf = vec![0u8; 64 * 1024];
+        for (rel_path, src_path, listed_bytes) in &files {
+            let data =
+                fs::read(src_path).map_err(|e| format!("تعذّر قراءة {}: {e}", src_path.display()))?;
+            // Compare observed lengths only. Equality doesn't establish that the
+            // source contents were unchanged or that capture was a snapshot.
+            let captured_bytes = validate_archive_capture_length(*listed_bytes, data.len() as u64)
+                .map_err(ObservedSourceLengthMismatch::into_message_ar)?;
+            let digest = sha256_hex(&data);
+            let rel_b = rel_path.as_bytes();
+            w.write_all(&(rel_b.len() as u32).to_le_bytes())
+                .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
+            w.write_all(rel_b)
+                .map_err(|e| format!("خطأ كتابة المسار: {e}"))?;
+            w.write_all(&captured_bytes.to_le_bytes())
+                .map_err(|e| format!("خطأ كتابة الحجم: {e}"))?;
+            w.write_all(digest.as_bytes())
+                .map_err(|e| format!("خطأ كتابة SHA-256: {e}"))?;
+            // Stream out in 64 KB chunks
+            for chunk in data.chunks(buf.len()) {
+                buf[..chunk.len()].copy_from_slice(chunk);
+                w.write_all(&buf[..chunk.len()])
+                    .map_err(|e| format!("خطأ كتابة البيانات: {e}"))?;
+            }
+            total_bytes += captured_bytes;
         }
-        total_bytes += captured_bytes;
-    }
 
-    w.flush().map_err(|e| format!("خطأ إنهاء الملف: {e}"))?;
+        w.flush().map_err(|e| format!("خطأ إنهاء الملف: {e}"))?;
+        Ok(total_bytes)
+    })();
+    let total_bytes = captured.map_err(|detail| {
+        archive_create_stop_message(ArchiveCreateStop::CaptureStopped, &detail)
+    })?;
+    // Keep the still-open stage identity through Windows publication. On any
+    // failure, drop the writer naturally; do not delete/reopen the temp path.
+    let retained_alias = publish_archive_stage(w.get_ref(), &tmp_path, dest_archive_path)
+        .map_err(|e| archive_create_stop_message(publication_failure(&e), &e.to_string()))?;
     drop(w);
-    fs::rename(&tmp_path, dest_archive_path)
-        .map_err(|e| format!("تعذّر تثبيت ملف النسخة النهائي: {e}"))?;
 
     Ok(BackupOutcome {
         archive_path: dest_archive_path.to_path_buf(),
         files_processed: files.len() as u64,
         total_bytes,
-        message_ar: format!(
-            "اتحفظت نسخة ملفات محلية غير مشفّرة ({} ملف). فضّي ما بعتهاش لجهاز تاني، ومش بتثبّت برامج.",
-            files.len()
-        ),
+        message_ar: archive_creation_receipt(files.len(), retained_alias),
     })
 }
 
@@ -521,6 +702,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_publication_stop_evidence_keeps_attempt_and_residue_distinct() {
+        let occupied = io::Error::from(io::ErrorKind::AlreadyExists);
+        let unknown = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(stage_create_failure(&occupied), ArchiveCreateStop::StageOccupied);
+        assert_eq!(stage_create_failure(&unknown), ArchiveCreateStop::StageCreateFailed);
+        assert_eq!(publication_failure(&occupied), ArchiveCreateStop::FinalOccupied);
+        assert_eq!(publication_failure(&unknown), ArchiveCreateStop::PublicationUnconfirmed);
+
+        let stage = archive_create_stop_message(ArchiveCreateStop::StageOccupied, "not used");
+        let final_stop = archive_create_stop_message(ArchiveCreateStop::FinalOccupied, "not used");
+        let capture = archive_create_stop_message(ArchiveCreateStop::CaptureStopped, "synthetic detail");
+        let unconfirmed = archive_create_stop_message(ArchiveCreateStop::PublicationUnconfirmed, "synthetic detail");
+        assert!(stage.contains("ما حاولناش تثبيت النسخة."));
+        assert!(capture.contains("ما حاولناش تثبيت النسخة."));
+        assert!(final_stop.contains("اسم النسخة موجود؛ ما اتبدّلش."));
+        assert!(!final_stop.contains("ما حاولناش تثبيت النسخة."));
+        assert!(unconfirmed.contains("تثبيت النسخة غير مؤكّد."));
+        assert!(!unconfirmed.contains("ما اتبدّلش"));
+        for receipt in [final_stop, capture.clone(), unconfirmed.clone()] {
+            assert!(receipt.contains("قد يبقى ملف مؤقت؛ ما حاولناش نحذفه."));
+        }
+        assert!(capture.ends_with("synthetic detail"));
+        assert!(unconfirmed.ends_with("synthetic detail"));
+        assert!(!is_c_drive_path(Path::new("D:\\Fixture")));
+        assert!(is_c_drive_path(Path::new("C:\\Fixture")));
+        assert!(create_backup_archive(&[], Path::new("C:\\Fixture.faddabak"), "fixture")
+            .unwrap_err().contains("القرص C:"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn archive_handle_publication_accepts_only_ordinary_absolute_target_name() {
+        assert!(windows_archive_target_name(Path::new(r"H:\Archive\نسخة.faddabak")).is_ok());
+        assert!(windows_archive_target_name(Path::new("relative.faddabak")).is_err());
+        assert!(windows_archive_target_name(Path::new(r"\\server\share\archive.faddabak")).is_err());
+        assert!(windows_archive_target_name(Path::new(r"\\?\H:\archive.faddabak")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires explicitly authorized, disposable hosted runner scratch"]
+    fn hosted_archive_publication_preserves_occupied_names_and_publishes_fresh() {
+        // No fallback to another volume or to a user machine. The workflow
+        // authorizes only its own RUNNER_TEMP and creates fresh inert files.
+        use std::os::windows::fs::MetadataExt;
+        assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
+        let temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("hosted temp"));
+        let approved = PathBuf::from(
+            std::env::var_os("FADDA_ARCHIVE_PUBLICATION_FIXTURE_ROOT")
+                .expect("explicit fixture root")
+        );
+        assert_eq!(temp, approved);
+        assert!(!is_c_drive_path(&temp), "owned non-C fixture unavailable");
+        let metadata = fs::symlink_metadata(&temp).unwrap();
+        assert!(metadata.is_dir() && metadata.file_attributes() & 0x400 == 0);
+        assert!(temp.parent().is_some());
+        let base = temp.join(format!(
+            "fadda-archive-publish-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        // Exclusive directory creation; never reuse or remove any fixture name.
+        fs::create_dir(&base).unwrap();
+        let write_new = |path: &Path, content: &[u8]| {
+            let mut file = File::create_new(path).unwrap();
+            file.write_all(content).unwrap();
+        };
+        let source = base.join("notes.txt");
+        write_new(&source, b"synthetic source only");
+        let inputs = [("Selected".into(), source.clone())];
+
+        // Refused stage creation leaves its existing contents intact.
+        let stage_conflict = base.join("stage-conflict.faddabak");
+        let existing_stage = stage_conflict.with_extension("faddabak.tmp");
+        write_new(&existing_stage, b"existing temporary sentinel");
+        let error = create_backup_archive(&inputs, &stage_conflict, "fixture").unwrap_err();
+        assert!(error.contains("الملف المؤقت موجود؛ ما اتبدّلش."));
+        assert_eq!(fs::read(&existing_stage).unwrap(), b"existing temporary sentinel");
+        assert!(!stage_conflict.exists());
+
+        // Refused final publication leaves original final bytes untouched.
+        let occupied = base.join("occupied.faddabak");
+        write_new(&occupied, b"existing final sentinel");
+        let error = create_backup_archive(&inputs, &occupied, "fixture").unwrap_err();
+        assert!(error.contains("اسم النسخة موجود؛ ما اتبدّلش."), "{error}");
+        assert!(error.contains("قد يبقى ملف مؤقت؛ ما حاولناش نحذفه."));
+        assert_eq!(fs::read(&occupied).unwrap(), b"existing final sentinel");
+        let staged = occupied.with_extension("faddabak.tmp");
+        // Only this independently owned fixture observes actual residue.
+        assert_eq!(inspect_backup_archive(&staged).unwrap().entry_count, 1);
+
+        // Healthy, absent final publishes the exact archive and consumes its stage name.
+        let fresh = base.join("نسخة جديدة.faddabak");
+        let outcome = create_backup_archive(&inputs, &fresh, "fixture").unwrap();
+        assert_eq!(outcome.archive_path, fresh);
+        assert_eq!((outcome.files_processed, outcome.total_bytes), (1, 21));
+        assert_eq!(inspect_backup_archive(&fresh).unwrap().entry_count, 1);
+        assert!(!fresh.with_extension("faddabak.tmp").exists());
+        assert_eq!(fs::read(&source).unwrap(), b"synthetic source only");
+        // The hosted runner disposes of its uniquely created directory.
+    }
+
+    #[test]
     fn zero_declared_archive_entries_have_a_neutral_restore_outcome() {
         let requested = Path::new("synthetic-restore-target");
         let outcome = zero_entry_restore_outcome(0, requested).expect("zero entries is a no-op");
@@ -732,7 +1016,7 @@ mod tests {
         assert_eq!(created.files_processed, 2);
         assert_eq!(
             created.message_ar,
-            "اتحفظت نسخة ملفات محلية غير مشفّرة (2 ملف). فضّي ما بعتهاش لجهاز تاني، ومش بتثبّت برامج."
+            archive_creation_receipt(2, !cfg!(windows))
         );
 
         let info = inspect_backup_archive(&archive).unwrap();

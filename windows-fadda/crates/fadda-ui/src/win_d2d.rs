@@ -4671,6 +4671,49 @@ mod tests {
     }
 
     #[test]
+    fn compact_archive_publication_failure_receipts_fit_native_text_metrics() {
+        // Synthetic completion events only. Existing archive list is historical,
+        // not evidence a new publication succeeded.
+        const FINAL: &str = "اسم النسخة موجود؛ ما اتبدّلش.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.";
+        const STAGE: &str = "الملف المؤقت موجود؛ ما اتبدّلش.\nما حاولناش تثبيت النسخة.";
+        const CAPTURE: &str = "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
+        const UNKNOWN: &str = "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        let existing = fadda_mover::BackupArchiveSummary {
+            archive_path: PathBuf::from(r"G:\Fixture\backups\existing.faddabak"),
+            label: "نسخة موجودة".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 32,
+        };
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Ok(fadda_mover::BackupOutcome {
+                archive_path: existing.archive_path.clone(),
+                files_processed: 1,
+                total_bytes: 7,
+                message_ar: "synthetic prior success".into(),
+            }),
+            backups: vec![existing.clone()],
+        });
+        assert_eq!(state.displayed_created_archive_path(), Some(existing.archive_path.as_path()));
+        for receipt in [FINAL, STAGE, CAPTURE, UNKNOWN] {
+            state.apply_event(WorkerEvent::BackupDone {
+                result: Err(receipt.into()),
+                backups: vec![existing.clone()],
+            });
+            assert!(state.displayed_created_archive_path().is_none());
+            assert!(state.displayed_archive_logical_bytes().is_none());
+            assert_eq!(state.backups.len(), 1);
+            assert_eq!(state.backups[0].archive_path, existing.archive_path);
+            assert_eq!(state.displayed_transfer_status().unwrap().tone, StatusTone::Error);
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            assert_ordered_text_fits(&scene, "Archive publication refusal", &[(receipt, true)], true);
+        }
+    }
+
+    #[test]
     fn compact_archive_restore_actual_destination_and_unread_output_caveat_fit() {
         const DEST: &str = r"H:\Restored Files\مشروع محلي\Documents\Archive checkpoint";
         const UNREAD: &str = "الناتج ما اتقراش تاني.";

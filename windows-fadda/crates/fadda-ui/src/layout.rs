@@ -4566,8 +4566,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         y += 44.0;
     } else if let Some(status) = state.displayed_transfer_status() {
-        b.status_banner(Rect::new(x, y, w, 42.0), status);
-        y += 54.0;
+        // Keep explicit failure/residue lines readable without shrinking the
+        // Archive banner. Arbitrarily long backend detail may still wrap.
+        let extra_lines = status.text.lines().count().saturating_sub(2).min(4);
+        let status_height = 42.0 + 22.0 * extra_lines as f32;
+        b.status_banner(Rect::new(x, y, w, status_height), status);
+        y += status_height + 12.0;
     }
     if let Some(prefix) = state.displayed_archive_written_prefix() {
         let reread_note = prefix.files_written > 0;
