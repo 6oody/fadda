@@ -1320,6 +1320,7 @@ impl WindowHost {
             changed |= self.state.retire_inventory_progress();
             changed |= self.state.handle_archive_refresh_disconnect();
             changed |= self.state.note_transfer_hub_disconnect();
+            changed |= self.state.note_archive_source_review_disconnect();
         }
         if self
             .state
@@ -1818,6 +1819,9 @@ impl WindowHost {
             }
             UiAction::RefreshTransferHub => {
                 self.state.request_transfer_hub_refresh(&self.cmd_tx);
+            }
+            UiAction::ReviewArchiveSourcePaths => {
+                self.state.request_archive_source_paths(&self.cmd_tx);
             }
             UiAction::ConfirmArchiveTarget(drive) => {
                 self.state.confirm_archive_destination(&drive);
@@ -6269,7 +6273,7 @@ mod tests {
     fn compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line() {
         use crate::state::archive_test_drive;
 
-        const CTA: &str = "اعتمد النطاق والقرص";
+        const CTA: &str = "اعتمد قرص الحفظ";
         const CREATE: &str = "إنشاء نسخة ملفات فقط";
         const SOURCE: &str =
             "بيجمع الملفات اللي يقدر يقراها تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.";
