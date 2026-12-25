@@ -1,0 +1,128 @@
+name: Stage9 standalone downstream geometry projection QA
+on:
+  push:
+    branches: ["dot/fadda-stage9-downstream-projection-fixture-20261225"]
+permissions:
+  contents: read
+jobs:
+  contrast-tests:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify exact hosted snapshot and immutable product source pins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only '09c094ee1f43a6b2d0df5b0455a4225a11564785' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage9_downstream_projection_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage9-downstream-projection-fixture.yml') { throw 'Unexpected product diff' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '05f4c442e95e96a5bf2a9745b1ec5a00e077fbc6') { throw 'Product source layout.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Product source state.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '97072891cb76769f7d69a8542b17875ddaeab859') { throw 'Product source win_d2d.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Product source lib.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/tests/stage9_subtab_contrast_qa.rs').Trim() -cne 'b0a8b1d067692e58e901708cfb10ad9290f6790a') { throw 'Prior baseline diagnostic changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/tests/stage9_subtab_reflow_qa.rs').Trim() -cne 'b885ebd361e5a257273355fb2cc42a1b8ca7e77d') { throw 'Prior measured panel fixture changed' }
+      - name: Use official locked Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Exact test-only selected-subtab observations and prior read-only regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TERM_COLOR = 'never'
+          $groups = @(
+            @{ Filter = 'stage9_projected_downstream_action_rows_scroll_extent_and_negative_archive_gate'; Harness = 'stage9_downstream_projection_qa' },
+            @{ Filter = 'stage9_projected_downstream_resize_focus_and_crossing_refusal'; Harness = 'stage9_downstream_projection_qa' }
+          )
+          $old = @(
+            'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'layout::tests::rescue_copy_requires_displayed_g_and_a_current_different_source',
+            'layout::tests::rescue_source_centers_select_their_own_drive_without_starting_a_scan',
+            'layout::tests::compact_safe_confirm_focus_mark_contrasts_after_cancel_in_both_themes',
+            'state::tests::safe_preview_only_contains_explicit_rows_across_pages',
+            'win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size',
+            'win_d2d::tests::home_focus_survives_synthetic_background_completions',
+            'layout::tests::compact_archive_explains_file_fidelity_before_create'
+          )
+          foreach ($selector in $old) { $groups += @{ Filter = $selector } }
+          $total = 0
+          foreach ($group in $groups) {
+            $arguments = @('test','--locked','-p','fadda-ui')
+            if ($group.Harness) { $arguments += @('--test',$group.Harness) } else { $arguments += '--lib' }
+            $arguments += @('--target','x86_64-pc-windows-msvc',$group.Filter,'--','--exact','--nocapture')
+            $output = & cargo @arguments 2>&1
+            $exitCode = $LASTEXITCODE
+            $summary = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^test result: ok\.\s+1 passed; 0 failed; 0 ignored;' })
+            if ($exitCode -ne 0 -or $summary.Count -ne 1) {
+              $output | Write-Output
+              throw "Selected test failed or count differs: $($group.Filter)"
+            }
+            $total += 1
+            Write-Output ("RECEIPT {0}: 1 passed; 0 failed; 0 ignored" -f $group.Filter)
+            foreach ($line in $output) {
+              if ([string]$line -match '^STAGE9_') { Write-Output ([string]$line) }
+            }
+          }
+          if ($total -ne 11) { throw "Expected 11 tests; observed $total" }
+          Write-Output "SELECTED_TEST_RECEIPT: $total passed; 0 failed; 0 ignored"
+      - name: Compile-check native CLI without running it
+        shell: pwsh
+        run: cargo check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+  format:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify exact hosted snapshot and immutable product source pins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only '09c094ee1f43a6b2d0df5b0455a4225a11564785' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage9_downstream_projection_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage9-downstream-projection-fixture.yml') { throw 'Unexpected product diff' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '05f4c442e95e96a5bf2a9745b1ec5a00e077fbc6') { throw 'Product source layout.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Product source state.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '97072891cb76769f7d69a8542b17875ddaeab859') { throw 'Product source win_d2d.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Product source lib.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/tests/stage9_subtab_contrast_qa.rs').Trim() -cne 'b0a8b1d067692e58e901708cfb10ad9290f6790a') { throw 'Prior baseline diagnostic changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/tests/stage9_subtab_reflow_qa.rs').Trim() -cne 'b885ebd361e5a257273355fb2cc42a1b8ca7e77d') { throw 'Prior measured panel fixture changed' }
+      - name: Use official locked Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Check formatting of new standalone harness
+        shell: pwsh
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-ui/tests/stage9_downstream_projection_qa.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting difference in the new standalone harness' }
