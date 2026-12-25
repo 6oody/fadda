@@ -2919,7 +2919,7 @@ fn cleaner_common_fixture_actions()->Vec<UiAction>{
 
 #[test]
 fn measured_cleaner_safe_rows_drive_scope_and_preview_hold_are_truthful_and_reachable(){
-    use crate::state::{CleanerSubTab,ThemeMode};
+    use crate::state::{CleanerSubTab,ThemeMode,format_bytes_human};
     use UiAction::*;
     let (_com,mut native,wic)=headless();
     let ready=synthetic_cleaner_safe_state(0);
