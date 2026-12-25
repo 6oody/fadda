@@ -1,0 +1,67 @@
+name: Fadda isolated owned recovery provision review
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-recovery-provision-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  provision-only:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Qualify exact checkout and inert provision guard
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-recovery-provision-review-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed hosted context unavailable'
+          }
+          $head = (& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          $parent = (& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '1d86fd8de7859eb80cfdcc5e0ffc853128c8fd15') {
+            throw 'Checkout not directly based on verified adapter'
+          }
+          $expected = @(
+            '.github/workflows/owned-recovery-provision-review.yml',
+            'windows-fadda/scripts/owned_recovery_provision_review.ps1',
+            'docs/wayfinder/owned-recovery-provision-review.md'
+          )
+          $changed = @(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unexpected changes outside owned provision harness'
+          }
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath './scripts/owned_recovery_provision_review.ps1').Path,
+            [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) {
+            $errors | ForEach-Object { Write-Output $_.Message }
+            throw 'Provision script parse failed; no fixture created'
+          }
+          $output = @(& './scripts/owned_recovery_provision_review.ps1' -SelfTest)
+          $output | Write-Output
+          if ($output -cnotcontains 'OWNED_PROVISION_GUARD_CASES=21') {
+            throw 'Missing inert guard receipt; no fixture created'
+          }
+      - name: Verify owned source and output provisioning and read-only seal
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & './scripts/owned_recovery_provision_review.ps1' -ProvisionOnly -RunnerEnvironment '${{ runner.environment }}' | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'OWNED_RECOVERY_PROVISION_PROOF_PASS') {
+            throw 'Owned provision receipt unqualified; no recovery action'
+          }
