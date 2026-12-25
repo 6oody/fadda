@@ -30,8 +30,8 @@ if ($VerifyOwnedRepeatBenchmark) {
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
         $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
         $env:GITHUB_EVENT_NAME -cne 'push' -or
-        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-1048576-review-20261225' -or
-        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-1048576-review.yml@$env:GITHUB_REF" -or
+        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-1048576-native-seed-20261225' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-1048576-native-seed.yml@$env:GITHUB_REF" -or
         $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
         $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
         throw 'Invalid reviewed ordinary benchmark workflow context'
@@ -40,15 +40,21 @@ if ($VerifyOwnedRepeatBenchmark) {
     $reviewHead = (& git -C $checkout rev-parse HEAD | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $reviewHead -cne $env:GITHUB_SHA) { throw 'Reviewed benchmark checkout changed' }
     $reviewParent = (& git -C $checkout rev-parse 'HEAD^' | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne 'ebd364e65f472c93a04dd765e51837e79b943e33') {
-        throw 'Reviewed scale benchmark must be directly based on the verified owned 262,144-file review'
+    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne '44e2435820a153971313d5ae8c67f385992c6287') {
+        throw 'Reviewed native seed retry must be directly based on the recorded 1M setup refusal'
     }
     foreach ($name in @('FADDA_DATA_DIR', 'FADDA_CAPTURE_ANALYZE_METRICS', 'FADDA_CAPTURE_USN_FIXTURE',
-        'FADDA_CI_WALK_PROFILE', 'FADDA_CI_WALK_GUID', 'FADDA_CI_WALK_VARIANT', 'FADDA_CI_WALK_REPEAT_SLOT')) {
+        'FADDA_CI_WALK_PROFILE', 'FADDA_CI_WALK_GUID', 'FADDA_CI_WALK_VARIANT', 'FADDA_CI_WALK_REPEAT_SLOT',
+        'FADDA_REVIEW_SEED_BUDGET_MS')) {
         if (Test-Path -LiteralPath "Env:$name") { throw 'Unexpected inherited fixture environment' }
     }
     if ((Get-PSDrive -Name 'G' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath 'G:\')) {
         throw 'G: is already occupied; no reviewed benchmark image provisioned'
+    }
+    # The retry writer has exactly one built-in root; no arbitrary mount or path.
+    if ((Get-PSDrive -Name 'X' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath 'X:\') -or
+        $env:SystemDrive -eq 'X:') {
+        throw 'X: is occupied or is system; no reviewed benchmark image provisioned'
     }
     # Preflight only the local non-system runner-temp backing volume, not a
     # user or system drive. The two dynamic images have a combined 16640 MiB
@@ -72,6 +78,9 @@ if ($VerifyOwnedRepeatBenchmark) {
     # No new benchmark scope is substituted if the deadline is exceeded.
     $script:reviewStageClock = [Diagnostics.Stopwatch]::StartNew()
     $script:reviewSetupElapsedMs = $null
+    $script:reviewSeedGeneratorSha = $null
+    $script:reviewSeedProvisionElapsedMs = $null
+    $script:reviewSeedGeneratorExit = $null
     function Assert-ReviewedPerfBudget([switch]$Setup, [switch]$BeforeChild) {
         Assert-R39ReviewDeadline $script:reviewStageClock.Elapsed.TotalSeconds -Setup:$Setup -BeforeChild:$BeforeChild
     }
@@ -391,7 +400,9 @@ try {
     $data = New-DisposableNtfsVolume $dataImage $dataMiB 'FaddaPerfCache' 'G'
     if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfBudget -Setup }
     if ($data.DriveLetter -ne 'G') { throw 'Benchmark cache is not on verified G:' }
-    $scan = New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan'
+    $scan = if ($VerifyOwnedRepeatBenchmark) {
+        New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan' 'X'
+    } else { New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan' }
     if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfBudget -Setup }
     if ($scan.DriveLetter -eq $data.DriveLetter) { throw 'Scan and cache volumes must be distinct' }
     if ($VerifyOwnedRepeatBenchmark) {
@@ -440,13 +451,57 @@ try {
         Assert-OwnedReviewedPerfVolumes
         if (Test-Path -LiteralPath $fixture) { throw 'Refusing to reuse seed fixture subtree' }
         Assert-ReviewedPerfBudget -Setup
-    }
-    for ($group = 0; $group -lt $groups; $group++) {
-        if ($VerifyOwnedRepeatBenchmark -and $group % 128 -eq 0) { Assert-ReviewedPerfBudget -Setup }
-        $dir = Join-Path $fixture ('group-{0:D4}' -f $group)
-        [void][IO.Directory]::CreateDirectory($dir)
-        for ($file = 0; $file -lt $filesPerGroup; $file++) {
-            [IO.File]::WriteAllBytes((Join-Path $dir ('item-{0:D2}.bin' -f $file)), $payload)
+        if ($scan.DriveLetter -ne 'X' -or $fixture -cne 'X:\synthetic') {
+            throw 'Reviewed seed fixed owned root did not match'
+        }
+        $seedExe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\target\release\r39_review_seed.exe')).Path
+        $seedItem = Get-Item -LiteralPath $seedExe -Force
+        if ($seedItem.PSIsContainer -or ($seedItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Reviewed seed generator is not an ordinary executable'
+        }
+        $script:reviewSeedGeneratorSha = (Get-FileHash -LiteralPath $seedExe -Algorithm SHA256).Hash
+        Assert-OwnedReviewedPerfVolumes
+        Assert-ReviewedPerfBudget -Setup
+        # No Force and no reuse. The only child working directory is this newly
+        # created root of the independently owned, exact verified X: image.
+        [void](New-Item -Path $fixture -ItemType Directory -ErrorAction Stop)
+        Assert-OwnedReviewedPerfVolumes
+        $seedRootInfo = Get-Item -LiteralPath $fixture -Force
+        if (-not $seedRootInfo.PSIsContainer -or ($seedRootInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Reviewed seed root is not an ordinary directory'
+        }
+        Assert-ReviewedPerfBudget -Setup
+        # Reserve one additional second for spawn/return; no extension to the
+        # prior predeclared 420-second setup boundary.
+        $remaining = [int][Math]::Floor(419000 - $script:reviewStageClock.ElapsedMilliseconds)
+        if ($remaining -lt 1 -or $remaining -gt 419000) { throw 'Reviewed seed has no setup budget remaining' }
+        $env:FADDA_REVIEW_SEED_BUDGET_MS = [string]$remaining
+        $seedClock = [Diagnostics.Stopwatch]::StartNew()
+        $seedProcess = $null
+        try {
+            $seedProcess = Start-Process -FilePath $seedExe -WorkingDirectory $fixture -NoNewWindow -PassThru
+            $seedTimedOut = -not $seedProcess.WaitForExit($remaining)
+            if ($seedTimedOut) {
+                # Only this invocation's exact child; no search or other process.
+                $seedProcess.Kill()
+                $seedProcess.WaitForExit()
+            }
+            $script:reviewSeedGeneratorExit = $seedProcess.ExitCode
+            Assert-OwnedReviewedPerfVolumes
+            if ($seedTimedOut) { throw 'Reviewed seed generator exhausted remaining setup budget' }
+            if ($script:reviewSeedGeneratorExit -ne 0) { throw 'Reviewed seed generator refused or failed' }
+        } finally {
+            $script:reviewSeedProvisionElapsedMs = $seedClock.ElapsedMilliseconds
+            Remove-Item -LiteralPath 'Env:FADDA_REVIEW_SEED_BUDGET_MS' -ErrorAction SilentlyContinue
+            if ($null -ne $seedProcess) { $seedProcess.Dispose() }
+        }
+    } else {
+        for ($group = 0; $group -lt $groups; $group++) {
+            $dir = Join-Path $fixture ('group-{0:D4}' -f $group)
+            [void][IO.Directory]::CreateDirectory($dir)
+            for ($file = 0; $file -lt $filesPerGroup; $file++) {
+                [IO.File]::WriteAllBytes((Join-Path $dir ('item-{0:D2}.bin' -f $file)), $payload)
+            }
         }
     }
 
@@ -703,6 +758,9 @@ try {
             setup_deadline_seconds = 420
             stage_deadline_seconds = 1080
             before_child_reserve_seconds = 130
+            seed_generator_sha256 = $script:reviewSeedGeneratorSha
+            seed_generator_exit_code = $script:reviewSeedGeneratorExit
+            seed_provision_elapsed_ms = $script:reviewSeedProvisionElapsedMs
             setup_elapsed_ms = $script:reviewSetupElapsedMs
             guarded_stage_elapsed_ms = $script:reviewStageClock.ElapsedMilliseconds
             seed_name_length_manifest_sha256 = $reviewSeedManifestSha256
