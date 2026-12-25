@@ -1,0 +1,69 @@
+name: FAT name consumer evidence review
+on:
+  push:
+    branches: [dot/fadda-fat-name-consumer-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-consumer-projection:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact parent and narrow consumer diff
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'a68c70634eacfe971f7c4b3dc9ef2056c6adf0ce') {throw 'Wrong exact parent'}
+          $allowed=@('windows-fadda/crates/fadda-cli/src/main.rs','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-undelete/tests/fixtures/name_consumer_fixture.rs','.github/workflows/fat-name-consumer-review.yml','docs/wayfinder/fat-name-consumer-review.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected path'}}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs).Trim() -cne '8977233db6d845ee94151dd1fd1e4d133b23b4fb') {throw 'FAT name candidate changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '2e6d0f1209e646c9a54fea3e65cc0153fdad3574') {throw 'Recovery/writer source changed'}
+          Write-Output "BASELINE_SHA=a68c70634eacfe971f7c4b3dc9ef2056c6adf0ce"
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy,rustfmt
+      - name: Require exact nonzero pure formatter lookup and headless scene tests
+        run: |
+          function Invoke-Exact($package,$target,$name) {
+            Write-Output "NAMED_TEST_BEGIN $package $name"
+            $argsList = @('test','--locked','-p',$package) + $target + @($name,'--','--exact')
+            $out = cargo @argsList 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join "`n"
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Exact nonzero pure test failed: $name"}
+            Write-Output "NAMED_TEST_PASS $package $name"
+          }
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::quick_cli_residual_names_keep_five_fields_and_separate_notice'
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::cli_reviewed_lookup_refuses_unavailable_data_before_wrapper'
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::fat_exfat_residual_names_are_notes_not_original_paths_or_metadata_actions'
+          Invoke-Exact 'fadda-ui' @('--lib') 'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report'
+          Invoke-Exact 'fadda-ui' @('--lib') 'state::tests::undelete_discards_a_stale_source_or_mismatched_scan_response'
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_preview_labels_scan_evidence_without_expanding_the_sample'
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::recovery_badge_distinguishes_deep_fragment_from_quick_candidate'
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_empty_results_explain_why_without_offering_save'
+      - name: Lint UI and CLI
+        run: cargo clippy --locked -p fadda-ui -p fadda --all-targets -- -D warnings
+      - name: Verify committed formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) {throw 'Formatter failed'}
+            Write-Output "FMT_DIFF_BEGIN"
+            git diff --no-ext-diff --color=never
+            Write-Output "FMT_DIFF_END"
+            throw 'Formatting needed'
+          }

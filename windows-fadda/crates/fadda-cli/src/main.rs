@@ -1802,6 +1802,41 @@ fn report_startup_error(message: &str) {
     }
 }
 
+// Keep the existing five-field stdout record stable for scripted readers.
+fn format_quick_undelete_row(entry: &fadda_undelete::DeletedFileEntry) -> String {
+    format!(
+        "  {} | {} | {} bytes | {} | {}",
+        entry.id,
+        entry.recoverability.as_str(),
+        entry.size_bytes,
+        entry.name,
+        entry.original_path.as_deref().unwrap_or("-")
+    )
+}
+
+fn quick_undelete_name_notice(entries: &[fadda_undelete::DeletedFileEntry]) -> Option<&'static str> {
+    entries.iter().any(|entry| entry.original_path.is_none()).then_some(
+        "NOTE: '-' in the original-path field means unverified or unavailable. Names on those rows are residual or generated labels, not confirmed originals.",
+    )
+}
+
+// This is a pure second-stage CLI consumer gate on the current report. The
+// public recovery wrapper is not entered for known absent/unsupported data.
+fn admitted_undelete_entry<'a>(
+    entries: &'a [fadda_undelete::DeletedFileEntry],
+    id: &str,
+) -> Result<Option<&'a fadda_undelete::DeletedFileEntry>, &'static str> {
+    let Some(entry) = entries.iter().find(|entry| entry.id == id) else {
+        return Ok(None);
+    };
+    if entry.recoverability == fadda_undelete::Recoverability::Unrecoverable
+        || matches!(&entry.payload, fadda_undelete::PayloadLocation::Missing)
+    {
+        return Err("Entry is not available for saving from this scan result; no copy was saved");
+    }
+    Ok(Some(entry))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
@@ -1978,14 +2013,11 @@ fn main() {
                         rep.elapsed_ms
                     );
                     for f in &rep.files {
-                        println!(
-                            "  {} | {} | {} bytes | {} | {}",
-                            f.id,
-                            f.recoverability.as_str(),
-                            f.size_bytes,
-                            f.name,
-                            f.original_path.as_deref().unwrap_or("-")
-                        );
+                        println!("{}", format_quick_undelete_row(f));
+                    }
+                    // Inform a human without changing stdout's header or five-field rows.
+                    if let Some(note) = quick_undelete_name_notice(&rep.files) {
+                        eprintln!("{note}");
                     }
                 }
                 Err(err) => eprintln!("ERR: {err}"),
@@ -2032,8 +2064,8 @@ fn main() {
             };
             match scan {
                 Ok(rep) => {
-                    if let Some(entry) = rep.files.iter().find(|f| f.id == *entry_id) {
-                        match fadda_undelete::recover_entry_from_drive(entry, Path::new(dest)) {
+                    match admitted_undelete_entry(&rep.files, entry_id) {
+                        Ok(Some(entry)) => match fadda_undelete::recover_entry_from_drive(entry, Path::new(dest)) {
                             Ok(out) => println!(
                                 "OK: {} | {} bytes | sha256={}",
                                 out.output_path.display(),
@@ -2041,9 +2073,9 @@ fn main() {
                                 out.sha256
                             ),
                             Err(err) => eprintln!("ERR: {err}"),
-                        }
-                    } else {
-                        eprintln!("ERR: Entry {entry_id} not found on drive {drv}:");
+                        },
+                        Ok(None) => eprintln!("ERR: Entry {entry_id} not found on drive {drv}:"),
+                        Err(err) => eprintln!("ERR: {err}"),
                     }
                 }
                 Err(err) => eprintln!("ERR: {err}"),
@@ -2193,6 +2225,82 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use fadda_core::NtfsMetadataBreakdown;
+
+    mod fat_name_consumer_fixture {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../fadda-undelete/tests/fixtures/name_consumer_fixture.rs"));
+    }
+
+    #[test]
+    fn quick_cli_residual_names_keep_five_fields_and_separate_notice() {
+        use fadda_undelete::Recoverability;
+        let [fat, exfat] = fat_name_consumer_fixture::residual_name_reports();
+        for (report, expected) in [
+            (fat, [
+                "  fat32-0-3 | recoverable | 12 bytes | _HOTO.jpg | -",
+                "  fat32-1-4 | unrecoverable | 12 bytes | fat32-entry-1 | -",
+            ]),
+            (exfat, [
+                "  exfat-0-3 | recoverable | 12 bytes | تقرير.txt | -",
+                "  exfat-3-4 | unrecoverable | 12 bytes | exfat-entry-3 | -",
+            ]),
+        ] {
+            assert_eq!(report.files.len(), 2);
+            assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
+            assert_eq!(report.files[1].recoverability, Recoverability::Unrecoverable);
+            for (entry, expected) in report.files.iter().zip(expected) {
+                let line = format_quick_undelete_row(entry);
+                assert_eq!(line, expected);
+                assert_eq!(line.split(" | ").count(), 5);
+                assert!(entry.original_path.is_none());
+            }
+            let note = quick_undelete_name_notice(&report.files).unwrap();
+            assert!(note.starts_with("NOTE:"));
+            assert!(note.contains("unverified") && note.contains("not confirmed originals"));
+            // The original ordinary NTFS row contract is byte-for-byte unchanged.
+            let mut ordinary = report.files[0].clone();
+            ordinary.id = "mft-X-42".into();
+            ordinary.name = "synthetic.txt".into();
+            ordinary.original_path = Some(r"X:\Synthetic\synthetic.txt".into());
+            assert_eq!(
+                format_quick_undelete_row(&ordinary),
+                r"  mft-X-42 | recoverable | 12 bytes | synthetic.txt | X:\Synthetic\synthetic.txt"
+            );
+            assert!(quick_undelete_name_notice(&[ordinary]).is_none());
+        }
+        assert!(quick_undelete_name_notice(&[]).is_none());
+    }
+
+    #[test]
+    fn cli_reviewed_lookup_refuses_unavailable_data_before_wrapper() {
+        use fadda_undelete::{PayloadLocation, Recoverability};
+        for report in fat_name_consumer_fixture::residual_name_reports() {
+            let positive = &report.files[0];
+            let metadata = &report.files[1];
+            assert!(metadata.original_path.is_none());
+            assert_eq!(metadata.payload, PayloadLocation::Missing);
+            // The former ID-only predicate would locate this unavailable row.
+            let former_lookup = report.files.iter().find(|entry| entry.id == metadata.id);
+            assert_eq!(former_lookup.map(|entry| entry.id.as_str()), Some(metadata.id.as_str()));
+            assert!(admitted_undelete_entry(&report.files, &metadata.id).is_err());
+            let admitted = admitted_undelete_entry(&report.files, &positive.id).unwrap().unwrap();
+            assert!(std::ptr::eq(admitted, positive));
+            assert!(admitted_undelete_entry(&report.files, "synthetic-unknown-id").unwrap().is_none());
+
+            // Independent guards: deny Missing even with favorable classification,
+            // and deny Unrecoverable even when a synthetic payload happens to be present.
+            let mut absent = positive.clone();
+            absent.payload = PayloadLocation::Missing;
+            assert!(admitted_undelete_entry(std::slice::from_ref(&absent), &absent.id).is_err());
+            let mut refused = positive.clone();
+            refused.recoverability = Recoverability::Unrecoverable;
+            assert!(admitted_undelete_entry(std::slice::from_ref(&refused), &refused.id).is_err());
+            // Existing uncertain rows with a payload retain the prior CLI eligibility.
+            let mut uncertain = positive.clone();
+            uncertain.recoverability = Recoverability::PartiallyOverwritten;
+            assert!(admitted_undelete_entry(std::slice::from_ref(&uncertain), &uncertain.id).unwrap().is_some());
+        }
+        // No scan command, raw reader or recovery wrapper called in this test.
+    }
 
     #[test]
     fn engine_startup_preserves_error_stage_and_exact_existing_message() {

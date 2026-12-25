@@ -12054,6 +12054,85 @@ mod tests {
         }
     }
 
+    mod fat_name_consumer_fixture {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../fadda-undelete/tests/fixtures/name_consumer_fixture.rs"));
+    }
+
+    #[test]
+    fn fat_exfat_residual_names_are_notes_not_original_paths_or_metadata_actions() {
+        use crate::state::WorkerEvent;
+        for report in fat_name_consumer_fixture::residual_name_reports() {
+            assert_eq!((report.recoverable_count, report.unrecoverable_count), (1, 1));
+            let positive = &report.files[0];
+            let metadata = &report.files[1];
+            assert!(positive.original_path.is_none());
+            assert!(metadata.original_path.is_none());
+            assert_eq!(metadata.recoverability, Recoverability::Unrecoverable);
+            assert_eq!(metadata.payload, fadda_undelete::PayloadLocation::Missing);
+
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            state.tab = ActiveTab::Undelete;
+            state.undelete_subtab = UndeleteSubTab::Recovery;
+            let mut source = state.drives[0].clone();
+            source.letter = report.drive_letter.clone();
+            source.filesystem = (if report.drive_letter == "E" { "FAT32" } else { "exFAT" }).into();
+            source.is_system_drive = false;
+            state.drives[0] = source;
+            state.set_undelete_source_drive(report.drive_letter.clone());
+            state.undelete_dest_dir = r"G:\Synthetic".into();
+            // Even an unfiltered report injected into state cannot make an
+            // unavailable row actionable; the real worker filters it first.
+            state.undelete_report = Some(report.clone());
+            assert_eq!(state.visible_undelete_entries().count(), 1);
+            state.toggle_undelete_entry(metadata.id.clone());
+            assert!(!state.toggle_undelete_preview(metadata.id.clone()));
+            assert!(state.undelete_entries_to_recover().is_empty());
+            state.toggle_visible_undelete_entries();
+            let selected = state.undelete_entries_to_recover();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].id, positive.id);
+
+            let fake_original = format!(r"{}:\{}", report.drive_letter, positive.name);
+            for width in [640.0, 820.0, 1060.0] {
+                let scene = build_scene(&state, width, 1400.0, None, None);
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == &positive.name
+                )));
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, rtl: true, .. } if text == &positive.note_ar
+                )));
+                assert!(!scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == &metadata.name
+                        || text == &metadata.note_ar || text == &fake_original
+                )));
+                assert!(scene.hits.iter().any(|hit| matches!(
+                    &hit.action, UiAction::ToggleUndeleteSelect(id) if id == &positive.id
+                )));
+                assert!(scene.hits.iter().any(|hit| matches!(
+                    &hit.action, UiAction::ToggleUndeletePreview(id) if id == &positive.id
+                )));
+                assert!(!scene.hits.iter().any(|hit| matches!(
+                    &hit.action, UiAction::ToggleUndeleteSelect(id)
+                    | UiAction::ToggleUndeletePreview(id) if id == &metadata.id
+                )));
+                assert!(scene.recovery_preview_openers.iter().all(|(id, _)| id != &metadata.id));
+            }
+            // Exercise the actual accepted worker-event shape without starting a worker.
+            let mut filtered = report.clone();
+            filtered.files.retain(|entry| entry.recoverability != Recoverability::Unrecoverable);
+            state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: report.drive_letter.clone() });
+            state.apply_event(WorkerEvent::UndeleteScanned(Ok(filtered)));
+            let accepted = state.scoped_undelete_report().unwrap();
+            assert_eq!(accepted.files.len(), 1);
+            assert_eq!(accepted.unrecoverable_count, 1);
+            assert_eq!(state.visible_undelete_entries().next().unwrap().id, positive.id);
+            assert!(state.undelete_entries_to_recover().is_empty());
+            state.set_undelete_source_drive("G".into());
+            assert!(state.scoped_undelete_report().is_none());
+            assert!(state.undelete_entries_to_recover().is_empty());
+        }
+    }
+
     #[test]
     fn compact_recovery_empty_results_explain_why_without_offering_save() {
         use crate::state::WorkerEvent;
