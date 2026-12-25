@@ -3685,9 +3685,18 @@ mod tests {
         let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
         let retired_press = host.pressed.take();
         assert_eq!(host.matching_pointer_release(retired_press, x, y), None);
-        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), Some(action.clone()));
-        assert_eq!(host.matching_pointer_release(Some(focus.clone()), x, y), None);
-        assert_eq!(host.matching_pointer_release(Some(action.clone()), -1.0, -1.0), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            Some(action.clone())
+        );
+        assert_eq!(
+            host.matching_pointer_release(Some(focus.clone()), x, y),
+            None
+        );
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), -1.0, -1.0),
+            None
+        );
 
         // An empty worker poll retains the ordinary current pointer frame.
         host.pressed = Some(action.clone());
@@ -3719,7 +3728,10 @@ mod tests {
         assert!(host.last_scene.is_none());
         assert!(host.pressed.is_none() && host.hovered.is_none());
         assert_eq!(host.invalidation_requests.get(), before + 1);
-        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            None
+        );
 
         // Failure of acquisition or EndDraw uses this same publication gate.
         // Inject None, not a pretend D2D error or actual failed draw.
@@ -3781,7 +3793,10 @@ mod tests {
         assert!(host.keyboard_focus.is_none());
         assert!(host.last_scene.is_none());
         assert!(host.pressed.is_none() && host.hovered.is_none());
-        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            None
+        );
         let frame = host.prepare_paint_scene();
         assert!(!frame.hits.iter().any(|hit| hit.action == action));
         host.publish_pointer_scene(Some(frame));
@@ -3817,7 +3832,9 @@ mod tests {
             })
             .expect("visible focus target in clamped fixture");
         host.keyboard_focus = Some(focus.clone());
-        expected.cmds.push(DrawCmd::PushClip(expected.content_viewport));
+        expected
+            .cmds
+            .push(DrawCmd::PushClip(expected.content_viewport));
         expected.cmds.push(overlay);
         expected.cmds.push(DrawCmd::PopClip);
 
