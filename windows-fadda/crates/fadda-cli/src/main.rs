@@ -1814,7 +1814,9 @@ fn format_quick_undelete_row(entry: &fadda_undelete::DeletedFileEntry) -> String
     )
 }
 
-fn quick_undelete_name_notice(entries: &[fadda_undelete::DeletedFileEntry]) -> Option<&'static str> {
+fn quick_undelete_name_notice(
+    entries: &[fadda_undelete::DeletedFileEntry],
+) -> Option<&'static str> {
     entries.iter().any(|entry| entry.original_path.is_none()).then_some(
         "NOTE: '-' in the original-path field means unverified or unavailable. Names on those rows are residual or generated labels, not confirmed originals.",
     )
@@ -2063,9 +2065,9 @@ fn main() {
                 fadda_undelete::scan_drive_quick(drv, 500)
             };
             match scan {
-                Ok(rep) => {
-                    match admitted_undelete_entry(&rep.files, entry_id) {
-                        Ok(Some(entry)) => match fadda_undelete::recover_entry_from_drive(entry, Path::new(dest)) {
+                Ok(rep) => match admitted_undelete_entry(&rep.files, entry_id) {
+                    Ok(Some(entry)) => {
+                        match fadda_undelete::recover_entry_from_drive(entry, Path::new(dest)) {
                             Ok(out) => println!(
                                 "OK: {} | {} bytes | sha256={}",
                                 out.output_path.display(),
@@ -2073,11 +2075,11 @@ fn main() {
                                 out.sha256
                             ),
                             Err(err) => eprintln!("ERR: {err}"),
-                        },
-                        Ok(None) => eprintln!("ERR: Entry {entry_id} not found on drive {drv}:"),
-                        Err(err) => eprintln!("ERR: {err}"),
+                        }
                     }
-                }
+                    Ok(None) => eprintln!("ERR: Entry {entry_id} not found on drive {drv}:"),
+                    Err(err) => eprintln!("ERR: {err}"),
+                },
                 Err(err) => eprintln!("ERR: {err}"),
             }
             return;
@@ -2227,7 +2229,10 @@ mod tests {
     use fadda_core::NtfsMetadataBreakdown;
 
     mod fat_name_consumer_fixture {
-        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../fadda-undelete/tests/fixtures/name_consumer_fixture.rs"));
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fadda-undelete/tests/fixtures/name_consumer_fixture.rs"
+        ));
     }
 
     #[test]
@@ -2235,18 +2240,27 @@ mod tests {
         use fadda_undelete::Recoverability;
         let [fat, exfat] = fat_name_consumer_fixture::residual_name_reports();
         for (report, expected) in [
-            (fat, [
-                "  fat32-0-3 | recoverable | 12 bytes | _HOTO.jpg | -",
-                "  fat32-1-4 | unrecoverable | 12 bytes | fat32-entry-1 | -",
-            ]),
-            (exfat, [
-                "  exfat-0-3 | recoverable | 12 bytes | تقرير.txt | -",
-                "  exfat-3-4 | unrecoverable | 12 bytes | exfat-entry-3 | -",
-            ]),
+            (
+                fat,
+                [
+                    "  fat32-0-3 | recoverable | 12 bytes | _HOTO.jpg | -",
+                    "  fat32-1-4 | unrecoverable | 12 bytes | fat32-entry-1 | -",
+                ],
+            ),
+            (
+                exfat,
+                [
+                    "  exfat-0-3 | recoverable | 12 bytes | تقرير.txt | -",
+                    "  exfat-3-4 | unrecoverable | 12 bytes | exfat-entry-3 | -",
+                ],
+            ),
         ] {
             assert_eq!(report.files.len(), 2);
             assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
-            assert_eq!(report.files[1].recoverability, Recoverability::Unrecoverable);
+            assert_eq!(
+                report.files[1].recoverability,
+                Recoverability::Unrecoverable
+            );
             for (entry, expected) in report.files.iter().zip(expected) {
                 let line = format_quick_undelete_row(entry);
                 assert_eq!(line, expected);
@@ -2280,11 +2294,20 @@ mod tests {
             assert_eq!(metadata.payload, PayloadLocation::Missing);
             // The former ID-only predicate would locate this unavailable row.
             let former_lookup = report.files.iter().find(|entry| entry.id == metadata.id);
-            assert_eq!(former_lookup.map(|entry| entry.id.as_str()), Some(metadata.id.as_str()));
+            assert_eq!(
+                former_lookup.map(|entry| entry.id.as_str()),
+                Some(metadata.id.as_str())
+            );
             assert!(admitted_undelete_entry(&report.files, &metadata.id).is_err());
-            let admitted = admitted_undelete_entry(&report.files, &positive.id).unwrap().unwrap();
+            let admitted = admitted_undelete_entry(&report.files, &positive.id)
+                .unwrap()
+                .unwrap();
             assert!(std::ptr::eq(admitted, positive));
-            assert!(admitted_undelete_entry(&report.files, "synthetic-unknown-id").unwrap().is_none());
+            assert!(
+                admitted_undelete_entry(&report.files, "synthetic-unknown-id")
+                    .unwrap()
+                    .is_none()
+            );
 
             // Independent guards: deny Missing even with favorable classification,
             // and deny Unrecoverable even when a synthetic payload happens to be present.
@@ -2297,7 +2320,11 @@ mod tests {
             // Existing uncertain rows with a payload retain the prior CLI eligibility.
             let mut uncertain = positive.clone();
             uncertain.recoverability = Recoverability::PartiallyOverwritten;
-            assert!(admitted_undelete_entry(std::slice::from_ref(&uncertain), &uncertain.id).unwrap().is_some());
+            assert!(
+                admitted_undelete_entry(std::slice::from_ref(&uncertain), &uncertain.id)
+                    .unwrap()
+                    .is_some()
+            );
         }
         // No scan command, raw reader or recovery wrapper called in this test.
     }

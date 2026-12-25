@@ -12055,14 +12055,20 @@ mod tests {
     }
 
     mod fat_name_consumer_fixture {
-        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../fadda-undelete/tests/fixtures/name_consumer_fixture.rs"));
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fadda-undelete/tests/fixtures/name_consumer_fixture.rs"
+        ));
     }
 
     #[test]
     fn fat_exfat_residual_names_are_notes_not_original_paths_or_metadata_actions() {
         use crate::state::WorkerEvent;
         for report in fat_name_consumer_fixture::residual_name_reports() {
-            assert_eq!((report.recoverable_count, report.unrecoverable_count), (1, 1));
+            assert_eq!(
+                (report.recoverable_count, report.unrecoverable_count),
+                (1, 1)
+            );
             let positive = &report.files[0];
             let metadata = &report.files[1];
             assert!(positive.original_path.is_none());
@@ -12075,7 +12081,12 @@ mod tests {
             state.undelete_subtab = UndeleteSubTab::Recovery;
             let mut source = state.drives[0].clone();
             source.letter = report.drive_letter.clone();
-            source.filesystem = (if report.drive_letter == "E" { "FAT32" } else { "exFAT" }).into();
+            source.filesystem = (if report.drive_letter == "E" {
+                "FAT32"
+            } else {
+                "exFAT"
+            })
+            .into();
             source.is_system_drive = false;
             state.drives[0] = source;
             state.set_undelete_source_drive(report.drive_letter.clone());
@@ -12115,17 +12126,27 @@ mod tests {
                     &hit.action, UiAction::ToggleUndeleteSelect(id)
                     | UiAction::ToggleUndeletePreview(id) if id == &metadata.id
                 )));
-                assert!(scene.recovery_preview_openers.iter().all(|(id, _)| id != &metadata.id));
+                assert!(scene
+                    .recovery_preview_openers
+                    .iter()
+                    .all(|(id, _)| id != &metadata.id));
             }
             // Exercise the actual accepted worker-event shape without starting a worker.
             let mut filtered = report.clone();
-            filtered.files.retain(|entry| entry.recoverability != Recoverability::Unrecoverable);
-            state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: report.drive_letter.clone() });
+            filtered
+                .files
+                .retain(|entry| entry.recoverability != Recoverability::Unrecoverable);
+            state.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: report.drive_letter.clone(),
+            });
             state.apply_event(WorkerEvent::UndeleteScanned(Ok(filtered)));
             let accepted = state.scoped_undelete_report().unwrap();
             assert_eq!(accepted.files.len(), 1);
             assert_eq!(accepted.unrecoverable_count, 1);
-            assert_eq!(state.visible_undelete_entries().next().unwrap().id, positive.id);
+            assert_eq!(
+                state.visible_undelete_entries().next().unwrap().id,
+                positive.id
+            );
             assert!(state.undelete_entries_to_recover().is_empty());
             state.set_undelete_source_drive("G".into());
             assert!(state.scoped_undelete_report().is_none());
