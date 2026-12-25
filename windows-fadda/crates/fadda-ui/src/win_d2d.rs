@@ -7304,10 +7304,13 @@ mod tests {
         st.tab = ActiveTab::Transfer;
         st.transfer_loaded = true;
         st.appmove_target_drive = "H".into();
-        st.apply_drives(vec![
-            crate::state::archive_test_drive("C"),
-            crate::state::archive_test_drive("H"),
-        ], false);
+        st.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("H"),
+            ],
+            false,
+        );
         st.confirm_archive_destination("H");
         st.apply_event(WorkerEvent::BackupDone {
             result: Ok(fadda_mover::BackupOutcome {
@@ -7325,34 +7328,74 @@ mod tests {
             }],
         });
         let find_rect = |scene: &Scene, value: &str| {
-            scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, .. } if text == value => Some(*rect),
-                _ => None,
-            }).unwrap_or_else(|| panic!("missing handoff or local folder text: {value}"))
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == value => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing handoff or local folder text: {value}"))
         };
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             st.theme = theme;
-            for (w,h) in [(640.0,460.0),(800.0,500.0),(1060.0,720.0)] {
+            for (w, h) in [(640.0, 460.0), (800.0, 500.0), (1060.0, 720.0)] {
                 st.set_current_scroll(0.0);
-                let top = build_scene(&st,w,h,None,None);
-                let title = find_rect(&top,TITLE);
-                st.set_current_scroll((title.y-16.0).clamp(0.0,top.max_scroll));
-                let scene = build_scene(&st,w,h,None,None);
-                assert_ordered_text_fits(&scene,"archive handoff title",&[(TITLE,true)],false);
-                assert_ordered_text_fits(&scene,"archive manual handoff steps",&ROWS,true);
+                let top = build_scene(&st, w, h, None, None);
+                let title = find_rect(&top, TITLE);
+                st.set_current_scroll((title.y - 16.0).clamp(0.0, top.max_scroll));
+                let scene = build_scene(&st, w, h, None, None);
+                assert_ordered_text_fits(&scene, "archive handoff title", &[(TITLE, true)], false);
+                assert_ordered_text_fits(&scene, "archive manual handoff steps", &ROWS, true);
 
                 st.set_current_scroll(0.0);
-                let top = build_scene(&st,w,h,None,None);
-                let search = find_rect(&top,SEARCH_LABEL);
-                st.set_current_scroll((search.y-16.0).clamp(0.0,top.max_scroll));
-                let scene = build_scene(&st,w,h,None,None);
-                assert_ordered_text_fits(&scene,"local search vs restore directory labels",&[(SEARCH_LABEL,true),(RESTORE_LABEL,true)],false);
-                assert_ordered_text_fits(&scene,"local search vs restore directory values",&[
-                    (r"G:\ReceiverFixture\backups",false),
-                    (r"H:\FaddaRestored",false),
-                ],true);
+                let top = build_scene(&st, w, h, None, None);
+                let search = find_rect(&top, SEARCH_LABEL);
+                st.set_current_scroll((search.y - 16.0).clamp(0.0, top.max_scroll));
+                let scene = build_scene(&st, w, h, None, None);
+                assert_ordered_text_fits(
+                    &scene,
+                    "local search vs restore directory labels",
+                    &[(SEARCH_LABEL, true), (RESTORE_LABEL, true)],
+                    false,
+                );
+                assert_ordered_text_fits(
+                    &scene,
+                    "local search vs restore directory values",
+                    &[
+                        (r"G:\ReceiverFixture\backups", false),
+                        (r"H:\FaddaRestored", false),
+                    ],
+                    true,
+                );
             }
         }
+
+        // The short-path compaction must not truncate or elide the configured
+        // directory when an ordinary longer display path needs wrapping.
+        st.storage_root_display =
+            r"G:\ReceiverFixture\folder one\folder two\مجلد تجريبي\long local folder\more folders"
+                .into();
+        let expected = format!(r"{}\backups", st.storage_root_display);
+        st.set_current_scroll(0.0);
+        let top = build_scene(&st, 640.0, 460.0, None, None);
+        let search = find_rect(&top, SEARCH_LABEL);
+        let path = find_rect(&top, &expected);
+        assert!(path.h > 20.0);
+        st.set_current_scroll((search.y - 16.0).clamp(0.0, top.max_scroll));
+        let scene = build_scene(&st, 640.0, 460.0, None, None);
+        assert_ordered_text_fits(
+            &scene,
+            "long current-PC search folder",
+            &[(expected.as_str(), false)],
+            true,
+        );
+        assert_ordered_text_fits(
+            &scene,
+            "separate current-PC search and prospective output labels",
+            &[(SEARCH_LABEL, true), (RESTORE_LABEL, true)],
+            false,
+        );
     }
 
     #[test]

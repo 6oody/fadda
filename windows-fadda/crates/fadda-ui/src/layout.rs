@@ -5513,20 +5513,28 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             let path_height = |display: &str| {
                 let chars_per_line = (((w - 32.0) / 16.0) as usize).max(1);
-                let lines = display.encode_utf16().count().div_ceil(chars_per_line) + 1;
-                (lines as f32 * 17.0).max(22.0)
+                let units = display.encode_utf16().count();
+                if units <= chars_per_line {
+                    // Ordinary short paths fit on one line under the same
+                    // conservative width estimate. Keep the first Restore CTA
+                    // reachable without hiding either directory role.
+                    20.0
+                } else {
+                    let lines = units.div_ceil(chars_per_line) + 1;
+                    (lines as f32 * 17.0).max(22.0)
+                }
             };
             let list_h = path_height(&list_display);
             let restore_h = path_height(&restore_display);
-            let list_value_y = 96.0;
+            let list_value_y = 94.0;
             let list_bottom = list_value_y + list_h;
-            let restore_label_y = list_bottom + 4.0;
-            let restore_value_y = restore_label_y + 20.0;
-            let capacity_y = restore_value_y + restore_h + 3.0;
+            let restore_label_y = list_bottom + 2.0;
+            let restore_value_y = restore_label_y + 18.0;
+            let capacity_y = restore_value_y + restore_h + 2.0;
             let heading_h = if count == 0 {
                 list_bottom + 10.0
             } else {
-                capacity_y + 26.0
+                capacity_y + 24.0
             };
             let card = Rect::new(x, y, w, heading_h + count as f32 * row_h);
             b.card(card);
@@ -10342,14 +10350,29 @@ mod tests {
             assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
             previous = rect.bottom();
         }
-        let guidance = Rect::new(title.x - 16.0, title.y - 8.0, title.w + 32.0, previous - title.y + 16.0);
-        assert!(scene.hits.iter().all(|hit| hit.rect.intersect(guidance).is_none()));
-        assert!(scene.keyboard_targets.iter().all(|hit| hit.rect.intersect(guidance).is_none()));
+        let guidance = Rect::new(
+            title.x - 16.0,
+            title.y - 8.0,
+            title.w + 32.0,
+            previous - title.y + 16.0,
+        );
+        assert!(scene
+            .hits
+            .iter()
+            .all(|hit| hit.rect.intersect(guidance).is_none()));
+        assert!(scene
+            .keyboard_targets
+            .iter()
+            .all(|hit| hit.rect.intersect(guidance).is_none()));
 
         state.transfer_busy = true;
         assert!(!has_guide(&state));
         state.transfer_busy = false;
-        for subtab in [TransferSubTab::LanTransfer, TransferSubTab::DataRescue, TransferSubTab::ProductKeys] {
+        for subtab in [
+            TransferSubTab::LanTransfer,
+            TransferSubTab::DataRescue,
+            TransferSubTab::ProductKeys,
+        ] {
             state.transfer_subtab = subtab;
             assert!(!has_guide(&state));
         }
@@ -10379,13 +10402,19 @@ mod tests {
         state.tab = ActiveTab::Transfer;
         state.transfer_loaded = true;
         state.appmove_target_drive = "H".into();
-        state.apply_drives(vec![
-            crate::state::archive_test_drive("C"),
-            crate::state::archive_test_drive("H"),
-        ], false);
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("H"),
+            ],
+            false,
+        );
         let list = Path::new(&state.storage_root_display).join("backups");
-        let restore_dir = if cfg!(windows) { PathBuf::from(r"H:\FaddaRestored") }
-            else { Path::new(&state.storage_root_display).join("restored") };
+        let restore_dir = if cfg!(windows) {
+            PathBuf::from(r"H:\FaddaRestored")
+        } else {
+            Path::new(&state.storage_root_display).join("restored")
+        };
         let list_display = list.to_string_lossy();
         let restore_display = restore_dir.to_string_lossy();
         assert_ne!(list_display, restore_display);
@@ -10398,7 +10427,8 @@ mod tests {
         };
 
         let empty = build(&state);
-        let label = find(&empty, ARCHIVE_LIST_DIRECTORY_LABEL).expect("configured local search directory");
+        let label =
+            find(&empty, ARCHIVE_LIST_DIRECTORY_LABEL).expect("configured local search directory");
         let path = find(&empty, &list_display).expect("list folder, even when no rows");
         assert!(label.bottom() <= path.y);
         assert_eq!(empty.content_viewport.intersect(path), Some(path));
@@ -10417,6 +10447,19 @@ mod tests {
         let proposed = build(&state);
         assert!(proposed.hits.iter().all(|hit| hit.action != action));
         state.confirm_archive_destination("H");
+        // Preserve the complete ordinary first-page Restore CTA, not merely
+        // the existence of an offscreen action.
+        let first_page = build_scene(&state, 820.0, 600.0, None, None);
+        let first_button = first_page
+            .hits
+            .iter()
+            .find(|hit| hit.action == action)
+            .expect("ordinary first-page Restore remains visible");
+        assert_eq!((first_button.rect.w, first_button.rect.h), (118.0, 32.0));
+        assert_eq!(
+            first_page.content_viewport.intersect(first_button.rect),
+            Some(first_button.rect)
+        );
         let top = build(&state);
         let list_label = find(&top, ARCHIVE_LIST_DIRECTORY_LABEL).unwrap();
         let list_value = find(&top, &list_display).unwrap();
@@ -10426,12 +10469,23 @@ mod tests {
         assert!(restore_label.bottom() <= restore_value.y);
         assert!(find(&top, ARCHIVE_HANDOFF_TITLE).is_none());
         let restore_button_text = find(&top, "استعادة النسخة").unwrap();
-        state.set_current_scroll((restore_button_text.bottom() + 8.0 - top.content_viewport.bottom()).clamp(0.0, top.max_scroll));
+        state.set_current_scroll(
+            (restore_button_text.bottom() + 8.0 - top.content_viewport.bottom())
+                .clamp(0.0, top.max_scroll),
+        );
         let ready = build(&state);
-        let button = ready.hits.iter().find(|hit| hit.action == action).expect("existing exact listed Restore remains reachable").rect;
+        let button = ready
+            .hits
+            .iter()
+            .find(|hit| hit.action == action)
+            .expect("existing exact listed Restore remains reachable")
+            .rect;
         assert_eq!((button.w, button.h), (118.0, 32.0));
         assert_eq!(ready.content_viewport.intersect(button), Some(button));
-        assert_eq!(ready.hit_test(button.x+4.0, button.y+4.0), Some(&action));
+        assert_eq!(
+            ready.hit_test(button.x + 4.0, button.y + 4.0),
+            Some(&action)
+        );
 
         state.transfer_busy = true;
         let busy = build(&state);
