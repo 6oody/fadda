@@ -127,7 +127,9 @@ impl TransferTextRole {
             HomeScopeNotice => (13.5, 1.0, TextWeight::Regular, true, TextAlign::Right),
             HomeGroupHeading => (12.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             HomeTaskTitle => (15.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
-            HomeTaskDetail | HomeDisclosureDetail => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            HomeTaskDetail | HomeDisclosureDetail => {
+                (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
             HomeDisclosureTitle => (14.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             HomeDisclosureState => (11.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             HomeStatusNotice => (12.5, 1.0, TextWeight::Regular, true, TextAlign::Right),
@@ -525,22 +527,42 @@ mod tests {
 
     #[test]
     fn home_content_roles_scale_titles_scope_and_task_readouts_without_losing_rtl() {
-        for (index, percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate() {
-            let scale=TextScale::from_percent(percent).unwrap();
+        for (index, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
+            let scale = TextScale::from_percent(percent).unwrap();
             for (role, expected, weight) in [
-                (HomePageTitle,[240,300,390,240],TextWeight::Bold),
-                (HomeScopeNotice,[135,203,304,135],TextWeight::Regular),
-                (HomeGroupHeading,[125,188,281,125],TextWeight::SemiBold),
-                (HomeTaskTitle,[150,225,338,150],TextWeight::SemiBold),
-                (HomeTaskDetail,[120,180,270,120],TextWeight::Regular),
-                (HomeDisclosureTitle,[145,218,326,145],TextWeight::SemiBold),
-                (HomeDisclosureDetail,[120,180,270,120],TextWeight::Regular),
-                (HomeDisclosureState,[115,173,259,115],TextWeight::SemiBold),
-                (HomeStatusNotice,[125,188,281,125],TextWeight::Regular),
+                (HomePageTitle, [240, 300, 390, 240], TextWeight::Bold),
+                (HomeScopeNotice, [135, 203, 304, 135], TextWeight::Regular),
+                (HomeGroupHeading, [125, 188, 281, 125], TextWeight::SemiBold),
+                (HomeTaskTitle, [150, 225, 338, 150], TextWeight::SemiBold),
+                (HomeTaskDetail, [120, 180, 270, 120], TextWeight::Regular),
+                (
+                    HomeDisclosureTitle,
+                    [145, 218, 326, 145],
+                    TextWeight::SemiBold,
+                ),
+                (
+                    HomeDisclosureDetail,
+                    [120, 180, 270, 120],
+                    TextWeight::Regular,
+                ),
+                (
+                    HomeDisclosureState,
+                    [115, 173, 259, 115],
+                    TextWeight::SemiBold,
+                ),
+                (HomeStatusNotice, [125, 188, 281, 125], TextWeight::Regular),
             ] {
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths,style.rtl,style.weight,style.align,style.full_wrap),
-                    (expected[index],true,weight,TextAlign::Right,true));
+                let style = role.style(scale);
+                assert_eq!(
+                    (
+                        style.size_tenths,
+                        style.rtl,
+                        style.weight,
+                        style.align,
+                        style.full_wrap
+                    ),
+                    (expected[index], true, weight, TextAlign::Right, true)
+                );
             }
         }
     }
