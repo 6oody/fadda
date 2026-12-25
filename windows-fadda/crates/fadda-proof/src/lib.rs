@@ -6,6 +6,10 @@
 //! WinSxS, Recycle Bin, Prefetch, Installer $PatchCache$, System Restore) are emitted strictly
 //! as `VerdictTier::Review` with NO `ProvenSafeToken`.
 
+// Explicitly hosted, ignored-by-default owned fixture pilot. No product API.
+#[cfg(all(test, windows))]
+mod owned_cache_review_pilot;
+
 use fadda_core::{AiSuggestion, AnalyzedItem, NetRefLabel, NetRefVerdict, VerdictTier};
 use fadda_guard::{normalize_path_lower, HardGuard};
 use std::fs;
