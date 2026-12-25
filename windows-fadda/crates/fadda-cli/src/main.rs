@@ -195,6 +195,31 @@ fn json_escape(s: &str) -> String {
 
 /// Write deduplicated shadow report lines atomically (temp file -> rename) so each Found-by-AI
 /// item is logged exactly once per analyze run without accumulating cross-run duplicates.
+// Presentation-only: no new evidence or selection authority. In this policy
+// experiment path-defined categories are review observations, not auto-rebuild
+// proof; avoid advertising the old category's optimistic copy.
+fn analysis_observation_reason(
+    tier: &VerdictTier,
+    rule: Option<&RebuildRule>,
+    ai: Option<&AiSuggestion>,
+    newest_mtime_secs: u64,
+    now_secs: u64,
+) -> (String, String) {
+    if matches!(tier, VerdictTier::Review | VerdictTier::FoundByAi) {
+        let (ar, en) = fadda_proof::review_detail::indexed_reason_copy(
+            rule.map(|r| r.id), newest_mtime_secs, now_secs,
+        );
+        return (ar.into(), en.into());
+    }
+    if let Some(r) = rule {
+        (r.reason_ar.to_string(), r.reason_en.to_string())
+    } else if let Some(a) = ai {
+        (a.explanation_ar.clone(), a.explanation_en.clone())
+    } else {
+        ("عنصر قابل للمراجعة".into(), "Review candidate".into())
+    }
+}
+
 fn write_shadow_report_atomic(path: &Path, lines: &[String]) {
     let tmp = path.with_extension("jsonl.tmp");
     if let Ok(f) = File::create(&tmp) {
@@ -955,13 +980,9 @@ impl Engine {
                 continue;
             }
 
-            let (reason_ar, reason_en) = if let Some(r) = rule {
-                (r.reason_ar.to_string(), r.reason_en.to_string())
-            } else if let Some(ref a) = ai_res {
-                (a.explanation_ar.clone(), a.explanation_en.clone())
-            } else {
-                ("عنصر قابل للمراجعة".into(), "Review candidate".into())
-            };
+            let (reason_ar, reason_en) = analysis_observation_reason(
+                &tier, rule, ai_res.as_ref(), agg.newest_mtime_secs, now_secs,
+            );
 
             if let Some(t) = tok {
                 tokens.push(t);
@@ -2185,6 +2206,22 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn analysis_review_reason_uses_uncertainty_not_automatic_rebuild_claim() {
+        let rule = super::RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+        ).expect("documented category fixture");
+        let (_, en) = super::analysis_observation_reason(
+            &super::VerdictTier::Review, Some(rule), None, 80, 100,
+        );
+        assert!(en.contains("unconfirmed"));
+        assert!(!en.contains("automatically"));
+        let (_, en) = super::analysis_observation_reason(
+            &super::VerdictTier::FoundByAi, None, None, 0, 100,
+        );
+        assert_eq!(en, "The contents are unconfirmed.");
+    }
+
     use super::*;
     use fadda_core::NtfsMetadataBreakdown;
 

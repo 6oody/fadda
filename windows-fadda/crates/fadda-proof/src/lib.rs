@@ -1,10 +1,13 @@
-//! P1 Rebuild Proof + v3 §4.2 Merge Table + System-Level REVIEW Category Probe.
-//! CRITICAL INVARIANT: `ProvenSafeToken` has a private constructor and can ONLY be minted here
-//! after Guard Pass + Rebuild Proof Pass + AI >= 0.98 + Internet no veto.
-//! `fadda-exec` requires `ProvenSafeToken` for any SAFE deletion.
+//! P1 Recommendation Evidence + System-Level REVIEW Category Probe.
+//! CRITICAL INVARIANT: `ProvenSafeToken` remains opaque and required by fadda-exec.
+//! Current path/tag rules, indexed age, AI and references do not establish
+//! independent ownership, inactive use, or rebuild availability. They cannot
+//! mint or reauthorize a SAFE cleanup. Preserve review observations only.
 //! System categories requiring OS APIs or user consent (hiberfil.sys, pagefile.sys, Windows.old,
 //! WinSxS, Recycle Bin, Prefetch, Installer $PatchCache$, System Restore) are emitted strictly
 //! as `VerdictTier::Review` with NO `ProvenSafeToken`.
+
+pub mod review_detail;
 
 use fadda_core::{AiSuggestion, AnalyzedItem, NetRefLabel, NetRefVerdict, VerdictTier};
 use fadda_guard::{normalize_path_lower, HardGuard};
@@ -20,6 +23,7 @@ fn cache_dir_tag_digest(bytes: &[u8]) -> Option<[u8; 32]> {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Legacy evidence can be inspected in tests, never minted.
 enum RebuildEvidence {
     Rule(&'static RebuildRule),
     // Kept as a legacy evidence type so revalidation can explicitly refuse
@@ -31,17 +35,17 @@ enum RebuildEvidence {
 impl RebuildEvidence {
     fn matches_current_at(
         &self,
-        norm: &str,
-        check_guard: impl FnOnce() -> bool,
-        current_tag: impl FnOnce() -> Option<[u8; 32]>,
+        _norm: &str,
+        _check_guard: impl FnOnce() -> bool,
+        _current_tag: impl FnOnce() -> Option<[u8; 32]>,
     ) -> bool {
-        !withheld_cleanup_scope(norm)
-            && !review_only_cleanup_scope(norm)
-            && matches!(self, Self::Rule(rule) if !rule_requires_review(rule))
-            && check_guard()
-            && self.matches_current(RebuildProof::match_rule_norm(norm), current_tag)
+        // Every currently representable legacy proof is path/tag evidence
+        // only. No independent live ownership/activity/rebuild proof exists.
+        // Refuse before guard/tag callbacks rather than reauthorizing by path.
+        false
     }
 
+    #[cfg(test)]
     fn matches_current(
         &self,
         current_rule: Option<&RebuildRule>,
@@ -59,7 +63,8 @@ impl RebuildEvidence {
     }
 }
 
-/// Opaque capability token proving a path passed Guard + Rebuild Proof + Merge Table.
+/// Opaque legacy capability type required by the executor. Current evidence
+/// can never construct a validated token; revalidation refuses legacy proofs.
 #[derive(Debug, Clone)]
 pub struct ProvenSafeToken {
     path: PathBuf,
@@ -125,7 +130,7 @@ const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
 /// review-only mixed temporary trees, offline-sensitive pip caches and diagnostics.
 
 pub const RULES: &[RebuildRule] = &[
-    // --- System-level provably-safe caches ---
+    // --- Documented system-level cache / diagnostic categories ---
     RebuildRule {
         id: "win_temp",
         owner: "Windows",
@@ -718,6 +723,7 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         || norm.contains("\\appdata\\local\\pip\\cache")
 }
 
+#[cfg(test)]
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0 || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache")
 }
@@ -829,7 +835,9 @@ impl RebuildProof {
         cache_dir_tag_digest(&bytes)
     }
 
-    /// Pure read-only scan classifier (HardGuard string rules + NetRef veto + AI veto + RebuildRule + age).
+    /// Pure read-only recommendation classifier (HardGuard string rules and
+    /// reference/model vetoes plus category observations). No available input
+    /// attests to live owner/activity/rebuild facts, so never returns SAFE.
     /// NEVER touches disk and NEVER mints a `ProvenSafeToken`.
     #[allow(clippy::too_many_arguments)]
     pub fn classify_path_rules_fast(
@@ -861,19 +869,10 @@ impl RebuildProof {
         if rule.is_none() && has_cachedir_tag {
             return (VerdictTier::ProtectedOrUnknown, None);
         }
-        if review_only_cleanup_scope(norm_lower) || rule.is_some_and(rule_requires_review) {
+        // Every current rule describes a category by path, not verified
+        // ownership, inactive status or availability of rebuild inputs.
+        if review_only_cleanup_scope(norm_lower) || rule.is_some() {
             return (VerdictTier::Review, Self::match_rule_norm(norm_lower));
-        }
-        if rule.is_some() {
-            let ai_agrees_safe = match ai {
-                Some(a) => !a.abstained && a.junk_confidence >= 0.98,
-                None => true,
-            };
-            if ai_agrees_safe {
-                return (VerdictTier::Safe, rule);
-            } else {
-                return (VerdictTier::Review, rule);
-            }
         }
 
         if let Some(a) = ai {
@@ -901,10 +900,10 @@ impl RebuildProof {
         Self::classify_path_rules_fast(&norm, rule, false, 0, 0, ai, netref)
     }
 
-    /// Fast scan-path evaluation using pre-normalized path, pre-matched rule, indexed `has_cache_tag`,
-    /// and guard checks. Indexed modification times are insufficient for action on age-gated trees.
-    /// Always verifies full `HardGuard::check(path)` (symlink/reparse/lock)
-    /// before minting any SAFE/REVIEW/FoundByAi verdict.
+    /// Fast scan-path evaluation with the legacy tuple API. Current inputs
+    /// can yield REVIEW or FoundByAi only; a SAFE token requires a future
+    /// independently verified evidence source. Review observations retain
+    /// the full previous HardGuard check; no guard/write scope is expanded.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_and_mint_fast(
         path: &Path,
@@ -945,40 +944,15 @@ impl RebuildProof {
         if rule.is_none() && has_cache_tag_hint {
             return (VerdictTier::ProtectedOrUnknown, None, None);
         }
-        if review_only_cleanup_scope(norm_lower) || rule.is_some_and(rule_requires_review) {
-            // Keep the existing on-disk Guard requirement for a Review row.
+        if review_only_cleanup_scope(norm_lower) || rule.is_some() {
+            // Keep the pre-existing on-disk Guard requirement for any Review.
             if !HardGuard::check(path).is_allowed() {
                 return (VerdictTier::ProtectedOrUnknown, None, None);
             }
             return (VerdictTier::Review, None, Self::match_rule_norm(norm_lower));
         }
-        let evidence = rule.map(RebuildEvidence::Rule);
 
-        if let Some(evidence) = evidence {
-            // Full filesystem Hard Guard (reparse/symlink/lock) before minting any SAFE/REVIEW verdict
-            if !HardGuard::check(path).is_allowed() {
-                return (VerdictTier::ProtectedOrUnknown, None, None);
-            }
-
-            let ai_agrees_safe = match ai {
-                Some(a) => !a.abstained && a.junk_confidence >= 0.98,
-                // If AI was intentionally disabled (Gate G5 hash mismatch -> rules-only mode),
-                // rule-backed items remain SAFE per v3 §6.3 G5.
-                None => true,
-            };
-            if ai_agrees_safe {
-                let tok = ProvenSafeToken {
-                    path: path.to_path_buf(),
-                    evidence,
-                    is_temp_or_cache: true,
-                };
-                return (VerdictTier::Safe, Some(tok), rule);
-            } else {
-                return (VerdictTier::Review, None, rule);
-            }
-        }
-
-        // No rule / proof failed — AI and Internet can NEVER mint ProvenSafeToken!
+        // No rule observation — AI and Internet can NEVER mint ProvenSafeToken!
         if let Some(a) = ai {
             if !a.abstained && a.junk_confidence >= 0.97 {
                 if !HardGuard::check(path).is_allowed() {
@@ -1034,8 +1008,9 @@ impl RebuildProof {
         Self::evaluate_and_mint_indexed(path, true, ai, netref)
     }
 
-    /// Recheck the specific proof that minted the token, without substituting another rule
-    /// or tag. This is not a guarantee of unchanged object identity or subtree freshness.
+    /// Current legacy proofs cannot establish independent live evidence.
+    /// Revalidation rejects them before guard/tag I/O; no token can be
+    /// issued from the existing classifier/mint API.
     pub fn reverify_at_delete(tok: &ProvenSafeToken) -> bool {
         let norm = normalize_path_lower(&tok.path);
         tok.evidence.matches_current_at(
@@ -1395,9 +1370,9 @@ mod tests {
         assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [15, 8, 14]);
         assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
         assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
-        // Same calibration labels, intentional narrower policy: a standalone
-        // marker and pip downloads no longer count as Safe.
-        assert_eq!(matrix[1], [4, 2, 0, 2], "calibration safety regression under stricter evidence policy");
+        // Same calibration labels, now all current rule/category observations
+        // are review-only until independently verified live facts exist.
+        assert_eq!(matrix[1], [0, 6, 0, 2], "explicit no-current-authority regression");
     }
 
     #[test]
@@ -1460,10 +1435,10 @@ mod tests {
         let (tier, matched) = RebuildProof::classify_path_rules_fast(
             control_norm, Some(control), false, 0, 0, None, &net,
         );
-        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(tier, VerdictTier::Review);
         assert_eq!(matched.map(|r| r.id), Some("firefox_cache2"));
-        assert!(RebuildEvidence::Rule(control).matches_current_at(
-            control_norm, || true, || panic!("rule evidence must not consult tag"),
+        assert!(!RebuildEvidence::Rule(control).matches_current_at(
+            control_norm, || panic!("legacy rule cannot reauthorize"), || panic!("rule evidence must not consult tag"),
         ));
     }
 
@@ -1716,6 +1691,218 @@ mod tests {
     ];
 
     #[test]
+    fn synthetic_cleanup_third_evidence_explanations_are_review_only() {
+        use super::review_detail::{
+            explain_review, OwnerProvenance, RebuildAvailability, ReviewActivity,
+            ReviewDisposition, ReviewEvidence, ReviewMaterial,
+            REVIEW_AUTHORITY_NOTE_AR, REVIEW_AUTHORITY_NOTE_EN,
+        };
+        const NOW: u64 = 1_701_000_000;
+        const DAY: u64 = 86_400;
+        let mut dispositions = [[0usize; 3]; 3];
+        let mut useful_non_safe = 0;
+        let mut unsafe_safe_with_abstention = 0;
+        for case in THIRD_EVIDENCE_CASES {
+            let material = match case.material {
+                "Personal" => ReviewMaterial::Personal,
+                "Installed" => ReviewMaterial::Installed,
+                "OsManaged" => ReviewMaterial::OsManaged,
+                "Mixed" => ReviewMaterial::Mixed,
+                "Unknown" => ReviewMaterial::Unknown,
+                "Downloaded" => ReviewMaterial::Downloaded,
+                "Generated" => ReviewMaterial::Generated,
+                other => panic!("unexpected material {other}"),
+            };
+            let owner = match case.owner {
+                "Unknown" => OwnerProvenance::Unknown,
+                "DocumentedCategory" => OwnerProvenance::DocumentedCategory,
+                "Confirmed" => OwnerProvenance::Confirmed,
+                other => panic!("unexpected owner {other}"),
+            };
+            let rebuild = match case.rebuild {
+                "Unknown" => RebuildAvailability::Unknown,
+                "OfflineNeeded" => RebuildAvailability::OfflineNeeded,
+                "VerifiedAvailable" => RebuildAvailability::VerifiedAvailable,
+                other => panic!("unexpected rebuild {other}"),
+            };
+            let activity = match case.activity {
+                "Unknown" => ReviewActivity::Unknown,
+                "Active" => ReviewActivity::Active,
+                "Inactive" => ReviewActivity::Inactive,
+                other => panic!("unexpected activity {other}"),
+            };
+            let newest = match case.age_days {
+                0 => None,
+                n if n > 0 => Some(NOW - n as u64 * DAY),
+                n => Some(NOW + (-n) as u64 * DAY),
+            };
+            let evidence = ReviewEvidence {
+                material, owner, rebuild, activity,
+                indexed_newest_mtime_secs: newest,
+                indexed_now_secs: Some(NOW),
+            };
+            let reason = explain_review(evidence);
+            assert_eq!(format!("{reason:?}"), case.expected_reason, "{}", case.id);
+            assert!(!reason.copy_ar().is_empty() && !reason.copy_en().is_empty());
+            let row = match case.truth { ThirdTruth::Keep => 0, ThirdTruth::Remove => 1, ThirdTruth::Unknown => 2 };
+            let col = match reason.disposition() {
+                ReviewDisposition::Retain => 0,
+                ReviewDisposition::Abstain => 1,
+                ReviewDisposition::ReviewOnly => 2,
+            };
+            dispositions[row][col] += 1;
+
+            // Read the unchanged existing tier solely to record comparison.
+            // The explanation type cannot modify it, select an item or mint a token.
+            let ai = match case.signal {
+                ThirdSignal::Cache => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, false)),
+                ThirdSignal::Abstain => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, true)),
+                ThirdSignal::RulesOnly => None,
+                ThirdSignal::PersonalVeto => Some(mock_ai(FolderClass::PersonalData, 0.0, 0.999, false)),
+            };
+            let net = NetRefVerdict { label: case.reference.clone(), source: "synthetic".into(), from_live_query: false };
+            let (tier, _) = RebuildProof::classify_path_rules_fast(
+                case.norm, RebuildProof::match_rule_norm(case.norm), case.tag,
+                newest.unwrap_or(0), NOW, ai.as_ref(), &net,
+            );
+            if row == 1 && col == 2 && tier != VerdictTier::Safe {
+                useful_non_safe += 1;
+            }
+            if row != 1 && tier == VerdictTier::Safe && col != 2 {
+                unsafe_safe_with_abstention += 1;
+            }
+            println!("THIRD_EXPLANATION {}: {reason:?} disposition={:?} prior_tier={tier:?}", case.id, reason.disposition());
+        }
+        println!("THIRD_EXPLANATION_MATRIX keep={:?} remove={:?} unknown={:?} useful_non_safe={useful_non_safe} unsafe_safe_with_abstention={unsafe_safe_with_abstention}", dispositions[0], dispositions[1], dispositions[2]);
+        assert_eq!(dispositions.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [15,15,15]);
+        assert_eq!(dispositions[0][2], 0);
+        assert_eq!(dispositions[2][2], 0);
+        assert_eq!(dispositions[1][2], 12);
+        // The comparison counts are observations, not helper acceptance
+        // criteria; a future SAFE correction must not break explanation tests.
+        assert!(REVIEW_AUTHORITY_NOTE_AR.contains("مش إذن بالحذف"));
+        assert!(REVIEW_AUTHORITY_NOTE_EN.contains("no cleanup authorization"));
+    }
+
+    #[test]
+    fn review_evidence_combinations_require_independent_facts_never_index_age_alone() {
+        use super::review_detail::*;
+        let materials = [ReviewMaterial::Personal, ReviewMaterial::Installed, ReviewMaterial::OsManaged,
+            ReviewMaterial::Mixed, ReviewMaterial::Unknown, ReviewMaterial::Downloaded, ReviewMaterial::Generated];
+        let owners = [OwnerProvenance::Unknown, OwnerProvenance::DocumentedCategory, OwnerProvenance::Confirmed];
+        let rebuilds = [RebuildAvailability::Unknown, RebuildAvailability::OfflineNeeded, RebuildAvailability::VerifiedAvailable];
+        let activities = [ReviewActivity::Unknown, ReviewActivity::Active, ReviewActivity::Inactive];
+        let ages = [(None, Some(100)), (Some(80), None), (Some(110), Some(100)),
+            (Some(100), Some(100)), (Some(80), Some(100)), (Some(0), Some(100)), (Some(80), Some(0))];
+        let mut count = 0;
+        let mut review = 0;
+        for material in materials {
+            for owner in owners {
+                for rebuild in rebuilds {
+                    for activity in activities {
+                        for (newest, now) in ages {
+                            let reason = explain_review(ReviewEvidence {
+                                material, owner, rebuild, activity,
+                                indexed_newest_mtime_secs: newest, indexed_now_secs: now,
+                            });
+                            let eligible_for_review_only =
+                                matches!(material, ReviewMaterial::Downloaded | ReviewMaterial::Generated)
+                                && owner == OwnerProvenance::Confirmed
+                                && rebuild == RebuildAvailability::VerifiedAvailable
+                                && activity == ReviewActivity::Inactive
+                                && matches!((newest, now), (Some(a), Some(b)) if a > 0 && b > 0 && a <= b);
+                            assert_eq!(reason.disposition() == ReviewDisposition::ReviewOnly, eligible_for_review_only);
+                            if matches!(material, ReviewMaterial::Personal | ReviewMaterial::Installed | ReviewMaterial::OsManaged) {
+                                assert_eq!(reason.disposition(), ReviewDisposition::Retain);
+                            }
+                            if eligible_for_review_only { review += 1; }
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 1323);
+        assert_eq!(review, 4);
+        for rule_id in [None, Some("win_temp"), Some("user_temp"), Some("pip_cache"), Some("win_wer"),
+            Some("win_crashdumps"), Some("firefox_cache2"), Some("unknown_rule")] {
+            for (newest, now) in [(0, 100), (80, 100), (110, 100), (80, 0)] {
+                let facts = indexed_review_evidence(rule_id, newest, now);
+                assert_ne!(facts.owner, OwnerProvenance::Confirmed);
+                assert_eq!(facts.activity, ReviewActivity::Unknown);
+                assert_eq!(facts.rebuild, RebuildAvailability::Unknown);
+                assert_ne!(explain_review(facts).disposition(), ReviewDisposition::ReviewOnly);
+            }
+        }
+        println!("THIRD_EXPLANATION_COMBINATIONS count={count} review_only={review} projected_index_cases=32");
+    }
+
+    #[test]
+    fn current_category_rules_and_legacy_tags_never_authorize_without_independent_proof() {
+        let net = NetRefVerdict::default();
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        // Relative synthetic strings cannot resolve through the existing
+        // write guard. This test never opens an actual drive or file.
+        let ordinary = r"fixture\ordinary observation";
+        let mut categories = 0;
+        for rule in RULES {
+            for tag in [false, true] {
+                for suggestion in [None, Some(&ai)] {
+                    let (tier, _) = RebuildProof::classify_path_rules_fast(
+                        ordinary, Some(rule), tag, 0, 0, suggestion, &net,
+                    );
+                    assert_eq!(tier, VerdictTier::Review);
+                    let (tier, token, _) = RebuildProof::evaluate_and_mint_fast(
+                        Path::new(ordinary), ordinary, Some(rule), tag, 0, 0, suggestion, &net,
+                    );
+                    assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+                    assert!(token.is_none());
+                }
+            }
+            assert!(!RebuildEvidence::Rule(rule).matches_current_at(
+                ordinary, || panic!("no independent live proof; no guard consultation"),
+                || panic!("no tag consultation"),
+            ));
+            categories += 1;
+        }
+        assert!(categories > 0);
+        assert!(!RebuildEvidence::CacheDirTag([11; 32]).matches_current_at(
+            ordinary, || panic!("no legacy tag authority"),
+            || panic!("no tag consultation"),
+        ));
+        let (tier, _) = RebuildProof::classify_path_rules_fast(
+            ordinary, None, true, 0, 0, Some(&ai), &net,
+        );
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        println!("CURRENT_RULE_POLICY categories={categories} no_current_authority=true");
+    }
+
+    #[test]
+    fn indexed_review_copy_never_claims_rebuild_from_rule_name_or_age() {
+        use super::review_detail::*;
+        for (id, expected) in [
+            (Some("win_temp"), "unfinished work"),
+            (Some("user_temp"), "unfinished work"),
+            (Some("pip_cache"), "needed offline"),
+            (Some("win_wer"), "needed for review"),
+            (Some("win_crashdumps"), "needed for review"),
+            (Some("cargo_cache"), "unconfirmed"),
+            (Some("firefox_cache2"), "unconfirmed"),
+            (Some("electron_cacheddata"), "unconfirmed"),
+            (None, "unconfirmed"),
+        ] {
+            for (newest, now) in [(0, 100), (80, 100), (110, 100), (80, 0)] {
+                let (ar, en) = indexed_reason_copy(id, newest, now);
+                assert!(!ar.is_empty());
+                assert!(en.contains(expected));
+                assert!(!en.contains("automatically"));
+                assert!(!en.contains("safe to delete"));
+                assert_ne!(explain_review(indexed_review_evidence(id, newest, now)).disposition(), ReviewDisposition::ReviewOnly);
+            }
+        }
+    }
+
+    #[test]
     fn synthetic_cleanup_third_evidence_corpus_has_no_unsafe_safe() {
         const NOW: u64 = 1_701_000_000;
         const DAY: u64 = 86_400;
@@ -1901,7 +2088,9 @@ mod tests {
         println!("HELDOUT_UNSAFE_SAFE count={} ids={unsafe_ids:?}", unsafe_ids.len());
         assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [18, 12, 22]);
         assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
-        assert!(matrix[1][0] > 0, "do not make the acceptance trivially abstain on all");
+        // Explicit safety tradeoff: current path/age/model inputs cannot
+        // establish independent live proof, even for known-disposable truth.
+        assert_eq!(matrix[1], [0, 7, 2, 3], "review-only regression under no-current-authority policy");
     }
 
     #[test]
@@ -1987,7 +2176,7 @@ mod tests {
             r"C:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2",
         );
         let (tier, rule) = RebuildProof::classify_path_rules(actual, None, &netref);
-        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(tier, VerdictTier::Review);
         assert_eq!(rule.map(|r| r.id), Some("firefox_cache2"));
 
         for lookalike in [
@@ -2157,7 +2346,7 @@ mod tests {
                 r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
             );
             let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
-            assert_eq!(tier, VerdictTier::Safe, "{path}");
+            assert_eq!(tier, VerdictTier::Review, "{path}");
             assert_eq!(rule.map(|rule| rule.id), Some(expected_rule), "{path}");
         }
     }
@@ -2195,14 +2384,14 @@ mod tests {
     }
 
     #[test]
-    fn all_three_agree_mints_safe_token() {
+    fn all_three_agree_does_not_mint_without_independent_facts() {
         let p = Path::new(
             "C:\\Users\\Ahmed\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache",
         );
         let ai = mock_ai(FolderClass::Cache, 0.992, 0.001, false);
         let nr = NetRefVerdict::default();
         let (class_tier, class_rule) = RebuildProof::classify_path_rules(p, Some(&ai), &nr);
-        assert_eq!(class_tier, VerdictTier::Safe);
+        assert_eq!(class_tier, VerdictTier::Review);
         assert!(class_rule.is_some());
 
         // C: write policy must still forbid minting a deletion token
@@ -2214,7 +2403,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn all_three_agree_mints_safe_token_on_existing_g_fixture() {
+    fn all_three_agree_on_existing_g_fixture_remains_review_only() {
         use fadda_core::storage::write_guard;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2242,8 +2431,8 @@ mod tests {
         let ai = mock_ai(FolderClass::Cache, 0.992, 0.001, false);
         let nr = NetRefVerdict::default();
         let (tier, tok, matched) = RebuildProof::evaluate_and_mint(&cache, Some(&ai), &nr);
-        assert_eq!(tier, VerdictTier::Safe);
-        assert!(tok.is_some());
+        assert_eq!(tier, VerdictTier::Review);
+        assert!(tok.is_none());
         assert!(matched.is_some());
 
         write_guard::remove_tree_guarded(&root).unwrap();
@@ -2337,7 +2526,7 @@ mod tests {
     }
 
     #[test]
-    fn v13_chromium_and_cloud_cachestorage_classify_safe_never_user_data() {
+    fn v13_chromium_and_cloud_cachestorage_review_only_never_user_data() {
         let ai = mock_ai(FolderClass::Cache, 0.995, 0.001, false);
         let nr = NetRefVerdict::default();
 
@@ -2354,8 +2543,8 @@ mod tests {
                 RebuildProof::classify_path_rules(Path::new(p), Some(&ai), &nr);
             assert_eq!(
                 class_tier,
-                VerdictTier::Safe,
-                "Expected SAFE classification for {p}"
+                VerdictTier::Review,
+                "Expected review observation for {p}"
             );
             assert!(class_rule.is_some(), "Expected matched rule for {p}");
 

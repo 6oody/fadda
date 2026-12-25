@@ -615,7 +615,8 @@ fn quick_tier_for_path(p: &Path) -> &'static str {
         return "PROTECTED";
     }
     if RebuildProof::match_rule_norm(&norm).is_some() {
-        return "SAFE";
+        // Category observation only; no independent current-use/rebuild evidence.
+        return "REVIEW";
     }
     "NEUTRAL"
 }
@@ -700,7 +701,13 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                     tier: tier_str.into(),
                     size_bytes: agg.subtree_bytes,
                     file_count: agg.subtree_files as u64,
-                    reason_ar: rule.reason_ar.into(),
+                    reason_ar: if tier_str == "SAFE" {
+                        rule.reason_ar.into()
+                    } else {
+                        fadda_proof::review_detail::indexed_reason_copy(
+                            Some(rule.id), agg.newest_mtime_secs, 0,
+                        ).0.into()
+                    },
                     rebuilds_auto: tier_str == "SAFE",
                     rule_id: rule.id.into(),
                     confidence: ai.junk_confidence as f64,
@@ -1593,6 +1600,15 @@ fn bridge_system_review_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_tree_category_is_not_safe_from_path_alone() {
+        assert_eq!(quick_tier_for_path(Path::new(
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+        )), "REVIEW");
+        assert_eq!(quick_tier_for_path(Path::new(r"c:\windows\system32")), "PROTECTED");
+        assert_eq!(quick_tier_for_path(Path::new(r"g:\fixture\ordinary")), "NEUTRAL");
+    }
 
     #[test]
     fn phase0_ai_suggestion_uses_current_schema_fields() {
