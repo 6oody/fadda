@@ -1,0 +1,102 @@
+name: Verify full native check lint fmt and exact AppMove named-stream gates
+
+on:
+  push:
+    branches:
+      - dot/fadda-appmove-ads-admission-review-20261225
+    paths:
+      - .github/workflows/verify-appmove-stream-native-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/src/lib.rs
+      - windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-appmove-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check and use exact preinstalled MSVC Rust and Cargo
+        env:
+          FADDA_STREAM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_STREAM_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-appmove-ads-admission-review-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_STREAM_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Require exact native mover Rustfmt check (no writes)
+        run: |
+          & $env:FADDA_STREAM_CARGO fmt -p fadda-mover -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Mover Rustfmt diff must be applied exactly from hosted output' }
+          Write-Host 'APPMOVE_FORMAT_CHECK_PASS scope=fadda-mover'
+      - name: Check native Windows workspace on locked dependencies
+        run: |
+          & $env:FADDA_STREAM_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'APPMOVE_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full mover crate and all targets using locked dependencies
+        run: |
+          & $env:FADDA_STREAM_CARGO clippy --offline --locked -p fadda-mover --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full mover Clippy failed' }
+          Write-Host 'APPMOVE_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile complete mover unit harness through Cargo
+        run: |
+          & $env:FADDA_STREAM_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo mover unit harness compile failed' }
+      - name: Rerun exact pure stream policy test through Cargo
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'appmove_stream_admission::tests::admission_requires_known_no_named_streams'
+          $lines = & $env:FADDA_STREAM_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact policy test failed' }
+          Write-Host "NAMED_APPMOVE_STREAM_CARGO_TEST_PASS=$name"
+      - name: Rerun exact owned ADS metadata admission test through Cargo (no movement)
+        env:
+          FADDA_STREAM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'appmove_stream_admission::tests::hosted_owned_ads_metadata_is_refused_without_copy_or_mutation'
+          $lines = & $env:FADDA_STREAM_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $name -- --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact metadata test failed' }
+          if (-not ($lines | Select-String -SimpleMatch 'APPMOVE_ADS_METADATA_FIXTURE_PASS ordinary_empty_seen=true file_zero_stream_refused=true nested_directory_stream_refused=true root_stream_refused=true missing_source_refused=true unnamed_counts_unchanged=true source_copies=0 actual_appmove=false')) { throw 'Missing metadata fixture receipt' }
+          Write-Host "NAMED_APPMOVE_STREAM_CARGO_TEST_PASS=$name"
