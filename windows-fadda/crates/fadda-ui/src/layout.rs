@@ -4978,6 +4978,8 @@ const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ ال�
 
 const ARCHIVE_SOURCE_PREVIEW_LIMIT: &str =
     "المراجعة بتعرض مسارات ويندوز المسجلة فقط، مش قائمة الملفات اللي هتدخل النسخة ولا موافقة على النسخ.";
+const ARCHIVE_SOURCE_PREVIEW_AVAILABILITY: &str =
+    "معاينة اختيارية؛ وجود المجلدات وإمكانية القراءة مش متحقق منهم.";
 
 fn build_archive_source_review(
     b: &mut Builder<'_>,
@@ -4987,11 +4989,22 @@ fn build_archive_source_review(
     w: f32,
 ) -> f32 {
     let p = b.p;
-    let note = Rect::new(x, y, w, 62.0);
+    let note = Rect::new(x, y, w, 94.0);
     b.card(note);
     b.text(
         ARCHIVE_SOURCE_PREVIEW_LIMIT,
         Rect::new(x + 12.0, y + 7.0, w - 24.0, 48.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    b.text(
+        ARCHIVE_SOURCE_PREVIEW_AVAILABILITY,
+        Rect::new(x + 12.0, y + 55.0, w - 24.0, 32.0),
         12.0,
         TextWeight::Regular,
         p.muted,
@@ -5313,7 +5326,13 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             const FIDELITY_ROW_H: f32 = 32.0;
             const EMPTY_FOLDER_ROW_H: f32 = 22.0;
             let review_rows_h = FIDELITY_ROW_H + EMPTY_FOLDER_ROW_H;
-            let hero = Rect::new(x, y, w, 150.0 + review_rows_h);
+            let preview_started = state.archive_source_review_started();
+            let hero = Rect::new(
+                x,
+                y,
+                w,
+                (if preview_started { 100.0 } else { 150.0 }) + review_rows_h,
+            );
             b.card(hero);
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
@@ -5381,18 +5400,56 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 true,
             );
+            // When the optional preview is open, the destination and its unchanged
+            // action come after the source observations, not above an unseen reply.
+            // This changes presentation only; the preview is not an admission gate.
+            let (destination_label_rect, destination_path_rect, create_rect) = if preview_started {
+                y += hero.h + 12.0;
+                y = build_archive_source_review(b, state, x, y, w);
+                let destination = Rect::new(x, y, w, 100.0);
+                b.card(destination);
+                y += destination.h + 12.0;
+                (
+                    Rect::new(
+                        destination.x + 16.0,
+                        destination.y + 8.0,
+                        destination.w - 32.0,
+                        19.0,
+                    ),
+                    Rect::new(
+                        destination.x + 16.0,
+                        destination.y + 30.0,
+                        destination.w - 32.0,
+                        18.0,
+                    ),
+                    Rect::new(destination.x + 16.0, destination.y + 54.0, 160.0, 36.0),
+                )
+            } else {
+                y += hero.h + 12.0;
+                (
+                    Rect::new(
+                        hero.x + 192.0,
+                        hero.y + 98.0 + review_rows_h,
+                        hero.w - 208.0,
+                        19.0,
+                    ),
+                    Rect::new(
+                        hero.x + 192.0,
+                        hero.y + 120.0 + review_rows_h,
+                        hero.w - 208.0,
+                        18.0,
+                    ),
+                    Rect::new(hero.x + 16.0, hero.y + 100.0 + review_rows_h, 160.0, 36.0),
+                )
+            };
             b.text(
-                if candidate.is_some() && reviewed.is_none() {
-                    "مكان مقترح للنسخة"
-                } else {
-                    "مكان حفظ النسخة الجاية"
+                match (preview_started, candidate.is_some() && reviewed.is_none()) {
+                    (false, true) => "مكان مقترح للنسخة",
+                    (false, false) => "مكان حفظ النسخة الجاية",
+                    (true, true) => "مكان مقترح للنسخة التلقائية",
+                    (true, false) => "مكان حفظ النسخة التلقائية",
                 },
-                Rect::new(
-                    hero.x + 192.0,
-                    hero.y + 98.0 + review_rows_h,
-                    hero.w - 208.0,
-                    19.0,
-                ),
+                destination_label_rect,
                 12.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -5406,12 +5463,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     || "مفيش وجهة محددة".into(),
                     |(save_dir, _)| save_dir.to_string_lossy(),
                 ),
-                Rect::new(
-                    hero.x + 192.0,
-                    hero.y + 120.0 + review_rows_h,
-                    hero.w - 208.0,
-                    18.0,
-                ),
+                destination_path_rect,
                 12.0,
                 TextWeight::Regular,
                 p.ink,
@@ -5432,7 +5484,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
             };
             b.button(
-                Rect::new(hero.x + 16.0, hero.y + 100.0 + review_rows_h, 160.0, 36.0),
+                create_rect,
                 if state.transfer_busy {
                     "جارٍ العمل..."
                 } else if candidate.is_none() {
@@ -5447,11 +5499,6 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 !state.transfer_busy && candidate.is_some(),
                 create_action,
             );
-            y += hero.h + 12.0;
-            if state.archive_source_review_started() {
-                y = build_archive_source_review(b, state, x, y, w);
-            }
-
             let count = state.backups.len();
             let row_h = 74.0;
             let heading_h = if count == 0 { 108.0 } else { 130.0 };
@@ -10568,82 +10615,163 @@ mod tests {
         };
         use std::sync::mpsc;
 
-        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
-        state.tab = ActiveTab::Transfer;
-        state.apply_drives(
-            vec![
-                crate::state::archive_test_drive("C"),
-                crate::state::archive_test_drive("G"),
-            ],
-            false,
-        );
-        let (tx, rx) = mpsc::channel();
-        let build = |state: &AppState| build_scene(state, 820.0, 600.0, None, None);
-        let text = |scene: &Scene, expected: &str, direction: bool| {
+        // All strings are fabricated, not queried or opened. Keep nested
+        // components short even in maximum-length lexical path fixtures.
+        fn synthetic_path(letter: char, units: usize) -> String {
+            let mut path = format!("{letter}:\\مستندات\\");
+            let mut remaining = units - path.encode_utf16().count();
+            while remaining > 128 {
+                path.push_str(&"x".repeat(127));
+                path.push('\\');
+                remaining -= 128;
+            }
+            path.push_str(&"x".repeat(remaining));
+            assert_eq!(path.encode_utf16().count(), units);
+            path
+        }
+
+        fn text(scene: &Scene, expected: &str, rtl: bool) -> Option<Rect> {
             scene.cmds.iter().find_map(|cmd| match cmd {
                 DrawCmd::Text {
-                    text, rect, rtl, ..
-                } if text == expected && *rtl == direction => Some(*rect),
+                    text, rect, rtl: direction, ..
+                } if text == expected && *direction == rtl => Some(*rect),
                 _ => None,
             })
-        };
-        const FIRST: &str = r"D:\Synthetic\مستندات";
-        const THIRD: &str = r"E:\Synthetic\صور";
+        }
+
+        fn button(scene: &Scene, label: &str) -> Rect {
+            let r = text(scene, label, true).expect("exact button label");
+            Rect::new(r.x - 8.0, r.y, r.w + 16.0, r.h)
+        }
+
+        fn assert_finite(rect: Rect) {
+            assert!([rect.x, rect.y, rect.w, rect.h]
+                .into_iter()
+                .all(f32::is_finite));
+            assert!(rect.w > 0.0 && rect.h > 0.0);
+        }
+
         let review = UiAction::ReviewArchiveSourcePaths;
-        let initial = build(&state);
-        assert!(initial.keyboard_target(&review).is_some());
-        assert!(initial.hits.iter().any(|hit| hit.action == review));
-        assert!(text(&initial, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
+        let confirm = UiAction::ConfirmArchiveTarget("G".into());
+        let create = UiAction::CreatePersonalBackup("G".into());
+        let unresolved =
+            ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed);
+        let mut cases = Vec::new();
+        for units in [18, 127, 255, 1024, 4096, 32_767] {
+            cases.push([
+                ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path('D', units)),
+                unresolved.clone(),
+                ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path('E', 18)),
+            ]);
+        }
+        cases.push(std::array::from_fn(|_| unresolved.clone()));
+        cases.push(['D', 'E', 'F'].map(|letter| {
+            ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path(letter, 32_767))
+        }));
 
-        state.request_archive_source_paths(&tx);
-        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
-            panic!("expected only preview request");
-        };
-        let pending = build(&state);
-        assert!(text(&pending, "جار تحديد المسارات...", true).is_some());
-        assert!(!pending.hits.iter().any(|hit| hit.action == review));
-        assert!(pending.keyboard_target(&review).is_none());
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            let build = |state: &AppState| build_scene(state, width, height, None, None);
+            for rows in &cases {
+                let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+                state.tab = ActiveTab::Transfer;
+                state.apply_drives(
+                    vec![
+                        crate::state::archive_test_drive("C"),
+                        crate::state::archive_test_drive("G"),
+                    ],
+                    false,
+                );
+                let (tx, rx) = mpsc::channel();
+                let initial = build(&state);
+                assert_eq!(
+                    button(&initial, "اعتمد قرص الحفظ"),
+                    Rect::new(44.0, 302.0, 160.0, 36.0)
+                );
+                assert!(initial.hits.iter().any(|hit| hit.action == confirm));
+                assert!(initial.keyboard_target(&review).is_some());
+                assert!(initial.hits.iter().any(|hit| hit.action == review));
+                assert!(text(&initial, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
 
-        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
-            request_id,
-            rows: [
-                ArchiveSourcePathObservation::ResolvedPathOnly(FIRST.into()),
-                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
-                ArchiveSourcePathObservation::ResolvedPathOnly(THIRD.into()),
-            ],
-        });
-        let received = build(&state);
-        let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
-        let first_label = text(&received, ARCHIVE_SOURCE_LABELS[0], true).unwrap();
-        let first = text(&received, FIRST, false).unwrap();
-        let second_label = text(&received, ARCHIVE_SOURCE_LABELS[1], true).unwrap();
-        let unresolved = text(&received, "تعذّر تحديد المسار.", true).unwrap();
-        let third_label = text(&received, ARCHIVE_SOURCE_LABELS[2], true).unwrap();
-        let third = text(&received, THIRD, false).unwrap();
-        assert!(disclaimer.bottom() <= first_label.y);
-        assert!(first_label.bottom() <= first.y && first.bottom() <= second_label.y);
-        assert!(second_label.bottom() <= unresolved.y && unresolved.bottom() <= third_label.y);
-        assert!(third_label.bottom() <= third.y);
-        assert!(text(&received, "المسار معروف فقط؛ الملفات ما اتحصرتش.", true).is_some());
-        assert!(received
-            .hits
-            .iter()
-            .any(|hit| hit.action == UiAction::ConfirmArchiveTarget("G".into())));
-        assert!(!received
-            .hits
-            .iter()
-            .any(|hit| matches!(hit.action, UiAction::CreatePersonalBackup(_))));
-        state.confirm_archive_destination("G");
-        let confirmed = build(&state);
-        assert!(confirmed
-            .hits
-            .iter()
-            .any(|hit| hit.action == UiAction::CreatePersonalBackup("G".into())));
-        assert!(confirmed
-            .keyboard_target(&UiAction::CreatePersonalBackup("G".into()))
-            .is_none());
-        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
-        assert!(text(&build(&state), FIRST, false).is_none());
+                state.request_archive_source_paths(&tx);
+                let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
+                    panic!("expected only preview request");
+                };
+                let pending = build(&state);
+                let pending_status = text(&pending, "جار تحديد المسارات...", true).unwrap();
+                assert!(pending_status.bottom() <= button(&pending, "اعتمد قرص الحفظ").y);
+                assert!(text(&pending, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).is_some());
+                assert!(!pending.hits.iter().any(|hit| hit.action == review));
+                assert!(pending.keyboard_target(&review).is_none());
+
+                state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+                    request_id,
+                    rows: (*rows).clone(),
+                });
+                let received = build(&state);
+                let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
+                let availability =
+                    text(&received, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).unwrap();
+                assert!(disclaimer.bottom() <= availability.y);
+                let mut previous_bottom = availability.bottom();
+                for (label, observation) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows) {
+                    let role = text(&received, label, true).expect("canonical folder label");
+                    assert_finite(role);
+                    assert!(previous_bottom <= role.y);
+                    let status = received
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text, rect, rtl: true, ..
+                            } if text == observation.status_ar() && rect.y >= role.bottom() => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("exact path-only or unresolved status");
+                    assert_finite(status);
+                    previous_bottom = status.bottom();
+                    if let Some(path) = observation.display_path() {
+                        let path_rect = text(&received, path, false).expect("exact LTR observation");
+                        assert_finite(path_rect);
+                        assert!(previous_bottom <= path_rect.y);
+                        previous_bottom = path_rect.bottom();
+                    }
+                }
+                let destination = text(&received, "مكان مقترح للنسخة التلقائية", true).unwrap();
+                let confirm_rect = button(&received, "اعتمد قرص الحفظ");
+                assert_finite(destination);
+                assert!(previous_bottom <= destination.y && destination.bottom() <= confirm_rect.y);
+                assert!(received.max_scroll.is_finite());
+                assert!(!received.hits.iter().any(|hit| hit.action == create));
+                assert!(received.keyboard_target(&confirm).is_none());
+
+                // The destination is scroll-reachable even after a very long
+                // preview. This is numerical scene reachability, not glyph metrics.
+                let scroll = (confirm_rect.bottom() + 8.0 - received.content_viewport.bottom())
+                    .clamp(0.0, received.max_scroll);
+                state.set_current_scroll(scroll);
+                let scrolled = build(&state);
+                let current = button(&scrolled, "اعتمد قرص الحفظ");
+                assert_eq!(scrolled.content_viewport.intersect(current), Some(current));
+                assert_eq!(
+                    scrolled.hit_test(current.x + current.w * 0.5, current.y + current.h * 0.5),
+                    Some(&confirm)
+                );
+                state.confirm_archive_destination("G");
+                let confirmed = build(&state);
+                let current = button(&confirmed, "إنشاء نسخة ملفات فقط");
+                assert_eq!(confirmed.content_viewport.intersect(current), Some(current));
+                assert_eq!(
+                    confirmed.hit_test(current.x + current.w * 0.5, current.y + current.h * 0.5),
+                    Some(&create)
+                );
+                assert!(confirmed.keyboard_target(&create).is_none());
+                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+                state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
+                assert!(!state.archive_source_review_started());
+                assert!(text(&build(&state), ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
+            }
+        }
     }
 
     #[test]
