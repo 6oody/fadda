@@ -336,6 +336,34 @@ struct ParsedMftRecord {
     modified_secs: u64,
     size_bytes: u64,
     payload: PayloadLocation,
+    unsupported_unnamed_data: bool,
+}
+
+/// This reader handles ordinary allocated NTFS mapping pairs only. The
+/// generic decoder skips sparse and some invalid runs; do not grant payload
+/// eligibility to a stream containing those unsupported encodings.
+fn ordinary_mapping_run_count(pairs: &[u8]) -> Option<usize> {
+    let mut pos = 0;
+    let mut count = 0usize;
+    while pos < pairs.len() {
+        let header = pairs[pos];
+        pos += 1;
+        if header == 0 {
+            return (count != 0).then_some(count);
+        }
+        let length_size = usize::from(header & 0x0f);
+        let offset_size = usize::from(header >> 4);
+        if !(1..=8).contains(&length_size)
+            || !(1..=8).contains(&offset_size)
+            || length_size + offset_size > pairs.len() - pos
+            || pairs[pos..pos + length_size].iter().all(|&byte| byte == 0)
+        {
+            return None;
+        }
+        pos += length_size + offset_size;
+        count += 1;
+    }
+    None
 }
 
 fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<ParsedMftRecord> {
@@ -356,6 +384,7 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
     let mut modified_secs: u64 = 0;
     let mut size_bytes: u64 = 0;
     let mut payload = PayloadLocation::Missing;
+    let mut unsupported_unnamed_data = false;
 
     while attr_off + 16 <= rec.len() {
         let attr_type = u32::from_le_bytes([
@@ -420,35 +449,58 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
                 }
             }
         } else if attr_type == ATTR_DATA && name_len == 0 {
-            if non_resident == 0 && attr_off + 24 <= rec.len() {
-                let val_len = u32::from_le_bytes([
-                    rec[attr_off + 16],
-                    rec[attr_off + 17],
-                    rec[attr_off + 18],
-                    rec[attr_off + 19],
-                ]) as usize;
-                let val_off = u16::from_le_bytes([rec[attr_off + 20], rec[attr_off + 21]]) as usize;
-                let abs = attr_off + val_off;
-                if abs + val_len <= attr_off + attr_len {
+            // Compression (0x00ff), encryption (0x4000), sparse allocation
+            // (0x8000), and unknown nonzero attribute flags are unsupported
+            // by this ordinary-stream extractor. Keep metadata, not a payload.
+            // Latch refusal across later unnamed attributes in the same record.
+            let attr = &rec[attr_off..attr_off + attr_len];
+            let data_flags = u16::from_le_bytes([attr[12], attr[13]]);
+            if data_flags != 0 {
+                unsupported_unnamed_data = true;
+            }
+            match non_resident {
+                0 if attr.len() >= 24 => {
+                    let val_len = u32::from_le_bytes(attr[16..20].try_into().ok()?) as usize;
+                    let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
                     size_bytes = val_len as u64;
-                    payload = PayloadLocation::Resident(rec[abs..abs + val_len].to_vec());
+                    if val_off < 24
+                        || val_off.checked_add(val_len).is_none_or(|end| end > attr.len())
+                    {
+                        unsupported_unnamed_data = true;
+                    } else if !unsupported_unnamed_data {
+                        payload = PayloadLocation::Resident(attr[val_off..val_off + val_len].to_vec());
+                    }
                 }
-            } else if non_resident != 0 && attr_off + 64 <= rec.len() {
-                let runs_off =
-                    u16::from_le_bytes([rec[attr_off + 32], rec[attr_off + 33]]) as usize;
-                let real_size =
-                    u64::from_le_bytes(rec[attr_off + 48..attr_off + 56].try_into().ok()?);
-                if attr_off + runs_off < attr_off + attr_len {
-                    let runs = parse_data_runs(&rec[attr_off + runs_off..attr_off + attr_len]);
-                    size_bytes = real_size;
-                    payload = PayloadLocation::DataRuns(runs);
+                1 if attr.len() >= 64 => {
+                    let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
+                    let compression_unit = u16::from_le_bytes([attr[34], attr[35]]);
+                    size_bytes = u64::from_le_bytes(attr[48..56].try_into().ok()?);
+                    if compression_unit != 0 || runs_off < 64 || runs_off >= attr.len() {
+                        unsupported_unnamed_data = true;
+                    } else if !unsupported_unnamed_data {
+                        let pairs = &attr[runs_off..];
+                        if let Some(count) = ordinary_mapping_run_count(pairs) {
+                            let runs = parse_data_runs(pairs);
+                            if runs.len() == count && runs.iter().all(|&(lcn, len)| lcn > 0 && len > 0) {
+                                payload = PayloadLocation::DataRuns(runs);
+                            } else {
+                                unsupported_unnamed_data = true;
+                            }
+                        } else {
+                            unsupported_unnamed_data = true;
+                        }
+                    }
                 }
+                _ => unsupported_unnamed_data = true,
             }
         }
 
         attr_off += attr_len;
     }
 
+    if unsupported_unnamed_data {
+        payload = PayloadLocation::Missing;
+    }
     Some(ParsedMftRecord {
         record_idx,
         in_use,
@@ -458,6 +510,7 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
         modified_secs,
         size_bytes,
         payload,
+        unsupported_unnamed_data,
     })
 }
 
@@ -634,7 +687,15 @@ pub fn quick_scan_mft(
             .to_ascii_lowercase();
         let category = classify_extension(&ext).to_string();
 
-        let (recoverability, total_clusters, overwritten_clusters, note_ar) = match &rec.payload {
+        let (recoverability, total_clusters, overwritten_clusters, note_ar) = if rec.unsupported_unnamed_data {
+            (
+                Recoverability::Unrecoverable,
+                0,
+                0,
+                "سجل الملف متاح للمراجعة، لكن طريقة تخزين بيانات NTFS غير مدعومة؛ الحفظ غير متاح من النتيجة دي.".into(),
+            )
+        } else {
+            match &rec.payload {
             PayloadLocation::Resident(_) => (
                 Recoverability::Recoverable,
                 1,
@@ -672,6 +733,7 @@ pub fn quick_scan_mft(
                 0,
                 "سجل MFT لا يحتوي على بيانات أو خريطة كلاسترات صالحة — غير قابل للاستعادة".into(),
             ),
+            }
         };
 
         match recoverability {
@@ -2214,6 +2276,7 @@ mod tests {
         assert_eq!(entry.payload, PayloadLocation::Missing, "{case}");
         assert_eq!(entry.total_clusters, 0, "{case}");
         assert_eq!(entry.overwritten_clusters, 0, "{case}");
+        assert!(entry.note_ar.contains("الحفظ غير متاح"), "{case}");
     }
 
     fn flagged_resident_record(flags: u16) -> Vec<u8> {
@@ -2330,6 +2393,42 @@ mod tests {
         assert_eq!(with_named.size_bytes, 12);
         assert_eq!(with_named.recoverability, Recoverability::Recoverable);
         assert_eq!(with_named.payload, PayloadLocation::Resident(b"fixture only".to_vec()));
+    }
+
+    #[test]
+    fn quick_malformed_ordinary_mapping_pairs_are_review_only() {
+        for pairs in [
+            vec![0x20, 1, 0, 0],       // zero length-width
+            vec![0x92, 1, 0, 0],       // unsupported offset width
+            vec![0x22, 0, 0, 20, 0, 0], // zero cluster count
+            vec![0x22, 1, 0, 0xff, 0xff, 0], // negative first LCN
+            vec![0x22, 1, 0, 0, 0, 0], // zero LCN is not ordinary file data
+            vec![0x11, 1, 20, 0x11, 1, 1, 0x11, 1], // truncated mapping pair
+        ] {
+            let mut record = flagged_nonresident_record(0);
+            let pos = synthetic_unnamed_data_offset(&record);
+            let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let offset = u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            let runlist = &mut record[pos + offset..pos + length];
+            runlist.fill(0xff);
+            runlist[..pairs.len()].copy_from_slice(&pairs);
+            let entry = inspect_unsupported_stream_fixture(record);
+            assert_metadata_only(&entry, 5000, &format!("unsupported mapping pairs {pairs:?}"));
+        }
+    }
+
+    #[test]
+    fn quick_ordinary_fragmented_user_stream_run_order_remains_supported() {
+        let runs = [(48, 2), (22, 1), (57, 1)];
+        let size = (3 * TEST_CLUSTER + 137) as u64;
+        let entry = inspect_unsupported_stream_fixture(make_mft_record(
+            0, 16, "flagged.txt", None, Some((size, &runs)),
+        ));
+        assert_eq!(entry.name, "flagged.txt");
+        assert_eq!(entry.mft_record, Some(21));
+        assert_eq!(entry.size_bytes, size);
+        assert_eq!(entry.recoverability, Recoverability::Recoverable);
+        assert_eq!(entry.payload, PayloadLocation::DataRuns(runs.to_vec()));
     }
 
     #[test]

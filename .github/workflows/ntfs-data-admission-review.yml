@@ -1,4 +1,4 @@
-name: NTFS unnamed DATA admission baseline red proofs
+name: NTFS unnamed DATA fail-closed admission (pure metadata)
 on:
   push:
     branches: [dot/fadda-ntfs-data-admission-review-20261225]
@@ -16,44 +16,70 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
-      - name: Exact mapped parent and test-only changes
+      - name: Exact mapped/red parent and admission-only files
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8b6c9a290d3e53c9119944a5e4efb4a97a2fc0c5') {throw 'Wrong mapped parent'}
-          $allowed=@('.github/workflows/ntfs-data-admission-review.yml','windows-fadda/crates/fadda-undelete/src/lib.rs')
-          $changed=@(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected test diff'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'dbe45e990cf7683085cdd917260f28354594fb59' -or (git rev-parse HEAD^^).Trim() -cne '8b6c9a290d3e53c9119944a5e4efb4a97a2fc0c5') {throw 'Wrong mapped/red parent'}
+          $allowed=@('.github/workflows/ntfs-data-admission-review.yml','windows-fadda/crates/fadda-undelete/src/lib.rs','docs/wayfinder/ntfs-data-admission-review.md')
+          $changed=@(git diff --name-only HEAD^^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($path in $changed) {if ($path -cnotin $allowed) {throw 'Unrelated file changed'}}
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') {throw 'Root mapper changed'}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Six actual expected-red pure metadata tests and ordinary control
+          components: rustfmt, clippy
+      - name: Exact scan-only and metadata-only tests (no writer test)
         run: |
           rustc -Vv
-          function Require-Red($Name) {
-            Write-Output "EXPECTED_RED_BEGIN $Name"
+          function Require-Pass($Name) {
             $out=@(cargo test --locked -p fadda-undelete --lib $Name -- --exact 2>&1)
             $code=$LASTEXITCODE
             $out | ForEach-Object {Write-Output $_}
             $joined=$out -join [Environment]::NewLine
-            if ($code -eq 0 -or $joined -notmatch 'running 1 test' -or
-                $joined -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or
-                -not $joined.Contains('unsupported unnamed DATA must be review-only')) {throw 'Expected exact regression did not reproduce'}
-            Write-Output "EXPECTED_RED_VERIFIED $Name"
+            if ($code -ne 0 -or $joined -notmatch 'running 1 test' -or $joined -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Named pure test failed: $Name"}
+            Write-Output "NAMED_PURE_TEST_PASS $Name"
           }
-          Require-Red 'tests::quick_resident_unsupported_data_flags_are_review_only'
-          Require-Red 'tests::quick_nonresident_unsupported_data_flags_are_review_only'
-          Require-Red 'tests::quick_nonzero_compression_unit_without_flags_is_review_only'
-          Require-Red 'tests::quick_explicit_sparse_run_without_flag_is_review_only'
-          Require-Red 'tests::quick_unknown_data_form_is_review_only'
-          Require-Red 'tests::quick_unsupported_unnamed_data_cannot_be_overridden_by_later_ordinary'
-          $name='tests::quick_ordinary_unnamed_data_and_ignored_named_stream_remain_supported'
-          $out=@(cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1)
-          $code=$LASTEXITCODE
-          $out | ForEach-Object {Write-Output $_}
-          $joined=$out -join [Environment]::NewLine
-          if ($code -ne 0 -or $joined -notmatch 'running 1 test' -or $joined -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw 'Ordinary control failed'}
-          Write-Output "ORDINARY_CONTROL_PASS $name"
-          exit 0
+          Require-Pass 'tests::quick_resident_unsupported_data_flags_are_review_only'
+          Require-Pass 'tests::quick_nonresident_unsupported_data_flags_are_review_only'
+          Require-Pass 'tests::quick_nonzero_compression_unit_without_flags_is_review_only'
+          Require-Pass 'tests::quick_explicit_sparse_run_without_flag_is_review_only'
+          Require-Pass 'tests::quick_unknown_data_form_is_review_only'
+          Require-Pass 'tests::quick_unsupported_unnamed_data_cannot_be_overridden_by_later_ordinary'
+          Require-Pass 'tests::quick_ordinary_unnamed_data_and_ignored_named_stream_remain_supported'
+          Require-Pass 'tests::quick_malformed_ordinary_mapping_pairs_are_review_only'
+          Require-Pass 'tests::quick_ordinary_fragmented_user_stream_run_order_remains_supported'
+          Require-Pass 'tests::quick_scan_uses_logical_fragmented_mft_stream'
+          Require-Pass 'tests::deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset'
+          Require-Pass 'tests::mft_stream_reads_across_runs_and_backward_lcn_delta'
+          Require-Pass 'tests::mft_mapping_rejects_unqualified_root_without_linear_fallback'
+          Require-Pass 'tests::quick_scan_progress_requires_typed_error_not_identical_message'
+          Require-Pass 'tests::quick_scan_read_failure_in_first_batch_is_incomplete_not_empty_success'
+          Require-Pass 'tests::quick_scan_read_failure_after_complete_batch_counts_exact_prefix'
+          Require-Pass 'tests::quick_scan_completed_without_observations_reports_all_records_examined'
+          Require-Pass 'tests::recovery_output_name_must_be_an_ordinary_windows_leaf'
+          Require-Pass 'tests::unreadable_bitmap_never_labels_nonresident_files_recoverable'
+          Require-Pass 'tests::partially_overwritten_file_is_reported_honestly'
+          Require-Pass 'tests::deep_preview_describes_estimated_fragment_without_claiming_extraction'
+          Require-Pass 'tests::deep_scan_carves_signatures_from_unallocated_clusters_only'
+          Require-Pass 'tests::recovery_refuses_same_drive_destination'
+          Require-Pass 'fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only'
+          Require-Pass 'fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file'
+          Require-Pass 'fat::tests::parses_synthetic_fat32_and_exfat_deleted_files'
+          Require-Pass 'signatures::tests::extended_signatures_count_and_zip_ooxml_refinement'
+          Require-Pass 'tools::tests::smart_prediction_treats_missing_or_short_reply_as_unavailable'
+      - name: Lint without running other tests
+        run: cargo clippy --locked -p fadda-undelete --all-targets -- -D warnings
+      - name: Verify committed rustfmt
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) {throw 'Rustfmt failed'}
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
