@@ -1,0 +1,84 @@
+name: Stage 11 Archive source enumeration refusal (isolated pure QA)
+on:
+  push:
+    branches: [dot/fadda-stage11-archive-source-enumeration-20261225]
+    paths: [.github/workflows/fadda-stage11-archive-source-enumeration.yml]
+permissions:
+  contents: read
+jobs:
+  source-preflight-only:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify isolated hosted source and exact parents
+        id: admission
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-stage11-archive-source-enumeration-20261225' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected branch or snapshot' }
+          if ((git rev-parse HEAD^).Trim() -cne '65ce8688816fd550217b87b53a5af26052e1cdb0' -or (git rev-parse HEAD^^).Trim() -cne '685d6a13e59f94df50a211895b1c665be6bd4e75') { throw 'Unexpected product/base parents' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'fed35de19fec804a4b46cd1815eda396f117f4b9') { throw 'Archive source preflight pin mismatch' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'fed35de19fec804a4b46cd1815eda396f117f4b9' -or (git rev-parse 'HEAD^^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '53c994b26055d09aa967fe724395546b8e5b767f') { throw 'Source ancestry mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/Cargo.toml').Trim() -cne 'e1b1bf3275316c6f9c760b465ff92f4fe23c428e') { throw 'Lock or dependencies changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'b8074f500861f810d692b9232500ea3983ff2a4a' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/folders.rs').Trim() -cne 'e7cd870337bdf255b44336d1c3495c6ed569540d' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Shared source discovery or writer guard changed' }
+          $files = @(git diff --name-only HEAD^^ HEAD | Sort-Object)
+          $expect = @('.github/workflows/fadda-stage11-archive-source-enumeration.yml', 'windows-fadda/crates/fadda-mover/src/backup.rs') | Sort-Object
+          if (($files -join "`n") -cne ($expect -join "`n")) { throw 'Unexpected changed-path scope' }
+          Write-Output 'EXACT_SOURCE_AND_SCOPE_OK'
+      - name: Use official pinned Rust toolchain
+        id: toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact committed formatting
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting gate failed on exact SHA' }
+      - name: Locked native mover compile including test types
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo check --locked -p fadda-mover --lib --tests --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native mover compile failed' }
+      - name: Strict locked mover lint
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo clippy --locked -p fadda-mover --lib --tests --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict mover lint failed' }
+      - name: Only six exact pure source and length tests
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          $selectors = @(
+            'backup::tests::archive_source_observation_keeps_unknown_error_distinct_from_empty',
+            'backup::tests::archive_source_entry_iterator_propagates_early_late_and_nested_errors',
+            'backup::tests::archive_source_preflight_never_returns_partial_plan_after_root_error',
+            'backup::tests::archive_source_preflight_preserves_known_empty_and_zero_byte_file',
+            'backup::tests::archive_capture_length_accepts_equal_observations_including_empty',
+            'backup::tests::archive_capture_length_rejects_grow_and_shrink_with_exact_observations'
+          )
+          $failures = [System.Collections.Generic.List[string]]::new()
+          foreach ($name in $selectors) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = & cargo test --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $txt = $out -join "`n"
+            if ($code -ne 0 -or $txt -notmatch 'running 1 test' -or $txt -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored' -or -not $txt.Contains("test $name ... ok")) {
+              $failures.Add($name)
+            } else {
+              Write-Output "NAMED_TEST_PASS $name"
+            }
+          }
+          if ($failures.Count -ne 0) { throw ("Failed exact pure selector(s): " + ($failures -join ', ')) }
+          Write-Output 'PURE_SELECTORS_VERIFIED=6'
