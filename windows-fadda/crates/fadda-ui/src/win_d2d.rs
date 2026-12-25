@@ -2853,15 +2853,20 @@ mod tests {
         assert_eq!(host.state.selected_undelete_ids, selected);
 
         // A partially clipped opener still restores a fully reachable button.
-        position(&mut host, late, 8.0);
+        // Use a middle row: a late row can be clamped before reaching y=8.
+        position(&mut host, second, 8.0);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 8.0).abs() < 0.5);
         host.state.set_current_scroll(host.state.current_scroll() + 18.0);
-        assert_eq!(click(&mut host, late).y, 0.0);
-        card_visible(&host, late, "ملف-35.txt");
-        click(&mut host, late);
-        assert!((visible_action(&host.cleaner_keyboard_scene(), late).1.y - 8.0).abs() < 0.5);
+        let clipped = click(&mut host, second);
+        assert_eq!(clipped.y, 0.0);
+        assert!(clipped.h < 28.0);
+        card_visible(&host, second, "ملف-20.png");
+        click(&mut host, second);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 8.0).abs() < 0.5);
 
         // Navigating away clears the page-local card and return anchor. A stale
         // click cannot alter the other page or revive the former selection.
+        position(&mut host, late, 120.0);
         click(&mut host, late);
         host.handle_action(UiAction::SwitchTab(ActiveTab::Settings));
         let away_scroll = host.state.current_scroll();
