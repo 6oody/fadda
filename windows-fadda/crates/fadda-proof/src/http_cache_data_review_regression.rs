@@ -147,7 +147,7 @@ fn cache_data_other_rules_keep_legacy_results_and_cloud_fence_remains() {
     let controls=[
         (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",Some("chrome_cache"),VerdictTier::Safe),
         (GPU,Some("chromium_gpucache"),VerdictTier::Safe),
-        (r"g:\users\fixture\appdata\local\rendererapp\grshadercache",Some("chromium_grshadercache"),VerdictTier::Safe),
+        (r"g:\users\fixture\appdata\local\rendererapp\grshadercache",Some("chromium_grshadercache"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\local\d3dscache",Some("d3d_shadercache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage",Some("cloud_app_cachestorage"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\local\pip\cache",Some("pip_cache"),VerdictTier::Review),
@@ -163,7 +163,7 @@ fn cache_data_other_rules_keep_legacy_results_and_cloud_fence_remains() {
     let (tier,r)=RebuildProof::classify_path_rules_fast(
         unresolved,RebuildProof::match_rule_norm(unresolved),false,0,NOW,None,&default);
     assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Safe,Some("chromium_gpucache")));
-    println!("HTTP_CACHE_DATA_OTHER_CONTROLS unchanged=8 legacy_other_safe=4 review=2 protected=2 prior_gpu_overlap_still_unresolved=true not_proof=true");
+    println!("HTTP_CACHE_DATA_OTHER_CONTROLS controls=8 legacy_other_safe=3 review=3 protected=2 grshader_control_now_review=true prior_gpu_overlap_still_unresolved=true not_proof=true");
 }
 
 #[test]

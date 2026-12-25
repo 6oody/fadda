@@ -214,8 +214,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "chromium_grshadercache",
         owner: "Chromium/Electron/WebView2",
         path_contains: "\\grshadercache",
-        reason_ar: "كاش شيدرز Skia/ANGLE، بيتبني تاني تلقائي",
-        reason_en: "Chromium GrShaderCache, rebuilt automatically by GPU driver",
+        reason_ar: "مسار يشبه كاش GrShaderCache الخاص بالرسم؛ للمراجعة فقط. قد يعيد Skia بناء البيانات من مدخلات متوافقة، لكن إعادة التجميع قد تسبب بطء أثناء الرسم. الملكية وحالة الاستخدام وتوفر مدخلات البناء والتكلفة المقبولة غير متحققة.",
+        reason_en: "GrShaderCache-shaped path; review only. Skia may regenerate shader data from compatible retained inputs, but recompilation can be expensive and cause rendering stutter. Current ownership, activity, source/backend availability, and acceptable rebuild cost are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -730,17 +730,20 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         || norm.contains("\\appdata\\local\\temp")
         || norm.contains("\\appdata\\local\\pip\\cache")
         // Preserve existing first-match scopes. App-managed CacheStorage
-        // and HTTP Cache_Data may be needed offline or for cache-only loads;
-        // neither matching name establishes retention or source availability.
+        // and HTTP Cache_Data may be needed offline; GrShaderCache may be
+        // active or costly to rebuild from source. A name is not proof.
         // The cheap prefilter avoids a second match for unrelated paths.
-        || ((norm.contains("\\cachestorage") || norm.contains("\\cache\\cache_data"))
-            && RebuildProof::match_rule_norm(norm)
-                .is_some_and(|rule| matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data")))
+        || ((norm.contains("\\cachestorage")
+            || norm.contains("\\cache\\cache_data")
+            || norm.contains("\\grshadercache"))
+            && RebuildProof::match_rule_norm(norm).is_some_and(|rule| {
+                matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data" | "chromium_grshadercache")
+            }))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
-        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "cloud_app_cachestorage" | "chromium_cache_data")
+        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "cloud_app_cachestorage" | "chromium_cache_data" | "chromium_grshadercache")
 }
 
 pub struct RebuildProof;
