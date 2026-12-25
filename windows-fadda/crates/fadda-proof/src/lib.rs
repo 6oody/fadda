@@ -28,6 +28,10 @@ mod cargo_cache_review_regression;
 mod gpucache_review_regression;
 #[cfg(test)]
 mod rdp_bitmap_review_regression;
+#[cfg(test)]
+mod lexical_heldout;
+#[cfg(test)]
+mod third_evidence_frozen;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
