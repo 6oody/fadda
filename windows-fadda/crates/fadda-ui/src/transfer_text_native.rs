@@ -10,7 +10,9 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
 };
 
-const INK_PAD: f32 = 6.0;
+const PADDING_OPTIONS: [f32; 4] = [6.0, 8.0, 10.0, 12.0];
+const LOGICAL_EXTENT: &str = "logical text extent exceeds final padded layout";
+const INK_EXTENT: &str = "visible ink exceeds outer padding";
 const INK_MARGIN: f32 = 0.5;
 pub(super) const EPS: f32 = 0.01;
 const MAX_LAYOUT_DIP: f32 = 1_000_000.0;
@@ -27,6 +29,7 @@ pub(super) struct PreparedRun {
     pub(super) style: TransferTextStyle,
     pub(super) outer_w: f32,
     pub(super) outer_h: f32,
+    ink_pad: f32,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) line_count: u32,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -98,8 +101,35 @@ pub(super) fn prepare_native_run(
     d2d: &mut D2dResources,
     request: MeasureRequest<'_>,
 ) -> Result<PreparedRun, &'static str> {
+    // Increase real inner inset and remeasure only when actual logical/ink
+    // extents exceed it. Never change the safety margin, text, font size,
+    // line completeness or trim requirement. A bounded exhaustion refuses.
+    let mut last = LOGICAL_EXTENT;
+    for pad in PADDING_OPTIONS {
+        match prepare_with_padding(d2d, request, pad) {
+            Ok(run) => {
+                #[cfg(test)]
+                if pad > PADDING_OPTIONS[0] {
+                    println!("NATIVE_ADAPTIVE_PADDING_PASS role={:?} pad={pad}", request.role);
+                }
+                return Ok(run);
+            }
+            Err(error) if error == LOGICAL_EXTENT || error == INK_EXTENT => {
+                last = error;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
+}
+
+fn prepare_with_padding(
+    d2d: &mut D2dResources,
+    request: MeasureRequest<'_>,
+    ink_pad: f32,
+) -> Result<PreparedRun, &'static str> {
     if !request.width.is_finite()
-        || request.width <= INK_PAD * 2.0 + 1.0
+        || request.width <= ink_pad * 2.0 + 1.0
         || request.width > 8192.0
         || request.text.trim().is_empty()
     {
@@ -111,7 +141,7 @@ pub(super) fn prepare_native_run(
     }
     let utf16 = to_utf16(request.text);
     let format = checked_transfer_format(d2d, request.style)?;
-    let inner_w = request.width - INK_PAD * 2.0;
+    let inner_w = request.width - ink_pad * 2.0;
 
     unsafe {
         // First obtain the complete height without a short vertical box.
@@ -126,11 +156,11 @@ pub(super) fn prepare_native_run(
         if !initial.top.is_finite() || !initial.height.is_finite() || initial.height <= 0.0 {
             return Err("invalid initial metrics");
         }
-        let outer_h = (initial.top.max(0.0) + initial.height + INK_PAD * 2.0).ceil();
+        let outer_h = (initial.top.max(0.0) + initial.height + ink_pad * 2.0).ceil();
         if !outer_h.is_finite() || outer_h > MAX_LAYOUT_DIP {
             return Err("text height exceeds native adapter bound");
         }
-        let inner_h = outer_h - INK_PAD * 2.0;
+        let inner_h = outer_h - ink_pad * 2.0;
         // Recreate with the final measured height. Keep this exact object
         // for drawing instead of trusting a separate, shorter draw layout.
         let layout = d2d
@@ -155,16 +185,16 @@ pub(super) fn prepare_native_run(
             // The draw clips only to the padded outer readout. A small
             // alignment/formatting spill from the inner layout may use that
             // real padding, but must leave the same safety margin as ink.
-            || metrics.left < -(INK_PAD - INK_MARGIN)
-            || metrics.top < -(INK_PAD - INK_MARGIN)
-            || metrics.left + metrics.width > inner_w + INK_PAD - INK_MARGIN
-            || metrics.top + metrics.height > inner_h + INK_PAD - INK_MARGIN
+            || metrics.left < -(ink_pad - INK_MARGIN)
+            || metrics.top < -(ink_pad - INK_MARGIN)
+            || metrics.left + metrics.width > inner_w + ink_pad - INK_MARGIN
+            || metrics.top + metrics.height > inner_h + ink_pad - INK_MARGIN
             || (metrics.layoutWidth - inner_w).abs() > EPS
             || (metrics.layoutHeight - inner_h).abs() > EPS
         {
             #[cfg(test)]
             eprintln!("NATIVE_LOGICAL_EXTENT_REFUSED role={:?} inner={inner_w}x{inner_h} metrics={metrics:?}", request.role);
-            return Err("logical text extent exceeds final padded layout");
+            return Err(LOGICAL_EXTENT);
         }
         if metrics.left < -EPS
             || metrics.top < -EPS
@@ -202,14 +232,14 @@ pub(super) fn prepare_native_run(
             .map_err(|_| "ink metrics failed")?;
         if [ink.left, ink.top, ink.right, ink.bottom]
             .iter()
-            .any(|edge| !edge.is_finite() || *edge > INK_PAD - INK_MARGIN)
+            .any(|edge| !edge.is_finite() || *edge > ink_pad - INK_MARGIN)
         {
             #[cfg(test)]
             eprintln!(
                 "NATIVE_INK_EXTENT_REFUSED role={:?} ink={ink:?}",
                 request.role
             );
-            return Err("visible ink exceeds outer padding");
+            return Err(INK_EXTENT);
         }
 
         Ok(PreparedRun {
@@ -218,6 +248,7 @@ pub(super) fn prepare_native_run(
             style: request.style,
             outer_w: request.width,
             outer_h,
+            ink_pad,
             line_count: metrics.lineCount,
             utf16_count,
             layout,
@@ -238,7 +269,7 @@ pub(super) fn draw_colored_run(
         brush.SetColor(&to_d2d_color(color));
         target.PushAxisAlignedClip(&to_d2d_rect(rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         target.DrawTextLayout(
-            to_d2d_pt(rect.x + INK_PAD, rect.y + INK_PAD),
+            to_d2d_pt(rect.x + run.ink_pad, rect.y + run.ink_pad),
             &run.layout,
             brush,
             D2D1_DRAW_TEXT_OPTIONS_NONE,
