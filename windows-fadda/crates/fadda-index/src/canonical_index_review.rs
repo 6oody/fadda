@@ -487,3 +487,429 @@ fn canonical_v6_rejects_unserialized_and_incomplete_snapshot_shape() {
     assert_eq!(canonical_bytes(&stale_aggregate), Err(Blocker::AggregateMismatch));
     println!("CANONICAL_V6_SCOPE orphan_refused=true cyclic_graph_refused=true unpersisted_dirty_refused=true unpersisted_indexed_files_refused=true invalid_cached_ai_refused=true aggregate_mismatch_refused=true");
 }
+
+/// Private synthetic producer-generation state. An intentionally bounded model,
+/// not an actual scanner, persistence path, cache-file identity, lease or runtime issuer.
+mod generation_snapshot {
+    use super::*;
+
+    const RECIPE: u32 = 1;
+    const MAX_TEXT: usize = 128;
+    const MAX_COMPONENTS: usize = 8;
+    const MAX_IMAGE: usize = 64 * 1024;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Origin { IndependentFixture, CandidateDerived, Unknown }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum EndOfInput { Complete { observed: usize }, Partial, Failed, Unverified }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Expiry { WarmMutation, ScopeOrModelChanged, Crash, SourceRevoked, InvalidCapture, SourceChanged, CandidateChanged, StartRefused }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Gate {
+        EpochExhausted, SourceNotIndependent, InvalidCapture, Incomplete, WrongPhase,
+        ForeignProducer, StaleGeneration, Expired, SourceChanged, CandidateChanged,
+        Projection(Blocker),
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Generation {
+        producer: u64,
+        epoch: u64,
+        scope: &'static str,
+        recipe: u32,
+        schema: u32,
+        model: [u8; 8],
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct SourceReceipt { generation: Generation, digest: [u8; 32], rows: usize }
+    #[derive(Debug, PartialEq, Eq)]
+    struct DerivedImage {
+        generation: Generation,
+        input_digest: [u8; 32],
+        bytes: Vec<u8>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct ReviewObservation {
+        generation: Generation,
+        source_digest: [u8; 32],
+        canonical_digest: [u8; 32],
+        bytes: usize,
+        rows: usize,
+        no_action_authority: bool,
+    }
+    struct Capture {
+        generation: Generation,
+        expected_rows: usize,
+        input: Manifest,
+    }
+    struct Retained {
+        receipt: SourceReceipt,
+        input: Manifest,
+    }
+    struct Derived {
+        retained: Retained,
+        digest: [u8; 32],
+        bytes: usize,
+    }
+    enum Stage {
+        Idle,
+        Capturing(Capture),
+        Sealed(Retained),
+        Derived(Derived),
+        Verified(Derived, ReviewObservation),
+        Expired(Expiry),
+    }
+    struct Producer {
+        // Fixture labels only; no real process identity or persistence semantics.
+        instance: u64,
+        epoch: u64,
+        stage: Stage,
+    }
+
+    impl Producer {
+        fn new(instance: u64) -> Self {
+            Self { instance, epoch: 0, stage: Stage::Idle }
+        }
+
+        fn expire(&mut self, reason: Expiry) {
+            // Drop all retained input, derivation and observation state.
+            self.stage = Stage::Expired(reason);
+        }
+
+        fn begin(&mut self, origin: Origin, header: &Manifest, expected_rows: usize) -> Result<Generation, Gate> {
+            // Invalidate before any new acquisition, including a refused start.
+            self.expire(Expiry::StartRefused);
+            self.epoch = self.epoch.checked_add(1).ok_or(Gate::EpochExhausted)?;
+            if origin != Origin::IndependentFixture {
+                return Err(Gate::SourceNotIndependent);
+            }
+            if expected_rows == 0 || expected_rows > MAX_NODES ||
+                header.scope.is_empty() || header.scope.len() > MAX_TEXT ||
+                header.root.is_empty() || header.root.len() > MAX_TEXT {
+                return Err(Gate::InvalidCapture);
+            }
+            let generation = Generation {
+                producer: self.instance, epoch: self.epoch, scope: header.scope,
+                recipe: RECIPE, schema: INDEX_SCHEMA_VERSION, model: header.model_prefix,
+            };
+            // Copy only the independently supplied header, never its row vector or a candidate.
+            let input = Manifest {
+                scope: header.scope, root: header.root, volume_serial: header.volume_serial,
+                journal_id: header.journal_id, last_usn: header.last_usn,
+                model_prefix: header.model_prefix, mft_total_records: header.mft_total_records,
+                nodes: Vec::with_capacity(expected_rows),
+            };
+            self.stage = Stage::Capturing(Capture { generation, expected_rows, input });
+            Ok(generation)
+        }
+
+        fn check_generation(&self, generation: Generation) -> Result<(), Gate> {
+            if generation.producer != self.instance { return Err(Gate::ForeignProducer); }
+            if generation.epoch != self.epoch { return Err(Gate::StaleGeneration); }
+            let current = match &self.stage {
+                Stage::Capturing(c) => c.generation,
+                Stage::Sealed(s) => s.receipt.generation,
+                Stage::Derived(d) | Stage::Verified(d, _) => d.retained.receipt.generation,
+                Stage::Expired(_) => return Err(Gate::Expired),
+                Stage::Idle => return Err(Gate::WrongPhase),
+            };
+            if current != generation { return Err(Gate::StaleGeneration); }
+            Ok(())
+        }
+
+        fn append(&mut self, generation: Generation, row: NodeSpec) -> Result<(), Gate> {
+            self.check_generation(generation)?;
+            let capture = match &mut self.stage {
+                Stage::Capturing(c) => c,
+                _ => return Err(Gate::WrongPhase),
+            };
+            if capture.input.nodes.len() >= capture.expected_rows ||
+                row.name.is_empty() || row.name.len() > MAX_TEXT ||
+                row.path_components.len() > MAX_COMPONENTS ||
+                row.path_components.iter().any(|s| s.is_empty() || s.len() > MAX_TEXT) ||
+                capture.input.nodes.iter().any(|r| r.frn == row.frn) {
+                self.expire(Expiry::InvalidCapture);
+                return Err(Gate::InvalidCapture);
+            }
+            capture.input.nodes.push(row);
+            Ok(())
+        }
+
+        fn seal(&mut self, generation: Generation, terminal: EndOfInput) -> Result<SourceReceipt, Gate> {
+            self.check_generation(generation)?;
+            let capture = match &self.stage {
+                Stage::Capturing(c) => c,
+                _ => return Err(Gate::WrongPhase),
+            };
+            if terminal != (EndOfInput::Complete { observed: capture.expected_rows }) ||
+                capture.input.nodes.len() != capture.expected_rows {
+                self.expire(Expiry::InvalidCapture);
+                return Err(Gate::Incomplete);
+            }
+            // Validate representable retained projection without candidate bytes.
+            let order: Vec<_> = (0..capture.expected_rows).collect();
+            let validate = materialize(&capture.input, &order, 0).and_then(|i| canonical_order(&i));
+            if let Err(error) = validate {
+                self.expire(Expiry::InvalidCapture);
+                return Err(Gate::Projection(error));
+            }
+            let receipt = SourceReceipt {
+                generation, digest: source_digest(&capture.input), rows: capture.expected_rows,
+            };
+            let prior = std::mem::replace(&mut self.stage, Stage::Expired(Expiry::InvalidCapture));
+            let Stage::Capturing(capture) = prior else { unreachable!("checked phase"); };
+            self.stage = Stage::Sealed(Retained { receipt, input: capture.input });
+            Ok(receipt)
+        }
+
+        fn derive(&mut self, receipt: SourceReceipt) -> Result<DerivedImage, Gate> {
+            self.check_generation(receipt.generation)?;
+            let retained = match &self.stage {
+                Stage::Sealed(s) => s,
+                _ => return Err(Gate::WrongPhase),
+            };
+            if receipt != retained.receipt || source_digest(&retained.input) != receipt.digest {
+                self.expire(Expiry::SourceChanged);
+                return Err(Gate::SourceChanged);
+            }
+            let order: Vec<_> = (0..receipt.rows).collect();
+            let output = materialize(&retained.input, &order, 8).and_then(|index| canonical_bytes(&index));
+            let bytes = match output {
+                Ok(bytes) if bytes.len() <= MAX_IMAGE => bytes,
+                Ok(_) => { self.expire(Expiry::InvalidCapture); return Err(Gate::InvalidCapture); }
+                Err(error) => { self.expire(Expiry::InvalidCapture); return Err(Gate::Projection(error)); }
+            };
+            let digest = fadda_core::sha256(&bytes);
+            let prior = std::mem::replace(&mut self.stage, Stage::Expired(Expiry::InvalidCapture));
+            let Stage::Sealed(retained) = prior else { unreachable!("checked phase"); };
+            self.stage = Stage::Derived(Derived { retained, digest, bytes: bytes.len() });
+            Ok(DerivedImage { generation: receipt.generation, input_digest: receipt.digest, bytes })
+        }
+
+        fn verify(&mut self, receipt: SourceReceipt, image: &DerivedImage) -> Result<ReviewObservation, Gate> {
+            // A stale completion may be rejected without damaging the newer generation.
+            self.check_generation(receipt.generation)?;
+            self.check_generation(image.generation)?;
+            let d = match &self.stage {
+                Stage::Derived(d) => d,
+                _ => return Err(Gate::WrongPhase),
+            };
+            if receipt != d.retained.receipt || image.input_digest != receipt.digest ||
+                source_digest(&d.retained.input) != receipt.digest ||
+                d.retained.input.nodes.len() != receipt.rows {
+                self.expire(Expiry::SourceChanged);
+                return Err(Gate::SourceChanged);
+            }
+            // Independently rematerialize the still-retained captured rows, not image bytes.
+            let order: Vec<_> = (0..receipt.rows).rev().collect();
+            let rebuilt = materialize(&d.retained.input, &order, 16).and_then(|i| canonical_bytes(&i));
+            let regenerated = match rebuilt {
+                Ok(b) if b.len() <= MAX_IMAGE => b,
+                Ok(_) => { self.expire(Expiry::InvalidCapture); return Err(Gate::InvalidCapture); }
+                Err(error) => { self.expire(Expiry::InvalidCapture); return Err(Gate::Projection(error)); }
+            };
+            if regenerated != image.bytes || image.bytes.len() != d.bytes ||
+                fadda_core::sha256(&regenerated) != d.digest {
+                self.expire(Expiry::CandidateChanged);
+                return Err(Gate::CandidateChanged);
+            }
+            let observation = ReviewObservation {
+                generation: receipt.generation, source_digest: receipt.digest,
+                canonical_digest: d.digest, bytes: d.bytes, rows: receipt.rows,
+                no_action_authority: true,
+            };
+            let prior = std::mem::replace(&mut self.stage, Stage::Expired(Expiry::InvalidCapture));
+            let Stage::Derived(d) = prior else { unreachable!("checked phase"); };
+            self.stage = Stage::Verified(d, observation);
+            Ok(observation)
+        }
+
+        fn current_review(&self, observation: &ReviewObservation) -> Result<(), Gate> {
+            self.check_generation(observation.generation)?;
+            let (d, current) = match &self.stage {
+                Stage::Verified(d, current) => (d, current),
+                _ => return Err(Gate::WrongPhase),
+            };
+            if observation != current || source_digest(&d.retained.input) != current.source_digest ||
+                d.retained.receipt.digest != current.source_digest {
+                return Err(Gate::SourceChanged);
+            }
+            Ok(())
+        }
+    }
+
+    fn capture(producer: &mut Producer, source: &Manifest) -> (Generation, SourceReceipt) {
+        let generation = producer.begin(Origin::IndependentFixture, source, source.nodes.len()).unwrap();
+        for row in &source.nodes { producer.append(generation, row.clone()).unwrap(); }
+        let receipt = producer.seal(generation, EndOfInput::Complete { observed: source.nodes.len() }).unwrap();
+        (generation, receipt)
+    }
+
+    fn complete(producer: &mut Producer, source: &Manifest) -> (SourceReceipt, DerivedImage, ReviewObservation) {
+        let (_, retained) = capture(producer, source);
+        let output = producer.derive(retained).unwrap();
+        let observation = producer.verify(retained, &output).unwrap();
+        (retained, output, observation)
+    }
+
+    #[test]
+    fn complete_capture_independently_verifies_current_review_only() {
+        let source = fixed_manifest();
+        let mut producer = Producer::new(1);
+        let (generation, retained) = capture(&mut producer, &source);
+        assert_eq!(retained.rows, 5);
+        assert_eq!(retained.digest, source_digest(&source));
+        assert_eq!(generation.epoch, 1);
+        let output = producer.derive(retained).unwrap();
+        assert_eq!(output.bytes.len(), 530);
+        assert_ne!(retained.digest, fadda_core::sha256(&output.bytes));
+        let premature = ReviewObservation {
+            generation, source_digest: retained.digest, canonical_digest: fadda_core::sha256(&output.bytes),
+            rows: 5, bytes: output.bytes.len(), no_action_authority: true,
+        };
+        assert_eq!(producer.current_review(&premature), Err(Gate::WrongPhase));
+        let mut changed_recipe = generation;
+        changed_recipe.recipe += 1;
+        assert_eq!(producer.check_generation(changed_recipe), Err(Gate::StaleGeneration));
+        let mut changed_model = generation;
+        changed_model.model[0] ^= 1;
+        assert_eq!(producer.check_generation(changed_model), Err(Gate::StaleGeneration));
+        let mut changed_scope = generation;
+        changed_scope.scope = "other-synthetic-scope";
+        assert_eq!(producer.check_generation(changed_scope), Err(Gate::StaleGeneration));
+        let observation = producer.verify(retained, &output).unwrap();
+        assert!(observation.no_action_authority);
+        assert_eq!(observation.canonical_digest, fadda_core::sha256(&output.bytes));
+        assert_eq!(observation.source_digest, retained.digest);
+        assert_eq!(producer.current_review(&observation), Ok(()));
+        // Independent reordering of source events still yields the same bytes,
+        // but never the same generation or an old current observation.
+        let mut reversed = source.clone();
+        reversed.nodes.reverse();
+        let (second, rederived, review) = complete(&mut producer, &reversed);
+        assert_eq!(second.digest, retained.digest);
+        assert_eq!(rederived.bytes, output.bytes);
+        assert_ne!(review.generation, observation.generation);
+        assert_eq!(producer.current_review(&observation), Err(Gate::StaleGeneration));
+        assert_eq!(producer.current_review(&review), Ok(()));
+        println!("GENERATION_POSITIVE complete_rows=5 bytes=530 independent_orders=2 source_digest_separate=true derived_not_verified_refused=true scope_model_recipe_bound=true current_generation=true action_authority=false");
+    }
+
+    #[test]
+    fn incomplete_unverified_and_candidate_derived_capture_never_verifies() {
+        let source = fixed_manifest();
+        let mut producer = Producer::new(2);
+        let (_, _, previous) = complete(&mut producer, &source);
+        for terminal in [EndOfInput::Partial, EndOfInput::Failed, EndOfInput::Unverified, EndOfInput::Complete { observed: 4 }] {
+            let id = producer.begin(Origin::IndependentFixture, &source, 5).unwrap();
+            for row in &source.nodes { producer.append(id, row.clone()).unwrap(); }
+            assert_eq!(producer.seal(id, terminal), Err(Gate::Incomplete));
+            assert_eq!(producer.check_generation(id), Err(Gate::Expired));
+        }
+        let id = producer.begin(Origin::IndependentFixture, &source, 5).unwrap();
+        producer.append(id, source.nodes[0].clone()).unwrap();
+        assert_eq!(producer.seal(id, EndOfInput::Complete { observed: 5 }), Err(Gate::Incomplete));
+        let id = producer.begin(Origin::IndependentFixture, &source, 5).unwrap();
+        // No sealed receipt exists; even a simulated premature receipt cannot derive.
+        let premature = SourceReceipt { generation: id, digest: source_digest(&source), rows: 5 };
+        assert_eq!(producer.derive(premature), Err(Gate::WrongPhase));
+        producer.expire(Expiry::Crash);
+        assert_eq!(producer.derive(premature), Err(Gate::Expired));
+        assert_eq!(producer.current_review(&previous), Err(Gate::StaleGeneration));
+        for origin in [Origin::CandidateDerived, Origin::Unknown] {
+            assert_eq!(producer.begin(origin, &source, 5), Err(Gate::SourceNotIndependent));
+        }
+        println!("GENERATION_INCOMPLETE partial_failed_unverified_wrong_count=4 short_rows=1 premature_derive_refused=true crash_before_completion_refused=true candidate_or_unknown_origin=2");
+    }
+
+    #[test]
+    fn generation_expiry_and_warm_mutation_retire_old_observations() {
+        let source = fixed_manifest();
+        let mut producer = Producer::new(3);
+        for reason in [Expiry::WarmMutation, Expiry::ScopeOrModelChanged, Expiry::Crash, Expiry::SourceRevoked] {
+            let (retained, image, observation) = complete(&mut producer, &source);
+            producer.expire(reason);
+            assert_eq!(producer.current_review(&observation), Err(Gate::Expired));
+            assert_eq!(producer.verify(retained, &image), Err(Gate::Expired));
+            assert!(matches!(producer.stage, Stage::Expired(r) if r == reason));
+        }
+        let (old, old_image, old_review) = complete(&mut producer, &source);
+        let (_, fresh) = capture(&mut producer, &source);
+        let fresh_image = producer.derive(fresh).unwrap();
+        assert_eq!(old.digest, fresh.digest);
+        assert_eq!(old_image.bytes, fresh_image.bytes);
+        assert_eq!(producer.verify(old, &old_image), Err(Gate::StaleGeneration));
+        assert_eq!(producer.verify(fresh, &old_image), Err(Gate::StaleGeneration));
+        let fresh_review = producer.verify(fresh, &fresh_image).unwrap();
+        assert_eq!(producer.current_review(&fresh_review), Ok(()));
+        assert_eq!(producer.current_review(&old_review), Err(Gate::StaleGeneration));
+        let mut restarted = Producer::new(4);
+        let (_, _, restarted_review) = complete(&mut restarted, &source);
+        assert_eq!(restarted.current_review(&fresh_review), Err(Gate::ForeignProducer));
+        assert_eq!(restarted.current_review(&restarted_review), Ok(()));
+        println!("GENERATION_EXPIRY warm_scope_model_crash_revoked=4 stale_identical_candidate_refused=true stale_callback_preserves_new=true new_instance_old_review_refused=true");
+    }
+
+    #[test]
+    fn replaced_or_changed_retained_input_and_candidate_are_withheld() {
+        let source = fixed_manifest();
+        let mut producer = Producer::new(5);
+        let mut other = Producer::new(6);
+        let (_, retained) = capture(&mut producer, &source);
+        let (_, replacement) = capture(&mut other, &source);
+        assert_eq!(replacement.digest, retained.digest);
+        assert_eq!(producer.derive(replacement), Err(Gate::ForeignProducer));
+        let output = producer.derive(retained).unwrap();
+        // Test-only internal corruption of retained input, not a caller mutator.
+        if let Stage::Derived(d) = &mut producer.stage { d.retained.input.nodes[2].own_bytes += 1; }
+        assert_eq!(producer.verify(retained, &output), Err(Gate::SourceChanged));
+        assert_eq!(producer.check_generation(retained.generation), Err(Gate::Expired));
+
+        let (_, retained) = capture(&mut producer, &source);
+        let mut image = producer.derive(retained).unwrap();
+        image.bytes[0] ^= 1; // Only synthetic Vec bytes.
+        assert_eq!(producer.verify(retained, &image), Err(Gate::CandidateChanged));
+        assert_eq!(producer.check_generation(retained.generation), Err(Gate::Expired));
+
+        let (_, retained) = capture(&mut producer, &source);
+        let mut image = producer.derive(retained).unwrap();
+        image.input_digest = [0; 32];
+        assert_eq!(producer.verify(retained, &image), Err(Gate::SourceChanged));
+        assert_eq!(producer.check_generation(retained.generation), Err(Gate::Expired));
+
+        let (_, retained) = capture(&mut producer, &source);
+        let image = producer.derive(retained).unwrap();
+        let mut wrong = retained;
+        wrong.digest[0] ^= 1;
+        assert_eq!(producer.verify(wrong, &image), Err(Gate::SourceChanged));
+
+        println!("GENERATION_REPLACED foreign_identical_source_refused=true changed_retained_source_refused=true changed_candidate_refused=true candidate_wrong_source_binding_refused=true wrong_receipt_refused=true");
+    }
+
+    #[test]
+    fn bounded_capture_and_epoch_overflow_fail_closed() {
+        let source = fixed_manifest();
+        let mut producer = Producer::new(7);
+        for expected in [0, MAX_NODES + 1] {
+            assert_eq!(producer.begin(Origin::IndependentFixture, &source, expected), Err(Gate::InvalidCapture));
+        }
+        let id = producer.begin(Origin::IndependentFixture, &source, 5).unwrap();
+        producer.append(id, source.nodes[0].clone()).unwrap();
+        assert_eq!(producer.append(id, source.nodes[0].clone()), Err(Gate::InvalidCapture));
+        let id = producer.begin(Origin::IndependentFixture, &source, 1).unwrap();
+        producer.append(id, source.nodes[0].clone()).unwrap();
+        assert_eq!(producer.append(id, source.nodes[1].clone()), Err(Gate::InvalidCapture));
+        let id = producer.begin(Origin::IndependentFixture, &source, 5).unwrap();
+        let mut too_deep = source.nodes[0].clone();
+        too_deep.path_components = vec!["fixture"; MAX_COMPONENTS + 1];
+        assert_eq!(producer.append(id, too_deep), Err(Gate::InvalidCapture));
+        let id = producer.begin(Origin::IndependentFixture, &source, 5).unwrap();
+        let mut bad = source.clone();
+        bad.nodes[2].parent_frn = 123456;
+        for row in bad.nodes { producer.append(id, row).unwrap(); }
+        assert_eq!(producer.seal(id, EndOfInput::Complete { observed: 5 }), Err(Gate::Projection(Blocker::InvalidGraph)));
+        producer.epoch = u64::MAX;
+        assert_eq!(producer.begin(Origin::IndependentFixture, &source, 5), Err(Gate::EpochExhausted));
+        assert!(matches!(producer.stage, Stage::Expired(Expiry::StartRefused)));
+        println!("GENERATION_BOUNDS row_count_limits=2 duplicate_refused=true excess_row_refused=true depth_refused=true projection_refused=true epoch_overflow_refused=true");
+    }
+}
