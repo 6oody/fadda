@@ -21,10 +21,11 @@ jobs:
       - name: Verify exact stage8 base and test-only source scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') {throw 'Wrong exact stage8 parent'}
-          $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','windows-fadda/crates/fadda-undelete/src/deep_evidence_contract_fixture.rs','.github/workflows/stage8-deep-evidence-contract-pure.yml')
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '317369328d1805024153d585f26b080449c0abe2') {throw 'Wrong exact stage8 parent'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/deep_evidence_contract_fixture.rs','.github/workflows/stage8-deep-evidence-contract-pure.yml')
           $changed=@(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 3) {throw 'Unexpected diff'}
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 2) {throw 'Unexpected format-only diff'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne 'ad653e122d69ef954d1d06f0d9f79f6e00e3914e') {throw 'Test-only registration changed'}
           foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-cli/src/main.rs).Trim() -cne '45fd14eed4063b4aabb4ef61cd2ea0eac6cca20b') {throw 'Legacy CLI changed'}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/src/state.rs).Trim() -cne 'cb496997cc4dabe14b8072837101bb4ad571da44') {throw 'UI state changed'}

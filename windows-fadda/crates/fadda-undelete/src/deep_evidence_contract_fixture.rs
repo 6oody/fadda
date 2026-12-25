@@ -268,7 +268,11 @@ mod tests {
 
     #[test]
     fn deep_evidence_malformed_png_refuses_without_extension_fallback() {
-        for input in [cluster(FAKE_IEND), cluster(BAD_CRC), cluster("89504e470d0a1a0a")] {
+        for input in [
+            cluster(FAKE_IEND),
+            cluster(BAD_CRC),
+            cluster("89504e470d0a1a0a"),
+        ] {
             assert!(crate::detect_cluster_signature(&input, 4096).is_none());
             assert!(inspect(&input, 4096).is_none());
         }
@@ -368,7 +372,10 @@ mod tests {
             "  {} | {} | {} bytes | {}",
             "carve-X-7", actual.ext, actual.estimated_size, "carved_cluster_00000007.png"
         );
-        assert_eq!(legacy, "  carve-X-7 | png | 108 bytes | carved_cluster_00000007.png");
+        assert_eq!(
+            legacy,
+            "  carve-X-7 | png | 108 bytes | carved_cluster_00000007.png"
+        );
         assert_eq!(legacy.split(" | ").count(), 4);
     }
 }
