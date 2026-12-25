@@ -29,6 +29,8 @@ mod cargo_cache_review_regression;
 #[cfg(test)]
 mod rdp_bitmap_review_regression;
 #[cfg(test)]
+mod component_crx_review_regression;
+#[cfg(test)]
 mod lexical_heldout;
 #[cfg(test)]
 mod third_evidence_frozen;
