@@ -633,6 +633,84 @@ struct DirFileAccum {
     has_executables: bool,
 }
 
+/// Resolve directory paths from the memoized root without cloning each joined result.
+/// Pure path construction: no filesystem or handle access here.
+fn resolve_directory_paths(
+    root_prefix: &Path,
+    dirs: &FxHashMap<u64, MftDirNode>,
+) -> (FxHashMap<u64, Option<PathBuf>>, u64) {
+    let mut resolved: FxHashMap<u64, Option<PathBuf>> =
+        FxHashMap::with_capacity_and_hasher(dirs.len(), Default::default());
+    resolved.insert(NTFS_ROOT_RECORD_INDEX, Some(root_prefix.to_path_buf()));
+
+    let mut reparse_junctions_skipped: u64 = 0;
+    let all_dir_indices: Vec<u64> = dirs.keys().copied().collect();
+    let mut chain: Vec<u64> = Vec::with_capacity(32);
+
+    for &start_idx in &all_dir_indices {
+        if dirs
+            .get(&start_idx)
+            .map(|n| n.is_reparse)
+            .unwrap_or(false)
+        {
+            reparse_junctions_skipped = reparse_junctions_skipped.saturating_add(1);
+            resolved.insert(start_idx, None);
+            continue;
+        }
+        if resolved.contains_key(&start_idx) {
+            continue;
+        }
+        chain.clear();
+        let mut cur = start_idx;
+        let mut base_idx: Option<u64> = None;
+
+        for _ in 0..128 {
+            if let Some(res) = resolved.get(&cur) {
+                base_idx = res.as_ref().map(|_| cur);
+                break;
+            }
+            if chain.contains(&cur) {
+                base_idx = None;
+                break;
+            }
+            match dirs.get(&cur) {
+                Some(node) if !node.is_reparse => {
+                    chain.push(cur);
+                    if node.parent_idx == cur {
+                        base_idx = None;
+                        break;
+                    }
+                    cur = node.parent_idx;
+                }
+                _ => {
+                    base_idx = None;
+                    break;
+                }
+            }
+        }
+
+        if let Some(mut parent_idx) = base_idx {
+            for &d_idx in chain.iter().rev() {
+                let name = &dirs[&d_idx].name;
+                // Join from the already memoized parent; move the one resulting
+                // PathBuf into the map instead of cloning the base and each
+                // intermediate result. The path join itself is unchanged.
+                let path = resolved
+                    .get(&parent_idx)
+                    .and_then(Option::as_ref)
+                    .map(|parent_path| parent_path.join(name));
+                resolved.insert(d_idx, path);
+                parent_idx = d_idx;
+            }
+        } else {
+            for &d_idx in &chain {
+                resolved.insert(d_idx, None);
+            }
+        }
+    }
+    (resolved, reparse_junctions_skipped)
+}
+
 impl MftIndexBuilder {
     pub fn new(root_prefix: &Path) -> Self {
         Self::with_capacity_hint(root_prefix, 1_000_000)
@@ -820,71 +898,9 @@ impl MftIndexBuilder {
         }
 
         // 2. Memoized directory path resolution from root (#5).
-        //    Reparse-point directories (junctions/symlinks) are skipped to prevent loops/double-counting
-        //    and counted explicitly in `reparse_junctions_skipped`.
-        let mut resolved: FxHashMap<u64, Option<PathBuf>> =
-            FxHashMap::with_capacity_and_hasher(self.dirs.len(), Default::default());
-        resolved.insert(NTFS_ROOT_RECORD_INDEX, Some(self.root_prefix.clone()));
-
-        let mut reparse_junctions_skipped: u64 = 0;
-        let all_dir_indices: Vec<u64> = self.dirs.keys().copied().collect();
-        let mut chain: Vec<u64> = Vec::with_capacity(32);
-
-        for &start_idx in &all_dir_indices {
-            if self
-                .dirs
-                .get(&start_idx)
-                .map(|n| n.is_reparse)
-                .unwrap_or(false)
-            {
-                reparse_junctions_skipped = reparse_junctions_skipped.saturating_add(1);
-                resolved.insert(start_idx, None);
-                continue;
-            }
-            if resolved.contains_key(&start_idx) {
-                continue;
-            }
-            chain.clear();
-            let mut cur = start_idx;
-            let mut base_path: Option<PathBuf> = None;
-
-            for _ in 0..128 {
-                if let Some(res) = resolved.get(&cur) {
-                    base_path = res.clone();
-                    break;
-                }
-                if chain.contains(&cur) {
-                    base_path = None;
-                    break;
-                }
-                match self.dirs.get(&cur) {
-                    Some(node) if !node.is_reparse => {
-                        chain.push(cur);
-                        if node.parent_idx == cur {
-                            base_path = None;
-                            break;
-                        }
-                        cur = node.parent_idx;
-                    }
-                    _ => {
-                        base_path = None;
-                        break;
-                    }
-                }
-            }
-
-            if let Some(mut p) = base_path {
-                for &d_idx in chain.iter().rev() {
-                    let name = &self.dirs[&d_idx].name;
-                    p = p.join(name);
-                    resolved.insert(d_idx, Some(p.clone()));
-                }
-            } else {
-                for &d_idx in &chain {
-                    resolved.insert(d_idx, None);
-                }
-            }
-        }
+        //    Reparse-point directories are skipped exactly as before.
+        let (mut resolved, mut reparse_junctions_skipped) =
+            resolve_directory_paths(&self.root_prefix, &self.dirs);
 
         // 3. Merge extension records into base files and accumulate per-directory stats + completeness counters.
         let mut file_stats: FxHashMap<u64, DirFileAccum> =
@@ -1792,6 +1808,244 @@ pub fn build_from_mft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Exact former R39 path-resolution loop, parameterized solely for the pure A/B test.
+    fn reference_resolve_directory_paths(
+        root_prefix: &Path,
+        dirs: &FxHashMap<u64, MftDirNode>,
+    ) -> (FxHashMap<u64, Option<PathBuf>>, u64) {
+        let mut resolved: FxHashMap<u64, Option<PathBuf>> =
+            FxHashMap::with_capacity_and_hasher(dirs.len(), Default::default());
+        resolved.insert(NTFS_ROOT_RECORD_INDEX, Some(root_prefix.to_path_buf()));
+
+        let mut reparse_junctions_skipped: u64 = 0;
+        let all_dir_indices: Vec<u64> = dirs.keys().copied().collect();
+        let mut chain: Vec<u64> = Vec::with_capacity(32);
+
+        for &start_idx in &all_dir_indices {
+            if dirs
+                .get(&start_idx)
+                .map(|n| n.is_reparse)
+                .unwrap_or(false)
+            {
+                reparse_junctions_skipped = reparse_junctions_skipped.saturating_add(1);
+                resolved.insert(start_idx, None);
+                continue;
+            }
+            if resolved.contains_key(&start_idx) {
+                continue;
+            }
+            chain.clear();
+            let mut cur = start_idx;
+            let mut base_path: Option<PathBuf> = None;
+
+            for _ in 0..128 {
+                if let Some(res) = resolved.get(&cur) {
+                    base_path = res.clone();
+                    break;
+                }
+                if chain.contains(&cur) {
+                    base_path = None;
+                    break;
+                }
+                match dirs.get(&cur) {
+                    Some(node) if !node.is_reparse => {
+                        chain.push(cur);
+                        if node.parent_idx == cur {
+                            base_path = None;
+                            break;
+                        }
+                        cur = node.parent_idx;
+                    }
+                    _ => {
+                        base_path = None;
+                        break;
+                    }
+                }
+            }
+
+            if let Some(mut p) = base_path {
+                for &d_idx in chain.iter().rev() {
+                    let name = &dirs[&d_idx].name;
+                    p = p.join(name);
+                    resolved.insert(d_idx, Some(p.clone()));
+                }
+            } else {
+                for &d_idx in &chain {
+                    resolved.insert(d_idx, None);
+                }
+            }
+        }
+        (resolved, reparse_junctions_skipped)
+    }
+
+    fn resolution_fixture_node(
+        idx: u64,
+        parent_idx: u64,
+        name: &str,
+        is_reparse: bool,
+    ) -> MftDirNode {
+        MftDirNode {
+            frn: idx,
+            parent_idx,
+            parent_frn: parent_idx,
+            name: name.to_owned(),
+            is_reparse,
+            dir_index_alloc_bytes: 0,
+            mtime_secs: 0,
+        }
+    }
+
+    #[test]
+    fn r39_directory_resolution_parent_move_matches_pinned_reference() {
+        let root = Path::new("synthetic-root");
+        // All path components are inert strings. Disconnected parents, cycles,
+        // reparse descendants, relative/rooted/Unicode names, 128-depth limit,
+        // and unusual root reparse state preserve the pinned loop semantics.
+        for reverse in [false, true] {
+            for root_reparse in [false, true] {
+                let mut records = vec![
+                    (5, 5, "root", root_reparse),
+                    (16, 5, "مجلد", false),
+                    (17, 16, "child", false),
+                    (18, 17, ".", false),
+                    (19, 18, "..", false),
+                    (20, 5, "reparse", true),
+                    (21, 20, "reparse-child", false),
+                    (22, 9999, "orphan", false),
+                    (23, 23, "self", false),
+                    (24, 25, "cycle-left", false),
+                    (25, 24, "cycle-right", false),
+                    (26, 5, r"\rooted-child", false),
+                    (27, 5, "", false),
+                ];
+                for id in 100..=235 {
+                    let parent = if id == 100 { 5 } else { id - 1 };
+                    records.push((id, parent, "deep", false));
+                }
+                if reverse {
+                    records.reverse();
+                }
+                let dirs: FxHashMap<u64, MftDirNode> = records
+                    .into_iter()
+                    .map(|(idx, parent, name, reparse)| {
+                        (idx, resolution_fixture_node(idx, parent, name, reparse))
+                    })
+                    .collect();
+                let expected = reference_resolve_directory_paths(root, &dirs);
+                let actual = resolve_directory_paths(root, &dirs);
+                assert_eq!(actual, expected);
+                assert_eq!(actual.0.get(&20), Some(&None));
+                assert_eq!(actual.0.get(&21), Some(&None));
+                assert_eq!(actual.0.get(&22), Some(&None));
+                assert_eq!(actual.0.get(&23), Some(&None));
+                assert_eq!(actual.0.get(&24), Some(&None));
+                assert_eq!(actual.0.get(&25), Some(&None));
+                if !root_reparse {
+                    assert_eq!(actual.0.get(&16), Some(&Some(root.join("مجلد"))));
+                    assert_eq!(
+                        actual.0.get(&17),
+                        Some(&Some(root.join("مجلد").join("child")))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bounded pure A/B phase timing, explicit opt-in only"]
+    fn r39_directory_resolution_parent_move_pure_ab() {
+        use std::fmt::Write as _;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const GROUPS: u64 = 65_536;
+        const EXPECTED_NODES: usize = 65_538;
+        // Same reservation hint as 1,114,368 observed MFT records / 6.
+        // No file records, MFT bytes, filesystem access, or actual drive.
+        const DIR_CAPACITY_HINT: usize = 185_728;
+        const EXPECTED_MANIFEST: &str =
+            "192ae88d2a1e2db47f887cda7e1804b6e83818abb5dd8196f0db49ee5db1da5a";
+        const SAMPLES: usize = 8;
+
+        let root = Path::new("synthetic-root");
+        let mut dirs: FxHashMap<u64, MftDirNode> =
+            FxHashMap::with_capacity_and_hasher(DIR_CAPACITY_HINT, Default::default());
+        dirs.insert(5, resolution_fixture_node(5, 5, "root", false));
+        dirs.insert(16, resolution_fixture_node(16, 5, "synthetic", false));
+        for group in 0..GROUPS {
+            let idx = 17 + group;
+            let name = format!("group-{group:04}");
+            assert!(dirs
+                .insert(idx, resolution_fixture_node(idx, 16, &name, false))
+                .is_none());
+        }
+        assert_eq!(dirs.len(), EXPECTED_NODES);
+        let mut indices: Vec<_> = dirs.keys().copied().collect();
+        indices.sort_unstable();
+        let mut manifest = String::new();
+        for idx in indices {
+            let node = &dirs[&idx];
+            writeln!(
+                &mut manifest,
+                "{idx}|{}|{}|{}",
+                node.parent_idx,
+                u8::from(node.is_reparse),
+                node.name
+            )
+            .unwrap();
+        }
+        let digest = fadda_core::crypto::sha256_hex(manifest.as_bytes());
+        assert_eq!(digest, EXPECTED_MANIFEST);
+
+        // Independent expected paths plus exact full-map pinned reference.
+        // Construction, manifest hashing, and parity checks are outside timing.
+        let reference = reference_resolve_directory_paths(root, &dirs);
+        assert_eq!(reference.1, 0);
+        assert_eq!(reference.0.len(), EXPECTED_NODES);
+        assert_eq!(reference.0.get(&5), Some(&Some(root.to_path_buf())));
+        let synthetic = root.join("synthetic");
+        assert_eq!(reference.0.get(&16), Some(&Some(synthetic.clone())));
+        for group in 0..GROUPS {
+            assert_eq!(
+                reference.0.get(&(17 + group)),
+                Some(&Some(synthetic.join(format!("group-{group:04}"))))
+            );
+        }
+        type Resolve = fn(
+            &Path,
+            &FxHashMap<u64, MftDirNode>,
+        ) -> (FxHashMap<u64, Option<PathBuf>>, u64);
+        let sample = |resolve: Resolve| -> u128 {
+            let started = Instant::now();
+            let result = black_box(resolve(black_box(root), black_box(&dirs)));
+            let elapsed = started.elapsed().as_nanos();
+            // Equality and freeing are outside the timed phase; one canonical
+            // map stays alive for every run of either implementation.
+            assert!(result == reference, "path map or reparse count changed");
+            elapsed
+        };
+        for _ in 0..2 {
+            let _ = sample(reference_resolve_directory_paths);
+            let _ = sample(resolve_directory_paths);
+        }
+        let mut before = Vec::with_capacity(SAMPLES);
+        let mut after = Vec::with_capacity(SAMPLES);
+        // Fixed alternating AB/BA pairs, no discarded measured samples or
+        // performance threshold. CPU/cache/allocator history uncontrolled.
+        for pair in 0..SAMPLES {
+            if pair % 2 == 0 {
+                before.push(sample(reference_resolve_directory_paths));
+                after.push(sample(resolve_directory_paths));
+            } else {
+                after.push(sample(resolve_directory_paths));
+                before.push(sample(reference_resolve_directory_paths));
+            }
+        }
+        println!(
+            "R39_DIR_RESOLUTION_AB_JSON={{\"manifest_sha256\":\"{digest}\",\"nodes\":{EXPECTED_NODES},\"directory_capacity_hint\":{DIR_CAPACITY_HINT},\"samples_per_variant\":{SAMPLES},\"warmups_per_variant\":2,\"reference_ns\":{before:?},\"candidate_ns\":{after:?},\"all_paths_equal\":true,\"reparse_skipped\":0,\"scope\":\"pure in-memory directory path resolution only\"}}"
+        );
+    }
 
     #[test]
     fn small_mft_hint_avoids_large_file_and_extension_allocations() {

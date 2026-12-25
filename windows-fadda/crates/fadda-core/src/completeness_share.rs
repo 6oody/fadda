@@ -170,6 +170,7 @@ mod tests {
             orphan_records_bytes: 43,
             permission_denied_dirs: 44,
             walk_directory_iteration_errors: Some(0),
+            walk_entry_metadata_errors: Some(49),
             pagefile_bytes: 45,
             hiberfil_bytes: 46,
             swapfile_bytes: 47,
@@ -197,6 +198,16 @@ mod tests {
                 "\"fallback_detail_present\":true,\"indexed_files\":6,",
                 "\"indexed_logical_bytes\":7,\"walk_iteration_errors\":0}\n"
             )
+        );
+
+        // New local receipt counter is intentionally outside the existing
+        // sharing allowlist. No broader projection or export is authorized.
+        assert!(!walk.contains("walk_entry_metadata_errors"));
+        let canonical = report.to_json();
+        let legacy = canonical.replace("  \"walk_entry_metadata_errors\": 49,\n", "");
+        assert_eq!(
+            project_canonical_completeness(CompletenessReportRole::LastScan, Some(legacy.as_bytes())),
+            unavailable(CompletenessReportRole::LastScan)
         );
 
         report.scan_mode = ScanMode::MftDirect;

@@ -2292,9 +2292,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += list_h + 14.0;
     }
 
-    // 2. Hero action card
+    // 2. Hero action card. A pending Analyze can retain an older receipt in
+    // state, but it must not present that receipt as current progress.
+    let analyze_pending = state.pending_clean_scan_drive().is_some();
     let mut extra_notices: Vec<(StatusTone, String)> = Vec::new();
-    if let Some(ref sum) = state.summary {
+    if let Some(sum) = state.summary.as_ref().filter(|_| !analyze_pending) {
         if sum.low_disk_notice_ar.is_some() {
             extra_notices.push((
                 StatusTone::Warning,
@@ -2486,7 +2488,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         UiAction::RunAnalyze,
     );
 
-    if !state.analyzed_items.is_empty()
+    if !analyze_pending
+        && !state.analyzed_items.is_empty()
         && state.pending_clean.is_none()
         && state.cleaner_subtab == CleanerSubTab::Safe
     {
@@ -2616,7 +2619,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     // 3. Explicit duplicate verification is available without running a disk scan.
     {
-        let smart_count = state.inventory.as_ref().map(|i| i.smart_findings.len());
+        let smart_count = state.inventory.as_ref().filter(|_| !analyze_pending)
+            .map(|i| i.smart_findings.len());
         let subbar = Rect::new(x, y, w, 46.0);
         b.card(subbar);
         let gap = 8.0;
@@ -2628,7 +2632,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
             let active = state.cleaner_subtab == *sub;
             let lbl = match sub {
-                CleanerSubTab::Safe if state.summary.is_some() => {
+                CleanerSubTab::Safe if !analyze_pending && state.summary.is_some() => {
                     format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
                 }
                 CleanerSubTab::Smart => smart_count.map_or_else(
@@ -2659,6 +2663,12 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     if state.cleaner_subtab == CleanerSubTab::Duplicates {
         return build_cleaner_duplicates_panel(b, state, x, y, w);
+    }
+
+    // Keep the independent Duplicate Review available, while old analysis
+    // rows and indexed totals are not shown as a new scan's result.
+    if analyze_pending {
+        return y;
     }
 
     if state.summary.is_some() && state.cleaner_subtab == CleanerSubTab::Smart {
@@ -3015,6 +3025,30 @@ fn build_cleaner_duplicates_panel(
                 };
                 b.status_banner(Rect::new(x, y, w, 62.0), &banner);
                 y += 74.0;
+                b.text(
+                    "المساحة اللي ممكن تتحرّر مش محسوبة.",
+                    Rect::new(x + 12.0, y, w - 24.0, 26.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    true,
+                );
+                y += 28.0;
+                b.text(
+                    "الأسماء المختلفة لنفس الملف مش نسخ منفصلة.",
+                    Rect::new(x + 12.0, y, w - 24.0, 26.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    true,
+                );
+                y += 28.0;
                 for group in &result.groups {
                     let numbers = group
                         .input_numbers
@@ -6537,7 +6571,49 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
     }
 
-    y + res_rect.h + 12.0
+    // Keep the worker's aggregate separate from the actionable projection.
+    // This is a report count across all categories, not a count of distinct
+    // candidate rows or proof of current on-disk bytes. No row, preview opener
+    // or hit target is constructed for these outcomes.
+    let mut next_y = y + res_rect.h + 12.0;
+    if let Some(report) = scoped_report.filter(|report| {
+        report.unrecoverable_count > 0
+            && !state.undelete_busy()
+            && !state
+                .undelete_status
+                .as_ref()
+                .is_some_and(|status| status.tone == StatusTone::Error)
+    }) {
+        let card = Rect::new(x, next_y, w, 94.0);
+        b.card(card);
+        b.text(
+            format!(
+                "حسب التقرير: {} نتيجة غير متاحة للحفظ",
+                report.unrecoverable_count
+            ),
+            Rect::new(card.x + 14.0, card.y + 8.0, card.w - 28.0, 36.0),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        b.text(
+            "العدد لكل التصنيفات. النتائج دي من غير معاينة أو اختيار.",
+            Rect::new(card.x + 14.0, card.y + 48.0, card.w - 28.0, 38.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        next_y += card.h + 12.0;
+    }
+    next_y
 }
 
 fn build_recovery_receipt_detail(
@@ -7377,6 +7453,146 @@ mod tests {
                 .is_none());
             no_unproved_claims(&result);
         }
+    }
+
+
+    #[test]
+    fn frozen_pending_rescan_never_presents_previous_analysis_as_current() {
+        use crate::state::{HomeGoal, WorkerCmd, WorkerEvent};
+        use crate::UiSummary;
+        use fadda_core::{drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
+            NetRefVerdict, SmartFileCategory, SmartFinding, TreeNodeSummary, VerdictTier};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        assert!(state.open_home_goal(HomeGoal::Clean));
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![NativeDriveInfo {
+                letter: "G".into(), label: "Synthetic".into(), drive_type: "SSD".into(),
+                filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048,
+                used_bytes: 2048, is_system_drive: false,
+            }],
+            has_quarantine: false,
+            settings: FaddaSettings::default(),
+        });
+        let (tx, inbox) = std::sync::mpsc::channel();
+        let build = |state: &AppState| build_scene(state, 1100.0, 900.0, None, None);
+        let contains = |scene: &Scene, needle: &str| scene.cmds.iter().any(
+            |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)));
+        let result = |scan_id, label: &str, files| {
+            let item = AnalyzedItem {
+                path: PathBuf::from(format!("{label}-safe-sentinel")),
+                size_bytes: 8192, file_count: 1, tier: VerdictTier::Safe,
+                rule_id: None, owner_app: None, reason_ar: "synthetic review".into(),
+                reason_en: "synthetic review".into(), ai: None, netref: NetRefVerdict::default(),
+                selected: false,
+            };
+            let summary = UiSummary::from_items(&[item.clone()], 40, false,
+                Some(format!("{label}-fallback-sentinel")), None, Some(format!("{label}-coverage-sentinel")));
+            WorkerEvent::Analyzed {
+                drive: "G".into(), scan_id, summary, items: vec![item],
+                inventory: Some(DriveInventoryReport {
+                    drive_letter: "G".into(), total_files: files, total_dirs: 1,
+                    total_bytes: 1000, elapsed_ms: 40,
+                    smart_findings: vec![SmartFinding {
+                        id: format!("{label}-smart-id"),
+                        path: PathBuf::from(format!("{label}-smart-sentinel")),
+                        name: format!("{label}-smart-sentinel"), size_bytes: 512,
+                        file_count: 1, age_days: 10, category: SmartFileCategory::TempOrCache,
+                        reason_ar: "synthetic observation".into(), is_dir: false, selected: false,
+                    }],
+                    top_dirs: vec![TreeNodeSummary {
+                        frn: 2, parent_frn: 1, name: format!("{label}-tree-sentinel"),
+                        full_path: PathBuf::from(format!("{label}-tree-sentinel")),
+                        size_bytes: 1000, pct_of_drive: None, file_count: files as u32,
+                        is_dir: true, mtime_secs: 0,
+                    }],
+                    top_dirs_tracked_count: Some(1), ..Default::default()
+                }),
+                has_quarantine: false,
+            }
+        };
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { drive, scan_id: prior_id } = inbox.try_recv().unwrap() else {
+            panic!("inert first Analyze request not emitted");
+        };
+        assert_eq!(drive, "G");
+        state.apply_event(result(prior_id, "prior", 77));
+        assert_eq!(state.completed_clean_scan, Some(prior_id));
+        state.toggle_safe_item(0);
+        assert_eq!(state.selected_safe_paths.len(), 1);
+        for (tab, marker) in [
+            (CleanerSubTab::Safe, "prior-safe-sentinel"),
+            (CleanerSubTab::Smart, "prior-smart-sentinel"),
+            (CleanerSubTab::Tree, "77 ملف"),
+        ] {
+            state.cleaner_subtab = tab;
+            let prior = build(&state);
+            assert!(contains(&prior, marker), "prior accepted result fixture: {tab:?}");
+            assert!(contains(&prior, "prior-coverage-sentinel"));
+        }
+
+        // Normal same-drive rescan through the same UI submission; no backend.
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { drive, scan_id: new_id } = inbox.try_recv().unwrap() else {
+            panic!("inert second Analyze request not emitted");
+        };
+        assert_eq!(drive, "G");
+        assert_ne!(new_id, prior_id);
+        assert!(state.cleaner_busy && state.pending_clean_scan_drive() == Some("G"));
+        assert!(state.completed_clean_scan.is_none());
+        assert!(state.selected_safe_paths.is_empty());
+        // The display policy must not erase retained prior data or manufacture
+        // a new receipt while the worker has not returned.
+        assert!(state.summary.is_some());
+        assert_eq!(state.analyzed_items.len(), 1);
+        assert_eq!(state.inventory.as_ref().unwrap().total_files, 77);
+
+        let mut stale_notices = 0;
+        let mut stale_tab_counts = 0;
+        let mut stale_result_panels = 0;
+        for (tab, marker) in [
+            (CleanerSubTab::Safe, "prior-safe-sentinel"),
+            (CleanerSubTab::Smart, "prior-smart-sentinel"),
+            (CleanerSubTab::Tree, "77 ملف"),
+        ] {
+            state.cleaner_subtab = tab;
+            let pending = build(&state);
+            assert!(contains(&pending, "في انتظار نتيجة فحص القرص G:"));
+            assert!(contains(&pending, "النتائج الجديدة لسه مش جاهزة."));
+            let notices = contains(&pending, "prior-coverage-sentinel")
+                || contains(&pending, "prior-fallback-sentinel");
+            let counts = contains(&pending, &format!("{} (1)", CleanerSubTab::Safe.label_ar()))
+                || contains(&pending, &format!("{} (1)", CleanerSubTab::Smart.label_ar()));
+            let panel = contains(&pending, marker);
+            if notices { stale_notices += 1; }
+            if counts { stale_tab_counts += 1; }
+            if panel { stale_result_panels += 1; }
+            assert!(pending.keyboard_target(&UiAction::RunAnalyze).is_none());
+            assert!(pending.keyboard_target(&UiAction::RequestConfirmClean).is_none());
+            assert!(pending.keyboard_target(&UiAction::ConfirmClean).is_none());
+            assert!(pending.keyboard_target(&UiAction::ToggleSafeItem(0)).is_none());
+            assert!(pending.keyboard_target(&UiAction::QuarantineSelectedSmart).is_none());
+            println!("PENDING_RESCAN_FROZEN tab={tab:?} stale_notice={notices} stale_tab_count={counts} stale_result_panel={panel}");
+        }
+
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        let independent = build(&state);
+        assert!(contains(&independent, "التحقق من تطابق البيانات الأساسية"));
+        assert!(independent.keyboard_target(&UiAction::VerifyDuplicateFiles).is_none());
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.apply_event(result(new_id, "new", 18));
+        assert_eq!(state.completed_clean_scan, Some(new_id));
+        assert!(state.pending_clean_scan_drive().is_none());
+        let fresh = build(&state);
+        assert!(contains(&fresh, "new-safe-sentinel"));
+        assert!(contains(&fresh, "new-coverage-sentinel"));
+        assert!(!contains(&fresh, "prior-safe-sentinel"));
+        assert!(!contains(&fresh, "prior-coverage-sentinel"));
+        assert!(!contains(&fresh, "النتائج الجديدة لسه مش جاهزة."));
+        assert!(state.selected_safe_paths.is_empty());
+
+        println!("PENDING_RESCAN_ACCEPTANCE stale_notice_tabs={stale_notices} stale_count_tabs={stale_tab_counts} stale_result_tabs={stale_result_panels} preserved_prior_state=true fresh_only_after_result=true");
+        assert_eq!((stale_notices, stale_tab_counts, stale_result_panels), (0, 0, 0));
     }
 
     #[test]
@@ -11049,6 +11265,16 @@ mod tests {
             cmd,
             DrawCmd::Text { text, .. } if text.contains("حجم البيانات الأساسية لكل ملف:")
         )));
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text == "المساحة اللي ممكن تتحرّر مش محسوبة."
+        )));
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text == "الأسماء المختلفة لنفس الملف مش نسخ منفصلة."
+        )));
         assert_eq!(b.hits.len(), 2);
         assert!(b.hits.iter().all(|h| matches!(
             h.action,
@@ -12176,6 +12402,178 @@ mod tests {
                     .any(|hit| hit.action == UiAction::RunUndeleteRecover));
             }
         }
+    }
+
+    #[test]
+    fn recovery_nonselectable_report_count_preserves_action_projection() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        state.selected_undelete_ids.clear();
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        let positive = report.files[0].clone();
+        let mut unavailable = positive.clone();
+        unavailable.id = "synthetic-unavailable".into();
+        unavailable.name = "synthetic-metadata-only-name".into();
+        unavailable.original_path = Some(r"C:\Synthetic\NeverDrawThis".into());
+        unavailable.recoverability = Recoverability::Unrecoverable;
+        unavailable.payload = fadda_undelete::PayloadLocation::Resident(vec![1, 2, 3]);
+        report.files.push(unavailable.clone());
+        report.recoverable_count = 1;
+        report.partial_count = 0;
+        report.unrecoverable_count = 0;
+
+        // An injected hidden row still cannot be selected or previewed.
+        state.toggle_undelete_entry(unavailable.id.clone());
+        assert!(!state.toggle_undelete_preview(unavailable.id.clone()));
+        assert!(state.undelete_entries_to_recover().is_empty());
+        state.toggle_visible_undelete_entries();
+        assert_eq!(state.undelete_entries_to_recover()[0].id, positive.id);
+        let snapshot = |targets: &[HitRegion]| {
+            targets
+                .iter()
+                .map(|hit| (hit.action.clone(), hit.rect))
+                .collect::<Vec<_>>()
+        };
+        let count_label = "حسب التقرير: 7 نتيجة غير متاحة للحفظ";
+        let caption = "العدد لكل التصنيفات. النتائج دي من غير معاينة أو اختيار.";
+        for width in [640.0, 820.0, 1060.0] {
+            state.set_current_scroll(0.0);
+            state.undelete_report.as_mut().unwrap().unrecoverable_count = 0;
+            let without = build_scene(&state, width, 720.0, None, None);
+            state.undelete_report.as_mut().unwrap().unrecoverable_count = 7;
+            let with = build_scene(&state, width, 720.0, None, None);
+            assert_eq!(snapshot(&with.hits), snapshot(&without.hits));
+            assert_eq!(
+                snapshot(&with.keyboard_targets),
+                snapshot(&without.keyboard_targets)
+            );
+            assert_eq!(
+                with.recovery_preview_openers,
+                without.recovery_preview_openers
+            );
+            assert!(!with.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == &unavailable.name
+                    || text.contains("NeverDrawThis")
+            )));
+            let top = build_scene(&state, width, 460.0, None, None);
+            state.set_current_scroll(top.max_scroll);
+            let shown = build_scene(&state, width, 460.0, None, None);
+            for label in [count_label, caption] {
+                let rect = shown
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            rtl: true,
+                            wrap: true,
+                            ..
+                        } if text == label => Some(*rect),
+                        _ => None,
+                    })
+                    .expect("informational count reachable");
+                assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
+                assert!(shown
+                    .hits
+                    .iter()
+                    .all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(shown
+                    .keyboard_targets
+                    .iter()
+                    .all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(shown
+                    .hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+                    .is_none());
+            }
+            assert_eq!(state.undelete_entries_to_recover().len(), 1);
+            assert_eq!(state.undelete_entries_to_recover()[0].id, positive.id);
+        }
+    }
+
+    #[test]
+    fn recovery_nonselectable_count_requires_current_idle_report() {
+        use crate::state::WorkerEvent;
+
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.selected_undelete_ids.clear();
+        let mut report = state.undelete_report.take().unwrap();
+        // Exactly the worker's real output shape: rows were dropped, count retained.
+        report.files.clear();
+        report.recoverable_count = 0;
+        report.partial_count = 0;
+        report.unrecoverable_count = 9;
+        let visible = |state: &AppState| {
+            let scene = build_scene(state, 820.0, 720.0, None, None);
+            let has_count = scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == "حسب التقرير: 9 نتيجة غير متاحة للحفظ"
+            ));
+            assert!(!scene.hits.iter().any(|hit| matches!(
+                hit.action,
+                UiAction::ToggleUndeleteSelect(_)
+                    | UiAction::ToggleUndeleteSelectAll
+                    | UiAction::ToggleUndeletePreview(_)
+                    | UiAction::RunUndeleteRecover
+            )));
+            has_count
+        };
+        assert!(!visible(&state));
+        state.undelete_report = Some(report.clone());
+        for filter in UndeleteCategoryFilter::ALL {
+            state.set_undelete_filter(filter);
+            assert!(visible(&state), "report count is across categories");
+        }
+        // Both pending scan/save (and other busy activity) suppress the count.
+        for activity in [
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            UndeleteActivity::Save {
+                destination: PathBuf::from(r"G:\Synthetic"),
+            },
+            UndeleteActivity::DiskHealth,
+        ] {
+            state.undelete_activity = Some(activity);
+            assert!(!visible(&state));
+        }
+        state.undelete_activity = None;
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            false,
+        );
+        assert!(!visible(&state), "failed new request must not look fresh");
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        assert!(visible(&state));
+
+        state.undelete_report.as_mut().unwrap().drive_letter = "X".into();
+        assert!(!visible(&state));
+        state.undelete_report = Some(report.clone());
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+        state.set_undelete_source_drive("X".into());
+        assert!(!visible(&state));
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        assert!(!visible(&state));
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "X".into(),
+        });
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report)));
+        assert!(!visible(&state), "mismatched reply");
+        assert!(state.undelete_report.is_none());
     }
 
     #[test]

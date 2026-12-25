@@ -192,8 +192,26 @@ fn verify_duplicates(
 fn verify_duplicates_with(
     files: &[IndexedFileEntry],
     max_groups: usize,
-    mut whole_read_bytes_left: u64,
+    whole_read_bytes_left: u64,
     open: impl Fn(&Path) -> std::io::Result<File>,
+) -> (Vec<DuplicateGroup>, DuplicateScanCoverage) {
+    verify_duplicates_by_digest(
+        files,
+        max_groups,
+        whole_read_bytes_left,
+        |path, size_bytes| open(path).and_then(|file| hash_file_edges(file, size_bytes)),
+        |path, size_bytes| open(path).and_then(|file| hash_file_full(file, size_bytes)),
+    )
+}
+
+// Keep candidate grouping, read-attempt limits and full-read budget identical;
+// digest callbacks allow pure fixture coverage without touching a filesystem.
+fn verify_duplicates_by_digest(
+    files: &[IndexedFileEntry],
+    max_groups: usize,
+    mut whole_read_bytes_left: u64,
+    edge_digest: impl Fn(&Path, u64) -> std::io::Result<String>,
+    full_digest: impl Fn(&Path, u64) -> std::io::Result<String>,
 ) -> (Vec<DuplicateGroup>, DuplicateScanCoverage) {
     let mut coverage = DuplicateScanCoverage::default();
     let mut by_size: FxHashMap<u64, Vec<&IndexedFileEntry>> = FxHashMap::default();
@@ -211,7 +229,7 @@ fn verify_duplicates_with(
         by_size.entry(f.size_bytes).or_default().push(f);
     }
 
-    // Sort candidate size buckets descending so the biggest space savers are checked first.
+    // Sort by extra matching logical path bytes, not measured reclaimable space.
     let mut size_buckets: Vec<(u64, Vec<&IndexedFileEntry>)> = by_size
         .into_iter()
         .filter(|(_, list)| list.len() >= 2)
@@ -238,7 +256,7 @@ fn verify_duplicates_with(
                 break;
             }
             edge_checks_left -= 1;
-            match open(&f.path).and_then(|file| hash_file_edges(file, size_bytes)) {
+            match edge_digest(&f.path, size_bytes) {
                 Ok(edge) => by_edge.entry(edge).or_default().push(f),
                 Err(_) => coverage.unverified_candidates += 1,
             }
@@ -256,14 +274,14 @@ fn verify_duplicates_with(
                 }
                 // Charge attempted reads too; an error is not a reason to exceed the budget.
                 whole_read_bytes_left -= size_bytes;
-                match open(&f.path).and_then(|file| hash_file_full(file, size_bytes)) {
+                match full_digest(&f.path, size_bytes) {
                     Ok(hash) => by_full.entry(hash).or_default().push(f.path.clone()),
                     Err(_) => coverage.unverified_candidates += 1,
                 }
             }
             for (sha, mut paths) in by_full {
                 if paths.len() >= 2 {
-                    // Keep shortest / cleanest path first as the "original" to preserve.
+                    // Stable display order only; path length does not establish ownership or which copy to retain.
                     paths.sort_by(|a, b| {
                         a.as_os_str()
                             .len()
@@ -776,6 +794,75 @@ mod tests {
                 .top_dirs_tracked_count,
             None
         );
+    }
+
+
+    #[test]
+    fn pure_duplicate_digest_grouping_keeps_main_stream_and_logical_bytes_distinct() {
+        let len = MIN_TRACKED_FILE_BYTES;
+        let a_bytes = vec![0x5au8; len as usize];
+        let mut b_bytes = a_bytes.clone();
+        b_bytes[len as usize / 2] ^= 0xff;
+        fn edge(bytes: &[u8]) -> String {
+            let mut sample = bytes[..65_536].to_vec();
+            sample.extend_from_slice(&bytes[bytes.len() - 65_536..]);
+            sha256_hex(&sample)
+        }
+        assert_eq!(edge(&a_bytes), edge(&b_bytes));
+        assert_ne!(sha256_hex(&a_bytes), sha256_hex(&b_bytes));
+
+        // Input #2 is the same-object alias excluded by explicit admission;
+        // pass only the four admitted observations. Metadata intentionally differs.
+        let entries = [
+            ("fixture-1.bin", "first", 100, 11),
+            ("fixture-3.bin", "independent", 200, 12),
+            ("fixture-4.bin", "different-middle", 300, 13),
+            ("fixture-5.bin", "other-volume", 400, 14),
+        ].map(|(path, name, mtime_secs, parent_frn)| IndexedFileEntry {
+            path: PathBuf::from(path), name: name.into(), size_bytes: len,
+            mtime_secs, parent_frn, category: SmartFileCategory::DuplicateCopy,
+        });
+        assert_ne!(entries[0].mtime_secs, entries[1].mtime_secs);
+        assert_ne!(entries[0].name, entries[1].name);
+        assert_ne!(entries[0].parent_frn, entries[1].parent_frn);
+        let edge_attempts = std::cell::Cell::new(0);
+        let full_attempts = std::cell::Cell::new(0);
+        let (groups, coverage) = verify_duplicates_by_digest(
+            &entries, 40, len * 4,
+            |path, size| {
+                assert_eq!(size, len);
+                edge_attempts.set(edge_attempts.get() + 1);
+                Ok(edge(if path == Path::new("fixture-4.bin") { &b_bytes } else { &a_bytes }))
+            },
+            |path, size| {
+                assert_eq!(size, len);
+                full_attempts.set(full_attempts.get() + 1);
+                Ok(sha256_hex(if path == Path::new("fixture-4.bin") { &b_bytes } else { &a_bytes }))
+            },
+        );
+        assert_eq!((edge_attempts.get(), full_attempts.get()), (4, 4));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].paths, vec![
+            PathBuf::from("fixture-1.bin"), PathBuf::from("fixture-3.bin"),
+            PathBuf::from("fixture-5.bin"),
+        ]);
+        assert_eq!(groups[0].sha256_hex, sha256_hex(&a_bytes));
+        assert_eq!(groups[0].file_size, len);
+        // Legacy counter is extra logical matching PATH bytes only.
+        assert_eq!(groups[0].wasted_bytes, len * 2);
+        assert_eq!(coverage, DuplicateScanCoverage::default());
+        // Generic digest grouping itself has no identity witness. Passing two
+        // alias-named observations directly therefore cannot establish two objects
+        // or any reclaimable space. The explicit review excludes aliases upstream.
+        let mut alias = entries[0].clone();
+        alias.path = PathBuf::from("fixture-2-alias.bin");
+        let (unqualified, _) = verify_duplicates_by_digest(
+            &[entries[0].clone(), alias], 40, len * 2,
+            |_, _| Ok(edge(&a_bytes)), |_, _| Ok(sha256_hex(&a_bytes)),
+        );
+        assert_eq!(unqualified.len(), 1);
+        assert_eq!(unqualified[0].wasted_bytes, len);
+        println!("DUPLICATE_PURE_DIGEST accepted=4 edge_attempts=4 full_attempts=4 groups=1 matches=3 same_edge_different_middle_excluded=true distinct_metadata_not_compared=true logical_bytes_per_file={} extra_logical_path_bytes={} generic_alias_path_bytes={} physical_reclaim_measured=false", len, len * 2, len);
     }
 
     #[test]
