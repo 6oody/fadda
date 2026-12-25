@@ -17,9 +17,9 @@ use crate::profile_advisory::{
 };
 use crate::startup_placement::{fit_startup_window, StartupWorkArea};
 use crate::state::{
-    spawn_desktop_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend,
-    DesktopWorkerMessage, StatusBanner, StatusTone, ThemeMode, UndeleteActivity, WorkerCmd,
-    WorkerEvent,
+    spawn_desktop_worker, ActiveTab, AppState, ArchivePathCommand, ArchivePathRow,
+    CleanerSubTab, DesktopGuiBackend, DesktopWorkerMessage, StatusBanner, StatusTone, ThemeMode,
+    UndeleteActivity, WorkerCmd, WorkerEvent,
 };
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
@@ -1455,6 +1455,7 @@ impl WindowHost {
             changed = true;
         }
         if changed {
+            self.retire_stale_archive_reader_focus();
             self.retire_pointer_scene();
             self.sync_busy_timer();
             self.invalidate();
@@ -1944,6 +1945,9 @@ impl WindowHost {
             UiAction::ReviewArchiveSourcePaths => {
                 self.state.request_archive_source_paths(&self.cmd_tx);
             }
+            UiAction::ArchiveSourcePathReader { request_id, row, page, command } => {
+                self.handle_archive_path_reader(request_id, row, page, command);
+            }
             UiAction::ConfirmArchiveTarget(drive) => {
                 self.state.confirm_archive_destination(&drive);
             }
@@ -2104,9 +2108,66 @@ impl WindowHost {
             }
         }
         // Modal actions can pump paint messages before returning their result.
+        self.retire_stale_archive_reader_focus();
         self.retire_pointer_scene();
         self.sync_busy_timer();
         self.invalidate();
+    }
+
+    fn retire_stale_archive_reader_focus(&mut self) {
+        if let Some(action @ UiAction::ArchiveSourcePathReader { .. }) = self.keyboard_focus.as_ref() {
+            if !crate::layout::first_screen_read_only_key(&self.state, action) {
+                self.keyboard_focus = None;
+            }
+        }
+    }
+
+    fn handle_archive_path_reader(
+        &mut self,
+        request_id: u64,
+        row: ArchivePathRow,
+        page: Option<usize>,
+        command: ArchivePathCommand,
+    ) {
+        let action = UiAction::ArchiveSourcePathReader { request_id, row, page, command };
+        let keyboard_origin = self.keyboard_focus.as_ref() == Some(&action);
+        if !self.state.archive_path_reader_action(request_id, row, page, command) {
+            return;
+        }
+        let opened = command != ArchivePathCommand::Close;
+        let scene = self.cleaner_keyboard_scene();
+        if let Some(scroll) = scene.reveal_archive_path_reader(request_id, row, opened) {
+            self.state.set_current_scroll(scroll);
+        }
+        if keyboard_origin {
+            let scene = self.cleaner_keyboard_scene();
+            let current_page = self.state.archive_path_viewer().map(|viewer| viewer.reader.current());
+            let preferred = UiAction::ArchiveSourcePathReader {
+                request_id,
+                row,
+                page: current_page,
+                command: match command {
+                    ArchivePathCommand::Open => ArchivePathCommand::Close,
+                    ArchivePathCommand::Close => ArchivePathCommand::Open,
+                    other => other,
+                },
+            };
+            let target = if scene.keyboard_target(&preferred).is_some() {
+                preferred
+            } else {
+                UiAction::ArchiveSourcePathReader {
+                    request_id,
+                    row,
+                    page: current_page,
+                    command: ArchivePathCommand::Close,
+                }
+            };
+            if scene.keyboard_target(&target).is_some() {
+                self.focus_cleaner_target(&scene, &target);
+            } else {
+                self.keyboard_focus = None;
+            }
+        }
     }
 
     fn toggle_recovery_preview(&mut self, id: String) {
@@ -4190,6 +4251,57 @@ mod tests {
             None
         );
 
+        // The long row has a bounded, explicitly local full-path reader.
+        let row = ArchivePathRow::Documents;
+        let open = UiAction::ArchiveSourcePathReader {
+            request_id, row, page: None, command: ArchivePathCommand::Open,
+        };
+        let current = host.cleaner_keyboard_scene();
+        assert!(current.keyboard_target(&open).is_some());
+        host.focus_cleaner_target(&current, &open);
+        let (open_x, open_y) = stale_pointer_fixture_hit(&mut host, &open);
+        host.pressed = Some(open.clone());
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(open.clone()), open_x, open_y), None);
+        assert_eq!(host.state.archive_path_viewer().unwrap().reader.current(), 0);
+        let close_first = UiAction::ArchiveSourcePathReader {
+            request_id, row, page: Some(0), command: ArchivePathCommand::Close,
+        };
+        assert_eq!(host.keyboard_focus, Some(close_first));
+        let next = UiAction::ArchiveSourcePathReader {
+            request_id, row, page: Some(0), command: ArchivePathCommand::Next,
+        };
+        let scene = host.cleaner_keyboard_scene();
+        assert!(!scene.hits.iter().any(|hit| matches!(hit.action, UiAction::ArchiveSourcePathReader {
+            command: ArchivePathCommand::Previous | ArchivePathCommand::First, ..
+        })));
+        host.focus_cleaner_target(&scene, &next);
+        let (next_x, next_y) = stale_pointer_fixture_hit(&mut host, &next);
+        host.pressed = Some(next.clone());
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(next), next_x, next_y), None);
+        assert_eq!(host.state.archive_path_viewer().unwrap().reader.current(), 1);
+        assert!(!host.state.can_archive_path_reader_action(request_id, row, Some(0), ArchivePathCommand::Next));
+        let next_page = UiAction::ArchiveSourcePathReader {
+            request_id, row, page: Some(1), command: ArchivePathCommand::Next,
+        };
+        assert_eq!(host.keyboard_focus, Some(next_page));
+        let close = UiAction::ArchiveSourcePathReader {
+            request_id, row, page: Some(1), command: ArchivePathCommand::Close,
+        };
+        let scene = host.cleaner_keyboard_scene();
+        host.focus_cleaner_target(&scene, &close);
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.state.archive_path_viewer().is_none());
+        assert_eq!(host.keyboard_focus, Some(open));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // Return to the original top-of-preview geometry for destination checks.
+        host.state.set_current_scroll(0.0);
+        host.retire_pointer_scene();
+        host.keyboard_focus = Some(review.clone());
         let received = host.prepare_paint_scene();
         assert!(received.keyboard_target(&review).is_some());
         assert!(received.keyboard_target(&confirm).is_none());
