@@ -1,0 +1,210 @@
+name: Stage8 WIC compile-only executable identity diagnostic
+on:
+  push:
+    branches: [dot/fadda-stage8-wic-artifact-compile-only-20261225]
+permissions:
+  contents: read
+jobs:
+  compile-identity-only:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact prior test-only source and compile-only scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'f0908a15006e88e87bfb165e7e385616e97d9809') {throw 'Wrong exact prior parent'}
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne '.github/workflows/stage8-wic-artifact-compile-only.yml') {throw 'Unexpected source change'}
+          $pins=@{
+            'windows-fadda/crates/fadda-ui/src/lib.rs'='565c0c88812b0f648e3b69acecd65ce5e526be70'
+            'windows-fadda/crates/fadda-ui/src/wic_png_decode_fixture.rs'='ed7018556d6117b48204f896e437b15c9c0dec67'
+            'windows-fadda/crates/fadda-ui/Cargo.toml'='b46adcdcdb071394bbc764ab958b8674e0ac0799'
+            'windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'windows-fadda/.cargo/config.toml'='9b6fe723f1415d966533f894a1061481f8010fcd'
+            'windows-fadda/crates/fadda-undelete/src/lib.rs'='cd1ed8356d44a72ae90260e4397728b3c51449ee'
+            'windows-fadda/crates/fadda-cli/src/main.rs'='45fd14eed4063b4aabb4ef61cd2ea0eac6cca20b'
+            'windows-fadda/crates/fadda-ui/src/state.rs'='cb496997cc4dabe14b8072837101bb4ad571da44'
+            'windows-fadda/crates/fadda-ui/src/win_d2d.rs'='793f23379febb7c874f4aa17e36b5c975a523f6f'
+            'windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs'='f38cf480cd53311edd689142d6320b095193dbc9'
+            '.github/workflows/stage8-wic-png-observation.yml'='60f66760e1a1a88ac31c69171cf58ce1c3f5d4d9'
+          }
+          foreach ($entry in $pins.GetEnumerator()) {
+            if ((git rev-parse "HEAD:$($entry.Key)").Trim() -cne $entry.Value) {throw 'Unexpected pinned source change'}
+          }
+          Write-Output 'COMPILE_ONLY_SOURCE_PINS_OK no changes to test or production code'
+      - name: Require installed exact Rust 1.100.1 x64 MSVC without update
+        run: |
+          $installed=@(rustup toolchain list | ForEach-Object {($_ -split '\s+')[0]})
+          if ($LASTEXITCODE -ne 0) {throw 'Cannot identify installed Rust toolchains'}
+          $chosen=$null
+          foreach ($name in @('1.100.1-x86_64-pc-windows-msvc','stable-x86_64-pc-windows-msvc')) {
+            if ($name -cnotin $installed) {continue}
+            $receipt=@(rustup run $name rustc --version --verbose)
+            if ($LASTEXITCODE -eq 0 -and $receipt -ccontains 'release: 1.100.1' -and $receipt -ccontains 'host: x86_64-pc-windows-msvc' -and $receipt -ccontains 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf') {
+              $chosen=$name
+              $receipt | Write-Output
+              break
+            }
+          }
+          if (-not $chosen) {throw 'Exact already-installed Rust 1.100.1 unavailable; no updates or substitution'}
+          $components=@(rustup component list --installed --toolchain $chosen)
+          if ($LASTEXITCODE -ne 0 -or -not ($components -clike 'clippy*') -or -not ($components -clike 'rustfmt*')) {throw 'Required exact installed Clippy/rustfmt components unavailable'}
+          "RUSTUP_TOOLCHAIN=$chosen" >> $env:GITHUB_ENV
+          "CARGO_INCREMENTAL=0" >> $env:GITHUB_ENV
+          Write-Output 'EXACT_PREINSTALLED_RUST_1_100_1_VERIFIED; no toolchain install/update'
+      - name: Check exact committed test-source formatting
+        run: |
+          $bound=@(rustc --version --verbose)
+          if ($LASTEXITCODE -ne 0 -or $bound -cnotcontains 'release: 1.100.1' -or $bound -cnotcontains 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf') {throw 'Bound compiler mismatch'}
+          rustfmt --edition 2021 --check crates/fadda-ui/src/wic_png_decode_fixture.rs
+      - name: Strict compile-only artifact ownership, Cargo binding and read-only identity receipt
+        run: |
+          $ErrorActionPreference='Stop'
+          function Same-Path([string]$Left,[string]$Right) {
+            return [String]::Equals($Left,$Right,[StringComparison]::OrdinalIgnoreCase)
+          }
+          function Canonical-Ordinary-Path([string]$Path) {
+            if ([String]::IsNullOrWhiteSpace($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]') {throw 'Not an absolute DOS path'}
+            $full=[IO.Path]::GetFullPath($Path)
+            if ($full -notmatch '^[A-Za-z]:\\') {throw 'Not an ordinary canonical DOS path'}
+            return $full
+          }
+          function Ordinary-Directory([string]$Path) {
+            $full=Canonical-Ordinary-Path $Path
+            $cursor=$full
+            while ($true) {
+              $item=Get-Item -LiteralPath $cursor -ErrorAction Stop
+              if ($item -isnot [IO.DirectoryInfo] -or -not $item.PSIsContainer -or -not ($item.Attributes -band [IO.FileAttributes]::Directory) -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Ordinary nonreparse directory ancestor unproven'}
+              if (-not (Same-Path (Canonical-Ordinary-Path $item.FullName) $cursor)) {throw 'Directory canonical identity mismatch'}
+              $parent=[IO.Directory]::GetParent($cursor)
+              if ($null -eq $parent) {break}
+              $cursor=$parent.FullName
+            }
+            $resolved=(Resolve-Path -LiteralPath $full -ErrorAction Stop).ProviderPath
+            if (-not (Same-Path (Canonical-Ordinary-Path $resolved) $full)) {throw 'Directory resolved identity mismatch'}
+            return $full
+          }
+          function Ordinary-Leaf([string]$Path) {
+            $full=Canonical-Ordinary-Path $Path
+            $parent=Ordinary-Directory ([IO.Path]::GetDirectoryName($full))
+            if (-not (Same-Path $parent ([IO.Path]::GetDirectoryName($full)))) {throw 'Leaf parent identity mismatch'}
+            $item=Get-Item -LiteralPath $full -ErrorAction Stop
+            if ($item -isnot [IO.FileInfo] -or $item.PSIsContainer -or ($item.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Device))) {throw 'Ordinary nonreparse leaf unproven'}
+            if (-not (Same-Path (Canonical-Ordinary-Path $item.FullName) $full)) {throw 'Leaf canonical identity mismatch'}
+            $resolved=(Resolve-Path -LiteralPath $full -ErrorAction Stop).ProviderPath
+            if (-not (Same-Path (Canonical-Ordinary-Path $resolved) $full)) {throw 'Leaf resolved identity mismatch'}
+            return $full
+          }
+          $workspace=Ordinary-Directory $env:GITHUB_WORKSPACE
+          $crateWorkspace=Ordinary-Directory (Join-Path $workspace 'windows-fadda')
+          if (-not (Same-Path (Canonical-Ordinary-Path (Get-Location).Path) $crateWorkspace)) {throw 'Unexpected compiler workspace'}
+          $nonce=[Guid]::NewGuid().ToString('N')
+          $target=Canonical-Ordinary-Path (Join-Path $crateWorkspace "target-wic-compile-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)-$nonce")
+          if (Test-Path -LiteralPath $target) {throw 'Fresh target already exists'}
+          New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
+          if (-not (Same-Path (Ordinary-Directory $target) $target)) {throw 'Fresh target ordinary ownership unproven'}
+          if (@(Get-ChildItem -LiteralPath $target -Force).Count -ne 0) {throw 'Fresh target not empty'}
+          $env:CARGO_TARGET_DIR=$target
+          $targetPrefix=$target+[IO.Path]::DirectorySeparatorChar
+          Write-Output 'OWNED_TARGET_CREATED ordinary empty nonce directory under exact workspace'
+          $metadataText=@(cargo metadata --locked --no-deps --format-version 1)
+          if ($LASTEXITCODE -ne 0) {throw 'Cargo metadata failed'}
+          $metadata=($metadataText -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop
+          if (-not (Same-Path (Ordinary-Directory $metadata.workspace_root) $crateWorkspace) -or -not (Same-Path (Ordinary-Directory $metadata.target_directory) $target)) {throw 'Cargo metadata workspace or target mismatch'}
+          $manifest=Ordinary-Leaf (Join-Path $crateWorkspace 'crates/fadda-ui/Cargo.toml')
+          $libSource=Ordinary-Leaf (Join-Path $crateWorkspace 'crates/fadda-ui/src/lib.rs')
+          $packages=@($metadata.packages | Where-Object {$_.name -ceq 'fadda-ui' -and $_.version -ceq '2.0.0' -and (Same-Path (Canonical-Ordinary-Path $_.manifest_path) $manifest)})
+          if ($packages.Count -ne 1 -or $metadata.workspace_members -cnotcontains $packages[0].id) {throw 'Exact workspace package unproven'}
+          $package=$packages[0]
+          $targets=@($package.targets | Where-Object {$_.name -ceq 'fadda_ui' -and @($_.kind).Count -eq 1 -and $_.kind -ccontains 'lib' -and $_.test -eq $true -and (Same-Path (Canonical-Ordinary-Path $_.src_path) $libSource)})
+          if ($targets.Count -ne 1) {throw 'Exact library test source target unproven'}
+          Write-Output 'CARGO_METADATA_BOUND explicit owned target; exact fadda-ui package and fadda_ui library source'
+          cargo clippy --locked --target-dir $target -p fadda-ui --lib --tests -- -D warnings
+          if ($LASTEXITCODE -ne 0) {throw 'Strict Clippy failed'}
+          Write-Output 'STRICT_CLIPPY_PASS no lint suppression'
+          $build=@(cargo test --locked --target-dir $target -p fadda-ui --lib --no-run --message-format=json 2>&1)
+          $buildCode=$LASTEXITCODE
+          $artifacts=@()
+          foreach ($entry in $build) {
+            $line=$entry.ToString()
+            try {$item=ConvertFrom-Json -InputObject $line -ErrorAction Stop} catch {continue}
+            if ($item.reason -ceq 'compiler-message' -and $item.message.level -ceq 'error') {Write-Output "COMPILER_ERROR $($item.message.code.code)"}
+            if ($item.reason -ceq 'compiler-artifact' -and $item.package_id -ceq $package.id -and $item.target.name -ceq 'fadda_ui' -and @($item.target.kind).Count -eq 1 -and $item.target.kind -ccontains 'lib' -and $item.profile.test -eq $true -and $item.executable -and (Same-Path (Canonical-Ordinary-Path $item.target.src_path) $libSource)) {
+              $artifacts+=@($item)
+            }
+          }
+          if ($buildCode -ne 0 -or $artifacts.Count -ne 1) {throw 'Exact Cargo test compiler-artifact unavailable'}
+          $exe=Canonical-Ordinary-Path $artifacts[0].executable
+          $inside=$exe.StartsWith($targetPrefix,[StringComparison]::OrdinalIgnoreCase)
+          $extensionOk=$exe.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)
+          $filenameMatches=@($artifacts[0].filenames | Where-Object {Same-Path (Canonical-Ordinary-Path $_) $exe}).Count -eq 1
+          Write-Output "ARTIFACT_PATH_FLAGS targetContained=$inside executableExtension=$extensionOk filenameExactlyOne=$filenameMatches"
+          if (-not $inside -or -not $extensionOk -or -not $filenameMatches) {throw 'Exact compiler-artifact path ownership unproven'}
+          if (-not (Same-Path (Ordinary-Leaf $exe) $exe)) {throw 'Compiler-artifact ordinary identity unproven'}
+          if (-not (Same-Path (Ordinary-Directory $target) $target)) {throw 'Owned target changed'}
+          # Only an ordinary compiled test file is opened. No child/decoder invocation.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          using Microsoft.Win32.SafeHandles;
+          public static class ExactCompiledWicIdentity {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Info {
+                  public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+                  public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+                  public ulong Length => ((ulong)SizeHigh << 32) | SizeLow;
+                  public ulong Index => ((ulong)IndexHigh << 32) | IndexLow;
+              }
+              [DllImport("kernel32.dll", SetLastError=true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
+              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+              private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+              public static Info Read(SafeFileHandle handle) {
+                  Info info;
+                  if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                  return info;
+              }
+              public static string FinalPath(SafeFileHandle handle) {
+                  var path = new StringBuilder(32768);
+                  uint size = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+                  if (size == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+                  if (size >= (uint)path.Capacity) throw new InvalidOperationException("Final path truncated");
+                  return path.ToString();
+              }
+          }
+          '@ -ErrorAction Stop
+          function Handle-Canonical-Path([string]$Path) {
+            if ($Path.StartsWith('\\?\',[StringComparison]::Ordinal)) {$Path=$Path.Substring(4)}
+            return Canonical-Ordinary-Path $Path
+          }
+          $stream=[IO.File]::Open($exe,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+          try {
+            $before=[ExactCompiledWicIdentity]::Read($stream.SafeFileHandle)
+            $canonicalBefore=Handle-Canonical-Path ([ExactCompiledWicIdentity]::FinalPath($stream.SafeFileHandle))
+            $regular=($before.Attributes -band 0x450) -eq 0
+            $nonzeroIdentity=$before.VolumeSerial -ne 0 -and $before.Index -ne 0 -and $before.Links -ge 1
+            $sizeOk=$before.Length -ge 1 -and $before.Length -le 268435456 -and $stream.Length -eq $before.Length
+            $handlePathMatch=Same-Path $canonicalBefore $exe
+            if (-not $regular -or -not $nonzeroIdentity -or -not $sizeOk -or -not $handlePathMatch) {throw 'Ordinary compiled executable handle identity unproven'}
+            $sha=[Security.Cryptography.SHA256]::Create()
+            try {$digest=[Convert]::ToHexString($sha.ComputeHash($stream)).ToLowerInvariant()} finally {$sha.Dispose()}
+            $after=[ExactCompiledWicIdentity]::Read($stream.SafeFileHandle)
+            $canonicalAfter=Handle-Canonical-Path ([ExactCompiledWicIdentity]::FinalPath($stream.SafeFileHandle))
+            $stable=$before.VolumeSerial -eq $after.VolumeSerial -and $before.Index -eq $after.Index -and $before.Attributes -eq $after.Attributes -and $before.Length -eq $after.Length -and $before.Links -eq $after.Links -and $before.CreationLow -eq $after.CreationLow -and $before.CreationHigh -eq $after.CreationHigh -and $before.WriteLow -eq $after.WriteLow -and $before.WriteHigh -eq $after.WriteHigh -and $stream.Position -eq $before.Length -and $stream.Length -eq $before.Length -and (Same-Path $canonicalBefore $canonicalAfter)
+            if (-not $stable -or $digest -notmatch '^[a-f0-9]{64}$') {throw 'Compiled executable same-handle hash identity unproven'}
+            if (-not (Same-Path (Ordinary-Leaf $exe) $exe) -or -not (Same-Path (Ordinary-Directory $target) $target)) {throw 'Final ordinary path check failed'}
+            Write-Output "COMPILE_ARTIFACT_RECEIPT targetContained=true exactPackage=true exactSource=true testProfile=true regular=true canonicalHandle=true identityNonzero=true identityStable=true fullHash=true size=$($before.Length) links=$($before.Links) sha256=$digest"
+          } finally {$stream.Dispose()}
+          Write-Output 'COMPILE_ONLY_COMPLETE childExecutions=0 WicInvocations=0 no fixture decoding or original proof'
