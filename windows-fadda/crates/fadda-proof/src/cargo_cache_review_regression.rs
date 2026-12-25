@@ -13,8 +13,7 @@ const ROOT: &str = r"g:\users\fixture\.cargo\registry\cache";
 const NESTED: &str = r"g:\users\fixture\.cargo\registry\cache\index.fixture";
 const LOOKALIKE: &str = r"g:\users\fixture\.cargo\registry\cache-backup";
 const COMPETING: &str = r"g:\users\fixture\appdata\local\d3dscache";
-const EARLIER: &str =
-    r"g:\users\fixture\appdata\local\yarn\cache\ordinary\.cargo\registry\cache";
+const EARLIER: &str = r"g:\users\fixture\appdata\local\yarn\cache\ordinary\.cargo\registry\cache";
 const NOW: u64 = 1_706_000_000;
 const DAY: u64 = 86_400;
 

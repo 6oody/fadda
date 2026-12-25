@@ -21,7 +21,7 @@ jobs:
       - name: Verify exact hosted snapshot and product source pins
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4945b3fdcc018a7d05f78427a6270fc750f87d5c') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0df2fbe790533dfd627d2715b34efe7d77306282') { throw 'Unexpected snapshot or parent' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs').Trim() -cne 'cd1ed8356d44a72ae90260e4397728b3c51449ee') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/mft_stream.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs').Trim() -cne '403606db208c2340a39bc0513d336f6cc8ca1768') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs' }
@@ -48,7 +48,7 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/duplicate_review.rs').Trim() -cne 'ff8235a94d874435038707c3c56e4d395357c4c6') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/duplicate_review.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs').Trim() -cne 'f38cf480cd53311edd689142d6320b095193dbc9') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/installer/fadda.iss').Trim() -cne 'b1c11231331a13b3357a683e0cd557980c92307f') { throw 'Unverified source blob: windows-fadda/installer/fadda.iss' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'cf4e23e6b718a04c22ba45454a77032979ca0ee4') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '11c70a8f3ced8b9f2825b9f5600e4b1378bcb01a') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/installer/RELEASE.md').Trim() -cne 'f2c362e8219d8995a4e09e01d550d95a3ad60cf4') { throw 'Unverified source blob: windows-fadda/installer/RELEASE.md' }
           if ((git rev-parse 'HEAD:windows-fadda/installer/registry-notice-pins.json').Trim() -cne 'ad837577c6fc819435fd0f15b56e8f87215b508d') { throw 'Unverified source blob: windows-fadda/installer/registry-notice-pins.json' }
           if ((git rev-parse 'HEAD:windows-fadda/scripts/native_notice_stage.ps1').Trim() -cne '0dd6a05615be46b9d502f768560a8c9cd7743ed4') { throw 'Unverified source blob: windows-fadda/scripts/native_notice_stage.ps1' }
@@ -59,10 +59,10 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/gpucache_review_regression.rs').Trim() -cne '888734995d342a2225ea3d1d570188a11e6d6dd6') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/gpucache_review_regression.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/grshader_review_regression.rs').Trim() -cne '7d01eeda677ab42e78ac0001f46aafdf46da9aec') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/grshader_review_regression.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-usn/src/lib.rs').Trim() -cne '849c08e68dcbbc5dbfdacbb2eaffb88f84b498de') { throw 'Unverified source blob: windows-fadda/crates/fadda-usn/src/lib.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '45d7d7fc7eed315d518e253767fd6e0b1369fb08') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-exec/src/lib.rs').Trim() -cne '49b756172dfd52c6b8b5c25dfc58d6c96444d4c8') { throw 'Unverified source blob: windows-fadda/crates/fadda-exec/src/lib.rs' }
           $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
-          $expectedPaths = @('.github/workflows/fadda-integrated-stage10-windows.yml', 'windows-fadda/crates/fadda-exec/src/lib.rs', 'windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs', 'windows-fadda/crates/fadda-proof/src/lib.rs') | Sort-Object
+          $expectedPaths = @('.github/workflows/fadda-integrated-stage10-windows.yml', 'windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs', 'windows-fadda/crates/fadda-proof/src/lib.rs') | Sort-Object
           if (($paths -join "`n") -cne ($expectedPaths -join "`n")) { throw 'Unexpected integration path set' }
           Write-Output 'VERIFIED_PRODUCT_BLOBS=39'
       - name: Use official locked Rust toolchain
