@@ -2145,7 +2145,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y,
         w,
         "تنظيف القرص",
-        "تحديد تلقائي لملفات الكاش والملفات المؤقتة الآمنة فقط — ملفاتك وبرامجك محمية",
+        "قرص واحد • راجع قبل الحجر",
         Some(("تحديث الأقراص", !state.drives_busy, UiAction::RefreshDrives)),
     );
 
@@ -2730,12 +2730,9 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             |s| s.estimated_bytes,
         );
         let title = if let Some(ref selection) = state.pending_clean {
-            format!("معاينة العناصر المختارة للحجر ({})", selection.paths.len())
+            format!("المختار للحجر ({})", selection.paths.len())
         } else {
-            format!(
-                "العناصر الآمنة ({}) — اختر ما تريد مراجعته",
-                state.analyzed_items.len()
-            )
+            format!("كل العناصر الآمنة ({})", state.analyzed_items.len())
         };
         b.text(
             title,
@@ -2749,8 +2746,19 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
         b.text(
+            "حجم منطقي",
+            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, 18.0),
+            10.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.text(
             format_bytes_human(total_safe),
-            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, 42.0),
+            Rect::new(list_rect.x + 18.0, list_rect.y + 18.0, 110.0, 24.0),
             13.0,
             TextWeight::Bold,
             p.accent,
@@ -11065,6 +11073,142 @@ mod tests {
         state.cleaner_busy = true;
         let busy = build_scene(&state, 640.0, 460.0, None, None);
         assert!(busy.keyboard_focus_overlay(&confirm, state.theme).is_none());
+    }
+
+    #[test]
+    fn cleaner_safe_totals_label_all_vs_selected_logical_not_measured() {
+        use crate::state::CleanupSelection;
+        use fadda_core::{
+            drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FileCandidateCoverage,
+            VerdictTier,
+        };
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.drives = vec![NativeDriveInfo {
+            letter: "G".into(),
+            label: "Synthetic".into(),
+            drive_type: "SSD".into(),
+            filesystem: "NTFS".into(),
+            total_bytes: 65_536,
+            used_bytes: 32_768,
+            free_bytes: 32_768,
+            is_system_drive: false,
+        }];
+        state.drives_loaded = true;
+        state.drives_busy = false;
+        state.cleaner_drive = "G".into();
+
+        let has = |scene: &Scene, needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == needle))
+        };
+        for width in [640.0, 820.0] {
+            let idle = build_scene(&state, width, 720.0, None, None);
+            assert!(has(&idle, "قرص واحد • راجع قبل الحجر"));
+            assert!(!idle.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text.contains("ملفاتك وبرامجك محمية")
+            )));
+            assert!(!has(&idle, "حجم منطقي"));
+        }
+
+        state.analyzed_items = (0..3)
+            .map(|i| AnalyzedItem {
+                path: PathBuf::from(format!("synthetic-review-{i}")),
+                size_bytes: 8192,
+                file_count: 1,
+                tier: VerdictTier::Safe,
+                rule_id: None,
+                owner_app: None,
+                reason_ar: "synthetic review".into(),
+                reason_en: "synthetic review".into(),
+                ai: None,
+                netref: Default::default(),
+                selected: false,
+            })
+            .collect();
+        state.completed_clean_scan = Some(73);
+        state.summary = Some(crate::UiSummary::from_items(
+            &state.analyzed_items,
+            11,
+            true,
+            None,
+            None,
+            None,
+        ));
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RequiresFullAnalysis,
+            ..Default::default()
+        });
+        let chosen = state.analyzed_items[0].path.clone();
+        state.selected_safe_paths.insert(chosen.clone());
+        let selection = CleanupSelection {
+            scan_id: 73,
+            drive: "G".into(),
+            paths: vec![chosen.clone()],
+            estimated_bytes: 8192,
+        };
+
+        let check_cell = |scene: &Scene, title: &str, amount: String| {
+            let title_rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == title => Some(*rect),
+                    _ => None,
+                })
+                .expect("explicit scope title");
+            let label = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == "حجم منطقي" => Some(*rect),
+                    _ => None,
+                })
+                .expect("logical-size qualifier");
+            assert_eq!(
+                label,
+                Rect::new(title_rect.x - 122.0, title_rect.y, 110.0, 18.0)
+            );
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                    if text == &amount
+                        && *rect == Rect::new(label.x, label.bottom(), 110.0, 24.0)
+            )));
+            assert_eq!(title_rect.h, 42.0);
+        };
+
+        for width in [640.0, 820.0] {
+            state.pending_clean = None;
+            let all = build_scene(&state, width, 720.0, None, None);
+            assert!(has(&all, "ترشيحات الملفات مش متاحة"));
+            check_cell(&all, "كل العناصر الآمنة (3)", format_bytes_human(24_576));
+            assert!(!has(&all, "المختار للحجر (1)"));
+            assert_eq!(state.selected_safe_paths.len(), 1);
+            assert_eq!(state.analyzed_items.len(), 3);
+
+            state.pending_clean = Some(selection.clone());
+            let selected = build_scene(&state, width, 720.0, None, None);
+            check_cell(&selected, "المختار للحجر (1)", format_bytes_human(8192));
+            assert!(!has(&selected, "كل العناصر الآمنة (3)"));
+            assert!(has(&selected, "يشمل محتويات المجلد. مش مساحة مضمونة."));
+            assert_eq!(state.pending_clean.as_ref(), Some(&selection));
+            assert!(state.selected_safe_paths.contains(&chosen));
+            assert_eq!(state.selected_safe_paths.len(), 1);
+        }
     }
 
     #[test]

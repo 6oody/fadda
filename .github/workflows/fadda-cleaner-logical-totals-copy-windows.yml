@@ -1,0 +1,71 @@
+name: Cleaner logical result totals and review scope copy (isolated QA)
+on:
+  push:
+    branches: [dot/fadda-cleaner-logical-totals-copy-20261225]
+permissions:
+  contents: read
+jobs:
+  targeted-ui:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated hosted snapshot
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-cleaner-logical-totals-copy-20261225') { throw 'Unexpected branch' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '5316ff05df68991622c94087acd8938bebfdb8ea') { throw 'Unexpected commit or parent' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '5e906af175be35565ccace4778aac76da3100ffb') { throw 'Unexpected base layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'a4f2d8c13b7587ab6898463a74b9c10b79b4ff58') { throw 'Unexpected candidate layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Unexpected UI state' }
+          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
+          $expectedPaths = @('.github/workflows/fadda-cleaner-logical-totals-copy-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs') | Sort-Object
+          if (($paths -join "`n") -cne ($expectedPaths -join "`n")) { throw 'Unexpected changed path set' }
+          Write-Output 'VERIFIED_ISOLATED_PRESENTATION_ONLY'
+      - name: Use pinned official Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Verify formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+      - name: Locked Windows UI compile
+        run: |
+          cargo check --locked -p fadda-ui --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+      - name: Exact inert scene regressions
+        run: |
+          $names = @(
+            'layout::tests::cleaner_hero_exposes_unknown_candidates_without_moving_actions',
+            'layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions',
+            'layout::tests::compact_cleaner_rescan_names_selected_drive_after_its_row_scrolls_away',
+            'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage',
+            'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current',
+            'layout::tests::cleaner_renders_contrasting_labels_at_rest_hover_and_press',
+            'layout::tests::cleaner_safe_totals_label_all_vs_selected_logical_not_measured',
+            'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls',
+            'layout::tests::compact_safe_confirm_focus_mark_contrasts_after_cancel_in_both_themes'
+          )
+          foreach ($name in $names) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $results = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $status = $LASTEXITCODE
+            $results | ForEach-Object { Write-Output $_ }
+            $text = $results -join "`n"
+            if ($status -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact nonzero test failed: $name" }
+            Write-Output "NAMED_TEST_PASS $name"
+          }
+          Write-Output 'EXPECTED_NAMED_CASES=9'
+          Write-Output 'ACTUAL_SCAN_OR_WORKER_LAUNCH=not_attempted'
