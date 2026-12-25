@@ -20,13 +20,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Run named inert timing tests
+      - name: Run named inert timing and Settings tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $tests = @(
             'win_d2d::tests::first_review_timing_private_trace_boundaries',
-            'win_d2d::tests::first_review_timing_native_duplicate_association'
+            'win_d2d::tests::first_review_timing_native_duplicate_association',
+            'layout::tests::netref_unavailable_settings_scene_preserves_local_control',
+            'win_d2d::tests::netref_unavailable_stale_action_preserves_saved_flag'
           )
           foreach ($name in $tests) {
             & cargo test --locked -p fadda-ui --lib $name -- --exact --nocapture 2>&1 | Tee-Object -Variable captured

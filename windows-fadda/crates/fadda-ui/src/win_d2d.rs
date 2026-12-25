@@ -1880,15 +1880,8 @@ impl WindowHost {
                     quarantine_days: self.state.quarantine_days,
                 });
             }
-            UiAction::ToggleLiveQuery => {
-                self.state.live_query_opt_in = !self.state.live_query_opt_in;
-                let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
-                    refpack_enabled: self.state.refpack_enabled,
-                    live_query_opt_in: self.state.live_query_opt_in,
-                    dark_mode: self.state.theme.is_dark(),
-                    quarantine_days: self.state.quarantine_days,
-                });
-            }
+            // Retain the public action for source compatibility; no service is available.
+            UiAction::ToggleLiveQuery => {}
             UiAction::SetQuarantineDays(days) => {
                 self.state.quarantine_days = days;
                 let _ = self.cmd_tx.send(WorkerCmd::UpdateSettings {
@@ -2889,6 +2882,40 @@ mod tests {
             host.handle_action(UiAction::RunAnalyze);
             assert!(host.prior_review_timing.as_ref().unwrap().retired_for_rescan);
             assert!(host.review_timing.as_ref().unwrap().status == ReviewTraceStatus::Pending);
+        }
+    }
+
+    #[test]
+    fn netref_unavailable_stale_action_preserves_saved_flag() {
+        use std::sync::mpsc::{self, TryRecvError};
+        for old_live in [false, true] {
+            let mut state = AppState::new(r"G:\FaddaData".into(), true, old_live, false);
+            state.tab = ActiveTab::Settings;
+            let (cmd_tx, cmd_rx) = mpsc::channel();
+            let (_evt_tx, evt_rx) = mpsc::channel();
+            let mut host = synthetic_host(state, cmd_tx, evt_rx);
+            host.handle_action(UiAction::ToggleLiveQuery);
+            assert_eq!(host.state.live_query_opt_in, old_live);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+            for action in [
+                UiAction::ToggleRefpack,
+                UiAction::ToggleTheme,
+                UiAction::SetQuarantineDays(14),
+            ] {
+                host.handle_action(action);
+                match cmd_rx.try_recv().expect("existing local settings command") {
+                    WorkerCmd::UpdateSettings { live_query_opt_in, .. } => {
+                        assert_eq!(live_query_opt_in, old_live);
+                    }
+                    _ => panic!("unexpected settings command"),
+                }
+                assert_eq!(host.state.live_query_opt_in, old_live);
+            }
+            assert!(!host.state.refpack_enabled);
+            assert!(host.state.theme.is_dark());
+            assert_eq!(host.state.quarantine_days, 14);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         }
     }
 

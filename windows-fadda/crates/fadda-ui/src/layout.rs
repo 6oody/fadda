@@ -6657,7 +6657,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     b.card(c2);
 
     b.text(
-        "حزمة القواعد المحلية (RefPack)",
+        "مرجع التصنيف المحلي",
         Rect::new(c2.x + 90.0, c2.y + 14.0, c2.w - 110.0, 24.0),
         14.0,
         TextWeight::SemiBold,
@@ -6668,7 +6668,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         false,
     );
     b.text(
-        "مطابقة أسماء مجلدات الكاش المعروفة محلياً بسرعة فائقة وبدون اتصال بالإنترنت",
+        "مطابقة أسماء المجلدات بقواعد ونتائج محفوظة على الجهاز",
         Rect::new(c2.x + 90.0, c2.y + 40.0, c2.w - 110.0, 22.0),
         12.0,
         TextWeight::Regular,
@@ -6687,7 +6687,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     b.hairline(c2.x + 18.0, c2.right() - 18.0, c2.y + 76.0);
 
     b.text(
-        "الاستعلام السحابي الاختياري",
+        "الاستعلام عبر الإنترنت",
         Rect::new(c2.x + 90.0, c2.y + 88.0, c2.w - 110.0, 24.0),
         14.0,
         TextWeight::SemiBold,
@@ -6698,7 +6698,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         false,
     );
     b.text(
-        "التحقق من اسم المجلد فقط دون إرسال أي مسار كامل أو ملفات (مغلق افتراضياً)",
+        "غير متاح في النسخة الحالية",
         Rect::new(c2.x + 90.0, c2.y + 114.0, c2.w - 110.0, 22.0),
         12.0,
         TextWeight::Regular,
@@ -6707,11 +6707,6 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         TextAlign::Right,
         VAlign::Center,
         false,
-    );
-    b.toggle_switch(
-        Rect::new(c2.x + 22.0, c2.y + 98.0, 48.0, 28.0),
-        state.live_query_opt_in,
-        UiAction::ToggleLiveQuery,
     );
     y += 166.0;
 
@@ -6878,6 +6873,37 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn netref_unavailable_settings_scene_preserves_local_control() {
+        let has_text = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == expected
+            ))
+        };
+        for refpack_enabled in [false, true] {
+            for live_query_opt_in in [false, true] {
+                let mut state = AppState::new(
+                    r"G:\FaddaData".into(),
+                    refpack_enabled,
+                    live_query_opt_in,
+                    false,
+                );
+                state.tab = ActiveTab::Settings;
+                for (width, height) in [(1280.0, 800.0), (820.0, 520.0)] {
+                    let scene = build_scene(&state, width, height, None, None);
+                    assert!(has_text(&scene, "مرجع التصنيف المحلي"));
+                    assert!(has_text(&scene, "غير متاح في النسخة الحالية"));
+                    assert!(!has_text(&scene, "الاستعلام السحابي الاختياري"));
+                    assert!(!scene.hits.iter().any(|hit| hit.action == UiAction::ToggleLiveQuery));
+                    assert!(scene.keyboard_target(&UiAction::ToggleLiveQuery).is_none());
+                    assert!(scene.hits.iter().any(|hit| hit.action == UiAction::ToggleRefpack));
+                    assert_eq!(state.live_query_opt_in, live_query_opt_in);
+                    assert_eq!(state.refpack_enabled, refpack_enabled);
+                }
+            }
+        }
     }
 
     #[test]
