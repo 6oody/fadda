@@ -21,7 +21,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '45e00152776f0a904569e0782fb4d063f9b4752b') { throw 'Unexpected head or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0e1567570ba37d8881c0fe255e61cbc170377349') { throw 'Unexpected head or parent' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '13d6ccc9156250358a62d0665b46d78e8e75a632') { throw 'Product source changed' }
           $changes=@(git diff-tree --no-commit-id --name-only -r HEAD)
           if ($changes.Count -ne 1 -or $changes[0] -cne '.github/workflows/fadda-owned-cmake-configuration-witness.yml') { throw 'QA-only snapshot required' }
@@ -174,15 +174,15 @@ jobs:
             $factor=Cache-Field $cache.text 'FADDA_FACTOR:STRING'
             $gen=Cache-Field $cache.text 'CMAKE_GENERATOR:INTERNAL'
             $make=Cache-Field $cache.text 'CMAKE_MAKE_PROGRAM:FILEPATH'
-            $home=Cache-Field $cache.text 'CMAKE_HOME_DIRECTORY:INTERNAL'
+            $sourceHome=Cache-Field $cache.text 'CMAKE_HOME_DIRECTORY:INTERNAL'
             $cacheDir=Cache-Field $cache.text 'CMAKE_CACHEFILE_DIR:INTERNAL'
             $croot=Cache-Field $cache.text 'CMAKE_ROOT:INTERNAL'
-            if ($factor -cne $expectedFactor -or $gen -cne 'Ninja' -or -not (Same-Path $make $ninja) -or -not (Same-Path $home $lane.src) -or -not (Same-Path $cacheDir $lane.build) -or -not (Same-Path $croot $cmakeRoot)) { throw 'Exact semantic cache field mismatch' }
+            if ($factor -cne $expectedFactor -or $gen -cne 'Ninja' -or -not (Same-Path $make $ninja) -or -not (Same-Path $sourceHome $lane.src) -or -not (Same-Path $cacheDir $lane.build) -or -not (Same-Path $croot $cmakeRoot)) { throw 'Exact semantic cache field mismatch' }
             if ($cache.text -match '(?m)^CMAKE_(?:C|CXX|CUDA|Fortran|ASM)_COMPILER:[^=]*=[^\r\n]+') { throw 'Unexpected compiler configuration' }
             $expectedHash=if($expectedFactor -ceq '8'){$out8Sha}else{$out3Sha}
             $expectedText=if($expectedFactor -ceq '8'){$out8}else{$out3}
             if ($result.length -ne 18 -or $result.sha256 -cne $expectedHash -or $result.text -cne $expectedText) { throw 'Independent semantic output oracle mismatch' }
-            return [ordered]@{cacheName='CMakeCache.txt';cacheSha256=$cache.sha256;cacheBytes=$cache.length;resultBytes=$result.length;resultSha256=$result.sha256;resultText=$result.text;factor=$factor;generator=$gen;makeProgram=$make;sourceRoot=$home;buildRoot=$cacheDir;cmakeRoot=$croot;sourceSha256=$sourceSha;templateSha256=$templateSha}
+            return [ordered]@{cacheName='CMakeCache.txt';cacheSha256=$cache.sha256;cacheBytes=$cache.length;resultBytes=$result.length;resultSha256=$result.sha256;resultText=$result.text;factor=$factor;generator=$gen;makeProgram=$make;sourceRoot=$sourceHome;buildRoot=$cacheDir;cmakeRoot=$croot;sourceSha256=$sourceSha;templateSha256=$templateSha}
           }
           function Invoke-Config($lane,[bool]$fresh,[bool]$explicitEight,[string]$expectedFactor) {
             Assert-Source $lane
