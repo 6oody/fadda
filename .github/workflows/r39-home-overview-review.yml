@@ -1,0 +1,53 @@
+name: R39 synthetic Home focus and Overview redraw gates
+
+on:
+  push:
+    branches:
+      - dot/fadda-home-overview-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-native-host:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust MSVC toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain verification failed' }
+      - name: Verify Home focus across synthetic worker events
+        run: |
+          $test = 'win_d2d::tests::home_focus_survives_synthetic_background_completions'
+          & rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --color never --locked -p fadda-ui --lib $test -- --exact --nocapture 2>&1 | Tee-Object -Variable captured
+          $exit = $LASTEXITCODE
+          $text = ($captured | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+          if ($exit -ne 0 -or $text -notmatch '(?m)^running 1 test\s*$' -or
+              $text -notmatch ('(?m)^test ' + [regex]::Escape($test) + ' \.\.\. ok\s*$') -or
+              $text -notmatch '(?m)^test result: ok\. 1 passed; 0 failed;') {
+            throw 'Expected named synthetic native host test did not pass exactly once'
+          }
+          Write-Output 'R39_HOME_FOCUS_CASE_COUNT=1'
+      - name: Verify static Overview timer and retained event redraws
+        if: ${{ !cancelled() }}
+        run: |
+          $test = 'win_d2d::tests::overview_static_timer_polls_events_without_timer_only_redraws'
+          & rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --color never --locked -p fadda-ui --lib $test -- --exact --nocapture 2>&1 | Tee-Object -Variable captured
+          $exit = $LASTEXITCODE
+          $text = ($captured | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+          if ($exit -ne 0 -or $text -notmatch '(?m)^running 1 test\s*$' -or
+              $text -notmatch ('(?m)^test ' + [regex]::Escape($test) + ' \.\.\. ok\s*$') -or
+              $text -notmatch '(?m)^test result: ok\. 1 passed; 0 failed;') {
+            throw 'Expected named synthetic native host test did not pass exactly once'
+          }
+          Write-Output 'R39_OVERVIEW_TIMER_CASE_COUNT=1'
