@@ -171,6 +171,28 @@ enum Slot {
     Unavailable(String),
 }
 
+// Pure per-letter discovery slot, with the original fixed-type and alias policy.
+#[cfg(any(windows, test))]
+fn slot_for_drive_type(
+    letter: u8,
+    raw_type: u32,
+    seen: &mut std::collections::BTreeSet<String>,
+    query: impl FnOnce() -> std::io::Result<String>,
+) -> Slot {
+    if raw_type != 3 {
+        Slot::Skip("not_fixed_local")
+    } else {
+        match query() {
+            Ok(guid) if seen.insert(guid.to_ascii_lowercase()) => Slot::Verified(VolumeKey {
+                mount: std::path::PathBuf::from(format!("{}:\\", char::from(letter))),
+                identity: guid,
+            }),
+            Ok(_) => Slot::Skip("volume_alias"),
+            Err(error) => Slot::Unavailable(error.to_string()),
+        }
+    }
+}
+
 /// Emit the existing terminal receipt after the worker drains. The sinks add
 /// exactly one newline per record and preserve stdout/stderr separation.
 #[cfg(any(windows, test))]
@@ -250,14 +272,14 @@ pub(crate) fn run() -> i32 {
 
 #[cfg(windows)]
 mod windows {
-    use super::{emit_receipt, walk, Slot};
+    use super::{emit_receipt, slot_for_drive_type, walk, Slot};
     use fadda_ui::batch_scan::{
         run_batch, BatchPlan, BatchView, Progress, ScanCancel, ScanEpoch, ScanPhase, Update,
         VolumeKey,
     };
     use std::collections::BTreeSet;
     use std::io;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
@@ -360,19 +382,13 @@ mod windows {
             .map(|letter| {
                 let slot = if STOP.load(Ordering::Relaxed) {
                     Slot::Skip("cancelled_before_discovery")
-                } else if unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) } != DRIVE_FIXED {
-                    Slot::Skip("not_fixed_local")
                 } else {
-                    match query_guid(letter) {
-                        Ok(guid) if seen.insert(guid.to_ascii_lowercase()) => {
-                            Slot::Verified(VolumeKey {
-                                mount: PathBuf::from(format!("{}:\\", char::from(letter))),
-                                identity: guid,
-                            })
-                        }
-                        Ok(_) => Slot::Skip("volume_alias"),
-                        Err(error) => Slot::Unavailable(error.to_string()),
-                    }
+                    slot_for_drive_type(
+                        letter,
+                        unsafe { GetDriveTypeW(mount_units(letter).as_ptr()) },
+                        &mut seen,
+                        || query_guid(letter),
+                    )
                 };
                 (letter, slot)
             })
@@ -627,6 +643,39 @@ mod tests {
             .map(|(sink, line)| (*sink, line.as_str()))
             .collect();
         assert_eq!(lines, expected_lines);
+    }
+
+
+    #[test]
+    fn predeclared_unclassified_fixed_scope_never_reports_complete() {
+        use fadda_ui::batch_scan::{run_batch, BatchPlan, ScanEpoch};
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+
+        let mut false_complete = 0usize;
+        let mut unavailable_count = 0usize;
+        for raw_type in [0, 1, 7] {
+            let mut seen = BTreeSet::new();
+            let x = slot_for_drive_type(b'X', 3, &mut seen, || Ok("synthetic-fixed-x".into()));
+            let Slot::Verified(key) = &x else { panic!("known fixed control refused"); };
+            let y = slot_for_drive_type(b'Y', raw_type, &mut seen, || panic!("unclassified type must not query GUID"));
+            let plan = BatchPlan::new(ScanEpoch(1), vec![key.clone()]).unwrap();
+            let mut results = BatchView::new(&plan);
+            run_batch(&plan, |_, _, _| Ok(walk::Counts { dirs: 1, ..Default::default() }),
+                |event| assert!(results.apply(event)));
+            let sink = RefCell::new(Vec::new());
+            let exit = emit_receipt(vec![(b'X', x), (b'Y', y)], Some(&results), false,
+                |line| sink.borrow_mut().push(format!("{line}")),
+                |line| sink.borrow_mut().push(format!("{line}")));
+            let lines = sink.into_inner();
+            assert!(lines.iter().any(|l| l == "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0"));
+            if lines.iter().any(|l| l.starts_with("Y: status=unavailable ")) { unavailable_count += 1; }
+            if exit == 0 || lines.iter().any(|l| l == "batch=complete") { false_complete += 1; }
+            println!("WALK_DISCOVERY_FROZEN raw={raw_type} exit={exit} receipt={lines:?}");
+        }
+        println!("WALK_DISCOVERY_ACCEPTANCE unclassified=3 unavailable={unavailable_count} false_complete={false_complete}");
+        assert_eq!(false_complete, 0, "unclassified drive letters cannot certify fixed-local coverage");
+        assert_eq!(unavailable_count, 3);
     }
 
     #[test]
