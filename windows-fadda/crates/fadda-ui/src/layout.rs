@@ -4088,14 +4088,11 @@ fn build_cleaner_tree_panel(
             // No minimum fill: a tiny share may be below a display pixel.
             let fill_w = (f64::from(bar_rect.w) * fraction) as f32;
             if fill_w > 0.0 {
+                // Indexed magnitude alone is not a warning or a cleanup priority.
                 b.fill_rounded(
                     Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
                     3.5_f32.min(fill_w / 2.0),
-                    if fraction >= 0.25 {
-                        p.warning_fg
-                    } else {
-                        p.accent
-                    },
+                    p.accent,
                 );
             }
         }
@@ -11571,6 +11568,112 @@ mod tests {
                 } else {
                     assert!(fills.is_empty());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_tree_share_magnitude_color_does_not_imply_warning() {
+        use fadda_core::{DriveInventoryReport, TreeNodeSummary};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.cleaner_drive = "G".into();
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 5,
+            },
+            total_bytes: 800,
+            total_files: 4,
+            total_dirs: 1,
+            ..Default::default()
+        });
+        let cases = [
+            (100, Some(12.5), "12.5%", Some(0.125)),
+            (200, Some(25.0), "25.0%", Some(0.25)),
+            (400, Some(50.0), "50.0%", Some(0.5)),
+            (100, None, "غير متاح", None),
+            (0, Some(0.0), "0.0%", None),
+        ];
+        state.tree_nodes = cases
+            .iter()
+            .enumerate()
+            .map(|(index, &(size, percent, _, _))| TreeNodeSummary {
+                frn: index as u64 + 10,
+                parent_frn: 5,
+                name: format!("fixture-magnitude-{index}"),
+                full_path: PathBuf::from(format!("fixture-magnitude-{index}")),
+                size_bytes: size,
+                pct_of_drive: percent,
+                file_count: 1,
+                is_dir: index == 0,
+                mtime_secs: 0,
+            })
+            .collect();
+        state.tree_tracked_count = Some(cases.len());
+        let drill = UiAction::DrillTreeNode(10, "fixture-magnitude-0".into());
+
+        for (w, first_y, track_width) in [(352.0, 126.0, 110.0), (532.0, 108.0, 290.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = Palette::for_theme(theme);
+                assert_ne!(p.accent, p.warning_fg);
+                let mut b = Builder::new(p, None, None);
+                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+                for (index, &(_, _, label, fraction)) in cases.iter().enumerate() {
+                    let row_y = first_y + index as f32 * 54.0;
+                    let track = Rect::new(190.0, row_y + 34.0, track_width, 7.0);
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, color, .. }
+                            if *rect == track && *color == p.track
+                    )));
+                    let fills: Vec<_> = b
+                        .cmds
+                        .iter()
+                        .filter_map(|cmd| match cmd {
+                            DrawCmd::FillRoundedRect {
+                                rect, color, radius, ..
+                            } if rect.y == track.y && rect.h == 7.0 && *color != p.track => {
+                                Some((*rect, *color, *radius))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(fraction) = fraction {
+                        let fill_w = track.w * fraction;
+                        assert_eq!(
+                            fills,
+                            vec![(
+                                Rect::new(track.right() - fill_w, track.y, fill_w, 7.0),
+                                p.accent,
+                                3.5_f32.min(fill_w / 2.0)
+                            )]
+                        );
+                    } else {
+                        assert!(fills.is_empty());
+                    }
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rect, .. }
+                            if text == label && *rect == Rect::new(94.0, row_y + 28.0, 88.0, 18.0)
+                    )));
+                    let quarantine =
+                        UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
+                    let target = b.hits.iter().find(|hit| hit.action == quarantine).unwrap();
+                    assert_eq!(target.rect, Rect::new(14.0, row_y + 12.0, 74.0, 30.0));
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rect, color, .. }
+                            if text == "نقل للحجر" && *color == p.danger_fg
+                                && rect.intersect(target.rect) == Some(*rect)
+                    )));
+                }
+                assert_eq!(
+                    b.hits
+                        .iter()
+                        .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
+                        .map(|hit| (&hit.action, hit.rect))
+                        .collect::<Vec<_>>(),
+                    vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
+                );
+                assert_eq!(p.tone_colors(StatusTone::Warning).1, p.warning_fg);
             }
         }
     }
