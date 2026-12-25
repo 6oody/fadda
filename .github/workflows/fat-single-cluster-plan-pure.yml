@@ -1,0 +1,53 @@
+name: Exact synthetic FAT single-cluster plan pure gate
+on:
+  push:
+    branches: [dot/fadda-fat-single-cluster-plan-pure-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-fat-plan:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact parent and test-only paths
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '3c647f4a2604c3e206ecabbfc871a0d5fe1d87b7') {throw 'Wrong exact parent'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/fat.rs','.github/workflows/fat-single-cluster-plan-pure.yml','docs/wayfinder/fat-single-cluster-plan-pure.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected scope'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '98620accc37cb6da524bb0f22824bde1e2b11592') {throw 'Recovery/writer changed'}
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run only exact pure synthetic parser and closure admission tests
+        run: |
+          $names=@(
+            'fat::tests::planned_single_cluster_known_fixture_is_review_candidate_only',
+            'fat::tests::planned_small_fixture_refuses_malformed_or_clipped_metadata_and_needs_hash',
+            'fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only',
+            'fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file',
+            'fat::tests::fat32_deleted_alias_does_not_claim_original_name_or_lfn',
+            'fat::tests::fat32_unknown_oem_or_forbidden_short_bytes_are_review_only',
+            'fat::tests::exfat_residual_name_is_exact_utf16_observation_not_original_path',
+            'fat::tests::exfat_missing_ambiguous_or_invalid_name_stays_review_only'
+          )
+          foreach ($name in $names) {
+            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join [Environment]::NewLine
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Exact pure test failed: $name"}
+            Write-Output "NAMED_TEST_PASS $name"
+          }

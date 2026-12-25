@@ -967,6 +967,191 @@ mod tests {
         }
     }
 
+
+    const FIXTURE_SMALL_BYTES: &[u8] = b"FADDA-RECOVERY-ASCII-V1\n";
+    const FIXTURE_SMALL_SHA: &str =
+        "6b0b47b3633a81c48df52f9b7ed00f07b82386cac607ef100239357f2d279220";
+    const FIXTURE_NEGATIVE_BYTES: &[u8] = b"FADDA-RECOVERY-NEGATIVE-NOT-DELETED-V1\n";
+    const FIXTURE_NEGATIVE_SHA: &str =
+        "ddeb278275163054e0360b9bdb41f9316859b5b75b001b84ba388480eabb6b12";
+
+    // Exact planned synthetic leaf bytes and cluster sizes, not a real volume.
+    // Both layouts contain a single deleted entry and a distinct retained ordinary
+    // control. No filesystem, raw reader, recovery writer or actual CLI is used.
+    fn planned_small_fixture(exfat: bool, flags: u8) -> (Vec<u8>, usize, usize) {
+        let cluster = if exfat { 4096 } else { 2048 };
+        let root = 1024;
+        let target = root + cluster;
+        let negative = target + cluster;
+        let mut vol = vec![0u8; root + cluster * 3];
+        if exfat {
+            vol[3..11].copy_from_slice(b"EXFAT   ");
+            vol[88..92].copy_from_slice(&2u32.to_le_bytes());
+            vol[96..100].copy_from_slice(&2u32.to_le_bytes());
+            vol[108] = 9; // 512-byte sector
+            vol[109] = 3; // eight sectors per cluster
+            for (off, deleted, name, first, size) in [
+                (root, true, "تقرير.txt", 3u32, FIXTURE_SMALL_BYTES.len()),
+                (root + 96, false, "KEEP.DAT", 4u32, FIXTURE_NEGATIVE_BYTES.len()),
+            ] {
+                vol[off] = if deleted { 0x05 } else { 0x85 };
+                vol[off + 1] = 2;
+                vol[off + 4..off + 6].copy_from_slice(&0x20u16.to_le_bytes());
+                let stream = off + 32;
+                vol[stream] = if deleted { 0x40 } else { 0xc0 };
+                vol[stream + 1] = flags;
+                vol[stream + 3] = name.encode_utf16().count() as u8;
+                vol[stream + 8..stream + 16].copy_from_slice(&(size as u64).to_le_bytes());
+                vol[stream + 20..stream + 24].copy_from_slice(&first.to_le_bytes());
+                vol[stream + 24..stream + 32].copy_from_slice(&(size as u64).to_le_bytes());
+                vol[off + 64] = if deleted { 0x41 } else { 0xc1 };
+                for (i, c) in name.encode_utf16().enumerate() {
+                    let p = off + 66 + i * 2;
+                    vol[p..p + 2].copy_from_slice(&c.to_le_bytes());
+                }
+            }
+        } else {
+            vol[82..90].copy_from_slice(b"FAT32   ");
+            vol[11..13].copy_from_slice(&512u16.to_le_bytes());
+            vol[13] = 4; // four sectors per cluster
+            vol[14..16].copy_from_slice(&1u16.to_le_bytes());
+            vol[16] = 1;
+            vol[36..40].copy_from_slice(&1u32.to_le_bytes());
+            vol[44..48].copy_from_slice(&2u32.to_le_bytes());
+            let live = root + 32;
+            vol[root..root + 11].copy_from_slice(b"DROP    TXT");
+            vol[root] = 0xe5; // only the surviving suffix is known
+            vol[root + 11] = 0x20;
+            vol[root + 26..root + 28].copy_from_slice(&3u16.to_le_bytes());
+            vol[root + 28..root + 32]
+                .copy_from_slice(&(FIXTURE_SMALL_BYTES.len() as u32).to_le_bytes());
+            vol[live..live + 11].copy_from_slice(b"KEEP    DAT");
+            vol[live + 11] = 0x20;
+            vol[live + 26..live + 28].copy_from_slice(&4u16.to_le_bytes());
+            vol[live + 28..live + 32]
+                .copy_from_slice(&(FIXTURE_NEGATIVE_BYTES.len() as u32).to_le_bytes());
+        }
+        vol[target..target + FIXTURE_SMALL_BYTES.len()].copy_from_slice(FIXTURE_SMALL_BYTES);
+        vol[negative..negative + FIXTURE_NEGATIVE_BYTES.len()]
+            .copy_from_slice(FIXTURE_NEGATIVE_BYTES);
+        (vol, root, target)
+    }
+
+    fn planned_small_report(exfat: bool, vol: &[u8]) -> UndeleteScanReport {
+        if exfat {
+            scan_exfat_image("X", vol, 200).unwrap()
+        } else {
+            scan_fat32_image("X", vol, 200).unwrap()
+        }
+    }
+
+    #[test]
+    fn planned_single_cluster_known_fixture_is_review_candidate_only() {
+        use std::path::Path;
+
+        assert_eq!(FIXTURE_SMALL_BYTES.len(), 24);
+        assert_eq!(fadda_core::crypto::sha256_hex(FIXTURE_SMALL_BYTES), FIXTURE_SMALL_SHA);
+        assert_eq!(FIXTURE_NEGATIVE_BYTES.len(), 39);
+        assert_eq!(fadda_core::crypto::sha256_hex(FIXTURE_NEGATIVE_BYTES), FIXTURE_NEGATIVE_SHA);
+
+        for (exfat, flags, expected_id, expected_name) in [
+            (false, 0, "fat32-0-3", "_ROP.txt"),
+            (true, 1, "exfat-0-3", "تقرير.txt"),
+            (true, 3, "exfat-0-3", "تقرير.txt"),
+        ] {
+            let (vol, _, _) = planned_small_fixture(exfat, flags);
+            let report = planned_small_report(exfat, &vol);
+            assert_eq!((report.recoverable_count, report.partial_count, report.unrecoverable_count), (1, 0, 0));
+            assert_eq!(report.files.len(), 1, "retained negative must not enter deleted rows");
+            let entry = &report.files[0];
+            assert_eq!(entry.id, expected_id);
+            assert_eq!(entry.name, expected_name);
+            assert_eq!(entry.original_path, None);
+            assert_eq!(entry.source_drive, "X");
+            assert_eq!(entry.size_bytes, 24);
+            assert_eq!(entry.total_clusters, 1);
+            assert_eq!(entry.recoverability, Recoverability::Recoverable);
+            assert_eq!(entry.payload, PayloadLocation::Resident(FIXTURE_SMALL_BYTES.to_vec()));
+            assert_eq!(entry.mft_record, Some(3));
+            assert!(crate::supported_recovery_leaf(&entry.name));
+            assert!(report.scope_note_ar.contains("أول كلاستر"));
+
+            // Test only the actual high-level admission callback; no writer,
+            // volume reader, dispatcher, or recovery operation is invoked.
+            let dest = Path::new(r"G:\FaddaRecoveryOutput");
+            let mut admitted = 0;
+            crate::with_recovery_admission(entry, dest, |candidate, destination| {
+                admitted += 1;
+                assert!(std::ptr::eq(candidate, entry));
+                assert_eq!(destination, dest);
+                Ok(())
+            }).unwrap();
+            assert_eq!(admitted, 1);
+        }
+    }
+
+    #[test]
+    fn planned_small_fixture_refuses_malformed_or_clipped_metadata_and_needs_hash() {
+        use std::path::Path;
+
+        for exfat in [false, true] {
+            for fault in ["multi-cluster", "invalid-cluster", "clipped", "invalid-name", "short-initialized"] {
+                if !exfat && fault == "short-initialized" {
+                    continue;
+                }
+                let (mut vol, root, target) = planned_small_fixture(exfat, 1);
+                let cluster = if exfat { 4096u64 } else { 2048u64 };
+                match (exfat, fault) {
+                    (false, "multi-cluster") => vol[root + 28..root + 32]
+                        .copy_from_slice(&(cluster as u32 + 1).to_le_bytes()),
+                    (true, "multi-cluster") => {
+                        vol[root + 40..root + 48].copy_from_slice(&(cluster + 1).to_le_bytes());
+                        vol[root + 56..root + 64].copy_from_slice(&(cluster + 1).to_le_bytes());
+                    }
+                    (false, "invalid-cluster") => vol[root + 26..root + 28]
+                        .copy_from_slice(&1u16.to_le_bytes()),
+                    (true, "invalid-cluster") => vol[root + 52..root + 56]
+                        .copy_from_slice(&1u32.to_le_bytes()),
+                    (_, "clipped") => vol.truncate(target + FIXTURE_SMALL_BYTES.len() - 1),
+                    (false, "invalid-name") => vol[root + 1] = 0x80,
+                    (true, "invalid-name") => vol[root + 66..root + 68]
+                        .copy_from_slice(&0xd800u16.to_le_bytes()),
+                    (true, "short-initialized") => vol[root + 40..root + 48]
+                        .copy_from_slice(&23u64.to_le_bytes()),
+                    _ => unreachable!(),
+                }
+                let report = planned_small_report(exfat, &vol);
+                assert_eq!(report.files.len(), 1);
+                let entry = &report.files[0];
+                assert_eq!(entry.payload, PayloadLocation::Missing, "{fault}");
+                assert_eq!(entry.recoverability, Recoverability::Unrecoverable, "{fault}");
+                let mut admitted = 0;
+                let refusal = crate::with_recovery_admission(entry, Path::new(r"G:\FaddaRecoveryOutput"), |_, _| {
+                    admitted += 1;
+                    Ok(())
+                });
+                assert!(refusal.is_err(), "{fault}");
+                assert_eq!(admitted, 0, "{fault}");
+            }
+
+            // A pure equal-length different marker still looks plausible to
+            // this parser. This is why any *known fixture* must independently
+            // confirm its exact hash before save. Not an overwritten-disk
+            // experiment; no writer/admission is invoked for this control.
+            let (mut vol, _, target) = planned_small_fixture(exfat, 1);
+            vol[target..target + FIXTURE_SMALL_BYTES.len()].fill(b'N');
+            let report = planned_small_report(exfat, &vol);
+            let entry = &report.files[0];
+            assert_eq!(entry.recoverability, Recoverability::Recoverable);
+            if let PayloadLocation::Resident(bytes) = &entry.payload {
+                assert_eq!(bytes.len(), 24);
+                assert_ne!(fadda_core::crypto::sha256_hex(bytes), FIXTURE_SMALL_SHA);
+            } else {
+                panic!("expected heuristic data slice in inert negative control");
+            }
+        }
+    }
+
     #[test]
     fn parses_synthetic_fat32_and_exfat_deleted_files() {
         // Synthetic FAT32: 512 B/sector, 1 sec/cluster, 1 reserved, 1 FAT of 1 sector, root=2
