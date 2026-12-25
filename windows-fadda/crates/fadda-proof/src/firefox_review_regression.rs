@@ -151,7 +151,8 @@ fn same_lexical_inputs_cannot_establish_current_firefox_retention_or_rebuild() {
 #[test]
 fn old_firefox_evidence_and_current_root_refuse_reverification_before_callbacks() {
     let current = RebuildProof::match_rule_norm(ROOT).unwrap();
-    let competing = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
+    let competing =
+        RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
     assert_eq!(current.id, LEGACY_FIREFOX.id);
     let guards = Cell::new(0);
     let tags = Cell::new(0);
@@ -182,7 +183,8 @@ fn old_firefox_evidence_and_current_root_refuse_reverification_before_callbacks(
 #[test]
 fn firefox_root_review_gate_refuses_stale_or_missing_prematch_and_vetoes() {
     let current = RebuildProof::match_rule_norm(ROOT).unwrap();
-    let competing = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
+    let competing =
+        RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
     let strong = ai(FolderClass::Cache, 0.999, 0.0, false);
     let default = net(NetRefLabel::Unknown);
     let mut rejected = 0;

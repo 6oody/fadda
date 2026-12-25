@@ -749,7 +749,17 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
-        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2" | "cloud_app_cachestorage" | "chromium_cache_data" | "chromium_grshadercache" | "chromium_gpucache")
+        || matches!(
+            rule.id,
+            "win_temp"
+                | "user_temp"
+                | "pip_cache"
+                | "firefox_cache2"
+                | "cloud_app_cachestorage"
+                | "chromium_cache_data"
+                | "chromium_grshadercache"
+                | "chromium_gpucache"
+        )
 }
 
 pub struct RebuildProof;
@@ -1314,10 +1324,8 @@ mod tests {
 
     #[test]
     fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
-        let positive_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\d3dscache",
-        )
-        .unwrap();
+        let positive_rule =
+            RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
         let tag = RebuildEvidence::CacheDirTag([42; 32]);
         let rule = RebuildEvidence::Rule(positive_rule);
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
@@ -1788,10 +1796,8 @@ mod tests {
         // guard or tag consultation in the legacy proof refusal path.
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
-        let control = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\d3dscache",
-        )
-        .unwrap();
+        let control =
+            RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
         let tag = RebuildEvidence::CacheDirTag([17; 32]);
         for (norm, id) in [
             (r"g:\windows\temp", "win_temp"),
@@ -1850,8 +1856,7 @@ mod tests {
             || panic!("tag-only evidence must not consult guard"),
             || panic!("tag-only evidence must not read tag"),
         ));
-        let control_norm =
-            r"g:\users\fixture\appdata\local\d3dscache";
+        let control_norm = r"g:\users\fixture\appdata\local\d3dscache";
         let (tier, matched) = RebuildProof::classify_path_rules_fast(
             control_norm,
             Some(control),
@@ -2488,10 +2493,8 @@ mod tests {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let unrelated = r"g:\users\fixture\appdata\local\other\cache";
-        let other_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\d3dscache",
-        )
-        .expect("unrelated rule control");
+        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache")
+            .expect("unrelated rule control");
         for path in [
             r"c:\users\fixture\appdata\local\npm-cache",
             r"c:\users\fixture\appdata\local\npm-cache\_cacache",
@@ -2590,10 +2593,8 @@ mod tests {
 
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
-        let mint = RebuildProof::match_rule_norm(
-            r"g:\users\alice\appdata\local\d3dscache",
-        )
-        .unwrap();
+        let mint =
+            RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\d3dscache").unwrap();
         let changed = RebuildProof::match_rule_norm(
             r"g:\users\alice\appdata\local\google\chrome\user data\default\cache",
         )
@@ -2601,7 +2602,10 @@ mod tests {
         let aged =
             RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\crashdumps").unwrap();
         assert_ne!(mint.id, changed.id);
-        assert!(!rule_requires_review(changed), "competing legacy rule remains distinct");
+        assert!(
+            !rule_requires_review(changed),
+            "competing legacy rule remains distinct"
+        );
         assert!(aged.min_age_days > 0);
 
         let evidence = RebuildEvidence::Rule(mint);
@@ -2743,11 +2747,12 @@ mod tests {
                 r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
             );
             let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
-            let expected_tier = if matches!(expected_rule, "chromium_cache_data" | "chromium_gpucache") {
-                VerdictTier::Review
-            } else {
-                VerdictTier::Safe
-            };
+            let expected_tier =
+                if matches!(expected_rule, "chromium_cache_data" | "chromium_gpucache") {
+                    VerdictTier::Review
+                } else {
+                    VerdictTier::Safe
+                };
             assert_eq!(tier, expected_tier, "{path}");
             assert_eq!(rule.map(|rule| rule.id), Some(expected_rule), "{path}");
         }
