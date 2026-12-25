@@ -1041,6 +1041,9 @@ impl WindowHost {
     fn scaled_undelete_active(&self) -> bool {
         self.text_size.enlarged() && self.state.tab == ActiveTab::Undelete
     }
+    fn scaled_appmove_active(&self) -> bool {
+        self.text_size.enlarged() && self.state.tab == ActiveTab::AppMove
+    }
     fn scaled_scene_active(&self) -> bool {
         self.text_size.enlarged()
             && matches!(
@@ -1050,6 +1053,7 @@ impl WindowHost {
                     | ActiveTab::Overview
                     | ActiveTab::Cleaner
                     | ActiveTab::Undelete
+                    | ActiveTab::AppMove
             )
     }
 
@@ -1106,10 +1110,18 @@ impl WindowHost {
                 ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
             ),
         );
+        if !was_enlarged && self.scaled_appmove_active() {
+            // A prior baseline preview is not a measured local review.
+            self.state.pending_move_idx = None;
+        }
         if !self.text_size.enlarged() {
             self.sidebar_scroll = 0.0;
+            if was_enlarged && self.state.tab == ActiveTab::AppMove {
+                // Local review must never persist as baseline move confirmation.
+                self.state.pending_move_idx = None;
+            }
             if was_enlarged
-                && (self.state.tab == ActiveTab::Undelete
+                && (self.state.tab == ActiveTab::AppMove || self.state.tab == ActiveTab::Undelete
                     || (self.state.tab == ActiveTab::Cleaner
                         && self.state.cleaner_subtab == CleanerSubTab::Duplicates))
             {
@@ -1273,6 +1285,10 @@ impl WindowHost {
             {
                 self.keyboard_focus = None;
             }
+            if self.scaled_appmove_active() && matches!(&ev, WorkerEvent::AppsDiscovered{..}|WorkerEvent::AppMoved{..}|WorkerEvent::AppRestored{..}|WorkerEvent::AppManaged(_)|WorkerEvent::PersonalFolderMoved{..}|WorkerEvent::Drives(_)|WorkerEvent::Initialized{..}) {
+                // A replacement inventory or target list retires the local preview.
+                self.state.pending_move_idx=None;
+            }
             self.state
                 .apply_event_with_archive_prefix(ev, archive_written_prefix);
             if overview {
@@ -1433,6 +1449,22 @@ impl WindowHost {
                 return;
             }
         }
+        if self.scaled_appmove_active(){
+            // A local review is not consent for a move, restore, folder write,
+            // uninstall/repair, discovery, elevation, or any other worker op.
+            let allowed=match &action{
+                UiAction::SwitchTab(_)|UiAction::ToggleTheme=>true,
+                UiAction::SetAppSubTab(_)=>self.interactive_scene().is_some_and(|s|s.hits.iter().any(|h|h.action==action)),
+                UiAction::SelectAppMoveTarget(drive)=>self.state.drives_loaded&&!self.state.drives_busy&&!self.state.apps_busy
+                    &&self.state.drives.iter().filter(|d|d.letter.eq_ignore_ascii_case(drive)).take(2).count()==1
+                    &&self.state.drives.iter().any(|d|d.letter.as_str()==drive.as_str())
+                    &&self.interactive_scene().is_some_and(|s|s.hits.iter().any(|h|h.action==action)),
+                UiAction::RequestMoveApp(index)=>self.interactive_scene().is_some_and(|s|s.appmove_review_matches(&self.state,*index)),
+                UiAction::CancelMoveApp=>self.state.pending_move_idx.is_some(),
+                _=>false,
+            };
+            if !allowed{return;}
+        }
         let is_measured_safety = (self.scaled_transfer_active()
             && is_transfer_safety_action(&action))
             || (was_scaled && matches!(action, UiAction::ElevateAdmin | UiAction::ToggleTheme))
@@ -1473,6 +1505,7 @@ impl WindowHost {
                 // Unlike SwitchTab, opening a Home goal cannot send work.
                 if self.state.open_home_goal(goal) {
                     self.keyboard_focus = None;
+                    if self.scaled_appmove_active(){self.state.pending_move_idx=None;}
                     if self.state.tab == ActiveTab::Cleaner
                         && self.state.cleaner_subtab == crate::state::CleanerSubTab::Duplicates
                     {
@@ -1495,9 +1528,10 @@ impl WindowHost {
             UiAction::SwitchTab(tab) => {
                 if self.state.tab != tab {
                     self.keyboard_focus = None;
+                    if self.text_size.enlarged()&&(self.state.tab==ActiveTab::AppMove||tab==ActiveTab::AppMove){self.state.pending_move_idx=None;}
                     self.state
                         .set_navigation_view(tab, self.state.transfer_subtab);
-                    if tab == ActiveTab::AppMove && !self.state.apps_loaded && !self.state.apps_busy
+                    if tab == ActiveTab::AppMove && !self.text_size.enlarged() && !self.state.apps_loaded && !self.state.apps_busy
                     {
                         self.state.apps_busy = true;
                         let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
@@ -1866,7 +1900,7 @@ impl WindowHost {
                 self.state.app_subtab = sub;
                 self.state.pending_move_idx = None;
                 self.state.set_current_scroll(0.0);
-                if !self.state.apps_loaded && !self.state.apps_busy {
+                if !self.scaled_appmove_active() && !self.state.apps_loaded && !self.state.apps_busy {
                     self.state.apps_busy = true;
                     let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
                 }
@@ -1911,6 +1945,10 @@ impl WindowHost {
             }
             UiAction::RequestMoveApp(idx) => {
                 self.state.pending_move_idx = Some(idx);
+                if self.scaled_appmove_active(){
+                    let scene=self.prepare_scene_frame().scene;
+                    if let Some(scroll)=scene.reveal_appmove_review(idx){self.state.set_current_scroll(scroll);}
+                }
             }
             UiAction::CancelMoveApp => {
                 self.state.pending_move_idx = None;
@@ -4316,6 +4354,186 @@ mod tests {
             }
         }
         println!("ENLARGED_RECOVERY_READONLY_CURRENT_PROJECTION_NO_WORKER_PASS");
+    }
+
+
+    #[test]
+    fn enlarged_appmove_host_exact_index_target_preview_never_acquires_move_authority(){
+        use super::text_size_snapshot::ProbeFailure;
+        use super::transfer_text_dwrite_qa::synthetic_appmove_state;
+        use crate::state::AppSubTab;
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        use UiAction::*;
+        fn reveal_pointer(host:&mut WindowHost,wic:&IWICImagingFactory,label:&str,action:&UiAction){
+            let scene=host.interactive_scene().unwrap();
+            let rect=scene.cmds.iter().find_map(|cmd|match cmd{
+                DrawCmd::MeasuredTransferText{text,rect,..} if text==label=>Some(*rect),_=>None
+            }).unwrap_or_else(||panic!("missing measured label {label}"));
+            host.state.set_current_scroll((scene.scroll_offset+rect.y-26.0).clamp(0.0,scene.max_scroll));
+            host.retire_scaled_scroll();
+            assert!(paint_snapshot_headless(host,wic,false,false));
+            assert!(host.interactive_scene().unwrap().hits.iter().any(|h|&h.action==action),"unrevealed {action:?}");
+        }
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        for(percent,width,height)in[(150.0,820.0,560.0),(225.0,640.0,460.0)]{
+            let(cmd_tx,cmd_rx)=mpsc::channel();let(evt_tx,evt_rx)=mpsc::channel();
+            let mut state=synthetic_appmove_state();
+            // A pre-existing baseline confirmation does not become a
+            // measured local review when scale first enlarges.
+            state.pending_move_idx=Some(0);
+            let mut host=synthetic_host(state,cmd_tx,evt_rx);
+            host.width_dip=width;host.height_dip=height;
+            let scale=TextScale::from_percent(percent).unwrap();
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let review=RequestMoveApp(1);
+            reveal_pointer(&mut host,&wic,"راجع النقل: Studio Pro",&review);
+            assert!(host.interactive_scene().unwrap().appmove_review_matches(&host.state,1));
+            // Synthetic direct replacement without epoch change tests the
+            // identity binding itself in addition to normal retirement.
+            host.state.apps.swap(0,1);
+            host.handle_action(review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            host.state.apps.swap(0,1);
+            host.retire_scaled_scroll();
+            host.handle_action(review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.handle_action(review.clone());
+            assert_eq!(host.state.pending_move_idx,Some(1));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let scene=host.interactive_scene().unwrap();
+            assert!(scene.reveal_appmove_review(1).is_some_and(|target|(target-scene.scroll_offset).abs()<0.5));
+            assert!(scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text==r"G:\FaddaApps\Studio Pro")));
+            assert!(!scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text==r"G:\FaddaApps\Studio")));
+            for action in [ConfirmMoveApp(1),RestoreApp("moved".into()),MovePersonalFolder(0),UninstallApp(0),RepairApp(0),RefreshApps]{
+                host.handle_action(action);
+            }
+            assert_eq!(host.state.pending_move_idx,Some(1));
+            assert!(!host.state.apps_busy);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            // Real UI reply application retires index/target review; no worker
+            // was ever started, all data and channel messages are synthetic.
+            let mut replacement=host.state.apps.clone();replacement.swap(0,1);
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::AppsDiscovered{
+                movable_apps:replacement.clone(),all_apps:replacement.clone(),personal_folders:host.state.personal_folders.clone()
+            },archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert!(host.state.pending_move_idx.is_none()&&host.interactive_scene().is_none());
+            host.handle_action(review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let new_review=RequestMoveApp(0);
+            reveal_pointer(&mut host,&wic,"راجع النقل: Studio Pro",&new_review);
+            host.handle_action(new_review.clone());
+            assert_eq!(host.state.pending_move_idx,Some(0));
+            assert_eq!(host.state.apps[0].id,"studio-pro");
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            // Destination changes retire preview, never authorizes non-G.
+            let target=SelectAppMoveTarget("D".into());
+            reveal_pointer(&mut host,&wic,"D:",&target);
+            host.handle_action(target);
+            assert_eq!(host.state.appmove_target_drive,"D");
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!host.interactive_scene().unwrap().hits.iter().any(|hit|matches!(hit.action,RequestMoveApp(_)|ConfirmMoveApp(_))));
+            host.handle_action(new_review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            let target_g=SelectAppMoveTarget("G".into());
+            reveal_pointer(&mut host,&wic,"G:",&target_g);
+            host.handle_action(target_g);
+            assert_eq!(host.state.appmove_target_drive,"G");
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            reveal_pointer(&mut host,&wic,"راجع النقل: Studio Pro",&new_review);
+            let scroll=host.state.current_scroll();
+            host.scroll_sidebar_by(60.0);
+            assert_eq!(host.state.current_scroll(),scroll);
+            host.handle_action(new_review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+            host.handle_action(new_review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+            host.handle_action(new_review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().hits.is_empty());
+            host.handle_action(new_review.clone());
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            reveal_pointer(&mut host,&wic,"راجع النقل: Studio Pro",&new_review);
+            host.handle_action(new_review.clone());
+            assert_eq!(host.state.pending_move_idx,Some(0));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            // Cancel is local even on a retired frame; never a worker cancel.
+            host.retire_scaled_scroll();
+            host.handle_action(CancelMoveApp);
+            assert!(host.state.pending_move_idx.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let usage=SetAppSubTab(AppSubTab::UnusedAndManage);
+            reveal_pointer(&mut host,&wic,"استخدام البرامج",&usage);
+            host.handle_action(usage);
+            assert_eq!(host.state.app_subtab,AppSubTab::UnusedAndManage);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.handle_action(UninstallApp(0));host.handle_action(RepairApp(0));
+            let folders=SetAppSubTab(AppSubTab::PersonalFolders);
+            reveal_pointer(&mut host,&wic,"مجلداتك",&folders);
+            host.handle_action(folders);
+            assert_eq!(host.state.app_subtab,AppSubTab::PersonalFolders);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.handle_action(MovePersonalFolder(0));
+            // Existing sidebar navigation must no longer auto-discover in
+            // the enlarged held route when inventory has not arrived.
+            host.handle_action(SwitchTab(ActiveTab::Home));
+            assert_eq!(host.state.tab,ActiveTab::Home);
+            host.state.apps_loaded=false;
+            host.state.apps_busy=false;
+            host.handle_action(SwitchTab(ActiveTab::AppMove));
+            assert_eq!(host.state.tab,ActiveTab::AppMove);
+            assert!(!host.state.apps_busy);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let move_tab=SetAppSubTab(AppSubTab::Move);
+            reveal_pointer(&mut host,&wic,"نقل البرامج",&move_tab);
+            host.handle_action(move_tab);
+            assert_eq!(host.state.app_subtab,AppSubTab::Move);
+            assert!(!host.state.apps_busy&&!host.state.apps_loaded);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            // Deliver a prior already-requested discovery result inertly.
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::AppsDiscovered{
+                movable_apps:replacement.clone(),all_apps:replacement.clone(),personal_folders:host.state.personal_folders.clone()
+            },archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            reveal_pointer(&mut host,&wic,"راجع النقل: Studio Pro",&new_review);
+            host.handle_action(new_review.clone());
+            assert_eq!(host.state.pending_move_idx,Some(0));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let max=host.interactive_scene().unwrap().max_scroll;
+            host.state.set_current_scroll(max);host.retire_scaled_scroll();
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Ok(TextScale::from_percent(100.0).unwrap())}));
+            assert!(host.state.pending_move_idx.is_none()&&host.interactive_scene().is_none());
+            let baseline=build_scene(&host.state,width,height,None,None);
+            assert!(host.state.current_scroll()<=baseline.max_scroll);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let rendered=host.last_scene.as_ref().unwrap();
+            assert_eq!(rendered.cmds,baseline.cmds);
+            assert_eq!(rendered.hits.len(),baseline.hits.len());
+            for(actual,expected)in rendered.hits.iter().zip(&baseline.hits){
+                assert_eq!(actual.action,expected.action);assert_eq!(actual.rect,expected.rect);
+            }
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        }
+        println!("ENLARGED_APPMOVE_LOCAL_REVIEW_EXACT_IDENTITY_NO_WORKER_PASS");
     }
 
     fn synthetic_safe_cleaner_host_state(count: usize) -> AppState {
