@@ -14,6 +14,7 @@ use std::cell::Cell;
 
 const ROOT:&str=r"g:\users\fixture\appdata\local\google\chrome\user data\grshadercache";
 const GPU:&str=r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache";
+const COMPETING_D3D: &str = r"g:\users\fixture\appdata\local\d3dscache";
 const NOW:u64=1_705_000_000;
 const DAY:u64=86_400;
 
@@ -80,7 +81,9 @@ fn grshader_same_path_cannot_prove_quiescence_compatible_inputs_or_rebuild_cost(
 #[test]
 fn grshader_old_id_and_current_scope_refuse_mock_reverify_before_guard() {
     let current=RebuildProof::match_rule_norm(ROOT).unwrap();
-    let other=RebuildProof::match_rule_norm(GPU).unwrap();
+    let other=RebuildProof::match_rule_norm(COMPETING_D3D).unwrap();
+    assert_eq!(other.id,"d3d_shadercache");
+    assert!(!rule_requires_review(other));
     assert_eq!(current.id,LEGACY_GR.id);
     let guard=Cell::new(0);let tag=Cell::new(0);
     let g=||{guard.set(guard.get()+1);true};let t=||{tag.set(tag.get()+1);Some([0;32])};
@@ -88,7 +91,7 @@ fn grshader_old_id_and_current_scope_refuse_mock_reverify_before_guard() {
         RebuildEvidence::Rule(current).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(&LEGACY_GR).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(other).matches_current_at(ROOT,g,t),
-        RebuildEvidence::Rule(&LEGACY_GR).matches_current_at(GPU,g,t),
+        RebuildEvidence::Rule(&LEGACY_GR).matches_current_at(COMPETING_D3D,g,t),
         RebuildEvidence::CacheDirTag([0;32]).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(&LEGACY_GR).matches_current(Some(&LEGACY_GR),t),
         RebuildEvidence::Rule(current).matches_current(Some(current),t),
@@ -100,7 +103,9 @@ fn grshader_old_id_and_current_scope_refuse_mock_reverify_before_guard() {
 #[test]
 fn grshader_actual_winning_scope_rejects_stale_prematch_and_preserves_vetoes() {
     let current=RebuildProof::match_rule_norm(ROOT).unwrap();
-    let other=RebuildProof::match_rule_norm(GPU).unwrap();
+    let other=RebuildProof::match_rule_norm(COMPETING_D3D).unwrap();
+    assert_eq!(other.id,"d3d_shadercache");
+    assert!(!rule_requires_review(other));
     let strong=ai(FolderClass::Cache,0.999,0.0,false);let default=net(NetRefLabel::Unknown);
     let mut non_safe=0;let mut exact=0;let mut mismatches=Vec::new();
     for (source,rule) in [("current",Some(current)),("legacy",Some(&LEGACY_GR)),
@@ -133,7 +138,7 @@ fn grshader_actual_winning_scope_rejects_stale_prematch_and_preserves_vetoes() {
 fn grshader_other_renderers_and_prior_review_fences_remain_legacy_results() {
     let strong=ai(FolderClass::Cache,0.999,0.0,false);let default=net(NetRefLabel::Unknown);
     let controls=[
-        (GPU,Some("chromium_gpucache"),VerdictTier::Safe),
+        (GPU,Some("chromium_gpucache"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\roaming\rendererapp\dawnwebgpucache",Some("chromium_dawn_webgpu"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\local\d3dscache",Some("d3d_shadercache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",Some("chrome_cache"),VerdictTier::Safe),
@@ -147,12 +152,12 @@ fn grshader_other_renderers_and_prior_review_fences_remain_legacy_results() {
         let (tier,r)=RebuildProof::classify_path_rules_fast(path,RebuildProof::match_rule_norm(path),false,0,NOW,id.map(|_|&strong),&default);
         assert_eq!((tier,r.map(|r|r.id)),(expected,id),"{path}");
     }
-    // A separate existing earlier GPU winner under cache storage remains
-    // unresolved; legacy Safe classification is NOT proven disposability.
+    // Preserve this earlier GPU winner. The separate, independently sourced
+    // GPUCache rule correction changes its tier to Review, not disposal proof.
     let overlap=r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\gpucache";
     let (tier,r)=RebuildProof::classify_path_rules_fast(overlap,RebuildProof::match_rule_norm(overlap),false,0,NOW,None,&default);
-    assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Safe,Some("chromium_gpucache")));
-    println!("GRSHADER_OTHER_CONTROLS unchanged=9 legacy_other_safe=4 review=3 protected=2 generic_gpu_overlap_unresolved=true not_proof=true");
+    assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Review,Some("chromium_gpucache")));
+    println!("GRSHADER_OTHER_CONTROLS controls=9 legacy_other_safe=3 review=4 protected=2 gpucache_control_now_review=true earlier_gpu_winner_now_review=true not_proof=true");
 }
 
 #[test]

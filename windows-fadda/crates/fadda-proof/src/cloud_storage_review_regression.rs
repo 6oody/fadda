@@ -15,6 +15,7 @@ use std::cell::Cell;
 
 const ROOT: &str = r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage";
 const GPU: &str = r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache";
+const COMPETING_D3D: &str = r"g:\users\fixture\appdata\local\d3dscache";
 const NOW: u64 = 1_703_000_000;
 const DAY: u64 = 86_400;
 
@@ -100,7 +101,9 @@ fn cache_storage_same_path_does_not_prove_offline_retention_or_server_rebuild() 
 #[test]
 fn cache_storage_legacy_id_and_current_scope_refuse_mock_reverify_before_guard() {
     let current=RebuildProof::match_rule_norm(ROOT).unwrap();
-    let competing=RebuildProof::match_rule_norm(GPU).unwrap();
+    let competing=RebuildProof::match_rule_norm(COMPETING_D3D).unwrap();
+    assert_eq!(competing.id,"d3d_shadercache");
+    assert!(!rule_requires_review(competing));
     assert_eq!(current.id,LEGACY_CLOUD.id);
     let guard=Cell::new(0);
     let tag=Cell::new(0);
@@ -111,7 +114,7 @@ fn cache_storage_legacy_id_and_current_scope_refuse_mock_reverify_before_guard()
         RebuildEvidence::Rule(current).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(&LEGACY_CLOUD).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(competing).matches_current_at(ROOT,g,t),
-        RebuildEvidence::Rule(&LEGACY_CLOUD).matches_current_at(GPU,g,t),
+        RebuildEvidence::Rule(&LEGACY_CLOUD).matches_current_at(COMPETING_D3D,g,t),
         RebuildEvidence::CacheDirTag([0;32]).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(&LEGACY_CLOUD).matches_current(Some(&LEGACY_CLOUD),t),
         RebuildEvidence::Rule(current).matches_current(Some(current),t),
@@ -123,7 +126,9 @@ fn cache_storage_legacy_id_and_current_scope_refuse_mock_reverify_before_guard()
 #[test]
 fn cache_storage_existing_match_scope_rejects_stale_prematch_without_expanding_match() {
     let current=RebuildProof::match_rule_norm(ROOT).unwrap();
-    let other=RebuildProof::match_rule_norm(GPU).unwrap();
+    let other=RebuildProof::match_rule_norm(COMPETING_D3D).unwrap();
+    assert_eq!(other.id,"d3d_shadercache");
+    assert!(!rule_requires_review(other));
     let strong=ai(FolderClass::Cache,0.999,0.0,false);
     let default=net(NetRefLabel::Unknown);
     let mut mismatches=Vec::new();
@@ -169,7 +174,7 @@ fn cache_storage_other_rules_and_existing_overlap_remain_legacy_not_proven_safe(
     let strong=ai(FolderClass::Cache,0.999,0.0,false);
     let default=net(NetRefLabel::Unknown);
     let controls=[
-        (GPU,Some("chromium_gpucache"),VerdictTier::Safe),
+        (GPU,Some("chromium_gpucache"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\local\d3dscache",Some("d3d_shadercache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",Some("chrome_cache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\roaming\code\cache\cache_data",Some("chromium_cache_data"),VerdictTier::Review),
@@ -184,15 +189,14 @@ fn cache_storage_other_rules_and_existing_overlap_remain_legacy_not_proven_safe(
             path,RebuildProof::match_rule_norm(path),false,0,NOW,id.map(|_|&strong),&default);
         assert_eq!((actual,matched.map(|r|r.id)),(tier,id),"{path}");
     }
-    // Existing first-match precedence is intentionally not expanded in this
-    // one-rule correction. This nested hypothetical ordinary path is an
-    // unresolved separate policy boundary, NOT proof of disposable contents.
+    // Preserve this same earlier-rule path and winning ID. The subsequent
+    // independent GPUCache rule correction makes it Review; not disposal proof.
     let overlap=r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\gpucache";
     let matched=RebuildProof::match_rule_norm(overlap).unwrap();
     assert_eq!(matched.id,"chromium_gpucache");
     let (tier,r)=RebuildProof::classify_path_rules_fast(overlap,Some(matched),false,0,NOW,None,&default);
-    assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Safe,Some("chromium_gpucache")));
-    println!("CLOUD_STORAGE_OTHER_CONTROLS controls=9 safe_legacy_controls=4 review=2 protected=3 http_cache_data_control_now_review=true unresolved_earlier_rule_overlap=true overlap_is_not_disposal_proof=true");
+    assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Review,Some("chromium_gpucache")));
+    println!("CLOUD_STORAGE_OTHER_CONTROLS controls=9 safe_legacy_controls=3 review=3 protected=3 http_cache_data_control_now_review=true gpucache_control_now_review=true earlier_gpu_winner_now_review=true overlap_is_not_disposal_proof=true");
 }
 
 #[test]

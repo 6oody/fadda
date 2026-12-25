@@ -14,6 +14,7 @@ use std::cell::Cell;
 
 const ROOT: &str = r"g:\users\fixture\appdata\local\readerapp\webview\default\cache\cache_data";
 const GPU: &str = r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache";
+const COMPETING_D3D: &str = r"g:\users\fixture\appdata\local\d3dscache";
 const NOW: u64=1_704_000_000;
 const DAY: u64=86_400;
 
@@ -87,7 +88,9 @@ fn cache_data_same_path_cannot_establish_offline_use_or_origin_rebuild() {
 #[test]
 fn cache_data_old_id_and_current_match_refuse_mock_reverify_before_guard() {
     let current=RebuildProof::match_rule_norm(ROOT).unwrap();
-    let other=RebuildProof::match_rule_norm(GPU).unwrap();
+    let other=RebuildProof::match_rule_norm(COMPETING_D3D).unwrap();
+    assert_eq!(other.id,"d3d_shadercache");
+    assert!(!rule_requires_review(other));
     assert_eq!(current.id,LEGACY_HTTP.id);
     let guard=Cell::new(0);let tag=Cell::new(0);
     let g=||{guard.set(guard.get()+1);true};let t=||{tag.set(tag.get()+1);Some([0;32])};
@@ -95,7 +98,7 @@ fn cache_data_old_id_and_current_match_refuse_mock_reverify_before_guard() {
         RebuildEvidence::Rule(current).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(&LEGACY_HTTP).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(other).matches_current_at(ROOT,g,t),
-        RebuildEvidence::Rule(&LEGACY_HTTP).matches_current_at(GPU,g,t),
+        RebuildEvidence::Rule(&LEGACY_HTTP).matches_current_at(COMPETING_D3D,g,t),
         RebuildEvidence::CacheDirTag([0;32]).matches_current_at(ROOT,g,t),
         RebuildEvidence::Rule(&LEGACY_HTTP).matches_current(Some(&LEGACY_HTTP),t),
         RebuildEvidence::Rule(current).matches_current(Some(current),t),
@@ -107,7 +110,9 @@ fn cache_data_old_id_and_current_match_refuse_mock_reverify_before_guard() {
 #[test]
 fn cache_data_actual_winning_scope_refuses_stale_prematch_and_preserves_veto() {
     let current=RebuildProof::match_rule_norm(ROOT).unwrap();
-    let other=RebuildProof::match_rule_norm(GPU).unwrap();
+    let other=RebuildProof::match_rule_norm(COMPETING_D3D).unwrap();
+    assert_eq!(other.id,"d3d_shadercache");
+    assert!(!rule_requires_review(other));
     let strong=ai(FolderClass::Cache,0.999,0.0,false);
     let default=net(NetRefLabel::Unknown);
     let mut non_safe=0;let mut exact=0;let mut mismatches=Vec::new();
@@ -146,7 +151,7 @@ fn cache_data_other_rules_keep_legacy_results_and_cloud_fence_remains() {
     let strong=ai(FolderClass::Cache,0.999,0.0,false);let default=net(NetRefLabel::Unknown);
     let controls=[
         (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",Some("chrome_cache"),VerdictTier::Safe),
-        (GPU,Some("chromium_gpucache"),VerdictTier::Safe),
+        (GPU,Some("chromium_gpucache"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\local\rendererapp\grshadercache",Some("chromium_grshadercache"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\local\d3dscache",Some("d3d_shadercache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage",Some("cloud_app_cachestorage"),VerdictTier::Review),
@@ -159,11 +164,11 @@ fn cache_data_other_rules_keep_legacy_results_and_cloud_fence_remains() {
             path,RebuildProof::match_rule_norm(path),false,0,NOW,id.map(|_|&strong),&default);
         assert_eq!((actual,matched.map(|r|r.id)),(tier,id),"{path}");
     }
-    let unresolved=r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\gpucache";
+    let prior_overlap=r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\gpucache";
     let (tier,r)=RebuildProof::classify_path_rules_fast(
-        unresolved,RebuildProof::match_rule_norm(unresolved),false,0,NOW,None,&default);
-    assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Safe,Some("chromium_gpucache")));
-    println!("HTTP_CACHE_DATA_OTHER_CONTROLS controls=8 legacy_other_safe=3 review=3 protected=2 grshader_control_now_review=true prior_gpu_overlap_still_unresolved=true not_proof=true");
+        prior_overlap,RebuildProof::match_rule_norm(prior_overlap),false,0,NOW,None,&default);
+    assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Review,Some("chromium_gpucache")));
+    println!("HTTP_CACHE_DATA_OTHER_CONTROLS controls=8 legacy_other_safe=2 review=4 protected=2 grshader_control_now_review=true gpucache_control_now_review=true earlier_gpu_winner_now_review=true not_proof=true");
 }
 
 #[test]
