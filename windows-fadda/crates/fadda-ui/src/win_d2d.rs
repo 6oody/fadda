@@ -4109,6 +4109,136 @@ mod tests {
     }
 
     #[test]
+    fn native_archive_preview_first_retires_moved_destination_hit_and_preserves_review_focus() {
+        use crate::state::{
+            archive_test_drive, ArchiveSourcePathIssue, ArchiveSourcePathObservation,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 820.0;
+        host.height_dip = 560.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let review = UiAction::ReviewArchiveSourcePaths;
+        let confirm = UiAction::ConfirmArchiveTarget("G".into());
+        let (old_x, old_y) = stale_pointer_fixture_hit(&mut host, &confirm);
+        host.keyboard_focus = Some(review.clone());
+        host.pressed = Some(confirm.clone());
+        host.hovered = Some(confirm.clone());
+        host.activate_cleaner_keyboard_focus(false);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = cmd_rx.try_recv() else {
+            panic!("expected one read-only preview request");
+        };
+        assert!(host.last_scene.is_none() && host.pressed.is_none() && host.hovered.is_none());
+        assert_eq!(host.keyboard_focus, Some(review.clone()));
+        assert_eq!(
+            host.matching_pointer_release(Some(confirm.clone()), old_x, old_y),
+            None
+        );
+
+        // The optional disclaimer is fully visible and untrimmed at compact
+        // scene size. DirectWrite text metrics only; no native window painting.
+        let compact = build_scene(&host.state, 640.0, 460.0, None, None);
+        assert_ordered_text_fits(
+            &compact,
+            "explicit read-only optional Archive source preview",
+            &[
+                ("المراجعة بتعرض مسارات ويندوز المسجلة فقط، مش قائمة الملفات اللي هتدخل النسخة ولا موافقة على النسخ.", true),
+                ("معاينة اختيارية؛ وجود المجلدات وإمكانية القراءة مش متحقق منهم.", true),
+            ],
+            true,
+        );
+
+        let (pending_x, pending_y) = stale_pointer_fixture_hit(&mut host, &confirm);
+        assert!(pending_y > old_y);
+        host.pressed = Some(confirm.clone());
+        host.hovered = Some(confirm.clone());
+        // Only a fabricated receipt through the native worker channel.
+        let long = format!(r"D:\Synthetic\{}مستندات", "nested\\".repeat(160));
+        evt_tx
+            .send(DesktopWorkerMessage::Event {
+                event: Box::new(WorkerEvent::ArchiveSourcePathsReviewed {
+                    request_id,
+                    rows: [
+                        ArchiveSourcePathObservation::ResolvedPathOnly(long),
+                        ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+                        ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
+                    ],
+                }),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                analyze_ready_at: None,
+            })
+            .unwrap();
+        host.poll_worker();
+        assert!(host.last_scene.is_none() && host.pressed.is_none() && host.hovered.is_none());
+        assert!(host.scroll_continuation.is_none());
+        assert_eq!(host.keyboard_focus, Some(review.clone()));
+        assert_eq!(
+            host.matching_pointer_release(Some(confirm.clone()), pending_x, pending_y),
+            None
+        );
+
+        let received = host.prepare_paint_scene();
+        assert!(received.keyboard_target(&review).is_some());
+        assert!(received.keyboard_target(&confirm).is_none());
+        assert!(received.hits.iter().all(|hit| hit.action != confirm));
+        let max_scroll = received.max_scroll;
+        assert!(max_scroll > 0.0);
+        let button_text = received
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == "اعتمد قرص الحفظ" => Some(*rect),
+                _ => None,
+            })
+            .expect("destination action drawn below preview");
+        let scroll = (button_text.bottom() + 8.0 - received.content_viewport.bottom())
+            .clamp(0.0, max_scroll);
+        host.publish_pointer_scene(Some(received));
+        assert_eq!(
+            host.matching_pointer_release(Some(confirm.clone()), pending_x, pending_y),
+            None
+        );
+        host.scroll_by(scroll);
+        assert!(host.last_scene.is_none() && host.scroll_continuation.is_some());
+        let (current_x, current_y) = stale_pointer_fixture_hit(&mut host, &confirm);
+        assert_eq!(
+            host.matching_pointer_release(Some(confirm.clone()), current_x, current_y),
+            Some(confirm)
+        );
+        assert_eq!(host.state.archive_reviewed_target(), None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // Model a shorter preview replacing a stale large numerical extent.
+        // No Create or destination confirmation is dispatched.
+        let tx = host.cmd_tx.clone();
+        host.state.request_archive_source_paths(&tx);
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkerCmd::ReviewArchiveSourcePaths { .. })
+        ));
+        host.retire_pointer_scene();
+        let old_scroll = host.state.current_scroll();
+        let shorter = host.prepare_paint_scene();
+        assert!(old_scroll > shorter.max_scroll);
+        assert_eq!(host.state.current_scroll(), shorter.max_scroll);
+        assert_eq!(shorter.scroll_offset, shorter.max_scroll);
+        assert!(shorter.keyboard_target(&review).is_none());
+        assert_eq!(host.keyboard_focus, Some(review));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
     fn native_pointer_sync_scroll_burst_keeps_only_inert_extent_until_paint() {
         use std::sync::mpsc::{self, TryRecvError};
 
