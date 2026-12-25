@@ -1241,6 +1241,7 @@ impl WindowHost {
                 && self.cleaner_keyboard_scene().follows_advisory_status();
             if !overview
                 && self.state.tab != ActiveTab::Home
+                && !self.state.in_winget_review()
                 && matches!(
                     ev,
                     WorkerEvent::Analyzed { .. }
@@ -1347,6 +1348,14 @@ impl WindowHost {
     }
 
     fn handle_action(&mut self, action: UiAction) {
+        // The injected review route has only local view controls and explicit
+        // global navigation/theme. Every stale legacy route action is inert.
+        if self.state.in_winget_review()
+            && !matches!(&action, UiAction::SwitchTab(_) | UiAction::SetTransferSubTab(_) | UiAction::ToggleTheme)
+            && crate::layout::winget_review_control(&action).is_none()
+        {
+            return;
+        }
         match action {
             UiAction::OpenHomeGoal(goal) => {
                 // Unlike SwitchTab, opening a Home goal cannot send work.
@@ -1381,6 +1390,8 @@ impl WindowHost {
                         self.state.apps_busy = true;
                         let _ = self.cmd_tx.send(WorkerCmd::DiscoverApps);
                     } else if tab == ActiveTab::Transfer
+                        && self.state.tab == tab
+                        && !self.state.in_winget_review()
                         && !self.state.transfer_loaded
                         && !self.state.transfer_busy
                     {
@@ -1805,12 +1816,46 @@ impl WindowHost {
                 }
             }
             UiAction::SetTransferSubTab(sub) => {
+                if sub == crate::state::TransferSubTab::WinGetReview
+                    && (self.state.tab != ActiveTab::Transfer || !self.state.winget_review_enabled())
+                {
+                    return;
+                }
+                let was_review = self.state.in_winget_review();
+                if was_review && sub == self.state.transfer_subtab { return; }
                 self.state.set_navigation_view(self.state.tab, sub);
+                if was_review != self.state.in_winget_review() {
+                    self.keyboard_focus = None;
+                }
                 self.state.set_current_scroll(0.0);
-                if !self.state.transfer_loaded && !self.state.transfer_busy {
+                if !self.state.in_winget_review() && !self.state.transfer_loaded && !self.state.transfer_busy {
                     self.state.transfer_busy = true;
                     let accepted = self.cmd_tx.send(WorkerCmd::LoadTransferHub).is_ok();
                     self.state.note_transfer_hub_send(accepted);
+                }
+            }
+            action @ (UiAction::WinGetReviewClear(_) | UiAction::WinGetReviewPrevious(..)
+                | UiAction::WinGetReviewNext(..) | UiAction::WinGetReviewRow(..)) => {
+                if !self.state.in_winget_review() { return; }
+                let Some(control) = crate::layout::winget_review_control(&action) else { return; };
+                let Some(effect) = self.state.winget_review.act(control) else { return; };
+                match effect {
+                    crate::winget_review_pane::ReviewEffect::ResetScroll => {
+                        self.state.set_current_scroll(0.0);
+                        self.keyboard_focus = None;
+                    }
+                    crate::winget_review_pane::ReviewEffect::OpenDetail => {
+                        let scene = self.cleaner_keyboard_scene();
+                        if let Some(opener) = scene.keyboard_target(&action) {
+                            let scroll = (scene.scroll_offset + opener.rect.y - scene.content_viewport.y - 8.0)
+                                .clamp(0.0, scene.max_scroll);
+                            self.state.set_current_scroll(scroll);
+                        }
+                    }
+                    crate::winget_review_pane::ReviewEffect::CloseDetail => {
+                        let scene = self.cleaner_keyboard_scene();
+                        self.state.set_current_scroll(scene.scroll_offset);
+                    }
                 }
             }
             UiAction::RefreshTransferHub => {
@@ -2888,6 +2933,248 @@ mod tests {
     use crate::duplicate_review::{DuplicateReview, MatchGroup};
     use crate::state::CleanerSubTab;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_OVERHANG_METRICS, DWRITE_TEXT_METRICS};
+
+    // No real desktop, file picker or worker: the same inert message-only
+    // host and native text resources used by prior Transfer acceptance.
+    struct WingetFixtureWindow(HWND);
+    impl Drop for WingetFixtureWindow {
+        fn drop(&mut self) {
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+        }
+    }
+
+    fn winget_fixture_window(host: &mut WindowHost) -> WingetFixtureWindow {
+        use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let window = WingetFixtureWindow(unsafe {
+            CreateWindowExW(Default::default(),PCWSTR(class.as_ptr()),PCWSTR::null(),Default::default(),
+                0,0,0,0,HWND_MESSAGE,HMENU::default(),instance,None)
+            .expect("owned message-only review fixture")
+        });
+        host.hwnd = window.0;
+        window
+    }
+
+    fn winget_fixture_into_state(state: &mut AppState, bytes: Vec<u8>) -> u64 {
+        let ticket = state.begin_winget_review_fixture().expect("active fixture");
+        let request = state.accept_winget_review_fixture(
+            ticket,bytes,fadda_mover::WinGetWarningDeclaration::NotProvided,
+        ).expect("synthetic request");
+        state.complete_winget_review_fixture(request.parse());
+        ticket
+    }
+
+    #[test]
+    fn winget_review_fixture_route_disabled_by_default_and_legacy_geometry_preserved() {
+        use crate::state::TransferSubTab;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com = init_com();
+        let (cmd_tx,cmd_rx) = mpsc::channel();
+        let (_evt_tx,evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(),false,false,false);
+        state.tab = ActiveTab::Transfer;
+        let mut host = synthetic_host(state,cmd_tx,evt_rx);
+        let _window = winget_fixture_window(&mut host);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let scene = host.cleaner_keyboard_scene();
+        let action = UiAction::SetTransferSubTab(TransferSubTab::WinGetReview);
+        assert!(scene.hits.iter().all(|h| h.action != action));
+        assert!(scene.keyboard_target(&action).is_none());
+        assert_eq!(scene.hits.iter().filter(|h| matches!(h.action,UiAction::SetTransferSubTab(_))).count(),4);
+        let archive = scene.hits.iter().find(|h| h.action == UiAction::SetTransferSubTab(TransferSubTab::BackupRestore)).unwrap();
+        assert_eq!((archive.rect.w,archive.rect.h,archive.rect.bottom()),(78.5,34.0,130.0));
+        host.handle_action(action);
+        assert_eq!(host.state.transfer_subtab,TransferSubTab::BackupRestore);
+        assert!(host.state.begin_winget_review_fixture().is_none());
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn winget_review_fixture_pointer_keyboard_remembered_navigation_no_implicit_hub() {
+        use crate::state::TransferSubTab;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com = init_com();
+        let (cmd_tx,cmd_rx) = mpsc::channel();
+        let (_evt_tx,evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(),false,false,false);
+        state.tab = ActiveTab::Transfer;
+        state.enable_winget_review_fixture();
+        let mut host = synthetic_host(state,cmd_tx,evt_rx);
+        let _window = winget_fixture_window(&mut host);
+        host.width_dip=640.0;
+        host.height_dip=460.0;
+        let review = UiAction::SetTransferSubTab(TransferSubTab::WinGetReview);
+        let scene = host.cleaner_keyboard_scene();
+        let focus = scene.keyboard_target(&review).unwrap().rect;
+        assert!(scene.hits.iter().any(|h| h.action==review && h.rect==focus));
+        host.handle_action(review.clone());
+        assert!(host.state.in_winget_review());
+        assert!(!host.state.transfer_busy && !host.state.transfer_loaded);
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Home));
+        host.handle_action(review.clone());
+        assert_eq!(host.state.tab,ActiveTab::Home);
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer));
+        assert!(host.state.in_winget_review());
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        let legacy = UiAction::SetTransferSubTab(TransferSubTab::BackupRestore);
+        host.keyboard_focus = Some(legacy.clone());
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.transfer_subtab,TransferSubTab::BackupRestore);
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        host.keyboard_focus=Some(review.clone());
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.state.in_winget_review());
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        // Deliberately selecting an old route by pointer has the old auto-load
+        // semantics. Inert queue only, no backend/worker actually runs.
+        host.handle_action(legacy);
+        assert!(matches!(cmd_rx.try_recv(),Ok(WorkerCmd::LoadTransferHub)));
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn winget_review_fixture_blocks_stale_actions_and_preserves_focus_on_old_replies() {
+        use crate::state::TransferSubTab;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com = init_com();
+        let (cmd_tx,cmd_rx) = mpsc::channel();
+        let (evt_tx,evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(),false,false,false);
+        state.enable_winget_review_fixture();
+        state.set_navigation_view(ActiveTab::Transfer,TransferSubTab::WinGetReview);
+        let ticket = winget_fixture_into_state(&mut state,crate::winget_review_pane::fixture_bytes(2));
+        let mut host = synthetic_host(state,cmd_tx,evt_rx);
+        let _window = winget_fixture_window(&mut host);
+        let row=UiAction::WinGetReviewRow(ticket,0);
+        host.keyboard_focus=Some(row.clone());
+        host.state.set_current_scroll(85.0);
+        for stale in [
+            UiAction::RefreshTransferHub,UiAction::ConfirmArchiveTarget("synthetic".into()),
+            UiAction::CreatePersonalBackup("synthetic".into()),
+            UiAction::RestoreBackup("synthetic".into(),"synthetic".into()),
+            UiAction::StartLanReceive,UiAction::SelectRescueSourceDrive("synthetic".into()),
+            UiAction::ScanOfflineDrive,UiAction::RescueOfflineProfile(0),
+            UiAction::ToggleRevealKey("synthetic".into()),UiAction::ExportProductKeys,
+            UiAction::ElevateAdmin,UiAction::RefreshDrives,UiAction::RunAnalyze,
+            UiAction::RunUndeleteQuick,UiAction::ConfirmClean,
+        ] {
+            host.handle_action(stale);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        }
+        assert_eq!(host.state.winget_review.projection().count,Some(2));
+        assert!(!host.state.transfer_busy);
+        for event in [
+            WorkerEvent::Drives(vec![]),
+            WorkerEvent::TransferHubLoaded { backups: vec![],keys: vec![] },
+        ] {
+            evt_tx.send(DesktopWorkerMessage::Event {event:Box::new(event), archive_written_prefix:None,
+                archive_stop_evidence:None,analyze_ready_at:None}).unwrap();
+            host.poll_worker();
+            assert_eq!(host.keyboard_focus,Some(row.clone()));
+            assert_eq!(host.state.current_scroll(),85.0);
+            assert_eq!(host.state.winget_review.projection().count,Some(2));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn winget_review_fixture_generation_pagination_cancel_and_leave() {
+        use crate::state::TransferSubTab;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com=init_com();
+        let (cmd_tx,cmd_rx)=mpsc::channel();
+        let (_evt_tx,evt_rx)=mpsc::channel();
+        let mut state=AppState::new("synthetic".into(),false,false,false);
+        state.enable_winget_review_fixture();
+        state.set_navigation_view(ActiveTab::Transfer,TransferSubTab::WinGetReview);
+        let ticket=winget_fixture_into_state(&mut state,crate::winget_review_pane::fixture_bytes(23));
+        let mut host=synthetic_host(state,cmd_tx,evt_rx);
+        let _window=winget_fixture_window(&mut host);
+        host.handle_action(UiAction::WinGetReviewNext(ticket,0));
+        assert_eq!(host.state.winget_review.projection().page,Some((2,2)));
+        host.handle_action(UiAction::WinGetReviewNext(ticket,0));
+        host.handle_action(UiAction::WinGetReviewRow(ticket,0));
+        assert!(host.state.winget_review.projection().detail.is_none());
+        host.handle_action(UiAction::WinGetReviewRow(ticket,22));
+        assert_eq!(host.state.winget_review.projection().detail,Some(22));
+        let fresh=host.state.begin_winget_review_fixture().unwrap();
+        assert!(host.state.winget_review.projection().rows.is_empty());
+        let scroll=host.state.current_scroll();
+        host.handle_action(UiAction::WinGetReviewRow(ticket,22));
+        assert_eq!(host.state.current_scroll(),scroll);
+        host.state.cancel_winget_review_fixture(fresh);
+        assert_eq!(host.state.winget_review.projection().detail,Some(22));
+        host.handle_action(UiAction::WinGetReviewRow(ticket,22));
+        assert_eq!(host.state.winget_review.projection().detail,Some(22));
+        host.handle_action(UiAction::WinGetReviewRow(fresh,22));
+        assert!(host.state.winget_review.projection().detail.is_none());
+        let next=host.state.begin_winget_review_fixture().unwrap();
+        let reply=host.state.accept_winget_review_fixture(next,crate::winget_review_pane::fixture_bytes(1),
+            fadda_mover::WinGetWarningDeclaration::NotProvided).unwrap().parse();
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Home));
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer));
+        host.state.complete_winget_review_fixture(reply);
+        assert!(host.state.winget_review.projection().count.is_none());
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn winget_review_fixture_native_dwrite_exact_bounded_values_and_confidence() {
+        use crate::state::TransferSubTab;
+        let _com=init_com();
+        let mut d2d=D2dResources::new().expect("headless native text");
+        let mut state=AppState::new("synthetic".into(),false,false,false);
+        state.enable_winget_review_fixture();
+        state.set_navigation_view(ActiveTab::Transfer,TransferSubTab::WinGetReview);
+        let identifier=format!("Example.{}", "界".repeat(120));
+        let version="إصدار تجريبي ١";
+        let payload=format!(r#"{{"$schema":"https://aka.ms/winget-packages.schema.2.0.json","Sources":[{{"SourceDetails":{{"Name":"مصدر مُعلن","Identifier":"Example.Source","Argument":"PRIVATE_SYNTHETIC","Type":"Microsoft.PreIndexed.Package"}},"Packages":[{{"PackageIdentifier":"{identifier}","Version":"{version}","Channel":"preview","Scope":"user","InitialCustomSwitches":""}}]}}]}}"#);
+        // Limit is 128 scalar values, "Example." is eight.
+        let ticket=winget_fixture_into_state(&mut state,payload.into_bytes());
+        assert!(state.winget_review.act(crate::winget_review_pane::ReviewControl::Row(ticket,0)).is_some());
+        for (width,height) in [(640.0,460.0),(800.0,560.0),(1060.0,720.0)] {
+            let scene=build_scene(&state,width,height,None,None);
+            for expected in [
+                identifier.as_str(),version,"المصدر غير متحقق منه","وجود حزمة بدون إنترنت لم يُفحص",
+                "الترخيص والتفعيل غير متحقق منهما","لم يتم تثبيت برنامج","لم يتم نقل إعدادات البرامج",
+                "لم يتم إنشاء أمر تثبيت","القائمة مش كل البرامج المثبتة.",
+            ] {
+                let (text,rect,key)=scene.cmds.iter().find_map(|cmd| match cmd {
+                    DrawCmd::Text {text,rect,size,weight,rtl,align,valign,wrap,..} if text==expected =>
+                        Some((text,*rect,TextFormatKey{size_tenths:(*size*10.0).round() as u32,
+                            weight:*weight,rtl:*rtl,align:*align,valign:*valign,wrap:*wrap})),
+                    _=>None,
+                }).expect("exact review value/confidence label");
+                assert!(key.wrap);
+                if expected==identifier || expected==version { assert!(!key.rtl); }
+                let format=d2d.text_format(key).expect("native format");
+                unsafe {
+                    let layout=d2d.dwrite_factory.CreateTextLayout(&to_utf16(text),&format,rect.w,rect.h).expect("native review layout");
+                    let mut metrics=DWRITE_TEXT_METRICS::default();
+                    layout.GetMetrics(&mut metrics).unwrap();
+                    let ink=layout.GetOverhangMetrics().unwrap();
+                    assert!(metrics.lineCount>0 && metrics.top>= -0.75 && metrics.left>= -0.75
+                        && metrics.top+metrics.height<=rect.h+0.75 && metrics.left+metrics.width<=rect.w+0.75,
+                        "review text extent: {metrics:?}");
+                    assert!([ink.left,ink.top,ink.right,ink.bottom].iter().all(|&v|v<=0.75),
+                        "review ink extent: {ink:?}");
+                }
+                assert!(rect.y+rect.h <= scene.content_height + 1.0);
+            }
+            assert!(scene.cmds.iter().all(|cmd| !matches!(cmd,DrawCmd::Text{text,..} if text.contains("PRIVATE_SYNTHETIC"))));
+            assert!(scene.hits.iter().all(|h| !matches!(h.action,UiAction::RefreshTransferHub | UiAction::ElevateAdmin
+                | UiAction::CreatePersonalBackup(_) | UiAction::RestoreBackup(..) | UiAction::StartLanReceive)));
+            let reachable=scene.keyboard_target(&UiAction::WinGetReviewRow(ticket,0)).expect("detail control");
+            assert!(reachable.rect.y < scene.content_height);
+            unsafe {
+                let wic:IWICImagingFactory=CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER).expect("headless WIC");
+                render_scene_to_bitmap(&mut d2d,&wic,&scene,width as u32,height as u32).expect("in-memory review rendering");
+            }
+        }
+    }
 
     #[test]
     fn first_review_timing_private_trace_boundaries() {
