@@ -4631,9 +4631,14 @@ fn cleaner_drive_rows(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,e
         }else{rows.push((CleanerStatus,"السعة غير متاحة".into(),p.muted));}
         let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,active);
         y=next;
-        if let Some(rect)=rect{
+        if rect.is_some(){
             current_drive_ok |= active;
-            cleaner_action_hit(b,rect,UiAction::SelectCleanerDrive(d.letter.clone()),enabled);
+            // At 225% a complete drive readout card can approach the
+            // viewport height. Its selection is a separate measured button
+            // with the exact letter, so no cropped card is clickable and
+            // the existing identity is still reachable by keyboard reveal.
+            y=cleaner_action(b,x,y,w,&format!("اختيار القرص {}:",d.letter),
+                UiAction::SelectCleanerDrive(d.letter.clone()),enabled,active).0;
         }
     }
     (y+8.0,current_drive_ok)

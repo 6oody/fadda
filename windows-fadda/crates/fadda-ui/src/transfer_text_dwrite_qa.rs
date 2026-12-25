@@ -2999,12 +2999,20 @@ fn measured_cleaner_safe_rows_drive_scope_and_preview_hold_are_truthful_and_reac
                         assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{rect,..}if cleaner_contains_exact(hit.rect,*rect))));
                         if let SelectCleanerDrive(letter)=&hit.action{
                             let exact=format!("{letter}:");
-                            let letter=cmds.iter().find_map(|cmd|match cmd{
+                            let identity=cmds.iter().find_map(|cmd|match cmd{
                                 DrawCmd::MeasuredTransferText{text,rect,style,..} if text==&exact && !style.rtl && style.align==TextAlign::Center=>Some(*rect),
                                 _=>None
                             }).expect("separately measured exact LTR drive letter");
-                            assert!(cleaner_contains_exact(hit.rect,letter),
-                                "drive letter outside exact hit {name} {width} {percent} offset={offset} action={:?} hit={:?} letter={letter:?}",hit.action,hit.rect);
+                            let caption=format!("اختيار القرص {letter}:");
+                            let button=cmds.iter().find_map(|cmd|match cmd{
+                                DrawCmd::MeasuredTransferText{text,rect,style,..} if text==&caption && style.rtl&&style.align==TextAlign::Center=>Some(*rect),
+                                _=>None
+                            }).expect("separate measured exact drive selection caption");
+                            assert!(cleaner_contains_exact(hit.rect,button),"exact drive button outside hit {name} {width} {percent}");
+                            assert!(hit.rect.intersect(identity).is_none(),"drive readout cannot itself issue click");
+                            if cleaner_contains_exact(scene.content_viewport,identity){
+                                assert_eq!(scene.hit_test(identity.x+identity.w/2.0,identity.y+identity.h/2.0),None);
+                            }
                         }
                         assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
                         if seen.iter().all(|a|*a!=hit.action){seen.push(hit.action.clone());}
