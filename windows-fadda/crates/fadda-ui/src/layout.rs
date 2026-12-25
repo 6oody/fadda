@@ -4834,7 +4834,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "ملفات مقروءة تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
+                "بيجمع الملفات اللي يقدر يقراها تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
                 right_line(39.0, 36.0),
                 13.0,
                 TextWeight::Regular,
@@ -9187,7 +9187,7 @@ mod tests {
         const NOTE: &str =
             "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.";
         const SOURCE: &str =
-            "ملفات مقروءة تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.";
+            "بيجمع الملفات اللي يقدر يقراها تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.appmove_target_drive = "G".into();
@@ -9705,9 +9705,18 @@ mod tests {
         text_rect(&ready, manual_carry, true);
         text_rect(&ready, "3 ملف مُسجّل", true);
         let restore_action = UiAction::RestoreBackup(fake, "H".into());
+        // The explicit source/folder disclosure adds a short row. The exact
+        // listed restore must remain reachable by ordinary content scrolling.
+        let restore_label = text_rect(&ready, "استعادة النسخة", true);
+        let scroll = (restore_label.bottom() + 8.0 - ready.content_viewport.bottom())
+            .clamp(0.0, ready.max_scroll);
+        state.set_current_scroll(scroll);
+        let ready = build(&state);
         let button = pointer_target(&ready, &restore_action)
-            .expect("exact listed archive")
+            .expect("exact listed archive reachable after scroll")
             .rect;
+        assert_eq!((button.w, button.h), (118.0, 32.0));
+        assert_eq!(ready.content_viewport.intersect(button), Some(button));
         assert_eq!(
             ready.hit_test(button.x + 4.0, button.y + 4.0),
             Some(&restore_action)
