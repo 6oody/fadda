@@ -3168,6 +3168,56 @@ fn build_analysis_review_panel(
     y + card.h + 12.0
 }
 
+// Separate, immutable owned-producer observation. No generic path or
+// IndexedReviewBasis can create or transfer this evidence. No actions here.
+#[cfg(windows)]
+fn build_owned_review_snapshot_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let Some(receipt) = state.visible_owned_review_snapshot() else { return y; };
+    // The only verified producer is our hosted synthetic pilot. Explicitly
+    // label the receipt's scope and expired cooperative lease.
+    if !receipt.is_pilot_only() || !receipt.no_action_authority() {
+        return y;
+    }
+    let p = b.p;
+    let compact = w < 420.0;
+    let lines = [
+        ("دليل مراجعة من منتج فضّي التجريبي".to_string(), 26.0, true),
+        ("الملكية هنا لمنتج الاختبار فقط؛ مش دليل لأي مجلد تاني.".to_string(), if compact { 38.0 } else { 28.0 }, false),
+        (format!("{} مخرجات مولّدة • {} مصادر محفوظة",
+            receipt.generated_members(), receipt.retained_inputs()), 26.0, true),
+        (format!("حجم المخرجات المرصود: {} • المصادر: {}",
+            format_bytes_human(receipt.observed_output_bytes() as u64),
+            format_bytes_human(receipt.observed_retained_bytes() as u64)),
+            if compact { 34.0 } else { 26.0 }, false),
+        ("تم التحقق من الهوية والنطاق وإعادة التكوين المطابقة للمصادر.".to_string(), if compact { 38.0 } else { 28.0 }, false),
+        (format!("لقطة سكون تعاونية رقم {}؛ القفل انتهى بعد التحقق.", receipt.epoch()),
+            if compact { 38.0 } else { 28.0 }, false),
+        ("للعرض فقط؛ مفيش اختيار أو حجر أو إذن بالحذف.".to_string(), if compact { 30.0 } else { 24.0 }, true),
+    ];
+    let height = 16.0 + lines.iter().map(|(_, h, _)| *h + 3.0).sum::<f32>();
+    let card = Rect::new(x, y, w, height);
+    b.card(card);
+    let mut ry = y + 8.0;
+    for (text, h, emph) in lines {
+        b.text(
+            text,
+            Rect::new(x + 14.0, ry, w - 28.0, h),
+            if emph { 12.5 } else { 11.5 },
+            if emph { TextWeight::SemiBold } else { TextWeight::Regular },
+            if emph { p.ink } else { p.muted },
+            true, TextAlign::Right, VAlign::Center, true,
+        );
+        ry += h + 3.0;
+    }
+    y + card.h + 12.0
+}
+
 fn build_cleaner_smart_panel(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -3177,6 +3227,8 @@ fn build_cleaner_smart_panel(
 ) -> f32 {
     let p = b.p;
     y = build_analysis_review_panel(b, state, x, y, w);
+    #[cfg(windows)]
+    { y = build_owned_review_snapshot_panel(b, state, x, y, w); }
     let findings = state
         .inventory
         .as_ref()
@@ -7212,6 +7264,78 @@ mod tests {
                 assert!(ratio >= 4.5, "{theme:?} visible mode badge: {ratio:.2}");
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "explicit github-hosted RUNNER_TEMP fixture only"]
+    fn owned_review_snapshot_scene_uses_actual_private_receipt_no_action() {
+        use crate::state::WorkerEvent;
+        use crate::UiSummary;
+        use fadda_core::VerdictTier;
+        // Actual verified owned runner-temp receipt, not a synthetic display
+        // flag, user path or generic indexed evidence. No production issuer.
+        let receipt = crate::owned_cache_evidence::hosted_scene_review_receipt();
+        let output_bytes = format_bytes_human(receipt.observed_output_bytes() as u64);
+        let retained_bytes = format_bytes_human(receipt.observed_retained_bytes() as u64);
+        let epoch_text = format!("لقطة سكون تعاونية رقم {}", receipt.epoch());
+        assert_eq!(receipt.generated_members(), 2);
+        assert_eq!(receipt.retained_inputs(), 2);
+        assert!(receipt.is_pilot_only() && receipt.no_action_authority());
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        assert!(!st.install_hosted_owned_review_snapshot(receipt.clone()));
+        let template = st.analyzed_items[0].clone();
+        let review = fadda_core::AnalyzedItem {
+            path: PathBuf::from(r"C:\unrelated-review-folder"),
+            tier: VerdictTier::Review,
+            rule_id: Some("pip_cache".into()),
+            selected: true,
+            ..template.clone()
+        };
+        let items = vec![template, review];
+        let scan_id = st.begin_clean_scan();
+        st.apply_event(WorkerEvent::Analyzed {
+            drive: "C".into(), scan_id,
+            summary: UiSummary::from_items(&items, 1, false, None, None, None),
+            items, inventory: None, has_quarantine: false,
+        });
+        st.cleaner_subtab = CleanerSubTab::Smart;
+        let has = |scene: &Scene, needle: &str| scene.cmds.iter()
+            .any(|c| matches!(c, DrawCmd::Text { text, .. } if text.contains(needle)));
+        let absent = build_scene(&st, 1100.0, 900.0, None, None);
+        assert!(!has(&absent, "دليل مراجعة من منتج فضّي التجريبي"));
+        assert!(st.install_hosted_owned_review_snapshot(receipt));
+        for (w, h) in [(640.0, 460.0), (1100.0, 900.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                st.theme = theme;
+                let scene = build_scene(&st, w, h, None, None);
+                for text in [
+                    "دليل مراجعة من منتج فضّي التجريبي",
+                    "مش دليل لأي مجلد تاني",
+                    "2 مخرجات مولّدة • 2 مصادر محفوظة",
+                    "تم التحقق من الهوية والنطاق وإعادة التكوين المطابقة للمصادر",
+                    "القفل انتهى بعد التحقق",
+                    "مفيش اختيار أو حجر أو إذن بالحذف",
+                    "الملكية المستقلة: غير مثبتة",
+                    "unrelated-review-folder",
+                    &output_bytes, &retained_bytes, &epoch_text,
+                ] {
+                    assert!(has(&scene, text), "missing owned receipt scene text {text}");
+                }
+                for hit in scene.hits.iter().chain(scene.keyboard_targets.iter()) {
+                    assert!(!matches!(&hit.action,
+                        UiAction::ToggleSafeItem(_) | UiAction::ToggleSmartFinding(_)
+                        | UiAction::QuarantineSelectedSmart | UiAction::ToggleSmartSelectAll
+                        | UiAction::RequestConfirmClean | UiAction::ConfirmClean));
+                }
+                assert!(st.selected_safe_paths.is_empty() && st.selected_smart_ids.is_empty());
+            }
+        }
+        st.begin_clean_scan();
+        assert!(st.visible_owned_review_snapshot().is_none());
+        let pending = build_scene(&st, 1100.0, 900.0, None, None);
+        assert!(!has(&pending, "دليل مراجعة من منتج فضّي التجريبي"));
+        println!("OWNED_RECEIPT_SCENE positive_actual_receipt=true generic_unverified_preserved=true no_action_targets=true snapshot_invalidates=true compact_and_wide_light_dark=true");
     }
 
     #[test]

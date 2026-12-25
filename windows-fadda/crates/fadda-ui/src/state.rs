@@ -1185,6 +1185,10 @@ pub struct AppState {
     pub summary: Option<UiSummary>,
     pub analyzed_items: Vec<AnalyzedItem>,
     analysis_review_observations: Vec<AnalyzedItem>,
+    // Separate owned-producer evidence snapshot; no general analysis item
+    // can populate it, and there is no production issuer/setter yet.
+    #[cfg(windows)]
+    owned_review_snapshot: Option<crate::owned_cache_evidence::ReviewOnlyReceipt>,
     pub inventory: Option<DriveInventoryReport>,
     pub tree_stack: Vec<(u64, String)>,
     pub tree_nodes: Vec<TreeNodeSummary>,
@@ -1282,6 +1286,8 @@ impl AppState {
             summary: None,
             analyzed_items: Vec::new(),
             analysis_review_observations: Vec::new(),
+            #[cfg(windows)]
+            owned_review_snapshot: None,
             inventory: None,
             tree_stack: Vec::new(),
             tree_nodes: Vec::new(),
@@ -1666,6 +1672,8 @@ impl AppState {
     pub fn reset_safe_selection(&mut self) {
         self.completed_clean_scan = None;
         self.analysis_review_observations.clear();
+        #[cfg(windows)]
+        { self.owned_review_snapshot = None; }
         self.selected_safe_paths.clear();
         self.pending_clean = None;
         self.expanded_item_idx = None;
@@ -1751,6 +1759,30 @@ impl AppState {
             && !self.cleaner_busy
             && self.pending_clean.is_none())
             .then_some(self.analysis_review_observations.as_slice())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn visible_owned_review_snapshot(&self) -> Option<&crate::owned_cache_evidence::ReviewOnlyReceipt> {
+        self.visible_analysis_review()?;
+        self.owned_review_snapshot.as_ref()
+    }
+
+    // Only the hosted synthetic scene receives a receipt from the actual
+    // private test producer. A live issuer requires separate proof design;
+    // generic analysis rows cannot set/transfer this snapshot.
+    #[cfg(all(windows, test))]
+    pub(crate) fn install_hosted_owned_review_snapshot(
+        &mut self,
+        receipt: crate::owned_cache_evidence::ReviewOnlyReceipt,
+    ) -> bool {
+        if self.visible_analysis_review().is_none()
+            || !receipt.is_pilot_only()
+            || !receipt.no_action_authority()
+        {
+            return false;
+        }
+        self.owned_review_snapshot = Some(receipt);
+        true
     }
 
     pub fn safe_page_count(&self) -> usize {

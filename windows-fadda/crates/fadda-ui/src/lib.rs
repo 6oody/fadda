@@ -8,6 +8,11 @@ pub mod duplicate_review;
 pub mod fast_overview;
 pub mod layout;
 pub mod profile_advisory;
+// Staged private read-only receipt verifier. No runtime producer issuer has
+// been established; the only constructor is a hosted test fixture.
+#[cfg(windows)]
+#[allow(dead_code)]
+mod owned_cache_evidence;
 #[cfg(any(windows, test))]
 mod startup_placement;
 pub mod state;
