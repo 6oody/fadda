@@ -23,7 +23,7 @@ if ($LASTEXITCODE -ne 0 -or $status.Length -ne 0) { throw 'Expected clean checko
 $dist = Join-Path (Resolve-Path '..').Path 'artifacts\fadda\dist\public'
 if (Test-Path -LiteralPath $dist) { throw 'Unexpected developer web asset directory.' }
 $rust = (& rustc -vV | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $rust -notmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Expected x64 MSVC host.' }
+if ($LASTEXITCODE -ne 0 -or ($rust -split '\r?\n') -cnotcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected x64 MSVC host.' }
 $cargo = (& cargo --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cargo version failed.' }
 if (@(@($env:RUSTFLAGS,$env:CARGO_ENCODED_RUSTFLAGS,$env:CARGO_BUILD_TARGET,$env:RUSTC_WRAPPER) |
