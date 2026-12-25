@@ -1423,6 +1423,9 @@ impl AppState {
     pub(crate) fn set_navigation_view(&mut self, tab: ActiveTab, transfer_subtab: TransferSubTab) {
         if self.tab == ActiveTab::Cleaner && tab != ActiveTab::Cleaner {
             self.cancel_safe_preview();
+            if self.cleaner_subtab == CleanerSubTab::Duplicates {
+                self.duplicate_review.retire_retention_intent();
+            }
         }
         if self.tab == ActiveTab::Undelete && tab != ActiveTab::Undelete {
             self.clear_undelete_preview();
@@ -2124,6 +2127,8 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
+                // Possible file change: retire only the new local historical intent.
+                self.duplicate_review.retire_retention_intent();
                 self.reset_safe_selection();
                 let was_ok = matches!(result, ActionResult::Ok(_));
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
@@ -2141,6 +2146,8 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
+                // Possible file change: retire only the new local historical intent.
+                self.duplicate_review.retire_retention_intent();
                 self.reset_safe_selection();
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 self.can_undo = has_quarantine;
@@ -2163,6 +2170,8 @@ impl AppState {
                 has_quarantine,
             } => {
                 self.cleaner_busy = false;
+                // Possible file change: retire only the new local historical intent.
+                self.duplicate_review.retire_retention_intent();
                 self.reset_safe_selection();
                 self.cleaner_status = Some(StatusBanner::from_action(&result));
                 self.can_undo = has_quarantine;
@@ -4048,6 +4057,40 @@ mod tests {
         state.apply_event(analyzed_d());
         assert!(state.summary.is_none() && state.completed_clean_scan.is_none());
         assert_eq!(overview_c(&state), names_only);
+    }
+
+    #[test]
+    fn duplicate_retention_intent_retires_only_local_plan_on_possible_mutation_receipts() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup};
+        for operation in 0..3 {
+            let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+            state.tab = ActiveTab::Cleaner;
+            state.cleaner_subtab = CleanerSubTab::Duplicates;
+            let paths = vec![PathBuf::from(r"G:\Fixture\original.bin"), PathBuf::from(r"G:\Fixture\copy.bin")];
+            assert!(state.duplicate_review.select(paths.clone()));
+            let request = state.duplicate_review.begin().unwrap();
+            let report = DuplicateReview {
+                groups: vec![MatchGroup { input_numbers: vec![1, 2], logical_bytes_per_file: 2 * 1024 * 1024 }],
+                accepted_inputs: 2, ..Default::default()
+            };
+            assert!(state.duplicate_review.finish(request.id, Ok(report.clone())));
+            let offer = state.duplicate_review.retention_offer(1).unwrap();
+            assert!(state.duplicate_review.apply_retention_intent(offer.intent));
+            let old_key = state.duplicate_review.retention_offer(1).unwrap().intent;
+            let result = ActionResult::Err("synthetic possibly-partial operation receipt".into());
+            let drives = state.drives.clone();
+            let event = match operation {
+                0 => WorkerEvent::DeletedSafe { result, drives, has_quarantine: false },
+                1 => WorkerEvent::QuarantinedSmart { result, drives, has_quarantine: false },
+                _ => WorkerEvent::Undone { result, drives, has_quarantine: false },
+            };
+            state.apply_event(event); // pure event, no worker or mutation
+            assert!(state.duplicate_review.retention_offer(1).is_none());
+            assert!(!state.duplicate_review.apply_retention_intent(old_key));
+            assert_eq!(state.duplicate_review.paths(), paths.as_slice());
+            assert_eq!(state.duplicate_review.outcome(), Some(&Ok(report)));
+        }
+        println!("LOCAL_RETENTION_MUTATION_RECEIPTS synthetic_error_receipts=3 intent_retired=true historical_report_and_paths_unchanged=true no_worker_or_mutation=true");
     }
 
     #[test]

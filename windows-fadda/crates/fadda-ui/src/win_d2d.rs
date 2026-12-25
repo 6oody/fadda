@@ -1490,6 +1490,9 @@ impl WindowHost {
             UiAction::SetCleanerSubTab(sub) => {
                 if self.state.cleaner_subtab != sub {
                     self.state.cancel_safe_preview();
+                    if self.state.cleaner_subtab == crate::state::CleanerSubTab::Duplicates {
+                        self.state.duplicate_review.retire_retention_intent();
+                    }
                     self.state.cleaner_subtab = sub;
                     let offset = if sub == CleanerSubTab::Duplicates {
                         self.cleaner_keyboard_scene()
@@ -1624,6 +1627,16 @@ impl WindowHost {
                                 .duplicate_review
                                 .finish(id, Err("تعذّر بدء التحقق من التكرار".into()));
                         }
+                    }
+                }
+            }
+            action @ UiAction::SetDuplicateRetentionIntent { .. } => {
+                // Local review intent only. No worker sender, file operation or cleanup
+                // selection. A newly scoped revision keeps keyboard focus on the same
+                // input; the previous key cannot activate on the updated report view.
+                if let Some(next) = crate::layout::apply_duplicate_retention_local(&mut self.state, &action) {
+                    if self.keyboard_focus.as_ref() == Some(&action) {
+                        self.keyboard_focus = Some(next);
                     }
                 }
             }
