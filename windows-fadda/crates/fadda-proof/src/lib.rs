@@ -32,7 +32,7 @@ impl RebuildEvidence {
         check_guard: impl FnOnce() -> bool,
         current_tag: impl FnOnce() -> Option<[u8; 32]>,
     ) -> bool {
-        !retired_npm_cache_scope(norm)
+        !withheld_cleanup_scope(norm)
             && check_guard()
             && self.matches_current(RebuildProof::match_rule_norm(norm), current_tag)
     }
@@ -134,23 +134,9 @@ pub const RULES: &[RebuildRule] = &[
         reason_en: "User temporary files, rebuilt as needed",
         min_age_days: 0,
     },
-    RebuildRule {
-        id: "wu_download",
-        owner: "Windows Update",
-        path_contains: "\\windows\\softwaredistribution\\download",
-        reason_ar: "كاش تحميلات تحديثات ويندوز، بيتحمل تاني لو احتاجه",
-        reason_en: "Windows Update download cache, re-downloaded on demand",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "wu_old_download",
-        owner: "Windows Update",
-        path_contains: "\\windows\\softwaredistribution.old\\download",
-        reason_ar: "كاش تحديثات ويندوز قديم، آمن للمسح",
-        reason_en: "Old Windows Update download cache, safe to remove",
-        min_age_days: 0,
-    },
-    // No Delivery Optimization path rule: the path does not establish pinning status.
+    // No Windows Update download/old-download proof: path/age do not establish
+    // that servicing no longer needs the files. Delivery Optimization also
+    // requires OS-managed pin/eligibility evidence, not a directory/tag name.
     RebuildRule {
         id: "win_wer",
         owner: "Windows Error Reporting",
@@ -164,8 +150,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "win_crashdumps",
         owner: "Windows",
         path_contains: "\\appdata\\local\\crashdumps",
-        reason_ar: "ملفات تشخيص أعطال قديمة، غير مطلوبة لتشغيل أي برنامج",
-        reason_en: "Application crash dumps, not needed by apps",
+        reason_ar: "ملفات تشخيص أعطال؛ ممكن تحتاجها للمراجعة",
+        reason_en: "Application crash dumps; may still be needed for troubleshooting",
         min_age_days: 3,
     },
     // Explorer contains more than thumbnail caches. Keep it out of these
@@ -539,8 +525,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "affinity_temp",
         owner: "Serif Affinity",
         path_contains: "\\appdata\\roaming\\affinity\\affinity\\3.0\\temp",
-        reason_ar: "ملفات Affinity المؤقتة للجلسات المغلقة، آمنة للمسح",
-        reason_en: "Affinity closed-session temp files, safe to remove when app closed",
+        reason_ar: "ملفات جلسات Affinity للمراجعة؛ إغلاق الجلسة مش متحقق",
+        reason_en: "Affinity session temp files; app closure and eligibility not verified",
         min_age_days: 1,
     },
     RebuildRule {
@@ -564,40 +550,40 @@ pub const RULES: &[RebuildRule] = &[
         id: "app_crashpad_reports",
         owner: "App Crashpad",
         path_contains: "\\crashpad\\reports",
-        reason_ar: "تقارير أعطال Crashpad قديمة، غير مطلوبة لتشغيل أي برنامج",
-        reason_en: "Old Crashpad crash reports, safe to remove",
+        reason_ar: "تقارير أعطال Crashpad؛ ممكن تحتاجها للتشخيص",
+        reason_en: "Crashpad reports; may still be needed for troubleshooting",
         min_age_days: 3,
     },
     RebuildRule {
         id: "app_crashreports",
         owner: "App CrashReports",
         path_contains: "\\crashreports\\reports",
-        reason_ar: "تقارير أعطال قديمة، آمنة للمسح",
-        reason_en: "Old application CrashReports, safe to remove",
+        reason_ar: "تقارير أعطال؛ ممكن تحتاجها للتشخيص",
+        reason_en: "Application CrashReports; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "app_crash_reports_spaced",
         owner: "App Crash Reports",
         path_contains: "\\crash reports\\reports",
-        reason_ar: "تقارير أعطال قديمة، آمنة للمسح",
-        reason_en: "Old application Crash Reports, safe to remove",
+        reason_ar: "تقارير أعطال؛ ممكن تحتاجها للتشخيص",
+        reason_en: "Application Crash Reports; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "app_uwp_crashdumps",
         owner: "Windows App CrashDumps",
         path_contains: "\\ac\\crashdumps",
-        reason_ar: "ملفات أعطال تطبيقات ويندوز القديمة، آمنة للمسح",
-        reason_en: "Old UWP CrashDumps, safe to remove",
+        reason_ar: "ملفات أعطال تطبيقات ويندوز؛ للمراجعة فقط",
+        reason_en: "UWP crash dumps; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "discord_crashlogs",
         owner: "Discord",
         path_contains: "\\appdata\\roaming\\discord\\module_data\\crashlogs",
-        reason_ar: "سجلات أعطال ديسكورد القديمة، آمنة للمسح",
-        reason_en: "Old Discord crashlogs, safe to remove",
+        reason_ar: "سجلات أعطال ديسكورد؛ للمراجعة فقط",
+        reason_en: "Discord crash logs; review only",
         min_age_days: 3,
     },
     // --- Age-gated scoped app diagnostic logs (NEVER Windows\Logs or ESE DataStore\Logs) ---
@@ -605,56 +591,56 @@ pub const RULES: &[RebuildRule] = &[
         id: "msteams_logs",
         owner: "Microsoft Teams",
         path_contains: "\\microsoft\\msteams\\logs",
-        reason_ar: "سجلات تشخيص Microsoft Teams القديمة، آمنة للمسح",
-        reason_en: "Old Microsoft Teams diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص Microsoft Teams؛ للمراجعة فقط",
+        reason_en: "Microsoft Teams diagnostic logs; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "discord_logs",
         owner: "Discord",
         path_contains: "\\appdata\\roaming\\discord\\logs",
-        reason_ar: "سجلات تشخيص ديسكورد القديمة، آمنة للمسح",
-        reason_en: "Old Discord diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص ديسكورد؛ للمراجعة فقط",
+        reason_en: "Discord diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "adobe_logs",
         owner: "Adobe",
         path_contains: "\\appdata\\roaming\\adobe\\logs\\",
-        reason_ar: "سجلات تشخيص برامج Adobe القديمة، آمنة للمسح",
-        reason_en: "Old Adobe application diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص برامج Adobe؛ للمراجعة فقط",
+        reason_en: "Adobe diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "riot_client_logs",
         owner: "Riot Client",
         path_contains: "\\appdata\\local\\riot games\\riot client\\logs",
-        reason_ar: "سجلات تشخيص Riot Client القديمة، آمنة للمسح",
-        reason_en: "Old Riot Client diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص Riot Client؛ للمراجعة فقط",
+        reason_en: "Riot Client diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "glasswire_logs",
         owner: "GlassWire",
         path_contains: "\\appdata\\local\\glasswire\\client-full\\log",
-        reason_ar: "سجلات تشخيص GlassWire القديمة، آمنة للمسح",
-        reason_en: "Old GlassWire diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص GlassWire؛ للمراجعة فقط",
+        reason_en: "GlassWire diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "unreal_saved_logs",
         owner: "Unreal Engine App",
         path_contains: "\\saved\\logs",
-        reason_ar: "سجلات تشغيل قديمة للتطبيق، آمنة للمسح",
-        reason_en: "Old Unreal Engine diagnostic Saved\\Logs, safe to remove",
+        reason_ar: "سجلات تشغيل التطبيق؛ للمراجعة فقط",
+        reason_en: "Unreal Engine diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "hytale_logs",
         owner: "Hytale",
         path_contains: "\\appdata\\local\\hytalesaves\\logs",
-        reason_ar: "سجلات تشخيص قديمة، آمنة للمسح",
-        reason_en: "Old application diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص؛ للمراجعة فقط",
+        reason_en: "Application diagnostic logs; review only",
         min_age_days: 7,
     },
 ];
@@ -702,6 +688,19 @@ fn retired_npm_cache_scope(norm: &str) -> bool {
     norm.contains("\\appdata\\local\\npm-cache")
 }
 
+/// Negative-only fences: never promote OS-managed update/cache trees or
+/// known installed dependency trees based on path, model, or generic tags.
+/// Substring scope deliberately also refuses lookalikes of these retired
+/// proofs; it grants no new write authority.
+fn withheld_cleanup_scope(norm: &str) -> bool {
+    retired_npm_cache_scope(norm)
+        || norm.contains("\\windows\\softwaredistribution\\download")
+        || norm.contains("\\windows\\softwaredistribution.old\\download")
+        || norm.contains("\\deliveryoptimization\\cache")
+        || norm.contains("\\.nuget\\packages")
+        || norm.contains("\\site-packages")
+}
+
 pub struct RebuildProof;
 
 impl RebuildProof {
@@ -718,7 +717,7 @@ impl RebuildProof {
         if !in_appdata_local_roaming && !in_locallow && !in_windows && !in_user_dot_cache {
             return None;
         }
-        if retired_npm_cache_scope(norm) {
+        if withheld_cleanup_scope(norm) {
             return None;
         }
 
@@ -816,13 +815,13 @@ impl RebuildProof {
         norm_lower: &str,
         prematched_rule: Option<&'static RebuildRule>,
         has_cachedir_tag: bool,
-        newest_mtime_secs: u64,
-        now_secs: u64,
+        _newest_mtime_secs: u64,
+        _now_secs: u64,
         ai: Option<&AiSuggestion>,
         netref: &NetRefVerdict,
     ) -> (VerdictTier, Option<&'static RebuildRule>) {
         if !HardGuard::check_path_rules_norm(norm_lower).is_allowed()
-            || retired_npm_cache_scope(norm_lower)
+            || withheld_cleanup_scope(norm_lower)
         {
             return (VerdictTier::ProtectedOrUnknown, None);
         }
@@ -838,14 +837,11 @@ impl RebuildProof {
         let rule = prematched_rule;
         let proof_passes = rule.is_some() || has_cachedir_tag;
         if proof_passes {
-            if let Some(r) = rule {
-                if r.min_age_days > 0 && newest_mtime_secs > 0 && now_secs > 0 {
-                    let age_secs = now_secs.saturating_sub(newest_mtime_secs);
-                    let min_secs = (r.min_age_days as u64) * 86_400;
-                    if age_secs < min_secs {
-                        return (VerdictTier::Review, rule);
-                    }
-                }
+            // Indexed age is not live proof that an entire tree is still
+            // eligible. Keep the pure classification consistent with the
+            // action-time proof lane: age-gated findings are review only.
+            if rule.is_some_and(|r| r.min_age_days > 0) {
+                return (VerdictTier::Review, rule);
             }
             let ai_agrees_safe = match ai {
                 Some(a) => !a.abstained && a.junk_confidence >= 0.98,
@@ -904,7 +900,7 @@ impl RebuildProof {
     ) {
         // 1. Fast Hard Guard string rules ALWAYS first (zero syscalls)
         if !HardGuard::check_path_rules_norm(norm_lower).is_allowed()
-            || retired_npm_cache_scope(norm_lower)
+            || withheld_cleanup_scope(norm_lower)
         {
             return (VerdictTier::ProtectedOrUnknown, None, None);
         }
@@ -1261,6 +1257,37 @@ mod tests {
             abstained,
             explanation_ar: String::new(),
             explanation_en: String::new(),
+        }
+    }
+
+    #[test]
+    fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
+        let positive_rule = RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\pip\cache",
+        ).unwrap();
+        let tag = RebuildEvidence::CacheDirTag([42; 32]);
+        let rule = RebuildEvidence::Rule(positive_rule);
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        for norm in [
+            r"g:\windows\softwaredistribution\download",
+            r"g:\windows\softwaredistribution.old\download\fixture",
+            r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache",
+            r"g:\users\fixture\.nuget\packages\fixture",
+            r"g:\projects\fixture\venv\lib\site-packages",
+        ] {
+            assert!(RebuildProof::match_rule_norm(norm).is_none(), "{norm}");
+            let (tier, matched) = RebuildProof::classify_path_rules_fast(
+                norm, Some(positive_rule), true, 0, 0, Some(&ai), &NetRefVerdict::default(),
+            );
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{norm}");
+            assert!(matched.is_none());
+            for evidence in [&rule, &tag] {
+                assert!(!evidence.matches_current_at(
+                    norm,
+                    || panic!("withheld scope must refuse before guard witness"),
+                    || panic!("withheld scope must never inspect tag"),
+                ));
+            }
         }
     }
 
@@ -1695,7 +1722,7 @@ mod tests {
     }
 
     #[test]
-    fn min_age_days_demotes_fresh_crashdumps_to_review() {
+    fn crashdumps_remain_review_without_live_age_verification() {
         let p = Path::new("C:\\Users\\Ahmed\\AppData\\Local\\CrashDumps\\recent");
         let norm = normalize_path_lower(p);
         let rule = RebuildProof::match_rule_norm(&norm);
@@ -1714,7 +1741,7 @@ mod tests {
             &nr,
         );
         assert_eq!(tier_fresh, VerdictTier::Review);
-        // 10 days old (>= 3 days) => Safe in read-only classifier
+        // Even older indexed observations are Review without live verification.
         let (tier_old, matched_old) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
@@ -1724,7 +1751,7 @@ mod tests {
             Some(&ai),
             &nr,
         );
-        assert_eq!(tier_old, VerdictTier::Safe);
+        assert_eq!(tier_old, VerdictTier::Review);
         assert!(matched_old.is_some());
 
         // C: path must never mint a token
@@ -1848,7 +1875,7 @@ mod tests {
     }
 
     #[test]
-    fn v13_app_logs_rule_enforces_7_day_min_age() {
+    fn app_logs_remain_review_without_live_age_verification() {
         let p = Path::new("C:\\Users\\bodyz\\AppData\\Roaming\\discord\\logs");
         let norm = normalize_path_lower(p);
         let rule = RebuildProof::match_rule_norm(&norm);
@@ -1871,7 +1898,7 @@ mod tests {
         );
         assert_eq!(t_fresh, VerdictTier::Review);
 
-        // 14 days old (>= 7 days) => Safe classification
+        // Old indexed age does not establish cleanup eligibility.
         let (t_old, matched_old) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
@@ -1881,7 +1908,7 @@ mod tests {
             Some(&ai),
             &nr,
         );
-        assert_eq!(t_old, VerdictTier::Safe);
+        assert_eq!(t_old, VerdictTier::Review);
         assert!(matched_old.is_some());
 
         // C: path must never mint a token

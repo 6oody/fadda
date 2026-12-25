@@ -525,9 +525,9 @@ impl PersistentIndex {
                     Some((
                         SmartFileCategory::OldInstaller,
                         if age_days >= 14 {
-                            format!("ملف تثبيت قديم منذ {age_days} يوماً — غالباً لم تعد تحتاجه بعد التثبيت")
+                            format!("ملف تثبيت لم يُعدّل منذ {age_days} يوماً؛ مش دليل إنه اتثبت أو مش مطلوب.")
                         } else {
-                            "ملف تثبيت/صورة قرص (Installer/ISO) يشغل مساحة كبيرة".into()
+                            "ملف تثبيت/صورة قرص للمراجعة؛ مش دليل إنه زائد.".into()
                         },
                     ))
                 }
@@ -555,6 +555,17 @@ impl PersistentIndex {
             };
 
             if let Some((cat, reason_ar)) = maybe_reason {
+                // Downloads are personal files; never turn their size or age
+                // observation into an offered cleanup action.
+                let personal_download = f.path.to_string_lossy()
+                    .split(['\\', '/'])
+                    .any(|part| part.eq_ignore_ascii_case("downloads"));
+                let (cat, reason_ar) = if personal_download {
+                    (SmartFileCategory::ObservationOnly,
+                     "ملف في التنزيلات الشخصية؛ للعرض فقط، مش ترشيح للحذف.".into())
+                } else {
+                    (cat, reason_ar)
+                };
                 let key = f.path.to_string_lossy().to_ascii_lowercase();
                 if !seen_paths.insert(key) {
                     continue;
@@ -1056,7 +1067,9 @@ mod tests {
         assert!(inv
             .smart_findings
             .iter()
-            .any(|f| f.category == SmartFileCategory::OldInstaller));
+            .any(|f| f.category == SmartFileCategory::ObservationOnly
+                && f.name.eq_ignore_ascii_case("AppSetup_v9.msi")
+                && !f.selected && !f.offers_manual_quarantine()));
         assert!(inv
             .smart_findings
             .iter()

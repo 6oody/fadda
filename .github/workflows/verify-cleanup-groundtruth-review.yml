@@ -56,6 +56,7 @@ jobs:
             Write-Output "Verified exact test: $Name"
           }
           Invoke-ExactTest 'fadda-proof' 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations'
+          Invoke-ExactTest 'fadda-proof' 'tests::withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io'
           Invoke-ExactTest 'fadda-proof' 'tests::firefox_cache2_v1_proves_only_the_conventional_local_cache_root'
           Invoke-ExactTest 'fadda-proof' 'tests::browser_http_and_gpu_cache_rules_keep_their_existing_ids'
           Invoke-ExactTest 'fadda-index' 'smart::tests::synthetic_cleanup_smart_observations_do_not_imply_deletion'
