@@ -15,10 +15,10 @@ mod startup_placement;
 pub mod state;
 #[cfg(windows)]
 mod win_d2d;
-#[cfg(all(test, windows))]
-mod winget_manifest_ingest_fixture;
 #[cfg(test)]
 mod winget_local_leaf_capability_model;
+#[cfg(all(test, windows))]
+mod winget_manifest_ingest_fixture;
 mod winget_review_pane;
 
 pub use state::{ActionResult, ActiveTab, AppState, DesktopGuiBackend, ThemeMode};
