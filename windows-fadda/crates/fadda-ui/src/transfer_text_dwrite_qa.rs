@@ -229,10 +229,20 @@ fn draw_run(
     run: &PreparedRun,
     rect: Rect,
 ) {
+    draw_colored_run(target, brush, run, rect, Color::rgb(20, 25, 35));
+}
+
+fn draw_colored_run(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    run: &PreparedRun,
+    rect: Rect,
+    color: Color,
+) {
     assert!((rect.w - run.outer_w).abs() <= EPS);
     assert!((rect.h - run.outer_h).abs() <= EPS);
     unsafe {
-        brush.SetColor(&to_d2d_color(Color::rgb(20, 25, 35)));
+        brush.SetColor(&to_d2d_color(color));
         target.PushAxisAlignedClip(&to_d2d_rect(rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         target.DrawTextLayout(
             to_d2d_pt(rect.x + INK_PAD, rect.y + INK_PAD),
@@ -650,4 +660,312 @@ fn native_measure_refuses_unavailable_inputs_and_disabled_rescue_hits() {
         assert!(prepare_native_run(&mut native, invalid).is_err());
     }
     println!("NATIVE_TRANSFER_BLOCKED_INPUTS_AND_DISABLED_ACTIONS_PASS");
+}
+
+
+// Actual AppState -> Scene construction using the existing builder, plus the
+// exact prepared layout sidecar for its measured commands. The native HWND
+// host still uses the default 100% path; this explicit snapshot is headless.
+fn prepared_app_scene(
+    d2d: &mut D2dResources,
+    state: &AppState,
+    w: f32,
+    h: f32,
+    percent: f32,
+    reject_role: Option<TransferTextRole>,
+) -> (Scene, Vec<PreparedRun>) {
+    let mut runs = Vec::new();
+    let scene = crate::layout::build_transfer_scene_with_measurement(
+        state, w, h, None, None, TextScale::from_percent(percent).unwrap(),
+        &mut |request| {
+            if reject_role == Some(request.role) {
+                return None;
+            }
+            match prepare_native_run(d2d, request) {
+                Ok(run) => {
+                    let result = run.measurement();
+                    runs.push(run);
+                    Some(result)
+                }
+                Err(error) => {
+                    println!("NATIVE_SCENE_MEASURE_REFUSED role={:?} {error}", request.role);
+                    None
+                }
+            }
+        },
+    );
+    (scene, runs)
+}
+
+fn matching_run<'a>(
+    runs: &'a [PreparedRun],
+    text: &str,
+    rect: Rect,
+    style: TransferTextStyle,
+) -> Option<&'a PreparedRun> {
+    runs.iter().find(|run| {
+        run.text == text && run.style == style
+            && (run.outer_w - rect.w).abs() <= EPS
+            && (run.outer_h - rect.h).abs() <= EPS
+    })
+}
+
+fn render_prepared_app_scene(
+    d2d: &mut D2dResources,
+    wic: &IWICImagingFactory,
+    scene: &Scene,
+    runs: &[PreparedRun],
+) -> Result<(), String> {
+    // Fail before creating/drawing a render target if even one measured
+    // command has no exact checked layout. A caller must not publish the
+    // scene's hits alongside a failed render.
+    let prepared = scene.cmds.iter().filter_map(|cmd| match cmd {
+        DrawCmd::MeasuredTransferText { text, rect, style, .. } =>
+            Some(matching_run(runs, text, *rect, *style).ok_or_else(|| "Missing prepared layout".to_owned())),
+        _ => None,
+    }).collect::<Result<Vec<_>, _>>()?;
+    let mut checked = prepared.into_iter();
+    let mut draw = |rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, text: &str,
+                    rect: Rect, style: TransferTextStyle, color: Color| {
+        let run = checked.next().expect("preflight prepared every measured command");
+        assert_eq!(run.text, text);
+        assert_eq!(run.style, style);
+        draw_colored_run(rt, brush, run, rect, color);
+    };
+    unsafe {
+        let bitmap = wic.CreateBitmap(scene.width as u32, scene.height as u32,
+            &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand).map_err(|e| e.to_string())?;
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0, dpiY: 96.0, usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        let target = d2d.d2d_factory.CreateWicBitmapRenderTarget(&bitmap, &props).map_err(|e| e.to_string())?;
+        target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let brush = target.CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None).map_err(|e| e.to_string())?;
+        target.BeginDraw();
+        let rendered = d2d.render_scene_with_measured(&target, &brush, scene, Some(&mut draw));
+        target.EndDraw(None, None).map_err(|e| e.to_string())?;
+        if !rendered { return Err("Prepared scene refused".into()); }
+        assert!(checked.next().is_none());
+        // A nonempty opaque pixel establishes an actual bitmap was drawn;
+        // exact glyph measurements are validated by the matched prepared runs.
+        let stride = scene.width as u32 * 4;
+        let mut pixels = vec![0u8; (stride * scene.height as u32) as usize];
+        bitmap.CopyPixels(core::ptr::null(), stride, &mut pixels).map_err(|e| e.to_string())?;
+        assert_eq!(pixels[3], 255);
+    }
+    Ok(())
+}
+
+fn assert_default_scene_exact(
+    d2d: &mut D2dResources,
+    state: &AppState,
+    w: f32,
+    h: f32,
+) {
+    let baseline = build_scene(state, w, h, None, None);
+    let (snapshot, runs) = prepared_app_scene(d2d, state, w, h, 100.0, None);
+    assert!(runs.is_empty());
+    assert_eq!(snapshot.cmds, baseline.cmds);
+    assert_eq!(snapshot.content_viewport, baseline.content_viewport);
+    assert_eq!((snapshot.content_height, snapshot.max_scroll, snapshot.scroll_offset),
+        (baseline.content_height, baseline.max_scroll, baseline.scroll_offset));
+    assert_eq!(snapshot.hits.iter().map(|hit| (&hit.action, hit.rect)).collect::<Vec<_>>(),
+        baseline.hits.iter().map(|hit| (&hit.action, hit.rect)).collect::<Vec<_>>());
+}
+
+fn measured_text_rect(scene: &Scene, expected: &str) -> Option<Rect> {
+    scene.cmds.iter().find_map(|cmd| match cmd {
+        DrawCmd::MeasuredTransferText { text, rect, .. } if text == expected => Some(*rect),
+        _ => None,
+    })
+}
+
+fn check_real_scene_scroll(
+    d2d: &mut D2dResources,
+    wic: &IWICImagingFactory,
+    state: &mut AppState,
+    w: f32,
+    h: f32,
+    percent: f32,
+    expected: &[&str],
+    action: &UiAction,
+    blocked: &[UiAction],
+) -> f32 {
+    state.set_current_scroll(0.0);
+    let (initial, _) = prepared_app_scene(d2d, state, w, h, percent, None);
+    let max = initial.max_scroll;
+    let mut covered: Vec<_> = expected.iter().map(|text| {
+        measured_text_rect(&initial, text).unwrap_or_else(|| panic!("Missing scene readout: {text}")).y
+    }).collect();
+    let mut previous_bottom = f32::MIN;
+    for text in expected {
+        let rect = measured_text_rect(&initial, text).unwrap();
+        assert!(rect.y >= previous_bottom, "ordered measured safety readouts");
+        previous_bottom = rect.bottom();
+    }
+    let mut offset = 0.0;
+    let mut saw_action = false;
+    loop {
+        state.set_current_scroll(offset);
+        let (scene, runs) = prepared_app_scene(d2d, state, w, h, percent, None);
+        assert!((scene.max_scroll - max).abs() <= EPS);
+        assert!((scene.scroll_offset - offset).abs() <= EPS);
+        render_prepared_app_scene(d2d, wic, &scene, &runs).expect("actual Scene rendered");
+        for (i, text) in expected.iter().enumerate() {
+            let rect = measured_text_rect(&scene, text).unwrap();
+            if let Some(visible) = scene.content_viewport.intersect(rect) {
+                assert!(visible.y + offset <= covered[i] + EPS);
+                covered[i] = covered[i].max(visible.bottom() + offset);
+                assert_eq!(scene.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0), None);
+            }
+        }
+        assert!(scene.hits.iter().all(|hit| !blocked.contains(&hit.action)));
+        for hit in scene.hits.iter().filter(|hit| &hit.action == action) {
+            assert_eq!(scene.content_viewport.intersect(hit.rect), Some(hit.rect));
+            assert!(hit.rect.y + offset >= previous_bottom);
+            assert_eq!(scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0), Some(action));
+            saw_action = true;
+        }
+        if offset == max { break; }
+        offset = (offset + h * 0.4).min(max);
+    }
+    for (text, end) in expected.iter().zip(covered) {
+        assert!((measured_text_rect(&initial, text).unwrap().bottom() - end).abs() <= EPS);
+    }
+    assert!(saw_action, "eligible action can be reached by scroll");
+    // Fresh construction clamps a prior enlarged scroll, including after
+    // a resize that reduces content. It is not publishing old hit bounds.
+    state.set_current_scroll(max + 1000.0);
+    let (clamped, _) = prepared_app_scene(d2d, state, w, h, percent, None);
+    assert_eq!(clamped.scroll_offset, max);
+    initial.content_height
+}
+
+#[test]
+fn actual_archive_scene_reflows_readouts_and_create_hit_150_225() {
+    use crate::state::archive_test_drive;
+    use crate::state::TransferSubTab;
+    let (_com, mut native, wic) = headless();
+    let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+    state.tab = ActiveTab::Transfer;
+    state.transfer_subtab = TransferSubTab::BackupRestore;
+    state.transfer_loaded = true;
+    state.appmove_target_drive = "H".into();
+    state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("H")], false);
+    let archive = PathBuf::from(r"H:\FaddaData\backups\fixture.faddabak");
+    state.backups.push(fadda_mover::BackupArchiveSummary {
+        archive_path: archive.clone(), label: "نسخة صناعية".into(),
+        created_unix: 1, entry_count: 1, archive_bytes: 29,
+    });
+    let restore = UiAction::RestoreBackup(archive, "H".into());
+    let expected = [
+        "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.",
+        "ملف النسخة غير مشفّر. احفظه في مكان خاص.",
+        r"H:\FaddaData\backups",
+    ];
+    for (w, h) in [(820.0, 560.0), (640.0, 460.0)] {
+        state.set_current_scroll(0.0);
+        assert_default_scene_exact(&mut native, &state, w, h);
+        let confirm = UiAction::ConfirmArchiveTarget("H".into());
+        for percent in [150.0, 225.0] {
+            check_real_scene_scroll(&mut native, &wic, &mut state, w, h, percent,
+                &expected, &confirm, &[restore.clone(), UiAction::CreatePersonalBackup("H".into())]);
+        }
+    }
+    state.confirm_archive_destination("H");
+    let create = UiAction::CreatePersonalBackup("H".into());
+    for (w, h) in [(820.0, 560.0), (640.0, 460.0)] {
+        state.set_current_scroll(0.0);
+        assert_default_scene_exact(&mut native, &state, w, h);
+        let small = check_real_scene_scroll(&mut native, &wic, &mut state, w, h, 150.0,
+            &expected, &create, &[restore.clone(), UiAction::ConfirmArchiveTarget("H".into())]);
+        let large = check_real_scene_scroll(&mut native, &wic, &mut state, w, h, 225.0,
+            &expected, &create, &[restore.clone(), UiAction::ConfirmArchiveTarget("H".into())]);
+        assert!(large > small);
+        println!("ACTUAL_ARCHIVE_SCENE_REVIEW_PASS width={w} height150={small} height225={large}");
+        state.set_current_scroll(0.0);
+        assert_default_scene_exact(&mut native, &state, w, h);
+    }
+}
+
+#[test]
+fn actual_rescue_scene_reflows_source_target_and_preserves_copy_gate() {
+    use crate::state::archive_test_drive;
+    use crate::state::TransferSubTab;
+    let (_com, mut native, wic) = headless();
+    let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+    state.tab = ActiveTab::Transfer;
+    state.transfer_subtab = TransferSubTab::DataRescue;
+    state.rescue_source_drive = "E".into();
+    state.apply_drives(vec![archive_test_drive("E"), archive_test_drive("F"), archive_test_drive("G")], false);
+    let username = format!("أحمد{}", "SyntheticName".repeat(8));
+    let folder = format!("ملفات{}", "LongFolder".repeat(15));
+    let source = Path::new(r"E:\Users").join(&username).join(&folder);
+    let profile = fadda_mover::OfflineProfileEntry {
+        id: "synthetic".into(),drive_letter: "E".into(), username,
+        folder_label_ar: "أحمد / المستندات".into(), source_path: source.clone(),
+        size_bytes: 17, file_count: 1,
+    };
+    let target = fadda_mover::preview_rescue_destination(&profile).unwrap();
+    let mut stale = profile.clone();
+    stale.drive_letter = "F".into();
+    stale.id = "stale".into();
+    stale.source_path = PathBuf::from(r"F:\Users\Old\Documents");
+    state.offline_profiles = vec![profile, stale];
+    assert_eq!(state.rescue_copy_target(&state.offline_profiles[0]), Some("G"));
+    assert_eq!(state.rescue_copy_target(&state.offline_profiles[1]), None);
+    let source_text = source.to_string_lossy();
+    let target_text = target.to_string_lossy();
+    let expected = [source_text.as_ref(), "مسار الحفظ المقصود:", target_text.as_ref()];
+    let copy = UiAction::RescueOfflineProfile(0);
+    let blocked = [UiAction::RescueOfflineProfile(1)];
+    for (w, h) in [(820.0, 560.0), (640.0, 460.0)] {
+        state.set_current_scroll(0.0);
+        assert_default_scene_exact(&mut native, &state, w, h);
+        let small = check_real_scene_scroll(&mut native, &wic, &mut state, w, h, 150.0,
+            &expected, &copy, &blocked);
+        let large = check_real_scene_scroll(&mut native, &wic, &mut state, w, h, 225.0,
+            &expected, &copy, &blocked);
+        assert!(large > small);
+        println!("ACTUAL_RESCUE_SCENE_REVIEW_PASS width={w} height150={small} height225={large}");
+        state.set_current_scroll(0.0);
+        assert_default_scene_exact(&mut native, &state, w, h);
+    }
+    state.rescue_source_drive = "G".into();
+    let (scene, runs) = prepared_app_scene(&mut native, &state, 640.0, 460.0, 225.0, None);
+    assert!(scene.hits.iter().all(|h| !matches!(h.action, UiAction::RescueOfflineProfile(_))));
+    render_prepared_app_scene(&mut native, &wic, &scene, &runs).unwrap();
+}
+
+#[test]
+fn actual_scaled_scene_withholds_hits_if_measure_or_paired_layout_missing() {
+    use crate::state::archive_test_drive;
+    use crate::state::TransferSubTab;
+    let (_com, mut native, wic) = headless();
+    let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+    state.tab = ActiveTab::Transfer;
+    state.transfer_subtab = TransferSubTab::BackupRestore;
+    state.transfer_loaded = true;
+    state.appmove_target_drive = "H".into();
+    state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("H")], false);
+    state.confirm_archive_destination("H");
+    for percent in [150.0, 225.0] {
+        let (blocked, runs) = prepared_app_scene(&mut native, &state, 640.0, 460.0,
+            percent, Some(TransferTextRole::ArchivePrivacyWarning));
+        assert!(blocked.hits.iter().all(|h| !matches!(h.action, UiAction::CreatePersonalBackup(_) | UiAction::ConfirmArchiveTarget(_))));
+        assert!(blocked.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. }
+            if text == "تعذّر عرض تفاصيل العملية. العملية غير متاحة.")));
+        render_prepared_app_scene(&mut native, &wic, &blocked, &runs).unwrap();
+        let (scene, complete) = prepared_app_scene(&mut native, &state, 640.0, 460.0, percent, None);
+        assert!(!complete.is_empty());
+        assert!(render_prepared_app_scene(&mut native, &wic, &scene, &[]).is_err());
+        unsafe {
+            assert!(render_scene_to_bitmap(&mut native, &wic, &scene, 640, 460).is_err());
+        }
+    }
+    println!("ACTUAL_TRANSFER_SCENE_MISSING_EVIDENCE_REFUSED");
 }

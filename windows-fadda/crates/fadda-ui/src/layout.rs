@@ -6,6 +6,10 @@
 
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
+use crate::transfer_text_flow::{
+    measure_safety_flow, MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale,
+    TransferTextRole, TransferTextStyle,
+};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
     StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
@@ -289,6 +293,14 @@ pub enum DrawCmd {
         align: TextAlign,
         valign: VAlign,
         wrap: bool,
+    },
+    /// Prepared native text uses the padded outer rectangle. Only the opt-in
+    /// measured Transfer scene may emit it; the baseline renderer has none.
+    MeasuredTransferText {
+        text: String,
+        rect: Rect,
+        style: TransferTextStyle,
+        color: Color,
     },
     PushClip(Rect),
     PopClip,
@@ -650,6 +662,11 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
     )
 }
 
+struct TransferMeasure<'a> {
+    scale: TextScale,
+    measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
+}
+
 struct Builder<'a> {
     p: Palette,
     advisory_controls: Option<Rect>,
@@ -661,6 +678,7 @@ struct Builder<'a> {
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    transfer_measure: Option<TransferMeasure<'a>>,
 }
 
 impl<'a> Builder<'a> {
@@ -676,6 +694,7 @@ impl<'a> Builder<'a> {
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
             duplicate_entry: None,
+            transfer_measure: None,
         }
     }
 
@@ -820,6 +839,75 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Uses already-checked measuring geometry and records the exact text
+    /// command for the paired native layout. Never turn an incomplete readout
+    /// into an actionable hit.
+    fn transfer_safety_card(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        rows: &[SafetyText<'_>],
+        action: SafetyAction<'_>,
+        fill: Color,
+    ) -> f32 {
+        let Some(ctx) = self.transfer_measure.as_mut() else {
+            return y;
+        };
+        let measured = measure_safety_flow(rows, Some(action), ctx.scale, w, |request| {
+            (ctx.measure)(request)
+        });
+        let Ok(flow) = measured else {
+            let blocked = Rect::new(x, y, w, 64.0);
+            self.card(blocked);
+            self.text(
+                "تعذّر عرض تفاصيل العملية. العملية غير متاحة.",
+                Rect::new(x + 14.0, y + 8.0, w - 28.0, 48.0),
+                13.0, TextWeight::SemiBold, self.p.warning_fg, true,
+                TextAlign::Right, VAlign::Top, true,
+            );
+            return blocked.bottom() + 12.0;
+        };
+        let shifted = |rect: Rect| Rect::new(rect.x + x, rect.y + y, rect.w, rect.h);
+        self.card(shifted(flow.card));
+        for placed in &flow.text {
+            let color = if matches!(placed.role,
+                TransferTextRole::ArchivePrivacyWarning |
+                TransferTextRole::ArchiveFidelityNote |
+                TransferTextRole::RescueDestinationWarning) {
+                self.p.warning_fg
+            } else {
+                self.p.ink
+            };
+            self.cmds.push(DrawCmd::MeasuredTransferText {
+                text: placed.text.to_owned(), rect: shifted(placed.rect),
+                style: placed.style, color,
+            });
+        }
+        if let Some(placed) = &flow.action {
+            let rect = shifted(placed.rect);
+            let fully_visible = self.clip_rect
+                .is_none_or(|clip| clip.intersect(rect) == Some(rect));
+            let enabled = placed.enabled;
+            let color = if !enabled { self.p.track }
+                else if fully_visible && (self.is_hovered(placed.identity) || self.is_pressed(placed.identity)) {
+                    self.p.accent_hover
+                } else { fill };
+            self.fill_rounded(rect, 9.0, color);
+            self.cmds.push(DrawCmd::MeasuredTransferText {
+                text: placed.label.text.to_owned(), rect: shifted(placed.label.rect),
+                style: placed.label.style,
+                color: if enabled { Color::WHITE } else { self.p.muted },
+            });
+            // Only a fully visible, already eligible existing action receives
+            // a pointer target; never a readout or a partial/clipped button.
+            if enabled && fully_visible {
+                self.push_pointer_hit(rect, placed.identity.clone());
+            }
+        }
+        y + flow.card.h + 12.0
+    }
+
     fn badge(&mut self, rect: Rect, label: &str, bg: Color, fg: Color, rtl: bool) {
         self.fill_rounded(rect, rect.h * 0.5, bg);
         self.text(
@@ -885,23 +973,52 @@ pub fn build_scene(
     pressed: Option<&UiAction>,
 ) -> Scene {
     let scroll = state.current_scroll();
-    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
+    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll, None);
     if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
         // A scope change or resize can shrink the page. Render and hit-test from the
         // same clamped geometry immediately, even when the animation timer is idle.
-        build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll)
+        build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll, None)
     } else {
         scene
     }
 }
 
-fn build_scene_at_scroll(
+/// Explicit snapshot route; no operating-system setting is read here.
+/// All normal 100% and unsupported-tab calls use the exact baseline scene.
+pub fn build_transfer_scene_with_measurement<'a>(
     state: &AppState,
     width: f32,
     height: f32,
-    hovered: Option<&UiAction>,
-    pressed: Option<&UiAction>,
+    hovered: Option<&'a UiAction>,
+    pressed: Option<&'a UiAction>,
+    scale: TextScale,
+    measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
+) -> Scene {
+    if scale == TextScale::from_percent(100.0).unwrap()
+        || state.tab != ActiveTab::Transfer
+        || !matches!(state.transfer_subtab, TransferSubTab::BackupRestore | TransferSubTab::DataRescue)
+    {
+        return build_scene(state, width, height, hovered, pressed);
+    }
+    let scroll = state.current_scroll();
+    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll,
+        Some(TransferMeasure { scale, measure: &mut *measure }));
+    if scroll > scene.max_scroll {
+        build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll,
+            Some(TransferMeasure { scale, measure: &mut *measure }))
+    } else {
+        scene
+    }
+}
+
+fn build_scene_at_scroll<'a>(
+    state: &AppState,
+    width: f32,
+    height: f32,
+    hovered: Option<&'a UiAction>,
+    pressed: Option<&'a UiAction>,
     raw_scroll: f32,
+    transfer_measure: Option<TransferMeasure<'a>>,
 ) -> Scene {
     let w = width.max(640.0);
     let h = height.max(460.0);
@@ -912,6 +1029,7 @@ fn build_scene_at_scroll(
         Palette::for_theme(state.theme)
     };
     let mut b = Builder::new(p, hovered, pressed);
+    b.transfer_measure = transfer_measure;
 
     // Full canvas background
     b.cmds.push(DrawCmd::FillRect {
@@ -4681,93 +4799,6 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 }
             });
 
-            const FIDELITY_ROW_H: f32 = 32.0;
-            let hero = Rect::new(x, y, w, 150.0 + FIDELITY_ROW_H);
-            b.card(hero);
-            let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
-            b.text(
-                "اعمل نسخة من ملفاتك",
-                right_line(10.0, 24.0),
-                16.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
-                right_line(39.0, 36.0),
-                13.0,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Top,
-                true,
-            );
-            b.text(
-                "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.",
-                right_line(76.0, FIDELITY_ROW_H),
-                12.0,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Top,
-                true,
-            );
-            b.text(
-                "ملف النسخة غير مشفّر. احفظه في مكان خاص.",
-                right_line(76.0 + FIDELITY_ROW_H, 20.0),
-                12.0,
-                TextWeight::SemiBold,
-                p.warning_fg,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                true,
-            );
-            b.text(
-                if candidate.is_some() && reviewed.is_none() {
-                    "مكان مقترح للنسخة"
-                } else {
-                    "مكان حفظ النسخة الجاية"
-                },
-                Rect::new(
-                    hero.x + 192.0,
-                    hero.y + 98.0 + FIDELITY_ROW_H,
-                    hero.w - 208.0,
-                    19.0,
-                ),
-                12.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                preview_dirs.as_ref().map_or_else(
-                    || "مفيش وجهة محددة".into(),
-                    |(save_dir, _)| save_dir.to_string_lossy(),
-                ),
-                Rect::new(
-                    hero.x + 192.0,
-                    hero.y + 120.0 + FIDELITY_ROW_H,
-                    hero.w - 208.0,
-                    18.0,
-                ),
-                12.0,
-                TextWeight::Regular,
-                p.ink,
-                preview_dirs.is_none(),
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
             let (create_label, create_action) = if let Some(target) = reviewed {
                 (
                     "إنشاء نسخة ملفات",
@@ -4779,21 +4810,135 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     UiAction::ConfirmArchiveTarget(candidate.unwrap_or_default().to_owned()),
                 )
             };
-            b.button(
-                Rect::new(hero.x + 16.0, hero.y + 100.0 + FIDELITY_ROW_H, 160.0, 36.0),
-                if state.transfer_busy {
-                    "جارٍ العمل..."
+            if b.transfer_measure.is_some() {
+                use TransferTextRole::*;
+                let target_label = if candidate.is_some() && reviewed.is_none() {
+                    "مكان مقترح للنسخة"
                 } else {
-                    create_label
-                },
-                p.accent,
-                p.accent_hover,
-                Color::WHITE,
-                None,
-                !state.transfer_busy && candidate.is_some(),
-                create_action,
-            );
-            y += hero.h + 12.0;
+                    "مكان حفظ النسخة الجاية"
+                };
+                let target_path = preview_dirs.as_ref().map(|(save_dir, _)| save_dir.to_string_lossy());
+                let rows = [
+                    SafetyText { role: CardTitle, text: "اعمل نسخة من ملفاتك" },
+                    SafetyText { role: Body, text: "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك." },
+                    SafetyText { role: ArchiveFidelityNote, text: "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية." },
+                    SafetyText { role: ArchivePrivacyWarning, text: "ملف النسخة غير مشفّر. احفظه في مكان خاص." },
+                    SafetyText { role: ArchivePathLabel, text: target_label },
+                    SafetyText {
+                        role: if target_path.is_some() { ArchivePath } else { Body },
+                        text: target_path.as_deref().unwrap_or("مفيش وجهة محددة"),
+                    },
+                ];
+                let action = SafetyAction {
+                    label: if state.transfer_busy { "جارٍ العمل..." } else { create_label },
+                    action: &create_action,
+                    enabled: !state.transfer_busy && candidate.is_some(),
+                };
+                y = b.transfer_safety_card(x, y, w, &rows, action, p.accent);
+            } else {
+                const FIDELITY_ROW_H: f32 = 32.0;
+                let hero = Rect::new(x, y, w, 150.0 + FIDELITY_ROW_H);
+                b.card(hero);
+                let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
+                b.text(
+                    "اعمل نسخة من ملفاتك",
+                    right_line(10.0, 24.0),
+                    16.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
+                    right_line(39.0, 36.0),
+                    13.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
+                );
+                b.text(
+                    "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.",
+                    right_line(76.0, FIDELITY_ROW_H),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
+                );
+                b.text(
+                    "ملف النسخة غير مشفّر. احفظه في مكان خاص.",
+                    right_line(76.0 + FIDELITY_ROW_H, 20.0),
+                    12.0,
+                    TextWeight::SemiBold,
+                    p.warning_fg,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    true,
+                );
+                b.text(
+                    if candidate.is_some() && reviewed.is_none() {
+                        "مكان مقترح للنسخة"
+                    } else {
+                        "مكان حفظ النسخة الجاية"
+                    },
+                    Rect::new(
+                        hero.x + 192.0,
+                        hero.y + 98.0 + FIDELITY_ROW_H,
+                        hero.w - 208.0,
+                        19.0,
+                    ),
+                    12.0,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    preview_dirs.as_ref().map_or_else(
+                        || "مفيش وجهة محددة".into(),
+                        |(save_dir, _)| save_dir.to_string_lossy(),
+                    ),
+                    Rect::new(
+                        hero.x + 192.0,
+                        hero.y + 120.0 + FIDELITY_ROW_H,
+                        hero.w - 208.0,
+                        18.0,
+                    ),
+                    12.0,
+                    TextWeight::Regular,
+                    p.ink,
+                    preview_dirs.is_none(),
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.button(
+                    Rect::new(hero.x + 16.0, hero.y + 100.0 + FIDELITY_ROW_H, 160.0, 36.0),
+                    if state.transfer_busy {
+                        "جارٍ العمل..."
+                    } else {
+                        create_label
+                    },
+                    p.accent,
+                    p.accent_hover,
+                    Color::WHITE,
+                    None,
+                    !state.transfer_busy && candidate.is_some(),
+                    create_action,
+                );
+                y += hero.h + 12.0;
+            }
 
             let count = state.backups.len();
             let row_h = 74.0;
@@ -4813,7 +4958,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                if state.archive_refresh_pending() {
+                if b.transfer_measure.is_some() && count > 0 {
+                    "مراجعة الاستعادة بحجم النص ده غير متاحة في مسار العرض التجريبي."
+                } else if state.archive_refresh_pending() {
                     "جارٍ تحديث الأقراص وقائمة النسخ..."
                 } else if !state.transfer_loaded && state.transfer_busy {
                     "جارٍ تحميل قائمة النسخ..."
@@ -4881,7 +5028,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         p.ghost_hover,
                         p.success_fg,
                         Some(p.success_fg),
-                        !state.transfer_busy && reviewed.is_some(),
+                        !state.transfer_busy && reviewed.is_some() && b.transfer_measure.is_none(),
                         UiAction::RestoreBackup(
                             bk.archive_path.clone(),
                             reviewed.unwrap_or_default().to_owned(),
@@ -5117,114 +5264,147 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     fadda_mover::preview_rescue_destination(entry).ok()
                 })
                 .collect();
-            let preview_count = previews.iter().filter(|target| target.is_some()).count();
-            let card = Rect::new(
-                x,
-                y,
-                w,
-                if count == 0 {
-                    94.0
+            if b.transfer_measure.is_some() && count > 0 {
+                use TransferTextRole::*;
+                let destination_message = if !destination_visible {
+                    "قرص الحفظ G: غير متاح."
+                } else if source_is_destination {
+                    "اختار مصدر غير G: للحفظ."
                 } else {
-                    count as f32 * row_h + preview_count as f32 * preview_h
-                },
-            );
-            b.card(card);
-            if count == 0 {
-                b.text(
-                    "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
-                    Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
-                    13.0,
-                    TextWeight::Regular,
-                    p.muted,
-                    true,
-                    TextAlign::Center,
-                    VAlign::Center,
-                    false,
-                );
-            } else {
-                let mut ry = card.y;
+                    "الحفظ في مجلد جديد:"
+                };
                 for (i, entry) in state.offline_profiles.iter().enumerate() {
-                    if i > 0 {
-                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                    let source = entry.source_path.to_string_lossy();
+                    let summary = format!("{} ({} ملف)", format_bytes_human(entry.size_bytes), entry.file_count);
+                    let mut rows = vec![
+                        SafetyText { role: RescueDestinationWarning, text: destination_message },
+                        SafetyText { role: RescueDestinationRoot, text: fadda_mover::RESCUE_DESTINATION_ROOT },
+                        SafetyText { role: Body, text: &entry.folder_label_ar },
+                        SafetyText { role: Body, text: &summary },
+                        SafetyText { role: RescueSourcePath, text: &source },
+                    ];
+                    let target = previews[i].as_ref().map(|target| target.to_string_lossy());
+                    if let Some(target) = target.as_deref() {
+                        rows.push(SafetyText { role: RescuePathLabel, text: "مسار الحفظ المقصود:" });
+                        rows.push(SafetyText { role: RescueTargetPath, text: target });
                     }
-                    b.button(
-                        Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
-                        "نسخ إلى G:",
-                        p.success_btn,
-                        Color::rgb(12, 102, 52),
-                        Color::WHITE,
-                        None,
-                        state.rescue_copy_target(entry).is_some(),
-                        UiAction::RescueOfflineProfile(i),
-                    );
+                    let identity = UiAction::RescueOfflineProfile(i);
+                    let action = SafetyAction {
+                        label: "نسخ إلى G:", action: &identity,
+                        enabled: state.rescue_copy_target(entry).is_some(),
+                    };
+                    y = b.transfer_safety_card(x, y, w, &rows, action, p.success_btn);
+                }
+            } else {
+                let preview_count = previews.iter().filter(|target| target.is_some()).count();
+                let card = Rect::new(
+                    x,
+                    y,
+                    w,
+                    if count == 0 {
+                        94.0
+                    } else {
+                        count as f32 * row_h + preview_count as f32 * preview_h
+                    },
+                );
+                b.card(card);
+                if count == 0 {
                     b.text(
-                        format!(
-                            "{} ({} ملف)",
-                            format_bytes_human(entry.size_bytes),
-                            entry.file_count
-                        ),
-                        Rect::new(card.x + 140.0, ry, 140.0, row_h),
-                        12.0,
-                        TextWeight::SemiBold,
-                        p.ink,
-                        true,
-                        TextAlign::Left,
-                        VAlign::Center,
-                        false,
-                    );
-                    let nx = card.x + 288.0;
-                    let nw = (card.right() - 16.0 - nx).max(100.0);
-                    b.text(
-                        &entry.folder_label_ar,
-                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
+                        Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
                         13.0,
-                        TextWeight::SemiBold,
-                        p.ink,
-                        true,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        false,
-                    );
-                    b.text(
-                        entry.source_path.to_string_lossy().as_ref(),
-                        Rect::new(nx, ry + 34.0, nw, 18.0),
-                        11.0,
                         TextWeight::Regular,
                         p.muted,
-                        false,
-                        TextAlign::Right,
+                        true,
+                        TextAlign::Center,
                         VAlign::Center,
                         false,
                     );
-                    if let Some(target) = &previews[i] {
+                } else {
+                    let mut ry = card.y;
+                    for (i, entry) in state.offline_profiles.iter().enumerate() {
+                        if i > 0 {
+                            b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                        }
+                        b.button(
+                            Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
+                            "نسخ إلى G:",
+                            p.success_btn,
+                            Color::rgb(12, 102, 52),
+                            Color::WHITE,
+                            None,
+                            state.rescue_copy_target(entry).is_some(),
+                            UiAction::RescueOfflineProfile(i),
+                        );
                         b.text(
-                            "مسار الحفظ المقصود:",
-                            Rect::new(card.x + 14.0, ry + row_h, card.w - 28.0, 18.0),
-                            11.0,
-                            TextWeight::Regular,
-                            p.muted,
+                            format!(
+                                "{} ({} ملف)",
+                                format_bytes_human(entry.size_bytes),
+                                entry.file_count
+                            ),
+                            Rect::new(card.x + 140.0, ry, 140.0, row_h),
+                            12.0,
+                            TextWeight::SemiBold,
+                            p.ink,
+                            true,
+                            TextAlign::Left,
+                            VAlign::Center,
+                            false,
+                        );
+                        let nx = card.x + 288.0;
+                        let nw = (card.right() - 16.0 - nx).max(100.0);
+                        b.text(
+                            &entry.folder_label_ar,
+                            Rect::new(nx, ry + 10.0, nw, 22.0),
+                            13.0,
+                            TextWeight::SemiBold,
+                            p.ink,
                             true,
                             TextAlign::Right,
                             VAlign::Center,
                             false,
                         );
                         b.text(
-                            target.to_string_lossy().as_ref(),
-                            Rect::new(card.x + 14.0, ry + row_h + 19.0, card.w - 28.0, 31.0),
+                            entry.source_path.to_string_lossy().as_ref(),
+                            Rect::new(nx, ry + 34.0, nw, 18.0),
                             11.0,
-                            TextWeight::SemiBold,
-                            p.ink,
+                            TextWeight::Regular,
+                            p.muted,
                             false,
-                            TextAlign::Left,
-                            VAlign::Top,
-                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
                         );
-                        ry += preview_h;
+                        if let Some(target) = &previews[i] {
+                            b.text(
+                                "مسار الحفظ المقصود:",
+                                Rect::new(card.x + 14.0, ry + row_h, card.w - 28.0, 18.0),
+                                11.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                TextAlign::Right,
+                                VAlign::Center,
+                                false,
+                            );
+                            b.text(
+                                target.to_string_lossy().as_ref(),
+                                Rect::new(card.x + 14.0, ry + row_h + 19.0, card.w - 28.0, 31.0),
+                                11.0,
+                                TextWeight::SemiBold,
+                                p.ink,
+                                false,
+                                TextAlign::Left,
+                                VAlign::Top,
+                                true,
+                            );
+                            ry += preview_h;
+                        }
+                        ry += row_h;
                     }
-                    ry += row_h;
                 }
+                y += card.h + 12.0;
             }
-            y += card.h + 12.0;
         }
         TransferSubTab::ProductKeys => {
             let bar = Rect::new(x, y, w, 62.0);

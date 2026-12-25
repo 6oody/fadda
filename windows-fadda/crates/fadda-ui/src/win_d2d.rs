@@ -16,6 +16,7 @@ use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
 };
 use crate::startup_placement::{fit_startup_window, StartupWorkArea};
+use crate::transfer_text_flow::TransferTextStyle;
 use crate::state::{
     spawn_desktop_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend,
     DesktopWorkerMessage, StatusBanner, StatusTone, ThemeMode, UndeleteActivity, WorkerCmd,
@@ -441,7 +442,24 @@ impl D2dResources {
         rt: &ID2D1RenderTarget,
         brush: &ID2D1SolidColorBrush,
         scene: &Scene,
-    ) {
+    ) -> bool {
+        self.render_scene_with_measured(rt, brush, scene, None)
+    }
+
+    // The explicit measured scene arrives with prevalidated, scene-scoped
+    // layouts. No fallback to an unmeasured/clipped Text command is allowed.
+    #[allow(clippy::type_complexity)]
+    fn render_scene_with_measured(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        scene: &Scene,
+        mut prepared: Option<&mut dyn FnMut(&ID2D1RenderTarget, &ID2D1SolidColorBrush,
+            &str, Rect, TransferTextStyle, Color)>,
+    ) -> bool {
+        if prepared.is_none() && scene.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { .. })) {
+            return false;
+        }
         unsafe {
             for cmd in &scene.cmds {
                 match cmd {
@@ -558,6 +576,13 @@ impl D2dResources {
                             }
                         }
                     }
+                    DrawCmd::MeasuredTransferText { text, rect, style, color } => {
+                        // Caller preflights all commands before BeginDraw;
+                        // the same prepared layout checked by measurement.
+                        if let Some(draw) = prepared.as_deref_mut() {
+                            draw(rt, brush, text, *rect, *style, *color);
+                        }
+                    }
                     DrawCmd::PushClip(rect) => {
                         let r = to_d2d_rect(*rect);
                         rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -568,6 +593,7 @@ impl D2dResources {
                 }
             }
         }
+        true
     }
 }
 
@@ -1003,16 +1029,17 @@ impl WindowHost {
                 }
 
                 let mut recreate = false;
+                let mut scene_valid = true;
                 if let (Some(rt), Some(brush)) = (&self.render_target, &self.brush) {
                     rt.BeginDraw();
-                    self.d2d.render_scene(rt, brush, &scene);
+                    scene_valid = self.d2d.render_scene(rt, brush, &scene);
                     if let Err(err) = rt.EndDraw(None, None) {
                         if err.code() == D2DERR_RECREATE_TARGET {
                             recreate = true;
                         }
                     }
                 }
-                self.last_scene = Some(scene);
+                self.last_scene = scene_valid.then_some(scene);
                 if recreate {
                     self.discard_render_target();
                     self.invalidate();
@@ -2541,9 +2568,10 @@ unsafe fn render_scene_to_bitmap(
         .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
 
     rt.BeginDraw();
-    d2d.render_scene(&rt, &brush, scene);
+    let rendered = d2d.render_scene(&rt, &brush, scene);
     rt.EndDraw(None, None)
         .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
+    if !rendered { return Err("Prepared Transfer layout unavailable".into()); }
     Ok(bitmap)
 }
 
