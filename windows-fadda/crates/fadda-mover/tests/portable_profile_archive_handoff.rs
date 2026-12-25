@@ -546,3 +546,386 @@ fn windows_hosted_real_jq_launches_with_restored_startup_library() {
     // activation, off-host migration or network is claimed by this local fixture.
     println!("REAL_JQ_PORTABLE_ARCHIVE_PASS files=4 logical_bytes={} exe_sha256={} startup_sha256={} jq_notice_sha256={} onig_notice_sha256={} archive_sha256={} exact_receiver_bytes=true empty_receiver_before=true same_exe_missing_library_control=true receiver_launch=true expected_startup_function=true installed_public_source_unchanged=true owned_source_unchanged=true app_installation=not_performed activation=not_verified same_host=true public_artifact=false", logical_bytes, JQ_SHA256, sha256_hex(JQ_CONFIG_BYTES), sha256_hex(JQ_COPYING_BYTES), sha256_hex(JQ_ONIG_COPYING_BYTES), sha256_hex(&archive_before));
 }
+
+
+// Reused strict prior boot/UUID/runner conjunction, matching the hosted witness script.
+fn required_env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("required hosted fixture variable: {name}"))
+}
+
+fn is_hex_digest(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostedBootWitness {
+    registration: u64,
+    boot_sha: String,
+    uuid_sha: String,
+}
+
+fn distinct_boot_witnesses(producer: &HostedBootWitness, receiver: &HostedBootWitness) -> bool {
+    producer.registration > 0
+        && receiver.registration > 0
+        && producer.registration != receiver.registration
+        && is_hex_digest(&producer.boot_sha, 64)
+        && is_hex_digest(&receiver.boot_sha, 64)
+        && is_hex_digest(&producer.uuid_sha, 64)
+        && is_hex_digest(&receiver.uuid_sha, 64)
+        && producer.boot_sha != receiver.boot_sha
+        && producer.uuid_sha != receiver.uuid_sha
+}
+
+#[test]
+fn boot_witness_contract_requires_distinct_registration_boot_and_uuid() {
+    // Synthetic digest-shaped strings, not machine identifiers.
+    let a = HostedBootWitness { registration: 1, boot_sha: "a".repeat(64), uuid_sha: "b".repeat(64) };
+    let b = HostedBootWitness { registration: 2, boot_sha: "c".repeat(64), uuid_sha: "d".repeat(64) };
+    assert!(distinct_boot_witnesses(&a, &b));
+    let mut bad = b.clone();
+    bad.registration = a.registration;
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.boot_sha = a.boot_sha.clone();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.uuid_sha = a.uuid_sha.clone();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.boot_sha.clear();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.uuid_sha = "not-a-digest".into();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.registration = 0;
+    assert!(!distinct_boot_witnesses(&a, &bad));
+}
+
+fn hosted_job_identity(expected_job: &str) -> (String, String, String, HostedBootWitness) {
+    assert_eq!(required_env("GITHUB_JOB"), expected_job);
+    let head = required_env("GITHUB_SHA");
+    assert!(is_hex_digest(&head, 40));
+    let run = required_env("GITHUB_RUN_ID");
+    let attempt = required_env("GITHUB_RUN_ATTEMPT");
+    for part in [&run, &attempt] {
+        assert!(!part.is_empty() && part.len() <= 32 && part.bytes().all(|b| b.is_ascii_digit()));
+    }
+    // Hostname-only gate was blocked on the earlier branch. This explicitly
+    // versioned gate receives independent boot and UUID hashes from the local
+    // documented CIM probe, plus platform runner registration from runner.name.
+    // The workflow must probe twice for stability and cross-check registrations
+    // against platform run-job metadata. No raw machine identifier is carried.
+    let witness = HostedBootWitness {
+        registration: required_env("FADDA_LOCAL_RUNNER_REGISTRATION").parse::<u64>().unwrap(),
+        boot_sha: required_env("FADDA_LOCAL_BOOT_SHA"),
+        uuid_sha: required_env("FADDA_LOCAL_UUID_SHA"),
+    };
+    assert!(witness.registration > 0 && is_hex_digest(&witness.boot_sha, 64) && is_hex_digest(&witness.uuid_sha, 64));
+    (head, run, attempt, witness)
+}
+
+
+
+// Settings-only real jq handoff between independent standard hosted environments.
+// Independently verified preinstalled official binary in each job: NO binary,
+// notices, account, installed tree, or actual user configuration in the artifact.
+const JQ_TWO_JOB_REF: &str = "refs/heads/dot/fadda-jq-settings-two-job-review-20261225";
+const JQ_TWO_ARCHIVE: &str = "jq-settings.faddabak";
+const JQ_TWO_MANIFEST: &str = "manifest.txt";
+const JQ_TWO_LABEL: &str = "إعداد تجريبي فقط لبرنامج محمول حقيقي";
+const JQ_TWO_HOME: &str = "PortableJqHome";
+const JQ_TWO_LIMIT: u64 = 4096;
+const JQ_CONFIG_SHA: &str = "89b70d826113ee731975f1d13a55d44f1fed35d78faaf7a6cfa272cfa11cc06d";
+const JQ_NOTICE_LF_SHA: &str = "ad2b4a266b2268939c1446979759706077421cf906a203aa188c6f396e8cfd74";
+const JQ_NOTICE_CRLF_SHA: &str = "db628a43d1dd429c72fc3b6bf7be410a2009118559067ff92b4114ed13df5676";
+const JQ_ONIG_LF_SHA: &str = "70ba5469ea0bab6e18a32d7009068f996503168d27be57747e08da34337ff26f";
+const JQ_ONIG_CRLF_SHA: &str = "0dff717fb611b9c9bd9776a5df9c4e029030f8dbc023b77f3678cf495495b933";
+
+fn exact_jq_notice_digests(jq: &str, onig: &str) -> bool {
+    (jq == JQ_NOTICE_LF_SHA || jq == JQ_NOTICE_CRLF_SHA)
+        && (onig == JQ_ONIG_LF_SHA || onig == JQ_ONIG_CRLF_SHA)
+}
+
+#[test]
+fn jq_settings_only_contract_rejects_other_app_config_notice_digests() {
+    for (jq, onig) in [(JQ_NOTICE_LF_SHA, JQ_ONIG_LF_SHA), (JQ_NOTICE_CRLF_SHA, JQ_ONIG_CRLF_SHA),
+        (JQ_NOTICE_LF_SHA, JQ_ONIG_CRLF_SHA), (JQ_NOTICE_CRLF_SHA, JQ_ONIG_LF_SHA)] {
+        assert!(exact_jq_notice_digests(jq, onig));
+    }
+    assert!(!exact_jq_notice_digests(JQ_SHA256, JQ_ONIG_LF_SHA));
+    assert!(!exact_jq_notice_digests(JQ_NOTICE_LF_SHA, JQ_CONFIG_SHA));
+    assert_eq!(sha256_hex(JQ_CONFIG_BYTES), JQ_CONFIG_SHA);
+    let mut wrong = JQ_CONFIG_BYTES.to_vec();
+    wrong[0] ^= 1;
+    assert_ne!(sha256_hex(&wrong), JQ_CONFIG_SHA);
+    assert!(!admits_pinned_jq_release(&vec![0; JQ_SIZE as usize]));
+}
+
+struct VerifiedHostedJq {
+    exe: PathBuf,
+    canonical_parent: PathBuf,
+    bytes: Vec<u8>,
+    modified: SystemTime,
+    jq_notice_sha: String,
+    onig_notice_sha: String,
+}
+
+fn verify_independently_preinstalled_jq() -> VerifiedHostedJq {
+    // Same exact preinstalled executable scope as the successful local fixture.
+    // This helper does not copy it anywhere, use a shim, read a real profile,
+    // download, or run anything before exact provenance/notice checks.
+    let public_parent = PathBuf::from(r"C:\ProgramData\chocolatey\lib\jq\tools");
+    assert!(std::env::var("ChocolateyInstall").is_ok_and(|p| p.eq_ignore_ascii_case(r"C:\ProgramData\chocolatey")),
+        "BLOCKED_JQ: standard hosted package root not established");
+    for ancestor in public_parent.ancestors() { ordinary_dir(ancestor); }
+    let canonical_parent = fs::canonicalize(&public_parent).expect("BLOCKED_JQ: exact public package path missing");
+    assert_eq!(disk_letter(&canonical_parent, true), b'C');
+    let exe = public_parent.join(JQ_EXE);
+    let metadata = fs::symlink_metadata(&exe).expect("BLOCKED_JQ: independent preinstalled executable unavailable");
+    assert!(metadata.is_file() && metadata.file_attributes() & REPARSE_POINT == 0);
+    assert_eq!(metadata.len(), JQ_SIZE, "BLOCKED_JQ: official release size differs");
+    let modified = metadata.modified().unwrap();
+    let bytes = read_bounded_regular(&exe, &canonical_parent, JQ_SIZE);
+    assert!(admits_pinned_jq_release(&bytes), "BLOCKED_JQ: independent public executable is not exact official release");
+    let jq_notice_sha = sha256_hex(JQ_COPYING_BYTES);
+    let onig_notice_sha = sha256_hex(JQ_ONIG_COPYING_BYTES);
+    assert!(exact_jq_notice_digests(&jq_notice_sha, &onig_notice_sha),
+        "BLOCKED_JQ: pinned upstream notice bytes not established");
+    VerifiedHostedJq { exe, canonical_parent, bytes, modified, jq_notice_sha, onig_notice_sha }
+}
+
+fn require_public_jq_unchanged(jq: &VerifiedHostedJq) {
+    assert!(read_bounded_regular(&jq.exe, &jq.canonical_parent, JQ_SIZE) == jq.bytes,
+        "independent public executable changed");
+    assert_eq!(fs::metadata(&jq.exe).unwrap().modified().unwrap(), jq.modified);
+}
+
+fn jq_two_child(
+    owned_root: &Path, canonical_root: &Path, run: &str, attempt: &str,
+    kind: &str, create: bool,
+) -> (PathBuf, PathBuf) {
+    assert!(matches!(kind, "carrier" | "receiver"));
+    let temp = owned_root.parent().unwrap();
+    let canonical_temp = canonical_root.parent().unwrap();
+    let name = format!("fadda-real-jq-settings-{kind}-{run}-{attempt}");
+    if create {
+        fresh_child(temp, canonical_temp, &name)
+    } else {
+        let path = temp.join(name);
+        ordinary_dir(&path);
+        let canonical = fs::canonicalize(&path).unwrap();
+        assert_eq!(canonical.parent(), Some(canonical_temp));
+        (path, canonical)
+    }
+}
+
+fn jq_exact_child(parent: &Path, canonical_parent: &Path, name: &str) -> (PathBuf, PathBuf) {
+    assert_eq!(name, JQ_TWO_HOME);
+    let path = parent.join(name);
+    ordinary_dir(&path);
+    let canonical = fs::canonicalize(&path).unwrap();
+    assert_eq!(canonical.parent(), Some(canonical_parent));
+    (path, canonical)
+}
+
+#[test]
+#[ignore = "requires exact independent standard hosted Windows jq producer"]
+fn windows_hosted_real_jq_settings_producer() {
+    let (root, canonical_root) = owned_hosted_root(JQ_TWO_JOB_REF);
+    let (head, run, attempt, witness) = hosted_job_identity("producer");
+    let jq = verify_independently_preinstalled_jq();
+    let (sender, canonical_sender) = fresh_child(&root, &canonical_root, "producer-synthetic-home");
+    let (carrier, canonical_carrier) = jq_two_child(&root, &canonical_root, &run, &attempt, "carrier", true);
+    assert_entries(&sender, &[]);
+    assert_entries(&carrier, &[]);
+
+    // Producer owns the only synthetic input file. App itself remains outside
+    // sender and carrier, no application/package tree is traversed or copied.
+    let setting = sender.join(JQ_CONFIG);
+    write_new_fixture_file(&setting, JQ_CONFIG_BYTES);
+    assert_entries(&sender, &[JQ_CONFIG]);
+    let config = read_bounded_regular(&setting, &canonical_sender, 64);
+    assert_eq!(config.as_slice(), JQ_CONFIG_BYTES);
+    assert_eq!(sha256_hex(&config), JQ_CONFIG_SHA);
+    let modified = fs::metadata(&setting).unwrap().modified().unwrap();
+    require_jq_output(run_owned_jq(&jq.exe, &sender, true), JQ_RELEASE);
+    require_jq_output(run_owned_jq(&jq.exe, &sender, false), JQ_EXPECTED);
+    require_public_jq_unchanged(&jq);
+    assert_entries(&sender, &[JQ_CONFIG]);
+
+    let archive = carrier.join(JQ_TWO_ARCHIVE);
+    let created = create_backup_archive(&[(JQ_TWO_HOME.into(), sender.clone())], &archive, JQ_TWO_LABEL).unwrap();
+    assert_eq!((created.files_processed, created.total_bytes), (1, JQ_CONFIG_BYTES.len() as u64));
+    let header = inspect_backup_archive(&archive).unwrap();
+    assert_eq!(header.entry_count, 1);
+    assert_eq!(header.label, JQ_TWO_LABEL);
+    let archive_bytes = read_bounded_regular(&archive, &canonical_carrier, JQ_TWO_LIMIT);
+    let archive_sha = sha256_hex(&archive_bytes);
+    assert_entries(&carrier, &[JQ_TWO_ARCHIVE]);
+
+    let manifest = format!(concat!(
+        "schema=fadda-real-jq-settings-only-v1\nhead={head}\nrun={run}\nattempt={attempt}\n",
+        "producer_registration={registration}\nproducer_boot_sha256={boot}\nproducer_uuid_sha256={uuid}\n",
+        "archive_sha256={archive_sha}\narchive_bytes={archive_len}\napp_version={app_version}\n",
+        "app_sha256={app_sha}\napp_bytes={app_bytes}\nconfig_sha256={settings_sha}\nconfig_bytes={settings_bytes}\n",
+        "jq_notice_sha256={jq_notice}\nonig_notice_sha256={onig_notice}\nbinary_carried=false\n"
+    ),
+        head=head, run=run, attempt=attempt, registration=witness.registration,
+        boot=witness.boot_sha, uuid=witness.uuid_sha, archive_sha=archive_sha, archive_len=archive_bytes.len(),
+        app_version=JQ_RELEASE, app_sha=JQ_SHA256, app_bytes=JQ_SIZE,
+        settings_sha=JQ_CONFIG_SHA, settings_bytes=JQ_CONFIG_BYTES.len(),
+        jq_notice=jq.jq_notice_sha, onig_notice=jq.onig_notice_sha);
+    assert!(manifest.len() as u64 <= JQ_TWO_LIMIT);
+    let manifest_path = carrier.join(JQ_TWO_MANIFEST);
+    write_new_fixture_file(&manifest_path, manifest.as_bytes());
+    let manifest_bytes = read_bounded_regular(&manifest_path, &canonical_carrier, JQ_TWO_LIMIT);
+    assert_eq!(manifest_bytes, manifest.as_bytes());
+    let manifest_sha = sha256_hex(&manifest_bytes);
+    assert_entries(&carrier, &[JQ_TWO_ARCHIVE, JQ_TWO_MANIFEST]);
+    assert_entries(&sender, &[JQ_CONFIG]);
+    assert_eq!(read_bounded_regular(&setting, &canonical_sender, 64), config);
+    assert_eq!(fs::metadata(&setting).unwrap().modified().unwrap(), modified);
+    require_public_jq_unchanged(&jq);
+    println!("REAL_JQ_SETTINGS_PRODUCER_PASS registration={} boot_sha256={} uuid_sha256={} archive_sha256={} archive_bytes={} manifest_sha256={} app_sha256={} config_sha256={} jq_notice_sha256={} onig_notice_sha256={} config_bytes=34 files=1 binary_carried=false source_unchanged=true",
+        witness.registration, witness.boot_sha, witness.uuid_sha, archive_sha, archive_bytes.len(), manifest_sha, JQ_SHA256, JQ_CONFIG_SHA, jq.jq_notice_sha, jq.onig_notice_sha);
+}
+
+struct JqSettingsExpected {
+    head: String, run: String, attempt: String,
+    producer: HostedBootWitness, receiver: HostedBootWitness,
+    archive_sha: String, archive_bytes: u64, manifest_sha: String,
+    artifact_id: String, producer_jq_notice_sha: String, producer_onig_notice_sha: String,
+}
+
+fn jq_settings_expected() -> JqSettingsExpected {
+    let (head, run, attempt, receiver) = hosted_job_identity("consumer");
+    assert_eq!(required_env("FADDA_PRODUCER_HEAD"), head);
+    assert_eq!(required_env("FADDA_PRODUCER_RUN"), run);
+    assert_eq!(required_env("FADDA_PRODUCER_ATTEMPT"), attempt);
+    let producer = HostedBootWitness {
+        registration: required_env("FADDA_PRODUCER_REGISTRATION").parse().unwrap(),
+        boot_sha: required_env("FADDA_PRODUCER_BOOT_SHA"),
+        uuid_sha: required_env("FADDA_PRODUCER_UUID_SHA"),
+    };
+    assert!(distinct_boot_witnesses(&producer, &receiver), "distinct platform registration AND independent boot AND UUID evidence required");
+    let archive_sha = required_env("FADDA_PRODUCER_ARCHIVE_SHA");
+    let manifest_sha = required_env("FADDA_PRODUCER_MANIFEST_SHA");
+    for digest in [&archive_sha, &manifest_sha] { assert!(is_hex_digest(digest, 64)); }
+    let archive_bytes = required_env("FADDA_PRODUCER_ARCHIVE_BYTES").parse::<u64>().unwrap();
+    assert!(archive_bytes > 0 && archive_bytes <= JQ_TWO_LIMIT);
+    let artifact_id = required_env("FADDA_PRODUCER_ARTIFACT");
+    assert!(artifact_id.parse::<u64>().is_ok_and(|n| n > 0));
+    assert_eq!(required_env("FADDA_PRODUCER_APP_SHA"), JQ_SHA256);
+    assert_eq!(required_env("FADDA_PRODUCER_CONFIG_SHA"), JQ_CONFIG_SHA);
+    let producer_jq_notice_sha = required_env("FADDA_PRODUCER_JQ_NOTICE_SHA");
+    let producer_onig_notice_sha = required_env("FADDA_PRODUCER_ONIG_NOTICE_SHA");
+    assert!(exact_jq_notice_digests(&producer_jq_notice_sha, &producer_onig_notice_sha));
+    JqSettingsExpected { head, run, attempt, producer, receiver, archive_sha, archive_bytes, manifest_sha,
+        artifact_id, producer_jq_notice_sha, producer_onig_notice_sha }
+}
+
+#[test]
+#[ignore = "requires independent hosted Windows consumer before any artifact download"]
+fn windows_hosted_real_jq_settings_prepare_consumer() {
+    let (root, canonical_root) = owned_hosted_root(JQ_TWO_JOB_REF);
+    let expected = jq_settings_expected();
+    let jq = verify_independently_preinstalled_jq();
+    let (carrier, _) = jq_two_child(&root, &canonical_root, &expected.run, &expected.attempt, "carrier", true);
+    let (receiver, canonical_receiver) = jq_two_child(&root, &canonical_root, &expected.run, &expected.attempt, "receiver", true);
+    let (home, _) = fresh_child(&receiver, &canonical_receiver, JQ_TWO_HOME);
+    assert_entries(&carrier, &[]);
+    assert_entries(&receiver, &[JQ_TWO_HOME]);
+    assert_entries(&home, &[]);
+    // Same receiver HOME path is empty before download; app is already exact
+    // and must not provide the producer's synthetic startup function.
+    require_jq_output(run_owned_jq(&jq.exe, &home, true), JQ_RELEASE);
+    let missing = run_owned_jq(&jq.exe, &home, false);
+    assert!(!missing.status.success() && missing.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("fadda_lab_pref"));
+    assert_entries(&home, &[]);
+    require_public_jq_unchanged(&jq);
+    println!("REAL_JQ_SETTINGS_CONSUMER_READY receiver_registration={} producer_registration={} receiver_boot_sha256={} producer_boot_sha256={} receiver_uuid_sha256={} producer_uuid_sha256={} app_sha256={} jq_notice_sha256={} onig_notice_sha256={} distinct_evidence=true empty_home_before_download=true exact_app_preinstalled=true missing_function_control=true",
+        expected.receiver.registration, expected.producer.registration,
+        expected.receiver.boot_sha, expected.producer.boot_sha, expected.receiver.uuid_sha, expected.producer.uuid_sha,
+        JQ_SHA256, jq.jq_notice_sha, jq.onig_notice_sha);
+}
+
+fn parse_jq_settings_manifest(bytes: &[u8]) -> std::collections::BTreeMap<&str, &str> {
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert!(text.is_ascii() && text.ends_with('\n'));
+    let mut fields = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let (key, value) = line.split_once('=').expect("strict settings manifest field");
+        assert!(!value.is_empty() && fields.insert(key, value).is_none());
+    }
+    let keys = ["schema","head","run","attempt","producer_registration","producer_boot_sha256","producer_uuid_sha256",
+        "archive_sha256","archive_bytes","app_version","app_sha256","app_bytes","config_sha256","config_bytes",
+        "jq_notice_sha256","onig_notice_sha256","binary_carried"];
+    assert_eq!(fields.len(), keys.len());
+    assert!(keys.iter().all(|key| fields.contains_key(key)));
+    fields
+}
+
+#[test]
+#[ignore = "requires exact same-run settings-only artifact on independently verified hosted consumer"]
+fn windows_hosted_real_jq_settings_consumer_launch() {
+    let (root, canonical_root) = owned_hosted_root(JQ_TWO_JOB_REF);
+    let expected = jq_settings_expected();
+    // Re-admit exact independent public app after download, before any restore or launch.
+    let jq = verify_independently_preinstalled_jq();
+    let (carrier, canonical_carrier) = jq_two_child(&root, &canonical_root, &expected.run, &expected.attempt, "carrier", false);
+    let (receiver, canonical_receiver) = jq_two_child(&root, &canonical_root, &expected.run, &expected.attempt, "receiver", false);
+    let (home, canonical_home) = jq_exact_child(&receiver, &canonical_receiver, JQ_TWO_HOME);
+    assert_entries(&receiver, &[JQ_TWO_HOME]);
+    assert_entries(&home, &[]);
+    assert_entries(&carrier, &[JQ_TWO_ARCHIVE, JQ_TWO_MANIFEST]);
+    let manifest = read_bounded_regular(&carrier.join(JQ_TWO_MANIFEST), &canonical_carrier, JQ_TWO_LIMIT);
+    assert_eq!(sha256_hex(&manifest), expected.manifest_sha);
+    let f = parse_jq_settings_manifest(&manifest);
+    assert_eq!(f["schema"], "fadda-real-jq-settings-only-v1");
+    assert_eq!(f["head"], expected.head);
+    assert_eq!(f["run"], expected.run);
+    assert_eq!(f["attempt"], expected.attempt);
+    assert_eq!(f["producer_registration"].parse::<u64>().unwrap(), expected.producer.registration);
+    assert_eq!(f["producer_boot_sha256"], expected.producer.boot_sha);
+    assert_eq!(f["producer_uuid_sha256"], expected.producer.uuid_sha);
+    assert_eq!(f["archive_sha256"], expected.archive_sha);
+    assert_eq!(f["archive_bytes"].parse::<u64>().unwrap(), expected.archive_bytes);
+    assert_eq!(f["app_version"], JQ_RELEASE);
+    assert_eq!(f["app_sha256"], JQ_SHA256);
+    assert_eq!(f["app_bytes"].parse::<u64>().unwrap(), JQ_SIZE);
+    assert_eq!(f["config_sha256"], JQ_CONFIG_SHA);
+    assert_eq!(f["config_bytes"].parse::<u64>().unwrap(), JQ_CONFIG_BYTES.len() as u64);
+    assert_eq!(f["jq_notice_sha256"], expected.producer_jq_notice_sha);
+    assert_eq!(f["onig_notice_sha256"], expected.producer_onig_notice_sha);
+    assert_eq!(f["binary_carried"], "false");
+
+    let archive_path = carrier.join(JQ_TWO_ARCHIVE);
+    let archive = read_bounded_regular(&archive_path, &canonical_carrier, JQ_TWO_LIMIT);
+    assert_eq!(archive.len() as u64, expected.archive_bytes);
+    assert_eq!(sha256_hex(&archive), expected.archive_sha);
+    let header = inspect_backup_archive(&archive_path).unwrap();
+    assert_eq!(header.entry_count, 1);
+    assert_eq!(header.label, JQ_TWO_LABEL);
+    assert_entries(&home, &[]);
+    let restored = restore_backup_archive(&archive_path, &receiver).unwrap();
+    assert_eq!((restored.files_processed, restored.total_bytes), (1, JQ_CONFIG_BYTES.len() as u64));
+    assert_entries(&receiver, &[JQ_TWO_HOME]);
+    assert_entries(&home, &[JQ_CONFIG]);
+    let config = read_bounded_regular(&home.join(JQ_CONFIG), &canonical_home, 64);
+    assert_eq!(config.as_slice(), JQ_CONFIG_BYTES);
+    assert_eq!(sha256_hex(&config), JQ_CONFIG_SHA);
+    require_jq_output(run_owned_jq(&jq.exe, &home, true), JQ_RELEASE);
+    require_jq_output(run_owned_jq(&jq.exe, &home, false), JQ_EXPECTED);
+    require_public_jq_unchanged(&jq);
+    assert_entries(&home, &[JQ_CONFIG]);
+    assert_eq!(read_bounded_regular(&home.join(JQ_CONFIG), &canonical_home, 64), config);
+    assert_eq!(read_bounded_regular(&archive_path, &canonical_carrier, JQ_TWO_LIMIT), archive);
+    assert_eq!(read_bounded_regular(&carrier.join(JQ_TWO_MANIFEST), &canonical_carrier, JQ_TWO_LIMIT), manifest);
+    assert_entries(&carrier, &[JQ_TWO_ARCHIVE, JQ_TWO_MANIFEST]);
+    println!("REAL_JQ_SETTINGS_CONSUMER_PASS artifact_id={} receiver_registration={} producer_registration={} receiver_boot_sha256={} producer_boot_sha256={} receiver_uuid_sha256={} producer_uuid_sha256={} distinct_evidence=true archive_sha256={} files=1 logical_bytes=34 app_sha256={} config_sha256={} jq_notice_sha256={} onig_notice_sha256={} empty_home_before_restore=true receiver_digest_match=true receiver_launch=true expected_startup_function=true binary_carried=false preinstalled_app_unchanged=true app_installation=not_performed activation=not_verified",
+        expected.artifact_id, expected.receiver.registration, expected.producer.registration,
+        expected.receiver.boot_sha, expected.producer.boot_sha, expected.receiver.uuid_sha, expected.producer.uuid_sha,
+        expected.archive_sha, JQ_SHA256, JQ_CONFIG_SHA, jq.jq_notice_sha, jq.onig_notice_sha);
+}

@@ -1,0 +1,201 @@
+name: Verify real jq settings-only handoff across distinct hosted environments
+
+on:
+  push:
+    branches:
+      - dot/fadda-jq-settings-two-job-review-20261225
+    paths:
+      - .github/workflows/verify-jq-settings-two-job-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/tests/portable_profile_archive_handoff.rs
+      - windows-fadda/scripts/real_jq_fixture_compile_ci.ps1
+      - windows-fadda/scripts/real_jq_settings_boot_witness_ci.ps1
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  CARGO_NET_OFFLINE: 'true'
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  producer:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    outputs:
+      head: ${{ steps.proof.outputs.head }}
+      run: ${{ steps.proof.outputs.run }}
+      attempt: ${{ steps.proof.outputs.attempt }}
+      registration: ${{ steps.proof.outputs.registration }}
+      boot_sha: ${{ steps.proof.outputs.boot_sha }}
+      uuid_sha: ${{ steps.proof.outputs.uuid_sha }}
+      archive_sha: ${{ steps.proof.outputs.archive_sha }}
+      archive_bytes: ${{ steps.proof.outputs.archive_bytes }}
+      manifest_sha: ${{ steps.proof.outputs.manifest_sha }}
+      app_sha: ${{ steps.proof.outputs.app_sha }}
+      config_sha: ${{ steps.proof.outputs.config_sha }}
+      jq_notice_sha: ${{ steps.proof.outputs.jq_notice_sha }}
+      onig_notice_sha: ${{ steps.proof.outputs.onig_notice_sha }}
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Direct exact local crate compile without registry or tool download
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/real_jq_fixture_compile_ci.ps1
+      - name: Require pure prior witness and real jq declaration gates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('boot_witness_contract_requires_distinct_registration_boot_and_uuid','real_jq_release_admission_rejects_bad_size_and_digest','jq_settings_only_contract_rejects_other_app_config_notice_digests')) {
+            $lines = & $env:FADDA_REAL_JQ_TEST_EXE $name --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact pure gate receipt missing' }
+            Write-Host "NAMED_REAL_JQ_SETTINGS_TEST_PASS=$name"
+          }
+      - name: Read stable local boot and VM UUID hashes without disclosing raw values
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          FADDA_PLATFORM_RUNNER_NAME: ${{ runner.name }}
+        run: ./scripts/real_jq_settings_boot_witness_ci.ps1 -RunnerEnvironment $env:FADDA_PROFILE_RUNNER_ENVIRONMENT -RunnerName $env:FADDA_PLATFORM_RUNNER_NAME
+      - name: Produce only synthetic jq HOME file archive and declare independent digests
+        id: proof
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'windows_hosted_real_jq_settings_producer'
+          $lines = & $env:FADDA_REAL_JQ_TEST_EXE $name --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact real jq producer receipt missing' }
+          $markers = @($lines | ForEach-Object { [string]$_ } | Where-Object { $_ -cmatch '^REAL_JQ_SETTINGS_PRODUCER_PASS ' })
+          if ($markers.Count -ne 1) { throw 'Expected one real jq producer receipt' }
+          if (-not ($markers[0] -cmatch '^REAL_JQ_SETTINGS_PRODUCER_PASS registration=([1-9][0-9]*) boot_sha256=([0-9a-f]{64}) uuid_sha256=([0-9a-f]{64}) archive_sha256=([0-9a-f]{64}) archive_bytes=([1-9][0-9]{0,3}) manifest_sha256=([0-9a-f]{64}) app_sha256=([0-9a-f]{64}) config_sha256=([0-9a-f]{64}) jq_notice_sha256=([0-9a-f]{64}) onig_notice_sha256=([0-9a-f]{64}) config_bytes=34 files=1 binary_carried=false source_unchanged=true$')) { throw 'Malformed exact settings-only producer receipt' }
+          $registration = $Matches[1]
+          $bootSha = $Matches[2]
+          $uuidSha = $Matches[3]
+          $archiveSha = $Matches[4]
+          $archiveBytes = [long]$Matches[5]
+          $manifestSha = $Matches[6]
+          $appSha = $Matches[7]
+          $configSha = $Matches[8]
+          $jqNoticeSha = $Matches[9]
+          $onigNoticeSha = $Matches[10]
+          if ($registration -cne $env:FADDA_LOCAL_RUNNER_REGISTRATION -or $bootSha -cne $env:FADDA_LOCAL_BOOT_SHA -or $uuidSha -cne $env:FADDA_LOCAL_UUID_SHA) { throw 'Producer witness mismatch' }
+          if ($appSha -cne 'a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627' -or $configSha -cne '89b70d826113ee731975f1d13a55d44f1fed35d78faaf7a6cfa272cfa11cc06d') { throw 'Producer pinned app/config mismatch' }
+          $carrier = Join-Path $env:RUNNER_TEMP "fadda-real-jq-settings-carrier-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)"
+          $dir = Get-Item -LiteralPath $carrier -Force
+          if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Owned carrier not ordinary' }
+          $entries = @(Get-ChildItem -LiteralPath $carrier -Force)
+          if ($entries.Count -ne 2) { throw 'Only one synthetic settings archive and manifest may leave producer' }
+          $archive = Get-Item -LiteralPath (Join-Path $carrier 'jq-settings.faddabak') -Force
+          $manifest = Get-Item -LiteralPath (Join-Path $carrier 'manifest.txt') -Force
+          if ($archive.PSIsContainer -or $manifest.PSIsContainer -or ($archive.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($manifest.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $archive.Length -ne $archiveBytes -or $archive.Length -gt 4096 -or $manifest.Length -gt 4096 -or
+              (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $archiveSha -or
+              (Get-FileHash -LiteralPath $manifest.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifestSha) { throw 'Producer settings-only carrier shape/length/digest mismatch' }
+          @(
+            ('head=' + $env:GITHUB_SHA)
+            ('run=' + $env:GITHUB_RUN_ID)
+            ('attempt=' + $env:GITHUB_RUN_ATTEMPT)
+            ('registration=' + $registration)
+            ('boot_sha=' + $bootSha)
+            ('uuid_sha=' + $uuidSha)
+            ('archive_sha=' + $archiveSha)
+            ('archive_bytes=' + $archiveBytes)
+            ('manifest_sha=' + $manifestSha)
+            ('app_sha=' + $appSha)
+            ('config_sha=' + $configSha)
+            ('jq_notice_sha=' + $jqNoticeSha)
+            ('onig_notice_sha=' + $onigNoticeSha)
+            ('archive_path=' + $archive.FullName)
+            ('manifest_path=' + $manifest.FullName)
+          ) | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          Write-Host "NAMED_REAL_JQ_SETTINGS_TEST_PASS=$name"
+      - name: Upload only 34-byte synthetic HOME settings archive plus manifest for one day
+        id: artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fadda-real-jq-settings-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.proof.outputs.archive_path }}
+            ${{ steps.proof.outputs.manifest_path }}
+          if-no-files-found: error
+          retention-days: 1
+
+  consumer:
+    needs: producer
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      FADDA_PRODUCER_HEAD: ${{ needs.producer.outputs.head }}
+      FADDA_PRODUCER_RUN: ${{ needs.producer.outputs.run }}
+      FADDA_PRODUCER_ATTEMPT: ${{ needs.producer.outputs.attempt }}
+      FADDA_PRODUCER_REGISTRATION: ${{ needs.producer.outputs.registration }}
+      FADDA_PRODUCER_BOOT_SHA: ${{ needs.producer.outputs.boot_sha }}
+      FADDA_PRODUCER_UUID_SHA: ${{ needs.producer.outputs.uuid_sha }}
+      FADDA_PRODUCER_ARCHIVE_SHA: ${{ needs.producer.outputs.archive_sha }}
+      FADDA_PRODUCER_ARCHIVE_BYTES: ${{ needs.producer.outputs.archive_bytes }}
+      FADDA_PRODUCER_MANIFEST_SHA: ${{ needs.producer.outputs.manifest_sha }}
+      FADDA_PRODUCER_APP_SHA: ${{ needs.producer.outputs.app_sha }}
+      FADDA_PRODUCER_CONFIG_SHA: ${{ needs.producer.outputs.config_sha }}
+      FADDA_PRODUCER_JQ_NOTICE_SHA: ${{ needs.producer.outputs.jq_notice_sha }}
+      FADDA_PRODUCER_ONIG_NOTICE_SHA: ${{ needs.producer.outputs.onig_notice_sha }}
+      FADDA_PRODUCER_ARTIFACT: ${{ needs.producer.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Direct exact local crate compile without registry or tool download
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/real_jq_fixture_compile_ci.ps1
+      - name: Read stable local boot and VM UUID hashes without disclosing raw values
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          FADDA_PLATFORM_RUNNER_NAME: ${{ runner.name }}
+        run: ./scripts/real_jq_settings_boot_witness_ci.ps1 -RunnerEnvironment $env:FADDA_PROFILE_RUNNER_ENVIRONMENT -RunnerName $env:FADDA_PLATFORM_RUNNER_NAME
+      - name: Require distinct witnesses, preinstalled exact jq and empty receiver HOME before download
+        id: carrier
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'windows_hosted_real_jq_settings_prepare_consumer'
+          $lines = & $env:FADDA_REAL_JQ_TEST_EXE $name --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact receiver preparation receipt missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'distinct_evidence=true empty_home_before_download=true exact_app_preinstalled=true missing_function_control=true')) { throw 'Distinct exact app and clean HOME gate missing' }
+          $carrier = Join-Path $env:RUNNER_TEMP "fadda-real-jq-settings-carrier-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)"
+          $dir = Get-Item -LiteralPath $carrier -Force
+          if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or @(Get-ChildItem -LiteralPath $carrier -Force).Count -ne 0) { throw 'Owned consumer carrier not empty/plain' }
+          ('carrier_path=' + $dir.FullName) | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          Write-Host "NAMED_REAL_JQ_SETTINGS_TEST_PASS=$name"
+      - name: Download exact current-run settings-only producer artifact ID
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.producer.outputs.artifact }}
+          path: ${{ steps.carrier.outputs.carrier_path }}
+          merge-multiple: true
+      - name: Verify exact settings after restore and invoke independently preinstalled jq
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'windows_hosted_real_jq_settings_consumer_launch'
+          $lines = & $env:FADDA_REAL_JQ_TEST_EXE $name --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact real jq consumer result missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'REAL_JQ_SETTINGS_CONSUMER_PASS artifact_id=') -or -not ($lines | Select-String -SimpleMatch 'receiver_launch=true expected_startup_function=true binary_carried=false')) { throw 'Independent real application settings receipt missing' }
+          Write-Host "NAMED_REAL_JQ_SETTINGS_TEST_PASS=$name"
