@@ -12,9 +12,9 @@ use crate::state::{
     UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
 };
 use crate::transfer_text_flow::{
-    duplicate_result_matches_inputs, indexed_logical_share_display, measure_safety_flow, measure_text, ordered_path_display,
-    MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale, TransferTextRole,
-    TransferTextStyle,
+    duplicate_result_matches_inputs, indexed_logical_share_display, measure_safety_flow,
+    measure_text, ordered_path_display, MeasureRequest, SafetyAction, SafetyText, TextMeasurement,
+    TextScale, TransferTextRole, TransferTextStyle,
 };
 use fadda_core::{SmartFileCategory, VerdictTier};
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
@@ -589,17 +589,17 @@ impl Scene {
             .map_or(card.y, |nav| nav.rect.y.min(card.y));
         let top = self.content_viewport.y + 8.0;
         let bottom = self.content_viewport.bottom() - 8.0;
-        let mut lower=card.bottom();
+        let mut lower = card.bottom();
         // The enlarged independent route can have a taller header. If
         // the whole nav/header band cannot fit, reveal the exact measured
         // chooser instead of pretending the oversized band is visible.
-        if self.sidebar.is_some() && lower-nav_y>bottom-top {
-            if let Some(pick)=self.keyboard_target(&UiAction::PickDuplicateFiles){
-                nav_y=pick.rect.y;
-                lower=pick.rect.bottom();
-            }else{
-                nav_y=card.y;
-                lower=lower.min(nav_y+(bottom-top));
+        if self.sidebar.is_some() && lower - nav_y > bottom - top {
+            if let Some(pick) = self.keyboard_target(&UiAction::PickDuplicateFiles) {
+                nav_y = pick.rect.y;
+                lower = pick.rect.bottom();
+            } else {
+                nav_y = card.y;
+                lower = lower.min(nav_y + (bottom - top));
             }
         }
         let delta = if nav_y < top {
@@ -4544,7 +4544,20 @@ fn cleaner_measure(
         &mut |request| (ctx.measure)(request),
     )
     .ok()
-    .filter(|placed| !matches!(role, TransferTextRole::DuplicateTitle | TransferTextRole::DuplicateScope | TransferTextRole::DuplicateStatus | TransferTextRole::DuplicateInputOrdinal | TransferTextRole::DuplicatePath | TransferTextRole::DuplicateOrderedPath | TransferTextRole::DuplicateGroupTitle | TransferTextRole::DuplicateLogicalBytes | TransferTextRole::DuplicateAction) || b.clip_rect.is_none_or(|clip| placed.rect.h <= clip.h))
+    .filter(|placed| {
+        !matches!(
+            role,
+            TransferTextRole::DuplicateTitle
+                | TransferTextRole::DuplicateScope
+                | TransferTextRole::DuplicateStatus
+                | TransferTextRole::DuplicateInputOrdinal
+                | TransferTextRole::DuplicatePath
+                | TransferTextRole::DuplicateOrderedPath
+                | TransferTextRole::DuplicateGroupTitle
+                | TransferTextRole::DuplicateLogicalBytes
+                | TransferTextRole::DuplicateAction
+        ) || b.clip_rect.is_none_or(|clip| placed.rect.h <= clip.h)
+    })
     .map(|placed| (placed.style, placed.rect.h))
 }
 
@@ -4934,7 +4947,14 @@ fn cleaner_safe_item(
     y + 4.0
 }
 
-fn build_measured_cleaner_nav(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,enabled:bool)->f32 {
+fn build_measured_cleaner_nav(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    enabled: bool,
+) -> f32 {
     for sub in CleanerSubTab::ALL {
         let active = state.cleaner_subtab == sub;
         let text = if active {
@@ -4981,7 +5001,7 @@ fn build_measured_cleaner_tab(
         CleanerScope,
         if supported {
             "مراجعة عناصر الكاش والملفات المؤقتة التي رشّحها الفحص للحجر. مفيش حذف تلقائي."
-        } else if state.cleaner_subtab==CleanerSubTab::Duplicates{
+        } else if state.cleaner_subtab == CleanerSubTab::Duplicates {
             "التحقق من التكرار مستقل عن فحص القرص. البيانات الأساسية للملفات التي تختارها فقط. مفيش حذف تلقائي."
         } else {
             "استعراض نتائج المراجعة والملفات المفهرسة فقط. الحجر والحذف غير متاحين في عرض النص المكبّر هنا. مفيش حذف تلقائي."
@@ -5004,13 +5024,15 @@ fn build_measured_cleaner_tab(
         )
         .0;
     }
-    if state.cleaner_subtab==CleanerSubTab::Duplicates{
-        let mut enabled=common&&!preview;
-        if let Some(status)=&state.cleaner_status{
-            let(next,ok)=cleaner_status_card(b,x,y,w,status);y=next;enabled&=ok;
+    if state.cleaner_subtab == CleanerSubTab::Duplicates {
+        let mut enabled = common && !preview;
+        if let Some(status) = &state.cleaner_status {
+            let (next, ok) = cleaner_status_card(b, x, y, w, status);
+            y = next;
+            enabled &= ok;
         }
-        y=build_measured_cleaner_nav(b,state,x,y,w,common&&!preview);
-        return build_measured_duplicate_review(b,state,x,y,w,enabled);
+        y = build_measured_cleaner_nav(b, state, x, y, w, common && !preview);
+        return build_measured_duplicate_review(b, state, x, y, w, enabled);
     }
     y = cleaner_action(
         b,
@@ -5270,7 +5292,7 @@ fn build_measured_cleaner_tab(
         )
         .0;
     }
-    y=build_measured_cleaner_nav(b,state,x,y,w,common&&!preview);
+    y = build_measured_cleaner_nav(b, state, x, y, w, common && !preview);
     if !supported {
         match state.cleaner_subtab {
             CleanerSubTab::Smart | CleanerSubTab::Tree => {
@@ -5393,95 +5415,249 @@ fn build_measured_cleaner_tab(
 
 // Enlarged Duplicate Review: explicit main-stream evidence only. This
 // is independent of the disk census and cannot create cleanup authority.
-fn duplicate_button(b:&mut Builder<'_>,x:f32,y:f32,w:f32,label:&str,action:UiAction,enabled:bool,accent:bool)->(f32,bool){
-    let p=b.p;
-    let Some((style,height))=cleaner_measure(b,TransferTextRole::DuplicateAction,label,w-24.0)
-    else{return(cleaner_unavailable(b,x,y,w),false);};
-    let rect=Rect::new(x,y,w,(height+12.0).max(40.0));
-    if b.clip_rect.is_some_and(|clip|rect.h>clip.h||rect.w>clip.w){
-        return(cleaner_unavailable(b,x,y,w),false);
+fn duplicate_button(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    action: UiAction,
+    enabled: bool,
+    accent: bool,
+) -> (f32, bool) {
+    let p = b.p;
+    let Some((style, height)) =
+        cleaner_measure(b, TransferTextRole::DuplicateAction, label, w - 24.0)
+    else {
+        return (cleaner_unavailable(b, x, y, w), false);
+    };
+    let rect = Rect::new(x, y, w, (height + 12.0).max(40.0));
+    if b.clip_rect
+        .is_some_and(|clip| rect.h > clip.h || rect.w > clip.w)
+    {
+        return (cleaner_unavailable(b, x, y, w), false);
     }
-    let fill=if !enabled{p.track}else if accent&&(b.is_hovered(&action)||b.is_pressed(&action)){p.accent_fill_hover}
-        else if accent{p.accent_fill}else if b.is_hovered(&action)||b.is_pressed(&action){p.ghost_hover}else{p.ghost_bg};
-    b.fill_rounded(rect,9.0,fill);
-    if !accent{b.stroke_rounded(rect,9.0,1.0,p.border);}
-    cleaner_run(b,label,Rect::new(x+12.0,y+(rect.h-height)/2.0,w-24.0,height),style,
-        if !enabled{p.muted}else if accent{Color::WHITE}else{p.ink});
-    cleaner_action_hit(b,rect,action,enabled);
-    (rect.bottom()+8.0,true)
+    let fill = if !enabled {
+        p.track
+    } else if accent && (b.is_hovered(&action) || b.is_pressed(&action)) {
+        p.accent_fill_hover
+    } else if accent {
+        p.accent_fill
+    } else if b.is_hovered(&action) || b.is_pressed(&action) {
+        p.ghost_hover
+    } else {
+        p.ghost_bg
+    };
+    b.fill_rounded(rect, 9.0, fill);
+    if !accent {
+        b.stroke_rounded(rect, 9.0, 1.0, p.border);
+    }
+    cleaner_run(
+        b,
+        label,
+        Rect::new(x + 12.0, y + (rect.h - height) / 2.0, w - 24.0, height),
+        style,
+        if !enabled {
+            p.muted
+        } else if accent {
+            Color::WHITE
+        } else {
+            p.ink
+        },
+    );
+    cleaner_action_hit(b, rect, action, enabled);
+    (rect.bottom() + 8.0, true)
 }
 
-fn duplicate_input_rows(number:usize,path:&Path,p:Palette)->Option<Vec<(TransferTextRole,String,Color)>>{
+fn duplicate_input_rows(
+    number: usize,
+    path: &Path,
+    p: Palette,
+) -> Option<Vec<(TransferTextRole, String, Color)>> {
     use TransferTextRole::*;
     // Do not present a lossy replacement string as an exact selected path.
     // The original PathBuf is never changed or used for access here.
-    let raw=path.to_str().filter(|raw|!raw.trim().is_empty())?;
-    let mut rows=vec![
-        (DuplicateInputOrdinal,format!("{number}."),p.ink),
-        (DuplicatePath,path_display(raw),p.ink),
+    let raw = path.to_str().filter(|raw| !raw.trim().is_empty())?;
+    let mut rows = vec![
+        (DuplicateInputOrdinal, format!("{number}."), p.ink),
+        (DuplicatePath, path_display(raw), p.ink),
     ];
-    if let Some(order)=ordered_path_display(raw).filter(|text|text.contains('\n')){
-        rows.push((DuplicateStatus,"مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),p.muted));
-        rows.push((DuplicateOrderedPath,order,p.muted));
+    if let Some(order) = ordered_path_display(raw).filter(|text| text.contains('\n')) {
+        rows.push((
+            DuplicateStatus,
+            "مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),
+            p.muted,
+        ));
+        rows.push((DuplicateOrderedPath, order, p.muted));
     }
     Some(rows)
 }
 
-fn build_measured_duplicate_review(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,enabled:bool)->f32{
+fn build_measured_duplicate_review(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    enabled: bool,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let review=&state.duplicate_review;
-    let start=y;
-    let (next,title_ok)=cleaner_heading(b,x,y,w,DuplicateTitle,"التحقق من تطابق البيانات الأساسية",p.ink);
-    y=next;
+    let p = b.p;
+    let review = &state.duplicate_review;
+    let start = y;
+    let (next, title_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        DuplicateTitle,
+        "التحقق من تطابق البيانات الأساسية",
+        p.ink,
+    );
+    y = next;
     let (next,scope_ok)=cleaner_heading(b,x,y,w,DuplicateScope,
         "اختار من ٢ لـ١٦ ملف محلي. بنقارن البيانات الأساسية فقط، من غير مجاري NTFS الإضافية أو خصائص الملف. مفيش حذف أو حجر.",p.muted);
-    y=next;
-    let (next,bounds_ok)=cleaner_heading(b,x,y,w,DuplicateScope,
-        "المقارنة للملفات المؤهلة من 1 MiB لحد 128 MiB، وفي حدود الفحص.",p.muted);
-    y=next;
+    y = next;
+    let (next, bounds_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        DuplicateScope,
+        "المقارنة للملفات المؤهلة من 1 MiB لحد 128 MiB، وفي حدود الفحص.",
+        p.muted,
+    );
+    y = next;
     let (next,caveat_ok)=cleaner_heading(b,x,y,w,DuplicateScope,
         "الحجم المنطقي للبيانات الأساسية مش مساحة قابلة للاسترجاع. التخصيص غير مقاس. لا نحدد ملفًا للاحتفاظ أو الحذف.",p.muted);
-    y=next;
-    let enabled=enabled&&title_ok&&scope_ok&&bounds_ok&&caveat_ok;
-    if state.pending_clean.is_some(){
-        y=cleaner_heading(b,x,y,w,DuplicateStatus,"اضغط Escape لإلغاء معاينة الحجر المعلقة قبل التحقق.",p.warning_fg).0;
+    y = next;
+    let enabled = enabled && title_ok && scope_ok && bounds_ok && caveat_ok;
+    if state.pending_clean.is_some() {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            DuplicateStatus,
+            "اضغط Escape لإلغاء معاينة الحجر المعلقة قبل التحقق.",
+            p.warning_fg,
+        )
+        .0;
     }
-    if state.cleaner_busy{
-        y=cleaner_heading(b,x,y,w,DuplicateStatus,"في عملية أخرى جارية؛ التحقق مش متاح لحد نتيجتها.",p.muted).0;
+    if state.cleaner_busy {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            DuplicateStatus,
+            "في عملية أخرى جارية؛ التحقق مش متاح لحد نتيجتها.",
+            p.muted,
+        )
+        .0;
     }
-    if review.pending(){
-        y=cleaner_heading(b,x,y,w,DuplicateStatus,"جارٍ التحقق من البيانات الأساسية للملفات المختارة فقط.",p.muted).0;
+    if review.pending() {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            DuplicateStatus,
+            "جارٍ التحقق من البيانات الأساسية للملفات المختارة فقط.",
+            p.muted,
+        )
+        .0;
     }
-    let(next,_pick_ok)=duplicate_button(b,x,y,w,"اختار الملفات",UiAction::PickDuplicateFiles,enabled&&!review.pending(),false);
-    y=next;
+    let (next, _pick_ok) = duplicate_button(
+        b,
+        x,
+        y,
+        w,
+        "اختار الملفات",
+        UiAction::PickDuplicateFiles,
+        enabled && !review.pending(),
+        false,
+    );
+    y = next;
     // Anchor the measured header/picker, not the potentially very tall list.
-    b.duplicate_entry=Some(Rect::new(x,start,w,y-start));
+    b.duplicate_entry = Some(Rect::new(x, start, w, y - start));
 
-    let paths=review.paths();
-    let (next,list_ok)=cleaner_heading(b,x,y,w,DuplicateGroupTitle,
-        &format!("الملفات المختارة: {} — أرقام النتيجة تشير لنفس القائمة بالترتيب.",paths.len()),p.ink);
-    y=next;
-    let mut paths_ok=list_ok;
-    if paths.is_empty(){
-        let(next,ok)=cleaner_heading(b,x,y,w,DuplicateStatus,"لسه ما اخترتش ملفين للتحقق.",p.muted);
-        y=next;paths_ok&=ok;
+    let paths = review.paths();
+    let (next, list_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        DuplicateGroupTitle,
+        &format!(
+            "الملفات المختارة: {} — أرقام النتيجة تشير لنفس القائمة بالترتيب.",
+            paths.len()
+        ),
+        p.ink,
+    );
+    y = next;
+    let mut paths_ok = list_ok;
+    if paths.is_empty() {
+        let (next, ok) = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            DuplicateStatus,
+            "لسه ما اخترتش ملفين للتحقق.",
+            p.muted,
+        );
+        y = next;
+        paths_ok &= ok;
     }
-    for(index,path)in paths.iter().enumerate(){
-        let Some(rows)=duplicate_input_rows(index+1,path,p)else{
-            y=cleaner_heading(b,x,y,w,DuplicateStatus,
-                &format!("تعذّر عرض المسار رقم {} بدقة. أعد اختيار الملفات.",index+1),p.warning_fg).0;
-            paths_ok=false;continue;
+    for (index, path) in paths.iter().enumerate() {
+        let Some(rows) = duplicate_input_rows(index + 1, path, p) else {
+            y = cleaner_heading(
+                b,
+                x,
+                y,
+                w,
+                DuplicateStatus,
+                &format!(
+                    "تعذّر عرض المسار رقم {} بدقة. أعد اختيار الملفات.",
+                    index + 1
+                ),
+                p.warning_fg,
+            )
+            .0;
+            paths_ok = false;
+            continue;
         };
-        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,false);
-        y=next;paths_ok&=rect.is_some();
+        let (next, rect) = cleaner_stacked_card(b, x, y, w, &rows, false);
+        y = next;
+        paths_ok &= rect.is_some();
     }
-    if !paths_ok && !paths.is_empty(){
-        y=cleaner_heading(b,x,y,w,DuplicateStatus,"تعذّر عرض قائمة الاختيار كاملة؛ التحقق والنتيجة المرتبطة بها غير متاحين.",p.warning_fg).0;
+    if !paths_ok && !paths.is_empty() {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            DuplicateStatus,
+            "تعذّر عرض قائمة الاختيار كاملة؛ التحقق والنتيجة المرتبطة بها غير متاحين.",
+            p.warning_fg,
+        )
+        .0;
     }
-    y=duplicate_button(b,x,y,w,"تحقّق",UiAction::VerifyDuplicateFiles,
-        enabled&&paths_ok&&review.can_verify()&&!state.cleaner_busy,true).0;
-    if review.pending(){return y;}
+    y = duplicate_button(
+        b,
+        x,
+        y,
+        w,
+        "تحقّق",
+        UiAction::VerifyDuplicateFiles,
+        enabled && paths_ok && review.can_verify() && !state.cleaner_busy,
+        true,
+    )
+    .0;
+    if review.pending() {
+        return y;
+    }
     match review.outcome(){
         None=>{
             cleaner_heading(b,x,y,w,DuplicateStatus,"لم تظهر نتيجة تحقق لهذه القائمة حتى الآن.",p.muted).0

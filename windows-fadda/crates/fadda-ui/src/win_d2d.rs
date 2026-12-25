@@ -1088,6 +1088,7 @@ impl WindowHost {
     // entry accepts explicit injected receipts; no OS-setting write.
     #[allow(dead_code)]
     fn apply_text_size_receipt(&mut self, receipt: ScaleReceipt) -> bool {
+        let was_enlarged = self.text_size.enlarged();
         if !self.text_size.apply(receipt) {
             return false;
         }
@@ -1100,6 +1101,17 @@ impl WindowHost {
         );
         if !self.text_size.enlarged() {
             self.sidebar_scroll = 0.0;
+            if was_enlarged
+                && self.state.tab == ActiveTab::Cleaner
+                && self.state.cleaner_subtab == CleanerSubTab::Duplicates
+            {
+                // Reconcile only this explicit measured-to-baseline transition.
+                // The ordinary 100% scene stays unchanged; never publish
+                // a first frame at a former enlarged, out-of-range offset.
+                let max_scroll = self.cleaner_keyboard_scene().max_scroll;
+                let scroll = self.state.current_scroll().min(max_scroll);
+                self.state.set_current_scroll(scroll);
+            }
         }
         if !self.hwnd.is_invalid() {
             self.invalidate();
@@ -1366,7 +1378,9 @@ impl WindowHost {
                     .is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action)),
                 UiAction::PickDuplicateFiles | UiAction::VerifyDuplicateFiles => {
                     self.state.cleaner_subtab == CleanerSubTab::Duplicates
-                        && self.interactive_scene().is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action))
+                        && self
+                            .interactive_scene()
+                            .is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action))
                 }
                 UiAction::ToggleSmartFinding(_) | UiAction::ToggleSmartSelectAll => {
                     self.state.cleaner_subtab == CleanerSubTab::Smart
@@ -1588,14 +1602,13 @@ impl WindowHost {
                 if self.state.cleaner_subtab != sub {
                     self.state.cancel_safe_preview();
                     self.state.cleaner_subtab = sub;
-                    let offset =
-                        if sub == CleanerSubTab::Duplicates {
-                            self.cleaner_navigation_scene()
-                                .reveal_duplicate_entry()
-                                .unwrap_or(0.0)
-                        } else {
-                            0.0
-                        };
+                    let offset = if sub == CleanerSubTab::Duplicates {
+                        self.cleaner_navigation_scene()
+                            .reveal_duplicate_entry()
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
                     self.state.set_current_scroll(offset);
                     if self.scaled_cleaner_active() {
                         self.restore_scaled_cleaner_focus(&UiAction::SetCleanerSubTab(sub));
@@ -3748,132 +3761,222 @@ mod tests {
         println!("ENLARGED_SMART_TREE_SELECTION_READONLY_NO_WORKER_PASS");
     }
 
-
     #[test]
     fn enlarged_duplicate_host_explicit_picker_and_verify_bind_current_request_without_worker() {
-        use super::transfer_text_dwrite_qa::{synthetic_duplicate_paths,synthetic_duplicate_result,synthetic_duplicate_state};
         use super::text_size_snapshot::ProbeFailure;
+        use super::transfer_text_dwrite_qa::{
+            synthetic_duplicate_paths, synthetic_duplicate_result, synthetic_duplicate_state,
+        };
         use crate::transfer_text_flow::TextScale;
-        use std::sync::mpsc::{self,TryRecvError};
+        use std::sync::mpsc::{self, TryRecvError};
         use UiAction::*;
         // Fake the modal return only. The actual host guard and action
         // dispatch run; the real shell picker/worker are never called.
-        fn inert_picker(host:&mut WindowHost)->Result<Option<Vec<PathBuf>>,String>{
-            assert_eq!(host.keyboard_focus,Some(PickDuplicateFiles));
-            host.keyboard_focus=None; // simulated WM_KILLFOCUS
-            let paths=if host.state.duplicate_review.paths().is_empty(){
+        fn inert_picker(host: &mut WindowHost) -> Result<Option<Vec<PathBuf>>, String> {
+            assert_eq!(host.keyboard_focus, Some(PickDuplicateFiles));
+            host.keyboard_focus = None; // simulated WM_KILLFOCUS
+            let paths = if host.state.duplicate_review.paths().is_empty() {
                 synthetic_duplicate_paths()
-            }else{
-                [r"E:\Synthetic\جديد\a.bin",r"E:\Synthetic\جديد\b.bin"].into_iter().map(PathBuf::from).collect()
+            } else {
+                [r"E:\Synthetic\جديد\a.bin", r"E:\Synthetic\جديد\b.bin"]
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect()
             };
             Ok(Some(paths))
         }
-        let _com=init_com();
-        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
-        for(percent,width,height)in[(150.0,820.0,560.0),(225.0,640.0,460.0)]{
-            let(cmd_tx,cmd_rx)=mpsc::channel();
-            let(evt_tx,evt_rx)=mpsc::channel();
-            let mut host=synthetic_host(synthetic_duplicate_state(),cmd_tx,evt_rx);
-            host.mock_duplicate_picker=Some(inert_picker);
-            host.width_dip=width;host.height_dip=height;
-            let scale=TextScale::from_percent(percent).unwrap();
-            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert!(host.interactive_scene().unwrap().keyboard_target(&VerifyDuplicateFiles).is_none());
-            let scene=host.interactive_scene().unwrap().clone();
-            host.focus_cleaner_target(&scene,&PickDuplicateFiles);
+        let _com = init_com();
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .unwrap();
+        for (percent, width, height) in [(150.0, 820.0, 560.0), (225.0, 640.0, 460.0)] {
+            let (cmd_tx, cmd_rx) = mpsc::channel();
+            let (evt_tx, evt_rx) = mpsc::channel();
+            let mut host = synthetic_host(synthetic_duplicate_state(), cmd_tx, evt_rx);
+            host.mock_duplicate_picker = Some(inert_picker);
+            host.width_dip = width;
+            host.height_dip = height;
+            let scale = TextScale::from_percent(percent).unwrap();
+            assert!(host.apply_text_size_receipt(ScaleReceipt {
+                sequence: 1,
+                result: Ok(scale)
+            }));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert!(host
+                .interactive_scene()
+                .unwrap()
+                .keyboard_target(&VerifyDuplicateFiles)
+                .is_none());
+            let scene = host.interactive_scene().unwrap().clone();
+            host.focus_cleaner_target(&scene, &PickDuplicateFiles);
             host.retire_scaled_scroll();
             assert!(host.interactive_scene().is_none());
             // Stale geometry never calls the injected modal.
             host.handle_action(PickDuplicateFiles);
             assert!(host.state.duplicate_review.paths().is_empty());
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
             host.activate_cleaner_keyboard_focus(true);
             assert!(host.state.duplicate_review.paths().is_empty());
             host.activate_cleaner_keyboard_focus(false);
-            assert_eq!(host.state.duplicate_review.paths(),synthetic_duplicate_paths());
-            assert_eq!(host.keyboard_focus,Some(PickDuplicateFiles));
-            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            let scene=host.interactive_scene().unwrap().clone();
+            assert_eq!(
+                host.state.duplicate_review.paths(),
+                synthetic_duplicate_paths()
+            );
+            assert_eq!(host.keyboard_focus, Some(PickDuplicateFiles));
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            let scene = host.interactive_scene().unwrap().clone();
             // Measured original Tab/Shift+Tab adjacency after re-pick.
-            assert_eq!(scene.next_keyboard_target(Some(&PickDuplicateFiles),false).map(|t|t.action.clone()),Some(VerifyDuplicateFiles));
-            assert_eq!(scene.next_keyboard_target(Some(&VerifyDuplicateFiles),true).map(|t|t.action.clone()),Some(PickDuplicateFiles));
-            host.focus_cleaner_target(&scene,&VerifyDuplicateFiles);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&VerifyDuplicateFiles,false),Some(VerifyDuplicateFiles));
+            assert_eq!(
+                scene
+                    .next_keyboard_target(Some(&PickDuplicateFiles), false)
+                    .map(|t| t.action.clone()),
+                Some(VerifyDuplicateFiles)
+            );
+            assert_eq!(
+                scene
+                    .next_keyboard_target(Some(&VerifyDuplicateFiles), true)
+                    .map(|t| t.action.clone()),
+                Some(PickDuplicateFiles)
+            );
+            host.focus_cleaner_target(&scene, &VerifyDuplicateFiles);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert_eq!(
+                host.interactive_scene()
+                    .unwrap()
+                    .keyboard_activation(&VerifyDuplicateFiles, false),
+                Some(VerifyDuplicateFiles)
+            );
             host.activate_cleaner_keyboard_focus(false);
-            let request=match cmd_rx.try_recv().unwrap(){WorkerCmd::VerifyDuplicates(req)=>req,_=>panic!("unexpected command")};
-            assert_eq!(request.paths,synthetic_duplicate_paths());
+            let request = match cmd_rx.try_recv().unwrap() {
+                WorkerCmd::VerifyDuplicates(req) => req,
+                _ => panic!("unexpected command"),
+            };
+            assert_eq!(request.paths, synthetic_duplicate_paths());
             assert!(host.state.duplicate_review.pending());
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            for action in [PickDuplicateFiles,VerifyDuplicateFiles,RunAnalyze,ConfirmClean,RunUndo,QuarantineSelectedSmart]{
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            for action in [
+                PickDuplicateFiles,
+                VerifyDuplicateFiles,
+                RunAnalyze,
+                ConfirmClean,
+                RunUndo,
+                QuarantineSelectedSmart,
+            ] {
                 host.handle_action(action);
             }
             assert!(host.state.duplicate_review.outcome().is_none());
-            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::DuplicatesVerified{id:request.id.wrapping_add(1),result:Ok(synthetic_duplicate_result())},archive_written_prefix:None}).unwrap();
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            evt_tx
+                .send(DesktopWorkerMessage {
+                    event: WorkerEvent::DuplicatesVerified {
+                        id: request.id.wrapping_add(1),
+                        result: Ok(synthetic_duplicate_result()),
+                    },
+                    archive_written_prefix: None,
+                })
+                .unwrap();
             host.poll_worker();
-            assert!(host.state.duplicate_review.pending()&&host.state.duplicate_review.outcome().is_none());
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert!(host.interactive_scene().unwrap().keyboard_target(&PickDuplicateFiles).is_none());
-            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::DuplicatesVerified{id:request.id,result:Ok(synthetic_duplicate_result())},archive_written_prefix:None}).unwrap();
+            assert!(
+                host.state.duplicate_review.pending()
+                    && host.state.duplicate_review.outcome().is_none()
+            );
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert!(host
+                .interactive_scene()
+                .unwrap()
+                .keyboard_target(&PickDuplicateFiles)
+                .is_none());
+            evt_tx
+                .send(DesktopWorkerMessage {
+                    event: WorkerEvent::DuplicatesVerified {
+                        id: request.id,
+                        result: Ok(synthetic_duplicate_result()),
+                    },
+                    archive_written_prefix: None,
+                })
+                .unwrap();
             host.poll_worker();
             assert!(!host.state.duplicate_review.pending());
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
             assert!(host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("1234567 B"))));
-            let scene=host.interactive_scene().unwrap().clone();
-            host.focus_cleaner_target(&scene,&PickDuplicateFiles);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+            let scene = host.interactive_scene().unwrap().clone();
+            host.focus_cleaner_target(&scene, &PickDuplicateFiles);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert!(!paint_snapshot_headless(&mut host, &wic, true, false));
             host.handle_action(PickDuplicateFiles);
-            assert_eq!(host.state.duplicate_review.paths(),request.paths);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+            assert_eq!(host.state.duplicate_review.paths(), request.paths);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert!(!paint_snapshot_headless(&mut host, &wic, false, true));
             host.handle_action(PickDuplicateFiles);
-            assert_eq!(host.state.duplicate_review.paths(),request.paths);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            let scene=host.interactive_scene().unwrap().clone();
-            host.focus_cleaner_target(&scene,&PickDuplicateFiles);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert_eq!(host.state.duplicate_review.paths(), request.paths);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            let scene = host.interactive_scene().unwrap().clone();
+            host.focus_cleaner_target(&scene, &PickDuplicateFiles);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
             host.activate_cleaner_keyboard_focus(false);
-            let new_paths=host.state.duplicate_review.paths().to_vec();
-            assert_eq!(new_paths.len(),2);
-            assert_ne!(new_paths,request.paths);
+            let new_paths = host.state.duplicate_review.paths().to_vec();
+            assert_eq!(new_paths.len(), 2);
+            assert_ne!(new_paths, request.paths);
             assert!(host.state.duplicate_review.outcome().is_none());
-            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::DuplicatesVerified{id:request.id,result:Ok(synthetic_duplicate_result())},archive_written_prefix:None}).unwrap();
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            evt_tx
+                .send(DesktopWorkerMessage {
+                    event: WorkerEvent::DuplicatesVerified {
+                        id: request.id,
+                        result: Ok(synthetic_duplicate_result()),
+                    },
+                    archive_written_prefix: None,
+                })
+                .unwrap();
             host.poll_worker();
             assert!(host.state.duplicate_review.outcome().is_none());
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
             assert!(!host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("1234567 B"))));
-            let scene=host.interactive_scene().unwrap().clone();
-            host.focus_cleaner_target(&scene,&VerifyDuplicateFiles);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+            let scene = host.interactive_scene().unwrap().clone();
+            host.focus_cleaner_target(&scene, &VerifyDuplicateFiles);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert!(!paint_snapshot_headless(&mut host, &wic, true, false));
             host.handle_action(VerifyDuplicateFiles);
-            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert!(host.apply_text_size_receipt(ScaleReceipt {
+                sequence: 2,
+                result: Err(ProbeFailure::Read)
+            }));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
             host.handle_action(PickDuplicateFiles);
             host.handle_action(VerifyDuplicateFiles);
-            assert_eq!(host.state.duplicate_review.paths(),new_paths);
-            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            let scene=host.interactive_scene().unwrap().clone();
-            host.focus_cleaner_target(&scene,&VerifyDuplicateFiles);
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert_eq!(host.state.duplicate_review.paths(), new_paths);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            assert!(host.apply_text_size_receipt(ScaleReceipt {
+                sequence: 3,
+                result: Ok(scale)
+            }));
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            let scene = host.interactive_scene().unwrap().clone();
+            host.focus_cleaner_target(&scene, &VerifyDuplicateFiles);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
             host.activate_cleaner_keyboard_focus(false);
-            let next=match cmd_rx.try_recv().unwrap(){WorkerCmd::VerifyDuplicates(req)=>req,_=>panic!("unexpected command")};
-            assert_ne!(next.id,request.id);
-            assert_eq!(next.paths,new_paths);
-            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Ok(TextScale::from_percent(100.0).unwrap())}));
-            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-            let baseline=build_scene(&host.state,width,height,None,None);
-            assert_eq!(host.last_scene.as_ref().unwrap().cmds,baseline.cmds);
+            let next = match cmd_rx.try_recv().unwrap() {
+                WorkerCmd::VerifyDuplicates(req) => req,
+                _ => panic!("unexpected command"),
+            };
+            assert_ne!(next.id, request.id);
+            assert_eq!(next.paths, new_paths);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            let max_baseline = host.cleaner_keyboard_scene().max_scroll;
+            assert!(host.state.current_scroll() > max_baseline);
+            assert!(host.apply_text_size_receipt(ScaleReceipt {
+                sequence: 4,
+                result: Ok(TextScale::from_percent(100.0).unwrap())
+            }));
+            assert_eq!(host.state.current_scroll(), max_baseline);
+            assert!(host.interactive_scene().is_none());
+            let baseline = build_scene(&host.state, width, height, None, None);
+            assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+            assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
+            assert_eq!(host.last_scene.as_ref().unwrap().hits, baseline.hits);
         }
         println!("ENLARGED_DUPLICATE_EXPLICIT_PICK_VERIFY_REQUEST_LIFECYCLE_SYNTHETIC_PASS");
     }

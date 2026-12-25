@@ -4143,23 +4143,37 @@ fn measured_tree_unknown_cap_loading_and_stale_preserve_read_only_boundary() {
     println!("MEASURED_TREE_CAP_UNKNOWN_LOADING_AND_HELD_ACTION_PASS");
 }
 
-
 pub(super) fn synthetic_duplicate_paths() -> Vec<PathBuf> {
-    [r"C:\Synthetic\ليلى\مريم\first.bin",r"D:\Synthetic\images\other.bin",r"C:\Synthetic\أحمد\same.bin",r"D:\Synthetic\small.bin"].into_iter().map(PathBuf::from).collect()
+    [
+        r"C:\Synthetic\ليلى\مريم\first.bin",
+        r"D:\Synthetic\images\other.bin",
+        r"C:\Synthetic\أحمد\same.bin",
+        r"D:\Synthetic\small.bin",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
 }
 pub(super) fn synthetic_duplicate_result() -> crate::duplicate_review::DuplicateReview {
-    use crate::duplicate_review::{DuplicateReview,MatchGroup,RejectedInput};
+    use crate::duplicate_review::{DuplicateReview, MatchGroup, RejectedInput};
     DuplicateReview {
-        accepted_inputs:3, below_minimum:1,
-        groups:vec![MatchGroup{input_numbers:vec![1,3],logical_bytes_per_file:1_234_567}],
-        rejected:vec![RejectedInput{input_number:2,reason:"synthetic-only".into()}],
+        accepted_inputs: 3,
+        below_minimum: 1,
+        groups: vec![MatchGroup {
+            input_numbers: vec![1, 3],
+            logical_bytes_per_file: 1_234_567,
+        }],
+        rejected: vec![RejectedInput {
+            input_number: 2,
+            reason: "synthetic-only".into(),
+        }],
         ..DuplicateReview::default()
     }
 }
 pub(super) fn synthetic_duplicate_state() -> AppState {
-    let mut state=AppState::new("synthetic".into(),false,false,false);
-    state.tab=ActiveTab::Cleaner;
-    state.cleaner_subtab=crate::state::CleanerSubTab::Duplicates;
+    let mut state = AppState::new("synthetic".into(), false, false, false);
+    state.tab = ActiveTab::Cleaner;
+    state.cleaner_subtab = crate::state::CleanerSubTab::Duplicates;
     state
 }
 
@@ -4167,122 +4181,248 @@ pub(super) fn synthetic_duplicate_state() -> AppState {
 fn measured_duplicates_scope_exact_input_group_paths_logical_bytes_and_actions_are_reachable() {
     use crate::state::ThemeMode;
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let empty=synthetic_duplicate_state();
-    let mut selected=empty.clone();
-    assert!(selected.duplicate_review.select(synthetic_duplicate_paths()));
-    let mut busy=selected.clone();
-    busy.cleaner_busy=true;
-    let mut pending=selected.clone();
-    let request=pending.duplicate_review.begin().unwrap();
-    assert_eq!(request.paths,synthetic_duplicate_paths());
-    let mut complete=pending.clone();
-    assert!(complete.duplicate_review.finish(request.id,Ok(synthetic_duplicate_result())));
-    let mut malformed=pending.clone();
-    let mut wrong=synthetic_duplicate_result();
-    wrong.groups[0].input_numbers[1]=5;
-    assert!(malformed.duplicate_review.finish(request.id,Ok(wrong)));
-    let mut error=pending.clone();
-    assert!(error.duplicate_review.finish(request.id,Err("توقف الاختبار الصناعي".into())));
-    let mut limited=pending.clone();
-    let partial=crate::duplicate_review::DuplicateReview{
-        accepted_inputs:4,unverified:2,limit_reached:true,..Default::default()
+    let (_com, mut native, wic) = headless();
+    let empty = synthetic_duplicate_state();
+    let mut selected = empty.clone();
+    assert!(selected
+        .duplicate_review
+        .select(synthetic_duplicate_paths()));
+    let mut busy = selected.clone();
+    busy.cleaner_busy = true;
+    let mut pending = selected.clone();
+    let request = pending.duplicate_review.begin().unwrap();
+    assert_eq!(request.paths, synthetic_duplicate_paths());
+    let mut complete = pending.clone();
+    assert!(complete
+        .duplicate_review
+        .finish(request.id, Ok(synthetic_duplicate_result())));
+    let mut malformed = pending.clone();
+    let mut wrong = synthetic_duplicate_result();
+    wrong.groups[0].input_numbers[1] = 5;
+    assert!(malformed.duplicate_review.finish(request.id, Ok(wrong)));
+    let mut error = pending.clone();
+    assert!(error
+        .duplicate_review
+        .finish(request.id, Err("توقف الاختبار الصناعي".into())));
+    let mut limited = pending.clone();
+    let partial = crate::duplicate_review::DuplicateReview {
+        accepted_inputs: 4,
+        unverified: 2,
+        limit_reached: true,
+        ..Default::default()
     };
-    assert!(limited.duplicate_review.finish(request.id,Ok(partial)));
-    for (name,mut state,pick,verify,expected) in [
-        ("empty",empty,true,false,"لسه ما اخترتش ملفين"),
-        ("selected",selected,true,true,"لم تظهر نتيجة تحقق"),
-        ("busy",busy,true,false,"في عملية أخرى جارية"),
-        ("pending",pending,false,false,"جارٍ التحقق من البيانات الأساسية"),
-        ("complete",complete,true,true,"1234567 B"),
-        ("malformed",malformed,true,true,"نتيجة التحقق لا تطابق"),
-        ("error",error,true,true,"توقف الاختبار الصناعي"),
-        ("limited",limited,true,true,"الفحص غير مكتمل"),
-    ]{
-        let mut allowed=cleaner_common_fixture_actions();
-        if pick{allowed.push(PickDuplicateFiles);}
-        if verify{allowed.push(VerifyDuplicateFiles);}
-        for(width,height,theme)in[(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
-            state.theme=theme;
+    assert!(limited.duplicate_review.finish(request.id, Ok(partial)));
+    for (name, mut state, pick, verify, expected) in [
+        ("empty", empty, true, false, "لسه ما اخترتش ملفين"),
+        ("selected", selected, true, true, "لم تظهر نتيجة تحقق"),
+        ("busy", busy, true, false, "في عملية أخرى جارية"),
+        (
+            "pending",
+            pending,
+            false,
+            false,
+            "جارٍ التحقق من البيانات الأساسية",
+        ),
+        ("complete", complete, true, true, "1234567 B"),
+        ("malformed", malformed, true, true, "نتيجة التحقق لا تطابق"),
+        ("error", error, true, true, "توقف الاختبار الصناعي"),
+        ("limited", limited, true, true, "الفحص غير مكتمل"),
+    ] {
+        let mut allowed = cleaner_common_fixture_actions();
+        if pick {
+            allowed.push(PickDuplicateFiles);
+        }
+        if verify {
+            allowed.push(VerifyDuplicateFiles);
+        }
+        for (width, height, theme) in [
+            (820.0, 560.0, ThemeMode::Light),
+            (640.0, 460.0, ThemeMode::Dark),
+        ] {
+            state.theme = theme;
             state.set_current_scroll(0.0);
-            assert_default_scene_exact(&mut native,&state,width,height);
-            let baseline=build_scene(&state,width,height,None,None);
-            let keyboard=content_keyboard_order(&baseline).into_iter().filter(|a|allowed.contains(a)).collect::<Vec<_>>();
-            for percent in [150.0,225.0]{
-                let scale=TextScale::from_percent(percent).unwrap();
-                let mut offset=0.0;
-                let mut seen=Vec::new();
-                let mut words=[false;5];
-                let paths=state.duplicate_review.paths().to_vec();
-                let mut seen_paths=vec![false;paths.len()];
-                let mut seen_order=vec![false;paths.len()];
-                let mut group_paths=Vec::new();
-                let mut rail=None;
-                loop{
+            assert_default_scene_exact(&mut native, &state, width, height);
+            let baseline = build_scene(&state, width, height, None, None);
+            let keyboard = content_keyboard_order(&baseline)
+                .into_iter()
+                .filter(|a| allowed.contains(a))
+                .collect::<Vec<_>>();
+            for percent in [150.0, 225.0] {
+                let scale = TextScale::from_percent(percent).unwrap();
+                let mut offset = 0.0;
+                let mut seen = Vec::new();
+                let mut words = [false; 5];
+                let paths = state.duplicate_review.paths().to_vec();
+                let mut seen_paths = vec![false; paths.len()];
+                let mut seen_order = vec![false; paths.len()];
+                let mut group_paths = Vec::new();
+                let mut rail = None;
+                loop {
                     state.set_current_scroll(offset);
-                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,53.0,None);
-                    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-                    let scene=&frame.scene;
-                    let current_rail=scene.sidebar.as_ref().unwrap().scroll_offset;
-                    assert_eq!(*rail.get_or_insert(current_rail),current_rail);
-                    assert_eq!(content_keyboard_order(scene),keyboard,"{name} {width} {percent}");
-                    let commands=transfer_content_commands(scene);
-                    assert!(commands.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"{name} {width} {percent}");
+                    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                        &mut native,
+                        &state,
+                        width,
+                        height,
+                        None,
+                        None,
+                        Some(scale),
+                        false,
+                        53.0,
+                        None,
+                    );
+                    render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs)
+                        .unwrap();
+                    let scene = &frame.scene;
+                    let current_rail = scene.sidebar.as_ref().unwrap().scroll_offset;
+                    assert_eq!(*rail.get_or_insert(current_rail), current_rail);
+                    assert_eq!(
+                        content_keyboard_order(scene),
+                        keyboard,
+                        "{name} {width} {percent}"
+                    );
+                    let commands = transfer_content_commands(scene);
+                    assert!(
+                        commands
+                            .iter()
+                            .all(|cmd| !matches!(cmd, DrawCmd::Text { .. })),
+                        "{name} {width} {percent}"
+                    );
                     // Display-list order independently binds group report to
                     // exact original ordinal/path rows, not just text presence.
-                    if name=="complete"&&offset==0.0{
-                        let mut in_group=false;
-                        for cmd in commands{
-                            if let DrawCmd::MeasuredTransferText{text,..}=cmd{
-                                if text.starts_with("مجموعة 1 •"){in_group=true;}
-                                if text.starts_with("لم يُفحص الملف رقم"){in_group=false;}
-                                if in_group && paths.iter().any(|p|p.to_str()==Some(text.as_str())){group_paths.push(text.clone());}
+                    if name == "complete" && offset == 0.0 {
+                        let mut in_group = false;
+                        for cmd in commands {
+                            if let DrawCmd::MeasuredTransferText { text, .. } = cmd {
+                                if text.starts_with("مجموعة 1 •") {
+                                    in_group = true;
+                                }
+                                if text.starts_with("لم يُفحص الملف رقم") {
+                                    in_group = false;
+                                }
+                                if in_group
+                                    && paths.iter().any(|p| p.to_str() == Some(text.as_str()))
+                                {
+                                    group_paths.push(text.clone());
+                                }
                             }
                         }
-                        assert_eq!(group_paths,vec![paths[0].to_str().unwrap().to_owned(),paths[2].to_str().unwrap().to_owned()]);
+                        assert_eq!(
+                            group_paths,
+                            vec![
+                                paths[0].to_str().unwrap().to_owned(),
+                                paths[2].to_str().unwrap().to_owned()
+                            ]
+                        );
                     }
-                    for cmd in commands{
-                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
-                            let run=matching_run(&frame.runs,text,*rect,*style).expect("complete checked Duplicate text");
-                            assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
-                            if matches!(run.role,TransferTextRole::DuplicateInputOrdinal|TransferTextRole::DuplicatePath|TransferTextRole::DuplicateOrderedPath|TransferTextRole::DuplicateLogicalBytes){
+                    for cmd in commands {
+                        if let DrawCmd::MeasuredTransferText {
+                            text, rect, style, ..
+                        } = cmd
+                        {
+                            let run = matching_run(&frame.runs, text, *rect, *style)
+                                .expect("complete checked Duplicate text");
+                            assert!(
+                                style.full_wrap && run.utf16_count == text.encode_utf16().count()
+                            );
+                            if matches!(
+                                run.role,
+                                TransferTextRole::DuplicateInputOrdinal
+                                    | TransferTextRole::DuplicatePath
+                                    | TransferTextRole::DuplicateOrderedPath
+                                    | TransferTextRole::DuplicateLogicalBytes
+                            ) {
                                 assert!(!style.rtl);
                             }
-                            if run.role==TransferTextRole::DuplicateOrderedPath{
-                                assert!(run.line_count>=text.lines().count() as u32);
+                            if run.role == TransferTextRole::DuplicateOrderedPath {
+                                assert!(run.line_count >= text.lines().count() as u32);
                             }
-                            if name!="complete"{assert!(!text.starts_with("مجموعة 1 •")&&!text.contains("1234567 B"));}
-                            if cleaner_contains_exact(scene.content_viewport,*rect){
-                                words[0]|=text.contains("مفيش حذف أو حجر");
-                                words[1]|=text.contains("التخصيص غير مقاس")&&text.contains("لا نحدد ملفًا");
-                                words[2]|=text.contains(expected);
-                                words[3]|=text.contains("التحقق من التكرار مستقل");
-                                words[4]|=text.contains("الملفات رقم 1، 3");
-                                for(i,path)in paths.iter().enumerate(){
-                                    let raw=path.to_str().unwrap();
-                                    seen_paths[i]|=run.role==TransferTextRole::DuplicatePath&&text==raw;
-                                    seen_order[i]|=run.role==TransferTextRole::DuplicateOrderedPath&&text==&crate::transfer_text_flow::ordered_path_display(raw).unwrap();
+                            if name != "complete" {
+                                assert!(
+                                    !text.starts_with("مجموعة 1 •") && !text.contains("1234567 B")
+                                );
+                            }
+                            if cleaner_contains_exact(scene.content_viewport, *rect) {
+                                words[0] |= text.contains("مفيش حذف أو حجر");
+                                words[1] |= text.contains("التخصيص غير مقاس")
+                                    && text.contains("لا نحدد ملفًا");
+                                words[2] |= text.contains(expected);
+                                words[3] |= text.contains("التحقق من التكرار مستقل");
+                                words[4] |= text.contains("الملفات رقم 1، 3");
+                                for (i, path) in paths.iter().enumerate() {
+                                    let raw = path.to_str().unwrap();
+                                    seen_paths[i] |=
+                                        run.role == TransferTextRole::DuplicatePath && text == raw;
+                                    seen_order[i] |= run.role
+                                        == TransferTextRole::DuplicateOrderedPath
+                                        && text
+                                            == &crate::transfer_text_flow::ordered_path_display(
+                                                raw,
+                                            )
+                                            .unwrap();
                                 }
                             }
                         }
                     }
-                    for hit in scene.hits.iter().filter(|hit|scene.content_viewport.intersect(hit.rect).is_some()){
-                        assert!(allowed.contains(&hit.action),"{name}: {:?}",hit.action);
-                        assert!(cleaner_contains_exact(scene.content_viewport,hit.rect));
-                        if !seen.contains(&hit.action){seen.push(hit.action.clone());}
+                    for hit in scene
+                        .hits
+                        .iter()
+                        .filter(|hit| scene.content_viewport.intersect(hit.rect).is_some())
+                    {
+                        assert!(allowed.contains(&hit.action), "{name}: {:?}", hit.action);
+                        assert!(cleaner_contains_exact(scene.content_viewport, hit.rect));
+                        if !seen.contains(&hit.action) {
+                            seen.push(hit.action.clone());
+                        }
                     }
-                    if offset==scene.max_scroll{break;}
-                    offset=(offset+100.0).min(scene.max_scroll);
+                    if offset == scene.max_scroll {
+                        break;
+                    }
+                    offset = (offset + 100.0).min(scene.max_scroll);
                 }
-                assert!(words[..4].iter().all(|v|*v),"{name} {width} {percent} {words:?}");
-                assert_eq!(words[4],name=="complete");
-                assert!(seen_paths.iter().chain(&seen_order).all(|v|*v));
-                assert!(allowed.iter().all(|a|seen.contains(a)),"{name} {width} {percent} {seen:?}");
-                if pick{
-                    let scene=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None).scene;
-                    state.set_current_scroll(scene.reveal_duplicate_entry().expect("measured entry"));
-                    let reveal=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None);
-                    assert_eq!(reveal.scene.keyboard_activation(&PickDuplicateFiles,false),Some(PickDuplicateFiles));
+                assert!(
+                    words[..4].iter().all(|v| *v),
+                    "{name} {width} {percent} {words:?}"
+                );
+                assert_eq!(words[4], name == "complete");
+                assert!(seen_paths.iter().chain(&seen_order).all(|v| *v));
+                assert!(
+                    allowed.iter().all(|a| seen.contains(a)),
+                    "{name} {width} {percent} {seen:?}"
+                );
+                if pick {
+                    let scene = NativeTransferFrame::build_with_sidebar_scroll(
+                        &mut native,
+                        &state,
+                        width,
+                        height,
+                        None,
+                        None,
+                        Some(scale),
+                        false,
+                        0.0,
+                        None,
+                    )
+                    .scene;
+                    state.set_current_scroll(
+                        scene.reveal_duplicate_entry().expect("measured entry"),
+                    );
+                    let reveal = NativeTransferFrame::build_with_sidebar_scroll(
+                        &mut native,
+                        &state,
+                        width,
+                        height,
+                        None,
+                        None,
+                        Some(scale),
+                        false,
+                        0.0,
+                        None,
+                    );
+                    assert_eq!(
+                        reveal.scene.keyboard_activation(&PickDuplicateFiles, false),
+                        Some(PickDuplicateFiles)
+                    );
                 }
             }
         }
@@ -4292,43 +4432,70 @@ fn measured_duplicates_scope_exact_input_group_paths_logical_bytes_and_actions_a
 #[test]
 fn measured_duplicates_failed_scope_path_action_and_stale_receipt_withhold_actions() {
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let scale=TextScale::from_percent(225.0).unwrap();
-    let mut state=synthetic_duplicate_state();
+    let (_com, mut native, wic) = headless();
+    let scale = TextScale::from_percent(225.0).unwrap();
+    let mut state = synthetic_duplicate_state();
     assert!(state.duplicate_review.select(synthetic_duplicate_paths()));
-    let request=state.duplicate_review.begin().unwrap();
-    assert!(state.duplicate_review.finish(request.id,Ok(synthetic_duplicate_result())));
-    for(role,stale,allow_pick)in[
-        (Some(TransferTextRole::DuplicateScope),false,false),
-        (Some(TransferTextRole::DuplicatePath),false,true),
-        (Some(TransferTextRole::DuplicateOrderedPath),false,true),
-        (Some(TransferTextRole::DuplicateAction),false,false),
-        (None,true,false)
-    ]{
-        let mut offset=0.0;
-        let mut saw_pick=false;
-        let mut fallback=false;
-        loop{
+    let request = state.duplicate_review.begin().unwrap();
+    assert!(state
+        .duplicate_review
+        .finish(request.id, Ok(synthetic_duplicate_result())));
+    for (role, stale, allow_pick) in [
+        (Some(TransferTextRole::DuplicateScope), false, false),
+        (Some(TransferTextRole::DuplicatePath), false, true),
+        (Some(TransferTextRole::DuplicateOrderedPath), false, true),
+        (Some(TransferTextRole::DuplicateAction), false, false),
+        (None, true, false),
+    ] {
+        let mut offset = 0.0;
+        let mut saw_pick = false;
+        let mut fallback = false;
+        loop {
             state.set_current_scroll(offset);
-            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,role);
-            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-            let scene=&frame.scene;
+            let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                &mut native,
+                &state,
+                640.0,
+                460.0,
+                None,
+                None,
+                Some(scale),
+                stale,
+                0.0,
+                role,
+            );
+            render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+            let scene = &frame.scene;
             assert!(scene.keyboard_target(&VerifyDuplicateFiles).is_none());
-            assert!(!scene.hits.iter().any(|hit|hit.action==VerifyDuplicateFiles));
-            saw_pick|=scene.hits.iter().any(|h|h.action==PickDuplicateFiles);
-            assert_eq!(scene.keyboard_target(&PickDuplicateFiles).is_some(),allow_pick);
-            let cmds=transfer_content_commands(scene);
-            if matches!(role,Some(TransferTextRole::DuplicatePath|TransferTextRole::DuplicateOrderedPath)){
+            assert!(!scene
+                .hits
+                .iter()
+                .any(|hit| hit.action == VerifyDuplicateFiles));
+            saw_pick |= scene.hits.iter().any(|h| h.action == PickDuplicateFiles);
+            assert_eq!(
+                scene.keyboard_target(&PickDuplicateFiles).is_some(),
+                allow_pick
+            );
+            let cmds = transfer_content_commands(scene);
+            if matches!(
+                role,
+                Some(TransferTextRole::DuplicatePath | TransferTextRole::DuplicateOrderedPath)
+            ) {
                 assert!(!cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("1234567 B"))));
             }
-            fallback|=cmds.iter().any(|cmd|match cmd{
-                DrawCmd::Text{text,rect,..}|DrawCmd::MeasuredTransferText{text,rect,..}=>text.contains("غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
-                _=>false,
+            fallback |= cmds.iter().any(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. }
+                | DrawCmd::MeasuredTransferText { text, rect, .. } => {
+                    text.contains("غير متاح") && scene.content_viewport.intersect(*rect).is_some()
+                }
+                _ => false,
             });
-            if offset==scene.max_scroll{break;}
-            offset=(offset+100.0).min(scene.max_scroll);
+            if offset == scene.max_scroll {
+                break;
+            }
+            offset = (offset + 100.0).min(scene.max_scroll);
         }
-        assert_eq!(saw_pick,allow_pick);
-        assert!(fallback,"{role:?} {stale}");
+        assert_eq!(saw_pick, allow_pick);
+        assert!(fallback, "{role:?} {stale}");
     }
 }
