@@ -1,0 +1,65 @@
+name: Deep PNG structural preflight red
+on:
+  push:
+    branches: [dot/fadda-deep-png-structure-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and test-only scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '902b60e35b92527d005969dfbaa72a2fd6d3a8fd') {throw 'Wrong exact parent'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','.github/workflows/fadda-deep-png-structure-pure.yml')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected scope'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/signatures.rs).Trim() -cne '44b332ceaaecd1341bfe46de1f1c6f2df63e3697') {throw 'Signature table changed'}
+      - name: Stable Rust x64 MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Exact pure red tests demonstrate actual boundary faults
+        run: |
+          $cases=@(
+            @{name='tests::deep_png_exact_boundaries_and_digests_for_five_valid_cases';marker='PNG_POSITIVE_BOUNDARY'},
+            @{name='tests::deep_png_refuses_sixteen_bad_or_incomplete_cluster_cases';marker='PNG_NEGATIVE_BOUNDARY'},
+            @{name='tests::deep_png_actual_pure_scan_preserves_free_boundary_and_omits_structurally_invalid';marker='PNG_SCAN_BOUNDARY'}
+          )
+          foreach ($case in $cases) {
+            $out=cargo test --locked -p fadda-undelete --lib $case.name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join [Environment]::NewLine
+            if ($code -eq 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or $text -notmatch $case.marker) {throw "Expected concrete red not established: $($case.name)"}
+            Write-Output "NAMED_EXPECTED_RED $($case.name)"
+          }
+      - name: Exact pure control tests
+        run: |
+          $names=@(
+            'tests::deep_png_prior_owned_valid_1820_byte_fixture_remains_exact',
+            'tests::deep_png_structural_boundary_is_not_a_decoded_image_or_original_proof',
+            'tests::deep_scan_carves_signatures_from_unallocated_clusters_only',
+            'tests::deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset',
+            'signatures::tests::extended_signatures_count_and_zip_ooxml_refinement'
+          )
+          foreach ($name in $names) {
+            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join [Environment]::NewLine
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Exact pure test failed: $name"}
+            Write-Output "NAMED_TEST_PASS $name"
+          }
