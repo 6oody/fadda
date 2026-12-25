@@ -18,19 +18,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 10
+          fetch-depth: 15
           persist-credentials: false
       - name: Verify exact isolated source and host
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-archive-long-path-reader-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '08b35bc6dd19be1a5281ff6d7521be9fbbe0d6c3') { throw 'Unexpected snapshot' }
-          if ((git rev-parse HEAD~7).Trim() -cne 'c0119f9f30c89d9e37c916225f893ce0c60356f6') { throw 'Unexpected verified base' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '75e9bbcfc51083a236e636ad0403fe0591f939b5') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-archive-long-path-reader-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8d259ba40720867c46a906108be4c3a7f4584cfe') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~13).Trim() -cne 'c0119f9f30c89d9e37c916225f893ce0c60356f6') { throw 'Unexpected verified base' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne 'dc226eeb75701dd661f8caa62c9a803838d958d0') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '5cd0bfb5f9a04cef9fa3b5519beffd9cc337d7b6') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne 'a97439fe4362a225edb7a99d9a8fb09e95a86428') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'b0b626c148c619b0187d7ce5dc96b498df97a110') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'e02ca0f171a27bd01f69e257731061ed7c8635c9') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '1a3677b6d51fe76afd1233f951219221a6710338') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne '183b89ff173f7baecc3fc984c5a014eba816aa7d') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '92c928ba3ab4034d53f09b3f27bbf464ef027deb') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'c25783a7d0cd3f9880d5db0dda714b2f4c837fa7') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '942809158432ac6f49913da4eb99d961bdba1104') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected windows-fadda/Cargo.lock' }
           $actual = @(git diff --name-only 'c0119f9f30c89d9e37c916225f893ce0c60356f6' HEAD | Sort-Object)
           $expected = @('windows-fadda/crates/fadda-ui/src/archive_path_reader.rs', 'windows-fadda/crates/fadda-ui/src/lib.rs', 'windows-fadda/crates/fadda-ui/src/archive_source_review.rs', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/fadda-archive-long-path-reader.yml') | Sort-Object
