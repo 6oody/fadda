@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 12
     env:
       CARGO_NET_OFFLINE: 'true'
+      RUSTUP_AUTO_INSTALL: '0'
     defaults:
       run:
         shell: pwsh
@@ -28,13 +29,22 @@ jobs:
         with:
           persist-credentials: false
       - name: Check already-present tools without downloads
+        env:
+          FADDA_TOOLCHAIN_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           # Do not use Rustup proxies: selecting an absent pinned alias previously
           # caused a Rustup auto-install. Use only the already installed stable
           # toolchain's direct exe, after checking exact version and target.
-          if (-not $env:RUSTUP_HOME) { throw 'BLOCKED: hosted preinstalled toolchain root absent' }
-          $bin = Join-Path $env:RUSTUP_HOME 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_TOOLCHAIN_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-jq-portable-app-review-20261225') { throw 'BLOCKED: expected standard hosted runner only' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: hosted default Rust toolchain root absent' }
+            # Rustup documents this default. Only the explicit compiler toolchain
+            # executable paths are read from the disposable hosted account.
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
           $rustc = Join-Path $bin 'rustc.exe'
           $cargo = Join-Path $bin 'cargo.exe'
           $rustdoc = Join-Path $bin 'rustdoc.exe'
