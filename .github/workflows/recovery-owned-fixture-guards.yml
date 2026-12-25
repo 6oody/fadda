@@ -35,3 +35,20 @@ jobs:
               throw "No nonzero named passing assertions: $name"
             }
           }
+      - name: Run named injected observation and executable identity tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'observation_adapter_identity',
+            'packaged_executable_identity_gate',
+            'negative_control_source_inventory'
+          )
+          foreach ($name in $names) {
+            & pwsh -NoProfile -File scripts/test_recovery_owned_observation_adapter.ps1 -TestName $name 2>&1 | Tee-Object -Variable captured
+            if ($LASTEXITCODE -ne 0) { throw "Test failed: $name" }
+            $report = $captured | Out-String
+            if ($report -notmatch ('(?m)^PASS ' + [regex]::Escape($name) + ' assertions=[1-9][0-9]*\s*$')) {
+              throw "No nonzero named passing assertions: $name"
+            }
+          }
