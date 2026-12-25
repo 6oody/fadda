@@ -740,7 +740,12 @@ fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
         || matches!(
             rule.id,
-            "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2" | "cloud_app_cachestorage" | "chromium_cache_data"
+            "win_temp"
+                | "user_temp"
+                | "pip_cache"
+                | "firefox_cache2"
+                | "cloud_app_cachestorage"
+                | "chromium_cache_data"
         )
 }
 
