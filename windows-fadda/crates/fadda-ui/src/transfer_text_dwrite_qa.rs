@@ -3620,6 +3620,7 @@ fn measured_smart_cap_ambiguous_identity_and_failed_measurement_hold_bulk_or_row
 
 #[test]
 fn measured_tree_read_only_paths_share_arithmetic_and_scroll_are_exact(){
+    use crate::layout::Palette;
     use crate::state::ThemeMode;
     let (_com,mut native,wic)=headless();
     let mut state=synthetic_tree_review_state();
