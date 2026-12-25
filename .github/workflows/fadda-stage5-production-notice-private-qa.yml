@@ -1,0 +1,35 @@
+name: Actual production notice staging and private hash-bound installer QA
+on:
+  push:
+    branches:
+      - dot/fadda-stage5-production-notice-private-20261225
+permissions:
+  contents: read
+jobs:
+  exact-production-notice-compile:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 3700f276491b9a7d2c8216636cf02c88d0331a48
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install exact previously verified Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned hosted Rust toolchain unavailable' }
+      - name: Actual product frozen staged notice build, verification and private compile negatives
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: ../../gate/windows-fadda/scripts/qa_production_notice_packaging.ps1
