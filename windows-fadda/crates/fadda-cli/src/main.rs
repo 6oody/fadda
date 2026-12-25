@@ -1850,7 +1850,7 @@ fn emit_quick_undelete_receipt(
         }
         Err(err) => {
             stderr(&format!("ERR: {err}"));
-            0
+            1
         }
     }
 }

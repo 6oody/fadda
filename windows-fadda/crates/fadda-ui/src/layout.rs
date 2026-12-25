@@ -6020,6 +6020,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     fadda_undelete::PayloadLocation::CarvedSpan { .. }
                 )
         });
+    let scoped_report = state.scoped_undelete_report();
     if let Some(ref status) = state.undelete_status {
         if let Some(details) = state.visible_recovery_save_details() {
             let summary_h = (status.text.lines().count() as f32 * 18.0 + 8.0).max(42.0);
@@ -6042,13 +6043,39 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
             }
+        } else if status.tone == StatusTone::Error
+            && scoped_report.is_none()
+            && !state.undelete_busy()
+        {
+            let summary = StatusBanner {
+                tone: StatusTone::Error,
+                text: "نتائج الفحص مش متاحة.".into(),
+            };
+            b.status_banner(Rect::new(x, y, w, 42.0), &summary);
+            y += 54.0;
+            y = build_recovery_receipt_detail(
+                b, x, y, w, "سبب تعذّر عرض النتائج", &status.text, true,
+            );
         } else {
             b.status_banner(Rect::new(x, y, w, 42.0), status);
             y += 54.0;
         }
     }
 
-    let scoped_report = state.scoped_undelete_report();
+    // Show the producer's scope verbatim for every current idle result, even
+    // when no file is visible. QuickMft is also used by the FAT first-root
+    // fallback, so neither the scan enum nor a row count proves full coverage.
+    if let Some(report) = scoped_report.filter(|report| {
+        !state.undelete_busy()
+            && !state
+                .undelete_status
+                .as_ref()
+                .is_some_and(|status| status.tone == StatusTone::Error)
+            && !report.scope_note_ar.trim().is_empty()
+    }) {
+        y = build_recovery_receipt_detail(b, x, y, w, "نطاق الفحص", &report.scope_note_ar, true);
+    }
+
     // Category filter bar (Images / Documents / Video / Audio / Archives)
     if scoped_report.is_some() {
         let fbar = Rect::new(x, y, w, 44.0);
