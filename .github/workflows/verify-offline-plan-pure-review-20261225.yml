@@ -1,0 +1,147 @@
+name: Verify pure offline migration plan review gates
+
+on:
+  push:
+    branches:
+      - dot/fadda-offline-plan-pure-review-20261225
+    paths:
+      - .github/workflows/verify-offline-plan-pure-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/tests/offline_portable_migration_plan.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_PLAN_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_PLAN_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-offline-plan-pure-review-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_PLAN_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_PLAN_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'OFFLINE_PLAN_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full mover crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_PLAN_CARGO clippy --offline --locked -p fadda-mover --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full mover Clippy failed' }
+          Write-Host 'OFFLINE_PLAN_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile only pure review test harness
+        run: |
+          & $env:FADDA_PLAN_CARGO test --offline --locked -p fadda-mover --test offline_portable_migration_plan --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure model harness compile failed' }
+      - name: Require all 52 exact named pure Rust tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'empty_selection',
+            'duplicate_selected',
+            'duplicate_rows',
+            'case_variant_id',
+            'unselected_extra',
+            'missing_selected_row',
+            'unsupported_installed_program',
+            'noncanonical_row_id',
+            'not_captured_claims_digest',
+            'not_captured_claims_manifest',
+            'missing_digest',
+            'empty_digest',
+            'nonhex_digest',
+            'digest_same_length_changed',
+            'valid_shape_wrong_digest',
+            'length_truncated',
+            'length_missing_typed_not_negative',
+            'length_overbound_no_allocation',
+            'empty_profile',
+            'capture_bytes_missing',
+            'extra_bytes_length_not_byte_conversion',
+            'missing_typed_profile_manifest',
+            'typed_manifest_wrong_provenance',
+            'typed_manifest_wrong_length',
+            'typed_manifest_wrong_digest',
+            'data_conflicting_profile_manifest',
+            'row_limit',
+            'bad_target_context',
+            'aggregate_checked_arithmetic_boundaries',
+            'profile_present_compatible',
+            'present_unknown_compat',
+            'present_incompatible',
+            'app_unknown',
+            'no_target_context',
+            'stale_app_epoch',
+            'different_target',
+            'different_app',
+            'absent_offline_unavailable',
+            'absent_offline_unknown',
+            'absent_package_stale',
+            'absent_wrong_app_package',
+            'absent_unverified_local_package',
+            'absent_reviewed_local_availability',
+            'absent_contradict_compatibility',
+            'synthetic_never_import',
+            'uncaptured_keep_target_separate',
+            'zero_byte_data_valid',
+            'data_occupied_never_overwrite',
+            'data_wrong_slot',
+            'data_stale',
+            'data_unknown',
+            'mixed_receipt'
+          )
+          if ($names.Count -ne 52 -or @($names | Sort-Object -Unique).Count -ne 52) { throw 'Named gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_PLAN_CARGO test --offline --locked -p fadda-mover --test offline_portable_migration_plan --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out')) { throw 'Exact pure planning test failed' }
+            Write-Host "NAMED_OFFLINE_PLAN_TEST_PASS=$name"
+          }
+          Write-Host 'OFFLINE_PLAN_ALL_52_NAMED_PASS pure_model=true no_archive_io=true no_install_or_transport=true'
+      - name: Require native mover Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_PLAN_CARGO fmt -p fadda-mover -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Mover Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'OFFLINE_PLAN_FORMAT_CHECK_PASS scope=fadda-mover'
