@@ -1,0 +1,512 @@
+name: Owned local registry offline availability witness (Review only)
+on:
+  push:
+    branches: [dot/fadda-local-registry-offline-witness-20261225]
+    paths: [.github/workflows/fadda-local-registry-witness-windows.yml]
+permissions: {}
+jobs:
+  exact-known-workload:
+    runs-on: windows-2025
+    timeout-minutes: 9
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Exact own archive and local registry with cold offline builds and refusal controls
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          function Require($ok,[string]$why){ if(-not $ok){ throw "ABSTAIN: $why" } }
+          function Full([string]$p){ [IO.Path]::GetFullPath($p) }
+          function SamePath([string]$a,[string]$b){ [String]::Equals((Full $a),(Full $b),[StringComparison]::OrdinalIgnoreCase) }
+          function SHA([byte[]]$b){ [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b)).ToLowerInvariant() }
+          function TextSHA([string]$s){ SHA ([Text.Encoding]::UTF8.GetBytes($s)) }
+          function LF([string]$s){ (($s -replace '\r\n',[string][char]10).TrimEnd([char[]]@([char]13,[char]10)))+[char]10 }
+          function BytesEqual([byte[]]$a,[byte[]]$b){
+            if($a.Length -ne $b.Length){return $false}
+            for($i=0;$i -lt $a.Length;$i++){if($a[$i] -ne $b[$i]){return $false}}
+            return $true
+          }
+          function Ordinary([string]$p,[bool]$dir){
+            $x=Get-Item -LiteralPath $p -Force
+            Require (($x.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'unexpected reparse point'
+            Require ($x.PSIsContainer -eq $dir) 'unexpected file/directory type'
+            return $x
+          }
+          function FreshDir([string]$p){
+            Require (-not (Test-Path -LiteralPath $p)) 'owned directory already exists'
+            $null=[IO.Directory]::CreateDirectory($p)
+            $null=Ordinary $p $true
+          }
+          function NewBytes([string]$p,[byte[]]$b){
+            $s=[IO.File]::Open($p,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{$s.Write($b,0,$b.Length)}finally{$s.Dispose()}
+          }
+          function NewText([string]$p,[string]$s){NewBytes $p ([Text.Encoding]::UTF8.GetBytes($s))}
+          function OwnedFile([string]$scope,[string]$file){
+            $rel=[IO.Path]::GetRelativePath((Full $scope),(Full $file))
+            Require (-not ([IO.Path]::IsPathRooted($rel)) -and $rel -ne '..' -and -not $rel.StartsWith('..\') -and -not $rel.StartsWith('../') -and $rel -ne '.') 'file outside owned scope'
+            $parts=$rel -split '[\\/]'
+            $dir=$scope
+            $null=Ordinary $dir $true
+            for($i=0;$i -lt $parts.Count-1;$i++){$dir=Join-Path $dir $parts[$i];$null=Ordinary $dir $true}
+            return (Ordinary $file $false)
+          }
+          Require ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64') 'GitHub-hosted Windows x64 only'
+          Require (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) 'no runner-temp'
+          $runner=Full $env:RUNNER_TEMP
+          $null=Ordinary $runner $true
+          $root=Join-Path $runner ('fadda-local-registry-witness-'+[Guid]::NewGuid().ToString('N'))
+          FreshDir $root
+          $fixtureHome=Join-Path $root 'private-home'
+          $tmp=Join-Path $root 'temp'
+          FreshDir $fixtureHome
+          FreshDir $tmp
+          $depName='fadda_witness_dep'
+          $consumerName='fadda_witness_consumer'
+          $version='0.1.0'
+          $nominal='sparse+https://fadda-witness.invalid/'
+          $archiveName="$depName-$version.crate"
+          $archiveTop="$depName-$version"
+          
+          $depManifest=LF @'
+          [package]
+          name = "fadda_witness_dep"
+          version = "0.1.0"
+          edition = "2021"
+          publish = false
+          build = false
+          autobins = false
+          autoexamples = false
+          autotests = false
+          autobenches = false
+          
+          [lib]
+          name = "fadda_witness_dep"
+          path = "src/lib.rs"
+          test = false
+          doctest = false
+          bench = false
+          '@
+          $depSource=LF @'
+          #![no_std]
+          pub fn witness(x: u32) -> u32 { x.rotate_left(7) ^ 0x13579bdf }
+          '@
+          $changedDepSource=LF @'
+          #![no_std]
+          pub fn witness(x: u32) -> u32 { x.rotate_left(7) ^ 0x2468ace0 }
+          '@
+          $consumerManifest=LF @'
+          [package]
+          name = "fadda_witness_consumer"
+          version = "0.1.0"
+          edition = "2021"
+          publish = false
+          build = false
+          autobins = false
+          autoexamples = false
+          autotests = false
+          autobenches = false
+          
+          [lib]
+          name = "fadda_witness_consumer"
+          path = "src/lib.rs"
+          test = false
+          doctest = false
+          bench = false
+          
+          [dependencies]
+          fadda_witness_dep = { version = "=0.1.0", registry = "fadda-fixture-origin" }
+          
+          [profile.dev]
+          debug = 0
+          incremental = false
+          opt-level = 0
+          '@
+          $consumerSource=LF @'
+          #![no_std]
+          pub fn witness(x: u32) -> u32 { fadda_witness_dep::witness(x) }
+          '@
+          
+          # Only ordinary own fixed archive entries. No package install or archive extraction tool.
+          Add-Type -AssemblyName System.Formats.Tar
+          function NewCrate([string]$path,[string]$src){
+            $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{
+              $zip=[IO.Compression.GZipStream]::new($file,[IO.Compression.CompressionLevel]::Optimal,$true)
+              try{
+                $tar=[System.Formats.Tar.TarWriter]::new($zip,[System.Formats.Tar.TarEntryFormat]::Ustar,$true)
+                try{
+                  $entries=[ordered]@{"$archiveTop/Cargo.toml"=$depManifest;"$archiveTop/src/lib.rs"=$src}
+                  foreach($name in $entries.Keys){
+                    $entry=[System.Formats.Tar.UstarTarEntry]::new([System.Formats.Tar.TarEntryType]::RegularFile,$name)
+                    $entry.ModificationTime=[DateTimeOffset]::new(2025,1,1,0,0,0,[TimeSpan]::Zero)
+                    $entry.Uid=0
+                    $entry.Gid=0
+                    $data=[IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($entries[$name]),$false)
+                    try{$entry.DataStream=$data;$tar.WriteEntry($entry)}finally{$data.Dispose()}
+                  }
+                }finally{$tar.Dispose()}
+              }finally{$zip.Dispose()}
+            }finally{$file.Dispose()}
+          }
+          function InspectOwnedCrate([string]$path,[string]$expectedSource){
+            $null=Ordinary $path $false
+            Require ((Get-Item -LiteralPath $path).Length -lt 1048576) 'tiny owned archive exceeds bound'
+            $expected=[ordered]@{"$archiveTop/Cargo.toml"=$depManifest;"$archiveTop/src/lib.rs"=$expectedSource}
+            $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $f=[IO.File]::OpenRead($path)
+            try{
+              $z=[IO.Compression.GZipStream]::new($f,[IO.Compression.CompressionMode]::Decompress,$true)
+              try{
+                $reader=[System.Formats.Tar.TarReader]::new($z,$true)
+                try{
+                  while($null -ne ($entry=$reader.GetNextEntry($true))){
+                    Require ($entry.EntryType -eq [System.Formats.Tar.TarEntryType]::RegularFile) 'unexpected archive entry type'
+                    Require (@($expected.Keys|Where-Object {$_ -ceq $entry.Name}).Count -eq 1 -and $seen.Add($entry.Name)) 'unexpected or duplicate archive entry'
+                    Require ($entry.Length -ge 0 -and $entry.Length -le 4096) 'archive entry exceeds fixed bound'
+                    $data=[IO.MemoryStream]::new()
+                    try{$entry.DataStream.CopyTo($data);$bytes=$data.ToArray()}finally{$data.Dispose()}
+                    Require (BytesEqual $bytes ([Text.Encoding]::UTF8.GetBytes($expected[$entry.Name]))) 'archive source bytes differ'
+                  }
+                }finally{$reader.Dispose()}
+              }finally{$z.Dispose()}
+            }finally{$f.Dispose()}
+            Require ($seen.Count -eq 2) 'wrong archive source census'
+            return (SHA ([IO.File]::ReadAllBytes($path)))
+          }
+          $goodRegistry=Join-Path $root 'retained-good'
+          $absentRegistry=Join-Path $root 'retained-missing'
+          $wrongRegistry=Join-Path $root 'retained-wrong'
+          foreach($r in @($goodRegistry,$absentRegistry,$wrongRegistry)){
+            FreshDir $r
+            $null=[IO.Directory]::CreateDirectory((Join-Path $r 'index/fa/dd'))
+          }
+          $goodArchive=Join-Path $goodRegistry $archiveName
+          $wrongArchive=Join-Path $wrongRegistry $archiveName
+          NewCrate $goodArchive $depSource
+          $archiveSHA=InspectOwnedCrate $goodArchive $depSource
+          $archiveBytes=[IO.File]::ReadAllBytes($goodArchive)
+          NewCrate $wrongArchive $changedDepSource
+          $wrongSHA=InspectOwnedCrate $wrongArchive $changedDepSource
+          Require ($wrongSHA -cne $archiveSHA) 'wrong-checksum control not different'
+          $indexEntry=[ordered]@{name=$depName;vers=$version;deps=@();cksum=$archiveSHA;features=@{};yanked=$false}
+          $indexText=LF ($indexEntry | ConvertTo-Json -Depth 6 -Compress)
+          $indexId=TextSHA $indexText
+          foreach($r in @($goodRegistry,$absentRegistry,$wrongRegistry)){
+            NewText (Join-Path $r "index/fa/dd/$depName") $indexText
+          }
+          function CheckRetained{
+            Require ((InspectOwnedCrate $goodArchive $depSource) -ceq $archiveSHA) 'retained archive changed'
+            Require (BytesEqual ([IO.File]::ReadAllBytes($goodArchive)) $archiveBytes) 'retained archive bytes changed'
+            foreach($r in @($goodRegistry,$absentRegistry,$wrongRegistry)){
+              $idx=OwnedFile $r (Join-Path $r "index/fa/dd/$depName")
+              Require ((SHA ([IO.File]::ReadAllBytes($idx.FullName))) -ceq $indexId) 'retained index changed'
+            }
+            Require (-not (Test-Path -LiteralPath (Join-Path $absentRegistry $archiveName))) 'missing-input control unexpectedly present'
+            Require ((InspectOwnedCrate $wrongArchive $changedDepSource) -ceq $wrongSHA) 'wrong archive changed'
+          }
+          CheckRetained
+          Write-Output "LOCAL_ARCHIVE bytes=$($archiveBytes.Length) sha256=$archiveSHA index_sha256=$indexId owned_source_entries=2"
+          Write-Output "LOCAL_WRONG_ARCHIVE sha256=$wrongSHA original_index_checksum_unchanged=true"
+          
+          # Known existing installed binaries only. Direct paths avoid rustup shim/install.
+          $rustupHome=$env:RUSTUP_HOME
+          if([string]::IsNullOrWhiteSpace($rustupHome)){
+            Require (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) 'installed toolchain location unavailable'
+            $rustupHome=Join-Path $env:USERPROFILE '.rustup'
+          }
+          $triple='x86_64-pc-windows-msvc'
+          $release='1.100.1'
+          $tc=Join-Path $rustupHome "toolchains/$release-$triple"
+          if(-not (Test-Path -LiteralPath (Join-Path $tc 'bin/rustc.exe') -PathType Leaf)){
+            $tc=Join-Path $rustupHome "toolchains/stable-$triple"
+          }
+          Require (Test-Path -LiteralPath (Join-Path $tc 'bin/rustc.exe') -PathType Leaf) 'pinned already-installed Rust unavailable'
+          $tc=Full $tc
+          $null=Ordinary $tc $true
+          $bin=Join-Path $tc 'bin'
+          $rustc=Join-Path $bin 'rustc.exe'
+          $cargo=Join-Path $bin 'cargo.exe'
+          $null=Ordinary $rustc $false
+          $null=Ordinary $cargo $false
+          Require (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) 'system root absent'
+          function RunTool([string]$exe,[string[]]$argv,[string]$wd,[string]$cargoHome,[string]$targetDir,[int]$ms){
+            $info=[Diagnostics.ProcessStartInfo]::new()
+            $info.FileName=$exe
+            $info.WorkingDirectory=$wd
+            $info.UseShellExecute=$false
+            $info.RedirectStandardOutput=$true
+            $info.RedirectStandardError=$true
+            $info.Environment.Clear()
+            $envs=[ordered]@{
+              'SystemRoot'=$env:SystemRoot;'WINDIR'=$env:SystemRoot;
+              'COMSPEC'=(Join-Path $env:SystemRoot 'System32/cmd.exe');
+              'PATH'=("$bin;"+(Join-Path $env:SystemRoot 'System32')+";"+$env:SystemRoot);
+              'USERPROFILE'=$fixtureHome;'HOME'=$fixtureHome;
+              'TEMP'=$tmp;'TMP'=$tmp;
+              'CARGO_HOME'=$cargoHome;
+              'CARGO_TARGET_DIR'=$targetDir;
+              'RUSTC'=$rustc;
+              'CARGO_NET_OFFLINE'='true';
+              'CARGO_TERM_COLOR'='never'
+            }
+            foreach($key in $envs.Keys){$info.Environment[$key]=[string]$envs[$key]}
+            foreach($arg in $argv){$info.ArgumentList.Add($arg)}
+            $w=[Diagnostics.Stopwatch]::StartNew()
+            $p=[Diagnostics.Process]::Start($info)
+            try{
+              $o=$p.StandardOutput.ReadToEndAsync()
+              $e=$p.StandardError.ReadToEndAsync()
+              if(-not $p.WaitForExit($ms)){throw 'ABSTAIN: own process deadline'}
+              $w.Stop()
+              return @{code=$p.ExitCode;out=$o.GetAwaiter().GetResult();err=$e.GetAwaiter().GetResult();ms=$w.ElapsedMilliseconds}
+            }finally{$p.Dispose()}
+          }
+          function NoFetch($r){
+            Require (($r.out+$r.err) -notmatch '(?i)Downloading crates|Updating crates\.io index|failed to fetch|could not resolve host|spurious network error') 'unexpected fetch or network indicator'
+          }
+          function NewHome([string]$label){
+            $parent=Join-Path $root ("home-"+$label)
+            FreshDir $parent
+            $h=Join-Path $parent '.cargo'
+            FreshDir $h
+            return $h
+          }
+          $lockHome=NewHome 'lock'
+          $lockTarget=Join-Path $root 'lock-target'
+          $rv=RunTool $rustc @('--version','--verbose') $root $lockHome $lockTarget 10000
+          $cv=RunTool $cargo @('--version','--verbose') $root $lockHome $lockTarget 10000
+          Require ($rv.code -eq 0 -and $cv.code -eq 0) 'version command unsuccessful'
+          Write-Output ("LOCAL_RUSTC "+(($rv.out.Trim() -split '\r?\n')[0]))
+          Write-Output ("LOCAL_CARGO "+(($cv.out.Trim() -split '\r?\n')[0]))
+          Require (($rv.out -match '(?m)^release: 1\.100\.1\s*$') -and ($rv.out -match '(?m)^host: x86_64-pc-windows-msvc\s*$') -and ($cv.out -match '^cargo 1\.100\.1\b')) 'installed version mismatch; no setup attempted'
+          $rs=RunTool $rustc @('--print','sysroot') $root $lockHome $lockTarget 10000
+          $rl=RunTool $rustc @('--print','target-libdir','--target',$triple) $root $lockHome $lockTarget 10000
+          Require ($rs.code -eq 0 -and $rl.code -eq 0 -and (SamePath $rs.out.Trim() $tc)) 'pinned sysroot mismatch'
+          $targetLib=Join-Path $tc "lib/rustlib/$triple/lib"
+          Require (SamePath $rl.out.Trim() $targetLib) 'target library path mismatch'
+          $null=Ordinary $targetLib $true
+          function ToolCensus{
+            $p=@($cargo,$rustc)
+            $p+=@(Get-ChildItem -LiteralPath $bin -Force -File -Filter '*.dll'|ForEach-Object FullName)
+            $p+=@(Get-ChildItem -LiteralPath $targetLib -Force -File|ForEach-Object FullName)
+            return @($p|Sort-Object -CaseSensitive -Unique)
+          }
+          $toolPaths=@(ToolCensus)
+          Require ($toolPaths.Count -gt 3 -and $toolPaths.Count -le 300) 'toolchain census unavailable/out of bound'
+          Require (@($toolPaths|Where-Object {[IO.Path]::GetFileName($_) -like 'libcore-*.rlib'}).Count -eq 1) 'core library missing/ambiguous'
+          Require (@($toolPaths|Where-Object {[IO.Path]::GetFileName($_) -like 'libcompiler_builtins-*.rlib'}).Count -eq 1) 'compiler builtins missing/ambiguous'
+          function ToolFingerprint{
+            Require ((@(ToolCensus) -join [char]10) -ceq ($toolPaths -join [char]10)) 'toolchain census changed'
+            [long]$sum=0
+            $rows=[Collections.Generic.List[string]]::new()
+            foreach($p in $toolPaths){
+              $x=Ordinary $p $false
+              Require ($x.Length -le 536870912) 'toolchain hash file exceeds bound'
+              $sum+=$x.Length
+              Require ($sum -le 2147483648) 'toolchain hash aggregate exceeds bound'
+              $rows.Add("$([IO.Path]::GetRelativePath($tc,$p))|$($x.Length)|$((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant())")
+            }
+            return (TextSHA (($rows -join [char]10)+[char]10+$rv.out.Trim()+[char]10+$cv.out.Trim()+[char]10+$triple))
+          }
+          $toolId=ToolFingerprint
+          Write-Output "LOCAL_TOOLCHAIN_ID $toolId files=$($toolPaths.Count)"
+          
+          # Exact private nominal registry, not crates.io and never contacted.
+          function Mapping([string]$registry,[bool]$effective){
+            $header=LF @'
+          [registries.fadda-fixture-origin]
+          index = "sparse+https://fadda-witness.invalid/"
+          '@
+            if(-not $effective){return $header}
+            $rp=(Full $registry).Replace('\','/')
+            Require ($rp -notmatch '["\r\n]') 'unexpected fixture path quoting'
+            return ($header+[char]10+(LF '[source.fadda-fixture-origin]')+
+              (LF 'registry = "sparse+https://fadda-witness.invalid/"')+
+              (LF 'replace-with = "fadda-retained"')+[char]10+
+              (LF '[source.fadda-retained]')+(LF ('local-registry = "'+$rp+'"')))
+          }
+          function NewProject([string]$label,[string]$conf){
+            $p=Join-Path $root ("consumer-"+$label)
+            FreshDir $p
+            FreshDir (Join-Path $p 'src')
+            FreshDir (Join-Path $p '.cargo')
+            NewText (Join-Path $p 'Cargo.toml') $consumerManifest
+            NewText (Join-Path $p 'src/lib.rs') $consumerSource
+            NewText (Join-Path $p '.cargo/config.toml') $conf
+            return $p
+          }
+          function CheckProject([string]$p,[string]$conf,[string]$h,[bool]$withLock){
+            $expected=[ordered]@{'Cargo.toml'=$consumerManifest;'src/lib.rs'=$consumerSource;'.cargo/config.toml'=$conf}
+            foreach($key in $expected.Keys){
+              $x=OwnedFile $p (Join-Path $p $key)
+              Require (BytesEqual ([IO.File]::ReadAllBytes($x.FullName)) ([Text.Encoding]::UTF8.GetBytes($expected[$key]))) "project source/config changed: $key"
+            }
+            $want=5
+            if($withLock){$want=6}
+            Require (@(Get-ChildItem -LiteralPath $p -Force -Recurse).Count -eq $want) 'unexpected own source input census'
+            Require (-not (Test-Path -LiteralPath (Join-Path $p '.cargo/config'))) 'alternate local config present'
+            $parent=[IO.DirectoryInfo]::new($p).Parent
+            while($null -ne $parent){
+              Require (-not (Test-Path -LiteralPath (Join-Path $parent.FullName '.cargo/config')) -and -not (Test-Path -LiteralPath (Join-Path $parent.FullName '.cargo/config.toml'))) 'unexpected inherited ancestor config'
+              $parent=$parent.Parent
+            }
+            foreach($n in @('config','config.toml')){Require (-not (Test-Path -LiteralPath (Join-Path $h $n))) 'unexpected private Cargo home config'}
+          }
+          $goodConfig=Mapping $goodRegistry $true
+          $project=NewProject 'good' $goodConfig
+          CheckProject $project $goodConfig $lockHome $false
+          $lockResult=RunTool $cargo @('generate-lockfile','--offline') $project $lockHome $lockTarget 30000
+          NoFetch $lockResult
+          if($lockResult.code -ne 0){Write-Output $lockResult.err.Trim();throw 'ABSTAIN: local offline lock generation failed'}
+          CheckProject $project $goodConfig $lockHome $true
+          $lockFile=Join-Path $project 'Cargo.lock'
+          $null=OwnedFile $project $lockFile
+          $lockBytes=[IO.File]::ReadAllBytes($lockFile)
+          Require ($lockBytes.Length -gt 0 -and $lockBytes.Length -lt 4096) 'lock exceeds tiny bound'
+          $lockText=[Text.Encoding]::UTF8.GetString($lockBytes)
+          # Validate exactly the two known packages and source/checksum/edge in the lock.
+          $pkgParts=@($lockText -split '\[\[package\]\]' )
+          Require ($pkgParts.Count -eq 3 -and $pkgParts[0] -match '(?m)^version = 4\s*$') 'lock package/schema census mismatch'
+          $consumerPart=@($pkgParts[1..2]|Where-Object {$_ -match '(?m)^name = "fadda_witness_consumer"\s*$'})
+          $depPart=@($pkgParts[1..2]|Where-Object {$_ -match '(?m)^name = "fadda_witness_dep"\s*$'})
+          Require ($consumerPart.Count -eq 1 -and $depPart.Count -eq 1) 'lock exact known package mismatch'
+          Require ($consumerPart[0] -match '(?m)^version = "0\.1\.0"\s*$' -and $consumerPart[0] -notmatch '(?m)^source = ' -and $consumerPart[0] -match '(?s)dependencies = \[\s*"fadda_witness_dep",?\s*\]') 'consumer lock identity/edge mismatch'
+          Require ($depPart[0] -match '(?m)^version = "0\.1\.0"\s*$' -and $depPart[0] -match ('(?m)^source = "'+[regex]::Escape($nominal)+'"\s*$') -and $depPart[0] -match ('(?m)^checksum = "'+$archiveSHA+'"\s*$') -and $depPart[0] -notmatch '(?m)^dependencies = ') 'dependency exact registry/checksum/closure mismatch'
+          $lockId=SHA $lockBytes
+          $inputId=TextSHA ("consumer/Cargo.toml|"+(TextSHA $consumerManifest)+[char]10+"consumer/src/lib.rs|"+(TextSHA $consumerSource)+[char]10+"dep/Cargo.toml|"+(TextSHA $depManifest)+[char]10+"dep/src/lib.rs|"+(TextSHA $depSource)+[char]10+"lock|"+$lockId+[char]10+"archive|"+$archiveSHA+[char]10+"index|"+$indexId)
+          $configId=TextSHA ($goodConfig+[char]10+'absolute pinned cargo/rustc; explicit environment only; CARGO_NET_OFFLINE=true; build --lib --target x86_64-pc-windows-msvc --frozen; metadata --frozen --format-version 1 --filter-platform x86_64-pc-windows-msvc; disjoint homes/targets')
+          Write-Output "LOCAL_LOCK_ID $lockId packages=2 exact_dependency=1 source=$nominal"
+          Write-Output "LOCAL_INPUT_ID $inputId"
+          Write-Output "LOCAL_CONFIG_ID $configId"
+          function CheckLock([string]$p){
+            $f=OwnedFile $p (Join-Path $p 'Cargo.lock')
+            Require (BytesEqual ([IO.File]::ReadAllBytes($f.FullName)) $lockBytes) 'lock bytes changed'
+          }
+          $homeA=NewHome 'A'
+          $homeB=NewHome 'B'
+          $targetA=Join-Path $root 'out-A'
+          $targetB=Join-Path $root 'out-B'
+          $candidateRel="registry/cache/owned-synthetic-fixture/$archiveName"
+          $candidateA=Join-Path $homeA $candidateRel
+          $candidateB=Join-Path $homeB $candidateRel
+          $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($candidateA))
+          NewBytes $candidateA $archiveBytes
+          $null=OwnedFile $homeA $candidateA
+          Require (BytesEqual ([IO.File]::ReadAllBytes($candidateA)) $archiveBytes) 'candidate copy not equal retained archive'
+          function NoCandidate([string]$h){
+            $cache=Join-Path $h 'registry/cache'
+            if(Test-Path -LiteralPath $cache){
+              $null=Ordinary $cache $true
+              Require (@(Get-ChildItem -LiteralPath $cache -Force -Recurse -File|Where-Object {$_.Name -ceq $archiveName}).Count -eq 0) 'candidate archive unexpectedly appeared in cold no-copy home'
+            }
+          }
+          NoCandidate $homeB
+          Require (-not (SamePath $homeA $homeB) -and -not (SamePath $targetA $targetB)) 'independent roots overlap'
+          Write-Output 'LOCAL_CANDIDATE owned_synthetic_copy_present_A=true absent_by_construction_B=true actual_download_proven=false'
+          
+          function Positive([string]$label,[string]$h,[string]$dest){
+            Require (-not (Test-Path -LiteralPath $dest)) 'target not cold'
+            Require (-not (Test-Path -LiteralPath (Join-Path $h 'registry/src'))) 'source home not cold'
+            CheckProject $project $goodConfig $h $true
+            CheckLock $project
+            CheckRetained
+            $r=RunTool $cargo @('build','--lib','--target',$triple,'--frozen','--message-format=json-render-diagnostics','--target-dir',$dest) $project $h $dest 90000
+            NoFetch $r
+            if($r.code -ne 0){Write-Output $r.err.Trim();throw "ABSTAIN: positive frozen build $label failed"}
+            $buildMsgs=@($r.out -split '\r?\n'|Where-Object {$_.Length -gt 0}|ForEach-Object {$_|ConvertFrom-Json -AsHashtable})
+            $arts=@($buildMsgs|Where-Object {$_.reason -ceq 'compiler-artifact'})
+            $ends=@($buildMsgs|Where-Object {$_.reason -ceq 'build-finished'})
+            Require ($arts.Count -eq 2 -and $ends.Count -eq 1 -and $ends[0].success -eq $true) 'exact two successful compiler receipt census missing'
+            Require (@($buildMsgs|Where-Object {$_.reason -ceq 'build-script-executed'}).Count -eq 0) 'unexpected build script'
+            foreach($a in $arts){
+              Require ($a.fresh -is [bool] -and -not $a.fresh -and $null -eq $a.executable -and @($a.features).Count -eq 0) 'receipt stale/unknown features/executable'
+              Require ($a.target.edition -ceq '2021' -and @($a.target.kind).Count -eq 1 -and $a.target.kind[0] -ceq 'lib' -and @($a.target.crate_types).Count -eq 1 -and $a.target.crate_types[0] -ceq 'lib' -and $a.profile.opt_level -ceq '0' -and ($null -eq $a.profile.debuginfo -or $a.profile.debuginfo -eq 0)) 'target/profile library identity mismatch'
+            }
+            # Metadata after cold build: exact resolved dependency graph, not a warmed
+            # substitute for the actual cold compile. No additional dependency network.
+            $mr=RunTool $cargo @('metadata','--frozen','--format-version','1','--filter-platform',$triple) $project $h $dest 30000
+            NoFetch $mr
+            if($mr.code -ne 0){Write-Output $mr.err.Trim();throw 'ABSTAIN: exact metadata graph unavailable'}
+            $meta=$mr.out|ConvertFrom-Json -AsHashtable
+            Require (@($meta.packages).Count -eq 2 -and @($meta.workspace_members).Count -eq 1 -and @($meta.resolve.nodes).Count -eq 2) 'graph/package/workspace count changed'
+            Require ((SamePath $meta.workspace_root $project) -and (SamePath $meta.target_directory $dest)) 'metadata workspace/target scope mismatch'
+            $cons=@($meta.packages|Where-Object {$_.name -ceq $consumerName})
+            $dep=@($meta.packages|Where-Object {$_.name -ceq $depName})
+            Require ($cons.Count -eq 1 -and $dep.Count -eq 1) 'exact package names absent'
+            $cons=$cons[0]
+            $dep=$dep[0]
+            Require ($cons.version -ceq $version -and $dep.version -ceq $version -and $null -eq $cons.source -and $dep.source -ceq $nominal) 'exact package versions/source mismatch'
+            Require (SamePath $cons.manifest_path (Join-Path $project 'Cargo.toml')) 'consumer metadata manifest mismatch'
+            $rel=([IO.Path]::GetRelativePath($h,(Full $dep.manifest_path))).Replace('\','/')
+            Require ($rel.StartsWith('registry/src/',[StringComparison]::Ordinal) -and $rel.EndsWith("/$archiveTop/Cargo.toml",[StringComparison]::Ordinal)) 'dependency extracted source not in owned expected package scope'
+            $depManifestFile=OwnedFile $h $dep.manifest_path
+            $depLibFile=OwnedFile $h (Join-Path $depManifestFile.DirectoryName 'src/lib.rs')
+            Require (BytesEqual ([IO.File]::ReadAllBytes($depManifestFile.FullName)) ([Text.Encoding]::UTF8.GetBytes($depManifest))) 'actual extracted dependency manifest mismatch'
+            Require (BytesEqual ([IO.File]::ReadAllBytes($depLibFile.FullName)) ([Text.Encoding]::UTF8.GetBytes($depSource))) 'actual extracted dependency source mismatch'
+            Require (@($cons.dependencies).Count -eq 1 -and @($dep.dependencies).Count -eq 0) 'manifest dependency closure mismatch'
+            Require ($cons.dependencies[0].name -ceq $depName -and $cons.dependencies[0].req -ceq "=0.1.0" -and $cons.dependencies[0].source -ceq $nominal -and $null -eq $cons.dependencies[0].kind -and $null -eq $cons.dependencies[0].target -and $cons.dependencies[0].optional -eq $false -and @($cons.dependencies[0].features).Count -eq 0) 'consumer dependency requirement mismatch'
+            $cn=@($meta.resolve.nodes|Where-Object {$_.id -ceq $cons.id})
+            $dn=@($meta.resolve.nodes|Where-Object {$_.id -ceq $dep.id})
+            Require ($cn.Count -eq 1 -and $dn.Count -eq 1) 'resolved node identities mismatch'
+            $cn=$cn[0];$dn=$dn[0]
+            Require ($meta.resolve.root -ceq $cons.id -and $meta.workspace_members[0] -ceq $cons.id -and @($cn.dependencies).Count -eq 1 -and $cn.dependencies[0] -ceq $dep.id -and @($dn.dependencies).Count -eq 0 -and @($cn.features).Count -eq 0 -and @($dn.features).Count -eq 0) 'resolved graph closure/feature mismatch'
+            $ca=@($arts|Where-Object {$_.package_id -ceq $cons.id -and $_.target.name -ceq $consumerName})
+            $da=@($arts|Where-Object {$_.package_id -ceq $dep.id -and $_.target.name -ceq $depName})
+            Require ($ca.Count -eq 1 -and $da.Count -eq 1) 'producer receipts do not bind exact graph'
+            Require ((SamePath $ca[0].manifest_path $cons.manifest_path) -and (SamePath $da[0].manifest_path $dep.manifest_path) -and (SamePath $ca[0].target.src_path (Join-Path $project 'src/lib.rs')) -and (SamePath $da[0].target.src_path $depLibFile.FullName)) 'producer manifest/source identity mismatch'
+            $depOut=@($da[0].filenames|Where-Object {[IO.Path]::GetExtension($_) -ceq '.rlib'})
+            Require ($depOut.Count -eq 1) 'dependency produced library missing or ambiguous'
+            $depOutFile=OwnedFile $dest $depOut[0]
+            Require ($depOutFile.Length -gt 0 -and $depOutFile.Length -lt 4194304) 'dependency output outside tiny bound'
+            $expectedOut=Join-Path $dest "$triple/debug/lib$consumerName.rlib"
+            Require (@($ca[0].filenames|Where-Object {SamePath $_ $expectedOut}).Count -eq 1) 'consumer actual produced library path absent'
+            $out=OwnedFile $dest $expectedOut
+            Require ($out.Length -gt 0 -and $out.Length -lt 4194304) 'consumer artifact outside bound'
+            CheckProject $project $goodConfig $h $true
+            CheckLock $project
+            CheckRetained
+            $graph=TextSHA ($cons.id+[char]10+$dep.id+[char]10+$nominal+[char]10+$version+[char]10+$lockId+[char]10+$archiveSHA+[char]10+$triple+[char]10+'one normal dependency; zero additional feature values')
+            return @{graph=$graph;ms=$r.ms;outputLength=$out.Length;receiptCount=$arts.Count;consumerId=$cons.id;dependencyId=$dep.id}
+          }
+          $a=Positive 'A' $homeA $targetA
+          $b=Positive 'B' $homeB $targetB
+          Require ($a.graph -ceq $b.graph -and $a.consumerId -ceq $b.consumerId -and $a.dependencyId -ceq $b.dependencyId) 'independent workload graph mismatch'
+          Require (BytesEqual ([IO.File]::ReadAllBytes($candidateA)) $archiveBytes) 'A exact cache-shaped candidate changed'
+          NoCandidate $homeB
+          Write-Output "LOCAL_POSITIVE run=A graph=$($a.graph) receipts=$($a.receiptCount) fresh_compiler=true elapsed_ms=$($a.ms) output_logical_bytes=$($a.outputLength)"
+          Write-Output "LOCAL_POSITIVE run=B graph=$($b.graph) receipts=$($b.receiptCount) fresh_compiler=true elapsed_ms=$($b.ms) output_logical_bytes=$($b.outputLength) candidate_absent=true"
+          
+          # Separate negative inputs absent/changed by construction. No deletion.
+          function Negative([string]$label,[string]$conf,[string]$expected){
+            $p=NewProject $label $conf
+            NewBytes (Join-Path $p 'Cargo.lock') $lockBytes
+            $h=NewHome $label
+            $dest=Join-Path $root ("out-"+$label)
+            CheckProject $p $conf $h $true
+            CheckLock $p
+            Require (-not (Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath (Join-Path $h 'registry/src'))) 'negative fixture not cold'
+            NoCandidate $h
+            $res=RunTool $cargo @('build','--lib','--target',$triple,'--frozen','--message-format=json-render-diagnostics','--target-dir',$dest) $p $h $dest 60000
+            NoFetch $res
+            Require ($res.code -ne 0) "negative unexpectedly succeeded: $label"
+            $diag=$res.err
+            Require ($diag -match [regex]::Escape($depName)) "negative failed for unrelated reason: $label"
+            Require ($diag -match $expected) "negative diagnostic did not establish intended refusal: $label"
+            Write-Output "LOCAL_NEGATIVE $label code=$($res.code) intended_refusal=true"
+            Write-Output $diag.Trim()
+            CheckProject $p $conf $h $true
+            CheckLock $p
+          }
+          Negative 'C-missing-archive' (Mapping $absentRegistry $true) '(?i)failed to (open|download)|cannot find the file|os error 2|no such file'
+          Negative 'D-wrong-checksum' (Mapping $wrongRegistry $true) '(?i)failed to verify the checksum|checksum mismatch'
+          Negative 'E-no-effective-replacement' (Mapping $goodRegistry $false) '(?i)no matching package named|offline mode|could not find'
+          Require ((ToolFingerprint) -ceq $toolId) 'installed toolchain identity changed'
+          CheckRetained
+          CheckProject $project $goodConfig $homeA $true
+          CheckProject $project $goodConfig $homeB $true
+          CheckLock $project
+          NoCandidate $homeB
+          Require (BytesEqual ([IO.File]::ReadAllBytes($candidateA)) $archiveBytes) 'final candidate changed'
+          Write-Output 'LOCAL_REGISTRY_WITNESS_OK review_only=true declared_workload_offline_availability=true archive_bytes_and_checksum_equal=true graph_equal=true cold_builds=2 negative_refusals=3 candidate_absent_B=true actual_download_proven=false shared_cache_ownership=false other_consumers=false reclaim_proven=false actionable=false'
