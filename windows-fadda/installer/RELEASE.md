@@ -70,6 +70,15 @@ and [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccryp
   non-`C:` directory, start the app, and confirm the stored data stays off
   `C:`. Then upgrade and uninstall. Verify operation data and quarantine
   needed for Undo are not removed by the uninstaller.
+- Verify the app's light/dark client-area theme independently of the native
+  title bar on each claimed Windows client. The DWM immersive dark-mode
+  attribute is documented from Windows 11 build 22000 onward ([Microsoft
+  attribute documentation](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)).
+  Observe the native frame before and after a theme change; if using an
+  authorized diagnostic build, record the setter result separately. A failed
+  or unsupported request must not invalidate the app theme or be reported as
+  verified title-bar synchronization. Do not claim Windows 10 title-bar sync
+  from the presence of the API or the app's client-area theme alone.
 - With `G:` absent, select an available non-`C:` destination manually.
   Without one, setup must stop; no fallback to `C:`. Check interactive
   setup and silent `/DIR="C:\Fadda"` rejection before any payload is installed.

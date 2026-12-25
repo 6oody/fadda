@@ -2,7 +2,7 @@
 //!
 //! - True native Windows Arabic shaping, ligatures, diacritics, BiDi, and RTL layout via DirectWrite (`Segoe UI`).
 //! - Hardware-accelerated Direct2D rounded geometry, vector icons, and ClearType text.
-//! - Per-Monitor-V2 DPI awareness + DWM immersive dark/light title bar sync (Windows 10 22H2 & Windows 11).
+//! - Per-Monitor-V2 DPI awareness; best-effort native DWM title-bar theme (documented on Windows 11 build 22000 and later).
 //! - Event-driven Win32 message loop: 0% CPU when idle; timer active only during background animations.
 //! - Native Windows Shell `IFileOpenDialog` (`FOS_PICKFOLDERS`) folder picker for Undelete.
 //! - Native WIC offscreen Direct2D PNG renderer (`render_preview_pngs`) for CI & QA verification.
@@ -308,6 +308,9 @@ fn pick_duplicate_files(owner: HWND) -> Result<Option<Vec<PathBuf>>, String> {
     }
 }
 
+// The documented immersive dark-mode attribute starts at Windows 11 build 22000.
+// The native frame is cosmetic: a DWM error does not change the independently
+// selected application theme. Do not promise title-bar synchronization on older Windows.
 fn sync_dwm_titlebar(hwnd: HWND, dark: bool) {
     let val: BOOL = BOOL::from(dark);
     unsafe {
