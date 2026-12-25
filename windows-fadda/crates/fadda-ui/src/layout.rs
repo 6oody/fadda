@@ -7227,7 +7227,7 @@ fn build_undelete_save_choices(
         if selected > 0 {
             "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة."
         } else {
-            "٤. حدّد ملفات عشان تقدر تحفظ"
+            "٤. المعاينة مش حفظ. حدّد المتاح."
         },
         Rect::new(guide_x, action.y, guide_w, action.h),
         12.0,
@@ -13138,6 +13138,109 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn recovery_unselected_guide_distinguishes_preview_from_saved_copy() {
+        const GUIDE: &str = "٤. المعاينة مش حفظ. حدّد المتاح.";
+        const SELECTED: &str = "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة.";
+        let label_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let has_save = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::RunUndeleteRecover)
+        };
+        for (width, height) in [(640.0, 460.0), (1060.0, 920.0)] {
+            let build = |state: &AppState| build_scene(state, width, height, None, None);
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            state.tab = ActiveTab::Undelete;
+            state.undelete_source_drive = "C".into();
+            state.undelete_dest_dir = r"G:\Recovered".into();
+            state.undelete_status = None;
+            state.selected_undelete_ids.clear();
+            state.undelete_preview_id = None;
+            let report = state.undelete_report.as_ref().unwrap().clone();
+            let id = report.files[0].id.clone();
+            for preview in [false, true] {
+                state.set_current_scroll(0.0);
+                state.undelete_preview_id = preview.then(|| id.clone());
+                let review = build(&state);
+                assert!(!has_save(&review));
+                assert!(label_rect(&review, SELECTED).is_none());
+                assert_eq!(label_rect(&review, "معاينة دليل الفحص").is_some(), preview);
+                let guide = label_rect(&review, GUIDE).expect("unselected result guide");
+                assert_eq!(guide.h, 34.0);
+                state.set_current_scroll(
+                    (guide.bottom() + 8.0 - review.height).clamp(0.0, review.max_scroll),
+                );
+                let shown = build(&state);
+                let guide = label_rect(&shown, GUIDE).unwrap();
+                assert_eq!(shown.content_viewport.intersect(guide), Some(guide));
+                assert!(!has_save(&shown));
+            }
+
+            state.set_current_scroll(0.0);
+            state.undelete_preview_id = None;
+            state.selected_undelete_ids.insert(id);
+            let selected = build(&state);
+            assert!(label_rect(&selected, GUIDE).is_none());
+            let notice = label_rect(&selected, SELECTED).expect("existing selected warning");
+            state.set_current_scroll(
+                (notice.bottom() + 8.0 - selected.height).clamp(0.0, selected.max_scroll),
+            );
+            assert!(has_save(&build(&state)));
+            state.set_current_scroll(0.0);
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: r"G:\Recovered".into(),
+            });
+            let pending = build(&state);
+            assert!(label_rect(&pending, "طلب حفظ الملفات المختارة قيد المعالجة").is_some());
+            assert!(!has_save(&pending));
+
+            state.undelete_activity = None;
+            state.selected_undelete_ids.clear();
+            state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+                files: Vec::new(),
+                recoverable_count: 0,
+                partial_count: 0,
+                unrecoverable_count: 1,
+                ..report
+            });
+            let metadata = build(&state);
+            assert!(label_rect(&metadata, GUIDE).is_some());
+            assert!(label_rect(&metadata, "حسب التقرير: 1 نتيجة غير متاحة للحفظ").is_some());
+            assert!(!has_save(&metadata));
+
+            state.undelete_report = None;
+            state.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            });
+            let scanning = build(&state);
+            assert!(label_rect(&scanning, GUIDE).is_none());
+            assert!(label_rect(&scanning, "طلب فحص القرص للقراءة فقط قيد المعالجة").is_some());
+            assert!(!has_save(&scanning));
+
+            state.undelete_activity = None;
+            state.undelete_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "الفحص وقف قبل ما يخلّص.".into(),
+            });
+            let failed = build(&state);
+            assert!(label_rect(&failed, GUIDE).is_none());
+            assert!(label_rect(&failed, "نتائج الفحص مش متاحة للعرض.").is_some());
+            assert!(!has_save(&failed));
+        }
     }
 
     #[test]
