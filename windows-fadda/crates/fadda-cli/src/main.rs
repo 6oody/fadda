@@ -1822,7 +1822,6 @@ fn quick_undelete_name_notice(
     )
 }
 
-
 // The receipt writer has no scan/reader dependency. Main selects the process
 // exit status from this exact writer; tests inject only inert reports.
 fn emit_quick_undelete_receipt(
@@ -2306,7 +2305,6 @@ mod tests {
         assert!(quick_undelete_name_notice(&[]).is_none());
     }
 
-
     #[test]
     fn quick_cli_failure_receipt_has_nonzero_status_and_no_stdout() {
         for detail in [
@@ -2342,7 +2340,10 @@ mod tests {
                     "  exfat-3-4 | unrecoverable | 12 bytes | exfat-entry-3 | -",
                 ]
             };
-            let header = format!("UNDELETE QUICK ({}:): recoverable=1 partial=0 unrecoverable=1 (7 ms)", report.drive_letter);
+            let header = format!(
+                "UNDELETE QUICK ({}:): recoverable=1 partial=0 unrecoverable=1 (7 ms)",
+                report.drive_letter
+            );
             let mut out = Vec::new();
             let mut err = Vec::new();
             let status = emit_quick_undelete_receipt(
@@ -2373,10 +2374,13 @@ mod tests {
                 ),
                 0
             );
-            assert_eq!(out, [
-                "UNDELETE QUICK (X:): recoverable=1 partial=0 unrecoverable=0 (7 ms)",
-                r"  mft-X-42 | recoverable | 12 bytes | synthetic.txt | X:\Synthetic\synthetic.txt",
-            ]);
+            assert_eq!(
+                out,
+                [
+                    "UNDELETE QUICK (X:): recoverable=1 partial=0 unrecoverable=0 (7 ms)",
+                    r"  mft-X-42 | recoverable | 12 bytes | synthetic.txt | X:\Synthetic\synthetic.txt",
+                ]
+            );
             assert!(err.is_empty());
 
             report.files.clear();
@@ -2390,7 +2394,10 @@ mod tests {
                 ),
                 0
             );
-            assert_eq!(out, ["UNDELETE QUICK (X:): recoverable=0 partial=0 unrecoverable=0 (7 ms)"]);
+            assert_eq!(
+                out,
+                ["UNDELETE QUICK (X:): recoverable=0 partial=0 unrecoverable=0 (7 ms)"]
+            );
             assert!(err.is_empty());
         }
     }

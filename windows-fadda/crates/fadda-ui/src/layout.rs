@@ -6054,7 +6054,13 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             b.status_banner(Rect::new(x, y, w, 42.0), &summary);
             y += 54.0;
             y = build_recovery_receipt_detail(
-                b, x, y, w, "سبب تعذّر عرض النتائج", &status.text, true,
+                b,
+                x,
+                y,
+                w,
+                "سبب تعذّر عرض النتائج",
+                &status.text,
+                true,
             );
         } else {
             b.status_banner(Rect::new(x, y, w, 42.0), status);
@@ -12181,7 +12187,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn recovery_current_idle_fat_scope_is_visible_even_when_empty() {
         use crate::state::WorkerEvent;
@@ -12190,7 +12195,9 @@ mod tests {
             assert!(report.scope_note_ar.contains("اكتمال الفحص مش مؤكد"));
             for shape in 0..3 {
                 let mut fixture = report.clone();
-                fixture.files.retain(|entry| entry.recoverability != Recoverability::Unrecoverable);
+                fixture
+                    .files
+                    .retain(|entry| entry.recoverability != Recoverability::Unrecoverable);
                 if shape != 0 {
                     fixture.files.clear();
                     fixture.recoverable_count = 0;
@@ -12212,19 +12219,29 @@ mod tests {
                     let top = build_scene(&state, width, 460.0, None, None);
                     let scope_rect = |scene: &Scene| {
                         scene.cmds.iter().find_map(|cmd| match cmd {
-                            DrawCmd::Text { text, rect, rtl: true, wrap: true, .. }
-                                if text == &report.scope_note_ar => Some(*rect),
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                rtl: true,
+                                wrap: true,
+                                ..
+                            } if text == &report.scope_note_ar => Some(*rect),
                             _ => None,
                         })
                     };
                     let rect = scope_rect(&top).expect("bounded current report scope missing");
-                    state.set_current_scroll((rect.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll));
+                    state.set_current_scroll(
+                        (rect.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll),
+                    );
                     let shown = build_scene(&state, width, 460.0, None, None);
                     let caption = scope_rect(&shown).unwrap();
                     assert_eq!(shown.content_viewport.intersect(caption), Some(caption));
                     if shape != 0 {
                         assert!(!shown.hits.iter().any(|hit| matches!(
-                            hit.action, UiAction::ToggleUndeleteSelect(_) | UiAction::ToggleUndeleteSelectAll | UiAction::RunUndeleteRecover
+                            hit.action,
+                            UiAction::ToggleUndeleteSelect(_)
+                                | UiAction::ToggleUndeleteSelectAll
+                                | UiAction::RunUndeleteRecover
                         )));
                     }
                 }
@@ -12276,8 +12293,14 @@ mod tests {
         state.set_undelete_source_drive(report.drive_letter.clone());
         state.undelete_report = Some(report.clone());
         state.toggle_visible_undelete_entries();
-        let detail = "الكلاستر الأول من الدليل الجذري غير موجود بالكامل في الجزء المقروء؛ لم يُفحص الدليل. ".repeat(3).trim().to_owned();
-        state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: report.drive_letter.clone() });
+        let detail =
+            "الكلاستر الأول من الدليل الجذري غير موجود بالكامل في الجزء المقروء؛ لم يُفحص الدليل. "
+                .repeat(3)
+                .trim()
+                .to_owned();
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: report.drive_letter.clone(),
+        });
         state.apply_event(WorkerEvent::UndeleteScanned(Err(detail.clone())));
         assert!(state.scoped_undelete_report().is_none());
         assert!(state.undelete_entries_to_recover().is_empty());
@@ -12293,7 +12316,11 @@ mod tests {
             cmd, DrawCmd::Text { text, .. } if text == &report.scope_note_ar
         )));
         assert!(!scene.hits.iter().any(|hit| matches!(
-            hit.action, UiAction::ToggleUndeleteSelect(_) | UiAction::ToggleUndeletePreview(_) | UiAction::ToggleUndeleteSelectAll | UiAction::RunUndeleteRecover
+            hit.action,
+            UiAction::ToggleUndeleteSelect(_)
+                | UiAction::ToggleUndeletePreview(_)
+                | UiAction::ToggleUndeleteSelectAll
+                | UiAction::RunUndeleteRecover
         )));
     }
 
