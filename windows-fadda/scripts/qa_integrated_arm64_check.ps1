@@ -45,7 +45,7 @@ $archLines=@(& git -C $repoRoot grep -n -E 'target_arch|target_feature|std::arch
 $grepExit=$LASTEXITCODE
 if ($grepExit -notin @(0,1)) { throw 'Architecture source inventory failed.' }
 Write-Output ("ARCH_SOURCE_MATCH_COUNT=" + $archLines.Count)
-$archLines | Select-Object -First 100 | Write-Output
+$archLines | Select-Object -First 100 | ForEach-Object { $fields=$_ -split ':',4; if ($fields.Count -ge 3) { $fields[0..2] -join ':' } } | Write-Output
 # Only official preinstalled VS setup component evidence and SDK named ARM64 libraries. Do not install VS/SDK.
 $programFilesX86=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
 if ([string]::IsNullOrEmpty($programFilesX86)) { Stop-Blocker 'ProgramFilesX86_unavailable' }
@@ -157,10 +157,19 @@ $cargoHome=Join-Path $fixture 'cargo-home'; $targetDir=Join-Path $fixture 'targe
 $env:CARGO_HOME=$cargoHome; $env:CARGO_TARGET_DIR=$targetDir
 & cargo fetch --locked --target $target
 if ($LASTEXITCODE -ne 0) { Stop-Blocker 'locked_ARM64_dependency_hydration_failed' }
+# Cargo's cross-target metadata also resolves the x64 host build/proc-macro dependency graph.
+# V1 reported windows_x86_64_msvc missing while frozen; hydrate only that existing locked host target as well.
+& cargo fetch --locked --target x86_64-pc-windows-msvc
+if ($LASTEXITCODE -ne 0) { Stop-Blocker 'locked_x64_host_dependency_hydration_failed' }
 $archives=@(Get-ChildItem -LiteralPath (Join-Path $cargoHome 'registry\cache') -Directory | ForEach-Object {Join-Path $_.FullName 'windows_aarch64_msvc-0.52.6.crate'} |
     Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
 if ($archives.Count -ne 1 -or (Hash $archives[0]) -cne '09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469') {
     Stop-Blocker 'locked_windows_ARM64_crate_checksum_mismatch'
+}
+$hostArchives=@(Get-ChildItem -LiteralPath (Join-Path $cargoHome 'registry\cache') -Directory | ForEach-Object {Join-Path $_.FullName 'windows_x86_64_msvc-0.52.6.crate'} |
+    Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
+if ($hostArchives.Count -ne 1 -or (Hash $hostArchives[0]) -cne '589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec') {
+    Stop-Blocker 'locked_windows_x64_host_crate_checksum_mismatch'
 }
 $env:CARGO_NET_OFFLINE='true'
 $metaPath=Join-Path $fixture 'metadata.json'
@@ -217,6 +226,7 @@ if (-not $armCrateChecked -or $local.Count -ne $localExpected.Count -or @($local
     lock_blob=$lockBlob;lock_sha256=$lockHash;installer_blob=$installerBlob;installer_architecture_unchanged='x64os'
     architecture_source_match_count=$archLines.Count; sdk=$sdkReceipt; msvc=$vcReceipt;std=$stdReceipt
     arm64_locked_target_package='windows_aarch64_msvc 0.52.6';arm64_locked_package_sha256=(Hash $archives[0])
+    x64_host_locked_metadata_package='windows_x86_64_msvc 0.52.6';x64_host_locked_package_sha256=(Hash $hostArchives[0])
     metadata_sha256=(Hash $metaPath);cargo_check_ledger_sha256=(Hash $checkPath);cargo_check_exit=$exit
     actual_checked_local_packages=$local;actual_target_artifacts=$targetArtifacts.ToArray();arm64_target_import_crate_checked=$armCrateChecked
     target_app_linked=$false;target_app_launched=$false;installer_built=$false;x64_or_arm_packaging_changed=$false
