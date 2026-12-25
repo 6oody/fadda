@@ -10,13 +10,16 @@ use fadda_core::FolderClass;
 use std::cell::Cell;
 
 const ROOT: &str = r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache";
-const NESTED: &str = r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\bitmaps";
-const LOOKALIKE: &str = r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache-backup";
+const NESTED: &str =
+    r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\bitmaps";
+const LOOKALIKE: &str =
+    r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache-backup";
 const COMPETING: &str = r"g:\users\fixture\appdata\local\d3dscache";
 const EARLIER: &str = r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content\ordinary\appdata\local\microsoft\terminal server client\cache";
 const EARLIER_TEMP: &str = r"g:\users\fixture\appdata\local\temp\ordinary\appdata\local\microsoft\terminal server client\cache";
 const LATER_CARGO: &str = r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\ordinary\.cargo\registry\cache";
-const LATER_GPU: &str = r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\gpucache";
+const LATER_GPU: &str =
+    r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\gpucache";
 const NOW: u64 = 1_706_000_000;
 const DAY: u64 = 86_400;
 
@@ -268,11 +271,7 @@ fn rdp_bitmap_unrelated_controls_and_earlier_rule_win_unchanged() {
             VerdictTier::Safe,
         ),
         // Keep earlier first-match scopes unchanged, not independently proven.
-        (
-            EARLIER,
-            Some("win_cryptnet_urlcache"),
-            VerdictTier::Safe,
-        ),
+        (EARLIER, Some("win_cryptnet_urlcache"), VerdictTier::Safe),
         (EARLIER_TEMP, Some("user_temp"), VerdictTier::Review),
         (
             r"g:\users\fixture\.cargo\registry\cache",
@@ -304,11 +303,7 @@ fn rdp_bitmap_unrelated_controls_and_earlier_rule_win_unchanged() {
             None,
             VerdictTier::ProtectedOrUnknown,
         ),
-        (
-            r"g:\work\rdp-cache",
-            None,
-            VerdictTier::ProtectedOrUnknown,
-        ),
+        (r"g:\work\rdp-cache", None, VerdictTier::ProtectedOrUnknown),
     ];
     for (path, id, expect) in controls {
         let (tier, matched) = RebuildProof::classify_path_rules_fast(
@@ -330,12 +325,7 @@ fn rdp_bitmap_exact_winning_scope_copy_acknowledges_persistence_and_cost() {
     let rule = RebuildProof::match_rule_norm(ROOT).unwrap();
     assert_eq!(
         (rule.id, rule.owner, rule.path_contains, rule.min_age_days),
-        (
-            LEGACY_RDP.id,
-            LEGACY_RDP.owner,
-            LEGACY_RDP.path_contains,
-            0
-        )
+        (LEGACY_RDP.id, LEGACY_RDP.owner, LEGACY_RDP.path_contains, 0)
     );
     let default = net(NetRefLabel::Unknown);
     let results: Vec<_> = [ROOT, NESTED, LOOKALIKE, LATER_CARGO, LATER_GPU]
@@ -357,10 +347,7 @@ fn rdp_bitmap_exact_winning_scope_copy_acknowledges_persistence_and_cost() {
         "RDP_BITMAP_SCOPE results={results:?} copy_en={:?}",
         rule.reason_en
     );
-    assert_eq!(
-        results,
-        vec![(VerdictTier::Review, Some(LEGACY_RDP.id)); 5]
-    );
+    assert_eq!(results, vec![(VerdictTier::Review, Some(LEGACY_RDP.id)); 5]);
     assert!(rule_requires_review(rule));
     assert!(rule.reason_en.contains("persistent bitmap"));
     assert!(rule.reason_en.contains("review only"));
