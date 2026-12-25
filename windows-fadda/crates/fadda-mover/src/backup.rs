@@ -1243,3 +1243,474 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 }
+
+/// Inert future destination-authority contract only. This module does not
+/// issue, inspect, open, or retain real Windows handles; production Archive
+/// paths and the existing guard are deliberately unchanged.
+#[cfg(test)]
+mod archive_destination_contract {
+    use super::{
+        ArchiveRestoreError, ArchiveRestoreStopPhase, ArchiveRestoreWriteFailure,
+        ArchiveRestoreWritePrefix,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Operation {
+        Create,
+        Restore,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum DriveClass {
+        Fixed,
+        Removable,
+        Remote,
+        Unknown,
+    }
+
+    // All identities and scopes below are abstract fixture values, never
+    // drive paths, handles, actual file IDs, volume serials, or user data.
+    #[derive(Clone, Copy, Debug)]
+    struct FixtureEvidence {
+        confirmed: bool,
+        native_issued: bool,
+        expired: bool,
+        consumed: bool,
+        review_id: u64,
+        request_review_id: u64,
+        operation: Operation,
+        requested_operation: Operation,
+        reviewed_letter: char,
+        requested_letter: char,
+        ordinary_direct_root: bool,
+        drive_class: DriveClass,
+        ntfs_verified: bool,
+        ordinary_data_volume: bool,
+        protected_other: bool,
+        device_identity_verified: bool,
+        reviewed_volume: u64,
+        actual_volume: Option<u64>,
+        windows_volume: Option<u64>,
+        c_volume: Option<u64>,
+        held_root_volume: Option<u64>,
+        held_parent_volume: Option<u64>,
+        reviewed_parent: u64,
+        held_parent: Option<u64>,
+        parent_retained: bool,
+        ancestry_bound: bool,
+        no_reparse: bool,
+        reviewed_scope: u64,
+        requested_scope: u64,
+        reviewed_leaf: u64,
+        requested_leaf: u64,
+        exact_member_component: bool,
+        current_mapping: bool,
+    }
+
+    const BASE: FixtureEvidence = FixtureEvidence {
+        confirmed: true,
+        native_issued: true,
+        expired: false,
+        consumed: false,
+        review_id: 1,
+        request_review_id: 1,
+        operation: Operation::Create,
+        requested_operation: Operation::Create,
+        reviewed_letter: 'G',
+        requested_letter: 'G',
+        ordinary_direct_root: true,
+        drive_class: DriveClass::Fixed,
+        ntfs_verified: true,
+        ordinary_data_volume: true,
+        protected_other: false,
+        device_identity_verified: true,
+        reviewed_volume: 10,
+        actual_volume: Some(10),
+        windows_volume: Some(20),
+        c_volume: Some(21),
+        held_root_volume: Some(10),
+        held_parent_volume: Some(10),
+        reviewed_parent: 101,
+        held_parent: Some(101),
+        parent_retained: true,
+        ancestry_bound: true,
+        no_reparse: true,
+        reviewed_scope: 201,
+        requested_scope: 201,
+        reviewed_leaf: 301,
+        requested_leaf: 301,
+        exact_member_component: true,
+        current_mapping: true,
+    };
+
+    // Test-only, non-copyable symbolic token; never usable by a real writer.
+    #[derive(Debug, PartialEq, Eq)]
+    struct FixtureAuthority(Operation);
+
+    fn admit(e: FixtureEvidence) -> Option<FixtureAuthority> {
+        let actual = e.actual_volume?;
+        let windows = e.windows_volume?;
+        let c = e.c_volume?;
+        if e.confirmed
+            && e.native_issued
+            && !e.expired
+            && !e.consumed
+            && e.review_id == e.request_review_id
+            && e.operation == e.requested_operation
+            && e.reviewed_letter == 'G'
+            && e.requested_letter == e.reviewed_letter
+            && e.ordinary_direct_root
+            && e.drive_class == DriveClass::Fixed
+            && e.ntfs_verified
+            && e.ordinary_data_volume
+            && !e.protected_other
+            && e.device_identity_verified
+            && actual != windows
+            && actual != c
+            && e.reviewed_volume == actual
+            && e.held_root_volume == Some(actual)
+            && e.held_parent_volume == Some(actual)
+            && e.held_parent == Some(e.reviewed_parent)
+            && e.parent_retained
+            && e.ancestry_bound
+            && e.no_reparse
+            && e.reviewed_scope == e.requested_scope
+            && e.reviewed_leaf == e.requested_leaf
+            && e.exact_member_component
+            && e.current_mapping
+        {
+            Some(FixtureAuthority(e.operation))
+        } else {
+            None
+        }
+    }
+
+    fn restore_authority() -> Option<FixtureAuthority> {
+        admit(FixtureEvidence {
+            operation: Operation::Restore,
+            requested_operation: Operation::Restore,
+            ..BASE
+        })
+    }
+
+    #[test]
+    fn reviewed_destination_requires_exact_operation_and_bound_local_identity() {
+        assert_eq!(admit(BASE), Some(FixtureAuthority(Operation::Create)));
+        assert_eq!(
+            restore_authority(),
+            Some(FixtureAuthority(Operation::Restore))
+        );
+
+        // Change one witness at a time. Missing/ambiguous evidence is not
+        // replaced by a guessed identity or another destination.
+        macro_rules! deny {
+            ($field:ident => $value:expr) => {
+                assert!(
+                    admit(FixtureEvidence {
+                        $field: $value,
+                        ..BASE
+                    })
+                    .is_none(),
+                    "{}",
+                    stringify!($field)
+                );
+            };
+        }
+        deny!(confirmed => false);
+        deny!(native_issued => false);
+        deny!(expired => true);
+        deny!(consumed => true);
+        deny!(request_review_id => 2);
+        deny!(requested_operation => Operation::Restore);
+        deny!(requested_letter => 'H');
+        deny!(ordinary_direct_root => false);
+        deny!(drive_class => DriveClass::Remote);
+        deny!(drive_class => DriveClass::Removable);
+        deny!(drive_class => DriveClass::Unknown);
+        deny!(ntfs_verified => false);
+        deny!(ordinary_data_volume => false);
+        deny!(protected_other => true);
+        deny!(device_identity_verified => false);
+        deny!(actual_volume => None);
+        deny!(windows_volume => None);
+        deny!(c_volume => None);
+        deny!(windows_volume => Some(10));
+        deny!(c_volume => Some(10));
+        deny!(held_root_volume => Some(11));
+        deny!(held_parent_volume => Some(11));
+        deny!(held_parent => Some(102));
+        deny!(held_parent => None);
+        deny!(parent_retained => false);
+        deny!(ancestry_bound => false);
+        deny!(no_reparse => false);
+        deny!(requested_scope => 202);
+        deny!(requested_leaf => 302);
+        deny!(exact_member_component => false);
+        deny!(current_mapping => false);
+        assert!(admit(FixtureEvidence {
+            reviewed_letter: 'H',
+            requested_letter: 'H',
+            ..BASE
+        })
+        .is_none());
+        assert!(admit(FixtureEvidence {
+            actual_volume: Some(11),
+            held_root_volume: Some(11),
+            held_parent_volume: Some(11),
+            ..BASE
+        })
+        .is_none());
+    }
+
+    // Symbolic requested effects and receipts, not a writer, OS mock or
+    // injection seam. Only the held contract can use these test-only values.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Effect {
+        RequestExclusiveStage,
+        WriteStage,
+        PublishNoReplace,
+        RequestExclusiveLeaf,
+        WriteLeaf,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Receipt {
+        NotStarted,
+        StageOccupied,
+        StageResidueUnknown,
+        PublicationNotAttempted,
+        FinalOccupied,
+        Created,
+        NoFiles,
+        ParentAuthorityLost,
+        DestinationOccupied,
+        ChecksumStop,
+        WriteStop,
+        SavedUnread,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum CreatePhase {
+        StageOccupied,
+        CaptureStopped,
+        BindingLost,
+        FinalOccupied,
+        Complete,
+    }
+
+    fn modeled_create(
+        authority: Option<FixtureAuthority>,
+        phase: CreatePhase,
+    ) -> (&'static [Effect], Receipt) {
+        use Effect::*;
+        if authority != Some(FixtureAuthority(Operation::Create)) {
+            return (&[], Receipt::NotStarted);
+        }
+        match phase {
+            CreatePhase::StageOccupied => (&[RequestExclusiveStage], Receipt::StageOccupied),
+            CreatePhase::CaptureStopped => (
+                &[RequestExclusiveStage, WriteStage],
+                Receipt::StageResidueUnknown,
+            ),
+            CreatePhase::BindingLost => (
+                &[RequestExclusiveStage, WriteStage],
+                Receipt::PublicationNotAttempted,
+            ),
+            CreatePhase::FinalOccupied => (
+                &[RequestExclusiveStage, WriteStage, PublishNoReplace],
+                Receipt::FinalOccupied,
+            ),
+            CreatePhase::Complete => (
+                &[RequestExclusiveStage, WriteStage, PublishNoReplace],
+                Receipt::Created,
+            ),
+        }
+    }
+
+    #[test]
+    fn create_contract_refuses_fallback_and_keeps_publication_no_replace() {
+        use CreatePhase::*;
+        use Effect::*;
+        assert_eq!(
+            modeled_create(None, Complete),
+            (&[][..], Receipt::NotStarted)
+        );
+        assert_eq!(
+            modeled_create(restore_authority(), Complete),
+            (&[][..], Receipt::NotStarted)
+        );
+        assert_eq!(
+            modeled_create(admit(BASE), StageOccupied),
+            (&[RequestExclusiveStage][..], Receipt::StageOccupied)
+        );
+        assert_eq!(
+            modeled_create(admit(BASE), CaptureStopped),
+            (
+                &[RequestExclusiveStage, WriteStage][..],
+                Receipt::StageResidueUnknown
+            )
+        );
+        assert_eq!(
+            modeled_create(admit(BASE), BindingLost),
+            (
+                &[RequestExclusiveStage, WriteStage][..],
+                Receipt::PublicationNotAttempted
+            )
+        );
+        assert_eq!(
+            modeled_create(admit(BASE), FinalOccupied),
+            (
+                &[RequestExclusiveStage, WriteStage, PublishNoReplace][..],
+                Receipt::FinalOccupied
+            )
+        );
+        assert_eq!(
+            modeled_create(admit(BASE), Complete),
+            (
+                &[RequestExclusiveStage, WriteStage, PublishNoReplace][..],
+                Receipt::Created
+            )
+        );
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RestorePhase {
+        ZeroMembers,
+        ParentAuthorityLostBeforeLeaf,
+        ChecksumMismatch,
+        LeafOccupied,
+        WriteFailed,
+        Complete,
+    }
+
+    fn modeled_restore(
+        authority: Option<FixtureAuthority>,
+        phase: RestorePhase,
+    ) -> (&'static [Effect], Receipt) {
+        use Effect::*;
+        if authority != Some(FixtureAuthority(Operation::Restore)) {
+            return (&[], Receipt::NotStarted);
+        }
+        match phase {
+            RestorePhase::ZeroMembers => (&[], Receipt::NoFiles),
+            RestorePhase::ParentAuthorityLostBeforeLeaf => (&[], Receipt::ParentAuthorityLost),
+            RestorePhase::ChecksumMismatch => (&[], Receipt::ChecksumStop),
+            RestorePhase::LeafOccupied => (&[RequestExclusiveLeaf], Receipt::DestinationOccupied),
+            RestorePhase::WriteFailed => (&[RequestExclusiveLeaf, WriteLeaf], Receipt::WriteStop),
+            RestorePhase::Complete => (&[RequestExclusiveLeaf, WriteLeaf], Receipt::SavedUnread),
+        }
+    }
+
+    #[test]
+    fn restore_contract_stops_before_leaf_and_preserves_zero_member_no_output() {
+        use Effect::*;
+        use RestorePhase::*;
+        assert_eq!(
+            modeled_restore(None, Complete),
+            (&[][..], Receipt::NotStarted)
+        );
+        assert_eq!(
+            modeled_restore(admit(BASE), Complete),
+            (&[][..], Receipt::NotStarted)
+        );
+        assert_eq!(
+            modeled_restore(restore_authority(), ZeroMembers),
+            (&[][..], Receipt::NoFiles)
+        );
+        assert_eq!(
+            modeled_restore(restore_authority(), ParentAuthorityLostBeforeLeaf),
+            (&[][..], Receipt::ParentAuthorityLost)
+        );
+        assert_eq!(
+            modeled_restore(restore_authority(), ChecksumMismatch),
+            (&[][..], Receipt::ChecksumStop)
+        );
+        assert_eq!(
+            modeled_restore(restore_authority(), LeafOccupied),
+            (&[RequestExclusiveLeaf][..], Receipt::DestinationOccupied)
+        );
+        assert_eq!(
+            modeled_restore(restore_authority(), WriteFailed),
+            (&[RequestExclusiveLeaf, WriteLeaf][..], Receipt::WriteStop)
+        );
+        assert_eq!(
+            modeled_restore(restore_authority(), Complete),
+            (&[RequestExclusiveLeaf, WriteLeaf][..], Receipt::SavedUnread)
+        );
+    }
+
+    // Pure projection into existing receipt constructors. Authority loss is
+    // not a new typed phase or permission to invent a counted write prefix.
+    fn modeled_failure(
+        receipt: Receipt,
+        prior: ArchiveRestoreWritePrefix,
+    ) -> Option<ArchiveRestoreWriteFailure> {
+        match receipt {
+            Receipt::NotStarted => Some("destination not verified; restore not started".into()),
+            Receipt::ParentAuthorityLost => {
+                Some("stopped before next leaf; earlier outputs may remain".into())
+            }
+            Receipt::DestinationOccupied => Some(ArchiveRestoreWriteFailure {
+                error: ArchiveRestoreError::DestinationOccupied("occupied".into()),
+                written_before_stop: Some(prior),
+                stop_evidence: None,
+            }),
+            Receipt::ChecksumStop => Some(ArchiveRestoreWriteFailure::other_with_stop_evidence(
+                "checksum stop".into(),
+                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+                prior,
+            )),
+            Receipt::WriteStop => Some(ArchiveRestoreWriteFailure::other_with_stop_evidence(
+                "write stop".into(),
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+                prior,
+            )),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn authority_failure_preserves_existing_typed_receipt_boundaries() {
+        let prior = ArchiveRestoreWritePrefix {
+            files_written: 2,
+            logical_bytes: 17,
+        };
+        // An arbitrary prior-count argument must not fabricate typed evidence
+        // for a prewrite or new later-authority stop.
+        for receipt in [Receipt::NotStarted, Receipt::ParentAuthorityLost] {
+            let (error, prefix, evidence) =
+                modeled_failure(receipt, prior).unwrap().into_native_parts();
+            assert!(matches!(error, ArchiveRestoreError::Other(_)));
+            assert!(prefix.is_none());
+            assert!(evidence.is_none());
+        }
+        let (error, prefix, evidence) = modeled_failure(Receipt::DestinationOccupied, prior)
+            .unwrap()
+            .into_native_parts();
+        assert!(matches!(error, ArchiveRestoreError::DestinationOccupied(_)));
+        assert_eq!(prefix, Some(prior));
+        assert!(evidence.is_none());
+
+        for (receipt, phase) in [
+            (
+                Receipt::ChecksumStop,
+                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+            ),
+            (
+                Receipt::WriteStop,
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+            ),
+        ] {
+            let (error, prefix, evidence) = modeled_failure(receipt, prior)
+                .unwrap()
+                .into_native_parts();
+            assert!(matches!(error, ArchiveRestoreError::Other(_)));
+            assert!(prefix.is_none());
+            let evidence = evidence.unwrap();
+            assert_eq!(evidence.phase(), phase);
+            assert_eq!(evidence.completed_prefix(), prior);
+        }
+        assert!(modeled_failure(Receipt::NoFiles, prior).is_none());
+        assert!(modeled_failure(Receipt::SavedUnread, prior).is_none());
+    }
+}
