@@ -369,3 +369,290 @@ fn windows_hosted_owned_portable_app_launches_with_restored_setting() {
     // setting were transferred/launched on the same hosted runner, in distinct dirs.
     println!("PORTABLE_SYNTHETIC_APP_PASS files=2 logical_bytes={} exe_sha256={} settings_sha256={} receiver_empty_before=true exact_receiver_bytes=true negative_control_missing_setting=true receiver_launch=true expected_setting=uppercase_true source_unchanged=true synthetic_only=true app_installation=not_performed activation=not_verified", expected_bytes, exe_digest, setting_digest);
 }
+
+
+// Distinct hosted job fixture: only the synthetic archive and its digest manifest
+// travel through the same-run GitHub Actions artifact. Neither job accepts an
+// arbitrary carrier path. No real app/user/profile or LAN is involved.
+const TWO_JOB_REF: &str = "refs/heads/dot/fadda-portable-app-two-job-review-20261225";
+const TWO_JOB_ARCHIVE: &str = "portable-app.faddabak";
+const TWO_JOB_MANIFEST: &str = "manifest.txt";
+const TWO_JOB_LABEL: &str = "برنامج محمول صناعي بين بيئتين";
+const TWO_JOB_MANIFEST_LIMIT: u64 = 4096;
+
+fn required_env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("required hosted fixture variable: {name}"))
+}
+
+fn is_hex_digest(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hosted_job_identity(expected_job: &str) -> (String, String, String, String) {
+    assert_eq!(required_env("GITHUB_JOB"), expected_job);
+    let head = required_env("GITHUB_SHA");
+    assert!(is_hex_digest(&head, 40));
+    let run = required_env("GITHUB_RUN_ID");
+    let attempt = required_env("GITHUB_RUN_ATTEMPT");
+    for part in [&run, &attempt] {
+        assert!(!part.is_empty() && part.len() <= 32 && part.bytes().all(|b| b.is_ascii_digit()));
+    }
+    // Hash only the hosted VM's reported computer name; no raw identity output
+    // or machine/user profile lookup. Distinct run jobs and hashes required.
+    let machine = required_env("COMPUTERNAME");
+    assert!(!machine.is_empty() && machine.len() <= 64 && machine.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    (head, run, attempt, sha256_hex(machine.to_ascii_uppercase().as_bytes()))
+}
+
+fn two_job_carrier(
+    owned_root: &Path,
+    canonical_root: &Path,
+    run: &str,
+    attempt: &str,
+    create: bool,
+) -> (PathBuf, PathBuf) {
+    let temp = owned_root.parent().unwrap();
+    let canonical_temp = canonical_root.parent().unwrap();
+    let name = format!("fadda-portable-two-job-carrier-{run}-{attempt}");
+    if create {
+        fresh_child(temp, canonical_temp, &name)
+    } else {
+        let carrier = temp.join(name);
+        ordinary_dir(&carrier);
+        let canonical = fs::canonicalize(&carrier).unwrap();
+        assert_eq!(canonical.parent(), Some(canonical_temp));
+        (carrier, canonical)
+    }
+}
+
+fn compile_two_job_synthetic_app(build: &Path, canonical_build: &Path) -> Vec<u8> {
+    assert_eq!(required_env("RUSTUP_TOOLCHAIN"), "1.100.1-x86_64-pc-windows-msvc");
+    assert_entries(build, &[]);
+    write_new_fixture_file(&build.join("fixture-app.rs"), include_bytes!("fixtures/portable_fixture_app.rs"));
+    let compile = std::process::Command::new("rustc")
+        .current_dir(build)
+        .args([
+            "--edition=2021",
+            "--crate-name", "fadda_portable_fixture_app",
+            "--target", "x86_64-pc-windows-msvc",
+            "-C", "opt-level=1",
+            "-o", APP_EXE,
+            "fixture-app.rs",
+        ])
+        .output()
+        .expect("compile pinned synthetic app on producer only");
+    assert!(compile.status.success(), "synthetic fixture compilation failed: {}", String::from_utf8_lossy(&compile.stderr));
+    let exe = build.join(APP_EXE);
+    let bytes = read_bounded_regular(&exe, canonical_build, APP_EXE_LIMIT);
+    assert!(!bytes.is_empty());
+    assert!(!build.join(APP_SETTINGS).exists());
+    let control = run_owned_fixture_app(&exe, build);
+    assert_eq!(control.status.code(), Some(2));
+    assert!(control.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(control.stderr).unwrap().trim_end_matches(&['\r', '\n'][..]),
+        "PORTABLE_FIXTURE_SETTINGS_UNAVAILABLE"
+    );
+    bytes
+}
+
+#[test]
+#[ignore = "requires independent GitHub-hosted Windows producer job"]
+fn windows_hosted_two_job_portable_app_producer() {
+    let (root, canonical_root) = owned_hosted_root(TWO_JOB_REF);
+    let (head, run, attempt, machine_sha) = hosted_job_identity("producer");
+    let (build, canonical_build) = fresh_child(&root, &canonical_root, "build");
+    let (sender, canonical_sender) = fresh_child(&root, &canonical_root, "sender");
+    let (carrier, canonical_carrier) = two_job_carrier(&root, &canonical_root, &run, &attempt, true);
+    assert_entries(&carrier, &[]);
+
+    let app = compile_two_job_synthetic_app(&build, &canonical_build);
+    let sender_exe = sender.join(APP_EXE);
+    let sender_setting = sender.join(APP_SETTINGS);
+    write_new_fixture_file(&sender_exe, &app);
+    write_new_fixture_file(&sender_setting, APP_SETTING_BYTES);
+    assert_entries(&sender, &[APP_EXE, APP_SETTINGS]);
+    let exe_before = read_bounded_regular(&sender_exe, &canonical_sender, APP_EXE_LIMIT);
+    let setting_before = read_bounded_regular(&sender_setting, &canonical_sender, 64);
+    assert_eq!(exe_before, app);
+    assert_eq!(setting_before.as_slice(), APP_SETTING_BYTES);
+    let exe_modified = fs::metadata(&sender_exe).unwrap().modified().unwrap();
+    let setting_modified = fs::metadata(&sender_setting).unwrap().modified().unwrap();
+    let exe_sha = sha256_hex(&exe_before);
+    let setting_sha = sha256_hex(&setting_before);
+    let logical_bytes = (exe_before.len() + setting_before.len()) as u64;
+
+    let archive = carrier.join(TWO_JOB_ARCHIVE);
+    let created = create_backup_archive(&[("PortableApp".into(), sender.clone())], &archive, TWO_JOB_LABEL).unwrap();
+    assert_eq!((created.files_processed, created.total_bytes), (2, logical_bytes));
+    let header = inspect_backup_archive(&archive).unwrap();
+    assert_eq!(header.entry_count, 2);
+    assert_eq!(header.label, TWO_JOB_LABEL);
+    let archive_bytes = read_bounded_regular(&archive, &canonical_carrier, APP_ARCHIVE_LIMIT);
+    let archive_sha = sha256_hex(&archive_bytes);
+    assert_entries(&carrier, &[TWO_JOB_ARCHIVE]);
+
+    let manifest = format!(
+        concat!(
+            "schema=fadda-synthetic-portable-app-v1\nhead={head}\nrun={run}\nattempt={attempt}\n",
+            "producer_machine_sha256={machine_sha}\narchive_sha256={archive_sha}\narchive_bytes={}\n",
+            "exe_sha256={exe_sha}\nexe_bytes={}\nsettings_sha256={setting_sha}\nsettings_bytes={}\nlogical_bytes={logical_bytes}\n"
+        ),
+        archive_bytes.len(), exe_before.len(), setting_before.len(),
+        head = head, run = run, attempt = attempt, machine_sha = machine_sha,
+        archive_sha = archive_sha, exe_sha = exe_sha, setting_sha = setting_sha,
+        logical_bytes = logical_bytes,
+    );
+    assert!(manifest.len() as u64 <= TWO_JOB_MANIFEST_LIMIT);
+    let manifest_path = carrier.join(TWO_JOB_MANIFEST);
+    write_new_fixture_file(&manifest_path, manifest.as_bytes());
+    let manifest_bytes = read_bounded_regular(&manifest_path, &canonical_carrier, TWO_JOB_MANIFEST_LIMIT);
+    assert_eq!(manifest_bytes, manifest.as_bytes());
+    let manifest_sha = sha256_hex(&manifest_bytes);
+    assert_entries(&carrier, &[TWO_JOB_ARCHIVE, TWO_JOB_MANIFEST]);
+
+    assert_entries(&sender, &[APP_EXE, APP_SETTINGS]);
+    assert_eq!(read_bounded_regular(&sender_exe, &canonical_sender, APP_EXE_LIMIT), exe_before);
+    assert_eq!(read_bounded_regular(&sender_setting, &canonical_sender, 64), setting_before);
+    assert_eq!(fs::metadata(&sender_exe).unwrap().modified().unwrap(), exe_modified);
+    assert_eq!(fs::metadata(&sender_setting).unwrap().modified().unwrap(), setting_modified);
+
+    println!("PORTABLE_TWO_JOB_PRODUCER_PASS machine_sha256={machine_sha} archive_sha256={archive_sha} archive_bytes={} manifest_sha256={manifest_sha} exe_sha256={exe_sha} settings_sha256={setting_sha} source_unchanged=true synthetic_only=true", archive_bytes.len());
+}
+
+struct ProducerExpectations {
+    head: String,
+    run: String,
+    attempt: String,
+    producer_machine_sha: String,
+    receiver_machine_sha: String,
+    archive_sha: String,
+    archive_bytes: u64,
+    manifest_sha: String,
+    artifact_id: String,
+}
+
+fn producer_expectations() -> ProducerExpectations {
+    let (head, run, attempt, receiver_machine_sha) = hosted_job_identity("consumer");
+    assert_eq!(required_env("FADDA_PRODUCER_HEAD"), head);
+    assert_eq!(required_env("FADDA_PRODUCER_RUN"), run);
+    assert_eq!(required_env("FADDA_PRODUCER_ATTEMPT"), attempt);
+    let producer_machine_sha = required_env("FADDA_PRODUCER_MACHINE_SHA");
+    let archive_sha = required_env("FADDA_PRODUCER_ARCHIVE_SHA");
+    let manifest_sha = required_env("FADDA_PRODUCER_MANIFEST_SHA");
+    for digest in [&producer_machine_sha, &archive_sha, &manifest_sha] {
+        assert!(is_hex_digest(digest, 64));
+    }
+    assert_ne!(receiver_machine_sha, producer_machine_sha, "distinct hosted VM identity required");
+    let artifact_id = required_env("FADDA_PRODUCER_ARTIFACT");
+    assert!(artifact_id.parse::<u64>().is_ok_and(|n| n > 0));
+    let archive_bytes = required_env("FADDA_PRODUCER_ARCHIVE_BYTES").parse::<u64>().unwrap();
+    assert!(archive_bytes > 0 && archive_bytes <= APP_ARCHIVE_LIMIT);
+    ProducerExpectations {
+        head, run, attempt, producer_machine_sha, receiver_machine_sha,
+        archive_sha, archive_bytes, manifest_sha, artifact_id,
+    }
+}
+
+#[test]
+#[ignore = "requires independent GitHub-hosted Windows consumer job before download"]
+fn windows_hosted_two_job_portable_app_prepare_consumer() {
+    let (root, canonical_root) = owned_hosted_root(TWO_JOB_REF);
+    let expected = producer_expectations();
+    let (carrier, _) = two_job_carrier(&root, &canonical_root, &expected.run, &expected.attempt, true);
+    assert_entries(&carrier, &[]);
+    println!(
+        "PORTABLE_TWO_JOB_CONSUMER_CARRIER_READY machine_sha256={} producer_machine_sha256={} distinct_runner=true",
+        expected.receiver_machine_sha, expected.producer_machine_sha
+    );
+}
+
+fn parse_two_job_manifest(bytes: &[u8]) -> std::collections::BTreeMap<&str, &str> {
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert!(text.is_ascii() && text.ends_with('\n'));
+    let mut fields = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let (key, value) = line.split_once('=').expect("strict manifest field");
+        assert!(!value.is_empty());
+        assert!(fields.insert(key, value).is_none());
+    }
+    let keys = [
+        "schema", "head", "run", "attempt", "producer_machine_sha256", "archive_sha256",
+        "archive_bytes", "exe_sha256", "exe_bytes", "settings_sha256", "settings_bytes",
+        "logical_bytes",
+    ];
+    assert_eq!(fields.len(), keys.len());
+    assert!(keys.iter().all(|key| fields.contains_key(key)));
+    fields
+}
+
+#[test]
+#[ignore = "requires independent GitHub-hosted Windows consumer and exact same-run producer artifact"]
+fn windows_hosted_two_job_portable_app_consumer_launch() {
+    let (root, canonical_root) = owned_hosted_root(TWO_JOB_REF);
+    let expected = producer_expectations();
+    let (carrier, canonical_carrier) = two_job_carrier(&root, &canonical_root, &expected.run, &expected.attempt, false);
+    assert_entries(&carrier, &[TWO_JOB_ARCHIVE, TWO_JOB_MANIFEST]);
+    let manifest_bytes = read_bounded_regular(&carrier.join(TWO_JOB_MANIFEST), &canonical_carrier, TWO_JOB_MANIFEST_LIMIT);
+    // The expected manifest and raw archive digests arrived via independent
+    // producer job outputs, not from the downloaded manifest itself.
+    assert_eq!(sha256_hex(&manifest_bytes), expected.manifest_sha);
+    let fields = parse_two_job_manifest(&manifest_bytes);
+    assert_eq!(fields["schema"], "fadda-synthetic-portable-app-v1");
+    assert_eq!(fields["head"], expected.head);
+    assert_eq!(fields["run"], expected.run);
+    assert_eq!(fields["attempt"], expected.attempt);
+    assert_eq!(fields["producer_machine_sha256"], expected.producer_machine_sha);
+    assert_eq!(fields["archive_sha256"], expected.archive_sha);
+    assert_eq!(fields["archive_bytes"].parse::<u64>().unwrap(), expected.archive_bytes);
+    assert!(is_hex_digest(fields["exe_sha256"], 64) && is_hex_digest(fields["settings_sha256"], 64));
+    let exe_len = fields["exe_bytes"].parse::<u64>().unwrap();
+    let setting_len = fields["settings_bytes"].parse::<u64>().unwrap();
+    assert!(exe_len > 0 && exe_len <= APP_EXE_LIMIT);
+    assert_eq!(setting_len, APP_SETTING_BYTES.len() as u64);
+    let logical_bytes = fields["logical_bytes"].parse::<u64>().unwrap();
+    assert_eq!(logical_bytes, exe_len + setting_len);
+
+    let archive = carrier.join(TWO_JOB_ARCHIVE);
+    let archive_before = read_bounded_regular(&archive, &canonical_carrier, APP_ARCHIVE_LIMIT);
+    assert_eq!(archive_before.len() as u64, expected.archive_bytes);
+    assert_eq!(sha256_hex(&archive_before), expected.archive_sha);
+    let header = inspect_backup_archive(&archive).unwrap();
+    assert_eq!(header.entry_count, 2);
+    assert_eq!(header.label, TWO_JOB_LABEL);
+
+    // Newly created destination on independently identified receiver VM.
+    // No app/setting was compiled, copied, or installed here before restoration.
+    let (receiver, canonical_receiver) = fresh_child(&root, &canonical_root, "receiver");
+    assert_entries(&receiver, &[]);
+    let restored = restore_backup_archive(&archive, &receiver).unwrap();
+    assert_eq!((restored.files_processed, restored.total_bytes), (2, logical_bytes));
+    assert_entries(&receiver, &["PortableApp"]);
+    let app_dir = receiver.join("PortableApp");
+    ordinary_dir(&app_dir);
+    let canonical_app_dir = fs::canonicalize(&app_dir).unwrap();
+    assert_eq!(canonical_app_dir.parent(), Some(canonical_receiver.as_path()));
+    assert_entries(&app_dir, &[APP_EXE, APP_SETTINGS]);
+    let exe = app_dir.join(APP_EXE);
+    let setting = app_dir.join(APP_SETTINGS);
+    let exe_bytes = read_bounded_regular(&exe, &canonical_app_dir, APP_EXE_LIMIT);
+    let settings_bytes = read_bounded_regular(&setting, &canonical_app_dir, 64);
+    assert_eq!(exe_bytes.len() as u64, exe_len);
+    assert_eq!(sha256_hex(&exe_bytes), fields["exe_sha256"]);
+    assert_eq!(settings_bytes.as_slice(), APP_SETTING_BYTES);
+    assert_eq!(sha256_hex(&settings_bytes), fields["settings_sha256"]);
+    // Launch only independently digest-checked producer-built synthetic byte artifact.
+    let launch = run_owned_fixture_app(&exe, &app_dir);
+    assert!(launch.status.success() && launch.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(launch.stdout).unwrap().trim_end_matches(&['\r', '\n'][..]),
+        APP_EXPECTED
+    );
+    assert_entries(&app_dir, &[APP_EXE, APP_SETTINGS]);
+    assert_eq!(read_bounded_regular(&exe, &canonical_app_dir, APP_EXE_LIMIT), exe_bytes);
+    assert_eq!(read_bounded_regular(&setting, &canonical_app_dir, 64), settings_bytes);
+    assert_eq!(read_bounded_regular(&archive, &canonical_carrier, APP_ARCHIVE_LIMIT), archive_before);
+    assert_eq!(read_bounded_regular(&carrier.join(TWO_JOB_MANIFEST), &canonical_carrier, TWO_JOB_MANIFEST_LIMIT), manifest_bytes);
+    assert_entries(&carrier, &[TWO_JOB_ARCHIVE, TWO_JOB_MANIFEST]);
+    println!("PORTABLE_TWO_JOB_CONSUMER_PASS artifact_id={} machine_sha256={} producer_machine_sha256={} distinct_runner=true archive_sha256={} files=2 logical_bytes={logical_bytes} exe_sha256={} settings_sha256={} receiver_empty_before=true receiver_digest_match=true receiver_launch=true expected_setting=uppercase_true synthetic_only=true app_installation=not_performed activation=not_verified", expected.artifact_id, expected.receiver_machine_sha, expected.producer_machine_sha, expected.archive_sha, fields["exe_sha256"], fields["settings_sha256"]);
+}
