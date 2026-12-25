@@ -2752,9 +2752,9 @@ mod tests {
         // Simulate an existing busy timer without starting a real timer.
         host.timer_running = true;
         let (window, ptr) = attach_synthetic_focus_window(&mut host);
-        let focus = || unsafe { (*ptr).keyboard_focus.clone() };
-        let tab = || unsafe { (*ptr).state.tab };
-        let move_focus = |backward| unsafe { (*ptr).move_cleaner_keyboard_focus(backward) };
+        let focus = move || unsafe { (*ptr).keyboard_focus.clone() };
+        let tab = move || unsafe { (*ptr).state.tab };
+        let move_focus = move |backward| unsafe { (*ptr).move_cleaner_keyboard_focus(backward) };
         let post = |event: WorkerEvent| {
             evt_tx
                 .send(DesktopWorkerMessage {
@@ -2877,9 +2877,9 @@ mod tests {
                 0
             );
         };
-        let count = || unsafe { (*ptr).invalidation_requests.get() };
-        let tick = || unsafe { (*ptr).state.anim_tick };
-        let focus = || unsafe { (*ptr).keyboard_focus.clone() };
+        let count = move || unsafe { (*ptr).invalidation_requests.get() };
+        let tick = move || unsafe { (*ptr).state.anim_tick };
+        let focus = move || unsafe { (*ptr).keyboard_focus.clone() };
         let post = |epoch, update| {
             evt_tx
                 .send(DesktopWorkerMessage {
