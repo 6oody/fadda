@@ -24,6 +24,8 @@ mod grshader_review_regression;
 
 #[cfg(test)]
 mod gpucache_review_regression;
+#[cfg(test)]
+mod cargo_cache_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -434,8 +436,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "cargo_cache",
         owner: "Rust Cargo",
         path_contains: "\\.cargo\\registry\\cache",
-        reason_ar: "كاش حزم Rust Cargo، بيتحمل تاني تلقائي",
-        reason_en: "Cargo crates cache, re-downloaded on build",
+        reason_ar: "مسار كاش حزم Cargo المُنزَّلة؛ للمراجعة فقط. الملكية والاستخدام الحالي والحاجة للاحتفاظ بالحزم وتوافر نسخة مستقلة للعمل بدون إنترنت غير متحققة.",
+        reason_en: "Cargo downloaded package cache-shaped path; review only. Ownership, activity, retention needs, and independently retained offline package availability are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -745,6 +747,11 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
             && RebuildProof::match_rule_norm(norm).is_some_and(|rule| {
                 matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data" | "chromium_grshadercache" | "chromium_gpucache")
             }))
+        // Downloaded Cargo archives may be the only retained offline input.
+        // Preserve first-match ordering; a name cannot establish availability.
+        || (norm.contains("\\.cargo\\registry\\cache")
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| rule.id == "cargo_cache"))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
@@ -754,6 +761,7 @@ fn rule_requires_review(rule: &RebuildRule) -> bool {
             "win_temp"
                 | "user_temp"
                 | "pip_cache"
+                | "cargo_cache"
                 | "firefox_cache2"
                 | "cloud_app_cachestorage"
                 | "chromium_cache_data"

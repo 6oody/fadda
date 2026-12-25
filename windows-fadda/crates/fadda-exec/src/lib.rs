@@ -226,6 +226,10 @@ impl SafeExecutor {
 
     /// Move an item to verified G: quarantine with a manifest for byte-identical one-click Undo.
     pub fn quarantine_move(&self, src: &Path) -> io::Result<()> {
+        with_quarantine_payload_leaf(src, |fname| self.quarantine_move_admitted(src, fname))
+    }
+
+    fn quarantine_move_admitted(&self, src: &Path, fname: &str) -> io::Result<()> {
         if !HardGuard::check(src).is_allowed() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -240,9 +244,6 @@ impl SafeExecutor {
             .unwrap_or(0);
         let slot = qroot.join(format!("q_{ts}"));
         write_guard::create_dirs(&slot)?;
-        let fname = src
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No filename"))?;
         let dst = slot.join(fname);
 
         copy_recursive(src, &dst)?;
@@ -323,6 +324,39 @@ impl SafeExecutor {
         }
         Ok(purged)
     }
+}
+
+/// Pure admission before any quarantine I/O. Preserve the supplied leaf spelling;
+/// a payload must not occupy the manifest's reserved ASCII name.
+fn quarantine_payload_leaf(src: &Path) -> io::Result<&str> {
+    fn refused() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Reserved or non-exact quarantine payload name; source retained",
+        )
+    }
+
+    let supplied = src.as_os_str().to_str().ok_or_else(refused)?;
+    let leaf = supplied.rsplit(['\\', '/']).next().ok_or_else(refused)?;
+    if leaf.is_empty() || leaf.ends_with(['.', ' ']) || leaf.eq_ignore_ascii_case("origin.txt") {
+        return Err(refused());
+    }
+    let exact = src
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(refused)?;
+    if exact != leaf {
+        return Err(refused());
+    }
+    Ok(exact)
+}
+
+fn with_quarantine_payload_leaf<T>(
+    src: &Path,
+    admitted: impl FnOnce(&str) -> io::Result<T>,
+) -> io::Result<T> {
+    let leaf = quarantine_payload_leaf(src)?;
+    admitted(leaf)
 }
 
 /// A legacy committed slot has a manifest plus exactly one payload.
@@ -442,6 +476,126 @@ fn probe_volume_free_bytes(_volume: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_quarantine_leaf_refused_before_continuation(path: &Path) {
+        let supplied = path.as_os_str().to_owned();
+        let entered = std::cell::Cell::new(false);
+        let err = with_quarantine_payload_leaf(path, |_| {
+            entered.set(true);
+            Ok(())
+        })
+        .expect_err("name admission must refuse before any continuation");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!entered.get());
+        assert_eq!(path.as_os_str(), supplied.as_os_str());
+    }
+
+    #[test]
+    fn quarantine_reserved_manifest_ascii_case_refused_without_continuation() {
+        // Every ASCII casing of the 9 alphabetic bytes of "origin.txt".
+        for mask in 0..512 {
+            let mut bytes = b"origin.txt".to_vec();
+            let mut bit = 0;
+            for b in &mut bytes {
+                if b.is_ascii_alphabetic() {
+                    if mask & (1 << bit) != 0 {
+                        b.make_ascii_uppercase();
+                    }
+                    bit += 1;
+                }
+            }
+            assert_eq!(bit, 9);
+            let leaf = String::from_utf8(bytes).unwrap();
+            assert_quarantine_leaf_refused_before_continuation(Path::new(&leaf));
+            #[cfg(windows)]
+            assert_quarantine_leaf_refused_before_continuation(Path::new(&format!(
+                r"G:\SyntheticOnly\{leaf}"
+            )));
+        }
+    }
+
+    #[test]
+    fn quarantine_payload_leaf_preserves_exact_spelling_or_refuses_without_continuation() {
+        // Strings only. Never pass these names to the quarantine writer.
+        for leaf in [
+            "",
+            ".",
+            "..",
+            "origin.txt.",
+            "ORIGIN.TXT ",
+            "Origin.Txt. ",
+            "origin.txt...",
+            "ordinary.txt.",
+            "ordinary.txt ",
+            "ordinary.txt. ",
+            "origin.txt/",
+            "origin.txt\\",
+            "ordinary.txt/",
+            "ordinary.txt\\",
+            "ordinary.txt/.",
+            "ordinary.txt\\.",
+        ] {
+            assert_quarantine_leaf_refused_before_continuation(Path::new(leaf));
+        }
+        #[cfg(windows)]
+        for path in [
+            r"G:\",
+            r"G:\SyntheticOnly\origin.txt.",
+            r"G:\SyntheticOnly\ORIGIN.TXT ",
+            r"G:\SyntheticOnly\ordinary.txt.",
+            r"G:\SyntheticOnly\ordinary.txt ",
+            r"G:\SyntheticOnly\ordinary.txt\.",
+        ] {
+            assert_quarantine_leaf_refused_before_continuation(Path::new(path));
+        }
+
+        // Admission is only a name filter: the full existing HardGuard still runs after it.
+        for leaf in [
+            "origin.txt.bak",
+            "origin2.txt",
+            "my-origin.txt",
+            "Origin.TXT_backup",
+            "ordinary.txt",
+            "ملف.txt",
+            "أصل.txt",
+            "résumé.txt",
+        ] {
+            let path = Path::new(leaf);
+            let supplied = path.as_os_str().to_owned();
+            let calls = std::cell::Cell::new(0);
+            let returned = with_quarantine_payload_leaf(path, |name| {
+                calls.set(calls.get() + 1);
+                Ok(name.to_owned())
+            })
+            .unwrap();
+            assert_eq!(returned, leaf);
+            assert_eq!(calls.get(), 1);
+            assert_eq!(path.as_os_str(), supplied.as_os_str());
+        }
+        #[cfg(windows)]
+        {
+            let path = Path::new(r"G:\SyntheticOnly\ملف.txt");
+            let returned = with_quarantine_payload_leaf(path, |name| Ok(name.to_owned())).unwrap();
+            assert_eq!(returned, "ملف.txt");
+        }
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn quarantine_payload_leaf_refuses_nonrepresentable_basename_without_continuation() {
+        #[cfg(windows)]
+        let name = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[b'x' as u16, 0xd800])
+        };
+        #[cfg(unix)]
+        let name = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![b'x', 0xff])
+        };
+        assert!(name.to_str().is_none());
+        assert_quarantine_leaf_refused_before_continuation(Path::new(&name));
+    }
 
     #[test]
     fn dry_run_does_not_report_an_observed_change() {
