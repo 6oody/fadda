@@ -40,6 +40,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
           rustc --version --verbose
           if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile staged non-test native UI without fixture issuer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test read-only module compile failed' }
+          Write-Output 'Verified non-test read-only UI check'
       - name: Execute owned runner-temp receipt cases and scene
         env:
           FADDA_OWNED_CACHE_REVIEW_FIXTURE: '1'

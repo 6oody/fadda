@@ -350,10 +350,22 @@ impl OwnedProducer {
     }
 
     fn review(&self) -> Result<ReviewOnlyReceipt, Withheld> {
-        self.review_with_witness(|| {})
+        #[cfg(test)]
+        { self.verify_read_only(|| {}) }
+        #[cfg(not(test))]
+        { self.verify_read_only() }
     }
 
+    #[cfg(test)]
     fn review_with_witness(&self, witness: impl FnOnce()) -> Result<ReviewOnlyReceipt, Withheld> {
+        self.verify_read_only(witness)
+    }
+
+    fn verify_read_only(
+        &self,
+        // The contention test hook does not exist in shipped code.
+        #[cfg(test)] witness: impl FnOnce(),
+    ) -> Result<ReviewOnlyReceipt, Withheld> {
         // Hold the real cooperative mutex through complete verification. Any
         // competing producer activity that uses this state must wait/refuse.
         let state = match self.state.try_lock() {
@@ -422,8 +434,8 @@ impl OwnedProducer {
             pins.push(source);
             pins.push(output);
         }
-        // Exercise actual cooperative contention while verified read handles
-        // and the producer mutex are retained. No external-app claims.
+        // Exercise actual cooperative contention only in the test build.
+        #[cfg(test)]
         witness();
         self.inventory_matches(record)?;
         if record.producer != self.identity || state.epoch != record.epoch
