@@ -30,9 +30,6 @@ jobs:
           $version = rustc -vV
           $version | Write-Output
           if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
-      - name: Collect formatting diagnostics before synthetic execution
-        continue-on-error: true
-        run: rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs crates/fadda-ui/src/win_d2d.rs crates/fadda-ui/src/transfer_text_flow.rs
       - name: Execute twenty-one pure measured roles and share/path tests
         run: |
           cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc transfer_text_flow::tests::
@@ -180,5 +177,37 @@ jobs:
           }
       - name: Compile-check native CLI without running it
         run: cargo check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+  format:
+    name: Formatting ${{ matrix.source }}
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [layout.rs, win_d2d.rs, transfer_text_flow.rs, transfer_text_dwrite_qa.rs]
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
       - name: Verify modified Rust source formatting
-        run: rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs crates/fadda-ui/src/win_d2d.rs crates/fadda-ui/src/transfer_text_flow.rs crates/fadda-ui/src/state.rs
+        shell: pwsh
+        run: |
+          $source = '${{ matrix.source }}'
+          $lines = & rustfmt --edition 2021 --check "crates/fadda-ui/src/$source" 2>&1
+          $exit = $LASTEXITCODE
+          $printing = $true
+          foreach ($line in $lines) {
+            $line = [string]$line
+            if ($line.StartsWith('Diff in ')) {
+              $printing = $line -match ([regex]::Escape("${source}:"))
+            }
+            if ($printing) { Write-Output $line }
+          }
+          if ($exit -ne 0) { throw "Formatting difference in $source or a child module" }
