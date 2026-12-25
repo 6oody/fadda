@@ -12,6 +12,7 @@ use crate::state::{
     StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
     UndeleteSubTab, LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
 };
+#[cfg(test)]
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
 use fadda_undelete::{validate_recovery_destination, DiskHealthStatus, Recoverability, ScanSource};
@@ -3205,6 +3206,7 @@ fn build_cleaner_smart_panel(
     mut y: f32,
     w: f32,
 ) -> f32 {
+    use crate::smart_review_display::{ReviewDisplay, SMART_REVIEW_ORDER_AR};
     let p = b.p;
     let findings = state
         .inventory
@@ -3363,6 +3365,15 @@ fn build_cleaner_smart_panel(
     if count == 0 {
         return y;
     }
+    // The source is still size-descending with its existing cap, never a
+    // priority for deletion. Keep the original rows and controls untouched.
+    let basis_h = if w < 540.0 { 48.0 } else { 36.0 };
+    b.text(
+        SMART_REVIEW_ORDER_AR,
+        Rect::new(x + 12.0, y, w - 24.0, basis_h),
+        11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
+    );
+    y += basis_h + 4.0;
     let row_h = 62.0;
     let card = Rect::new(x, y, w, count as f32 * row_h);
     b.card(card);
@@ -3404,34 +3415,30 @@ fn build_cleaner_smart_panel(
             });
         }
 
-        // Size on left
+        // Display only the recorded logical size; no reclaim or ownership proof.
+        let display = ReviewDisplay::of(f);
         b.text(
-            format_bytes_human(f.size_bytes),
+            display.size.label_ar(),
             Rect::new(row_rect.x + 14.0, ry + 8.0, 86.0, 22.0),
             12.5,
             TextWeight::Bold,
             p.ink,
-            false,
+            !matches!(display.size, crate::smart_review_display::ReviewSize::RecordedLogical(_)),
             TextAlign::Left,
             VAlign::Center,
             false,
         );
-        // Category badge next to size
-        let (cbg, cfg) = match f.category {
-            SmartFileCategory::DuplicateCopy => (p.danger_bg, p.danger_fg),
-            SmartFileCategory::OldInstaller | SmartFileCategory::ArchiveOrBackup => {
-                (p.warning_bg, p.warning_fg)
-            }
-            SmartFileCategory::LogOrDump | SmartFileCategory::TempOrCache => {
-                (p.success_bg, p.success_fg)
-            }
-            _ => (p.accent_soft, p.accent),
-        };
+        b.text(
+            display.size.caption_ar(),
+            Rect::new(row_rect.x + 14.0, ry + 32.0, 86.0, 20.0),
+            11.0, TextWeight::Regular, p.muted, true, TextAlign::Left, VAlign::Center, false,
+        );
+        // Category hints are not safety, age, match or ownership evidence.
         b.badge(
             Rect::new(row_rect.x + 104.0, ry + 19.0, 118.0, 24.0),
-            f.category.label_ar(),
-            cbg,
-            cfg,
+            display.hint.label_ar(),
+            p.accent_soft,
+            p.accent,
             true,
         );
 
@@ -11672,6 +11679,69 @@ mod tests {
                 | UiAction::ToggleSmartSelectAll
                 | UiAction::QuarantineSelectedSmart
         )
+    }
+
+    #[test]
+    fn smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes() {
+        use crate::smart_review_display::SMART_REVIEW_ORDER_AR;
+        use SmartFileCategory::*;
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        // Source order intentionally stands in for the existing descending
+        // logical-size projection. This is a scene fixture, not a classifier run.
+        let mut max = smart_layout_finding("max-recorded", ObservationOnly, 0);
+        max.size_bytes = u64::MAX;
+        let duplicate = smart_layout_finding("unverified-match", DuplicateCopy, 9);
+        let leftover = smart_layout_finding("possible-leftover", DeadLeftover, 8);
+        let mut installer = smart_layout_finding("installer-age-unknown", OldInstaller, 7);
+        installer.age_days = 0;
+        let mut system = smart_layout_finding("system-consequence", SystemReview, 6);
+        system.reason_ar = "حذفها يلغي خيار الرجوع.".into();
+        let cache = smart_layout_finding("possible-cache", TempOrCache, 5);
+        let zero = smart_layout_finding("zero-recorded", ObservationOnly, 0);
+        let expected = vec![max, duplicate, leftover, installer, system, cache, zero];
+        state.selected_smart_ids.extend([
+            expected[0].id.clone(), expected[1].id.clone(), expected[3].id.clone(), expected[6].id.clone(),
+        ]);
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            smart_findings: expected.clone(), ..Default::default()
+        });
+        let before_selection = state.selected_smart_ids.clone();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut b = Builder::new(Palette::for_theme(theme), None, None);
+            build_cleaner_smart_panel(&mut b, &state, 30.0, 20.0, 532.0);
+            let texts: Vec<&str> = b.cmds.iter().filter_map(|cmd| match cmd {
+                DrawCmd::Text { text, .. } => Some(text.as_str()), _ => None,
+            }).collect();
+            let displayed_rows: Vec<&str> = texts.iter().copied().filter(|text|
+                expected.iter().any(|row| row.name == *text)).collect();
+            assert_eq!(displayed_rows, expected.iter().map(|row| row.name.as_str()).collect::<Vec<_>>());
+            assert!(texts.contains(&SMART_REVIEW_ORDER_AR));
+            for text in [
+                "تطابق غير مؤكد", "بقايا محتملة", "تثبيت محتمل", "فئة نظام محتملة",
+                "كاش / مؤقت محتمل", "حذفها يلغي خيار الرجوع.", "صفر مسجّل", "عند الحد",
+                "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي",
+                "حجر المختار (1 • 7.0 MB)",
+            ] {
+                assert!(texts.contains(&text), "missing {text}");
+            }
+            assert_eq!(texts.iter().filter(|&&text| text == "منطقي مسجّل").count(), 5);
+            assert_eq!(texts.iter().filter(|&&text| text == "غير مؤكد").count(), 2);
+            for unsupported in ["نسخة مكررة", "بقايا برنامج ممسوح", "ملف تثبيت قديم"] {
+                assert!(!texts.contains(&unsupported));
+            }
+            let row_actions: Vec<_> = b.hits.iter().filter_map(|hit| match &hit.action {
+                UiAction::ToggleSmartFinding(id) => Some(id.as_str()), _ => None,
+            }).collect();
+            assert_eq!(row_actions, expected.iter().filter(|row| row.offers_manual_quarantine())
+                .map(|row| row.id.as_str()).collect::<Vec<_>>());
+            assert!(b.hits.iter().any(|hit| hit.action == UiAction::ToggleSmartSelectAll));
+            assert!(b.hits.iter().any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+            assert_eq!(state.selected_smart_ids, before_selection);
+            assert_eq!(state.inventory.as_ref().unwrap().smart_findings, expected);
+        }
+        println!("SMART_REVIEW_SCENE seven_rows_source_order=true two_themes=true bounded_hints_no_old_or_verified_match_claim=true recorded_logical_and_unknown_zero_max=true original_reason_preserved=true duplicate_route_separate=true manual_action_gates_unchanged=true no_live_render=true");
     }
 
     #[test]
