@@ -4,7 +4,7 @@
 //! The producer's existing order/cap and all action gates remain unchanged.
 
 use crate::state::format_bytes_human;
-use fadda_core::{SmartFileCategory, SmartFinding};
+use fadda_core::{SmartFileCategory, SmartFinding, SmartReviewOrigin};
 
 pub(crate) const SMART_REVIEW_ORDER_AR: &str =
     "الترتيب حسب الحجم المنطقي المسجّل، مش أولوية حذف أو مساحة مستردّة. الاحتفاظ والحاجة للنت غير مقاسين.";
@@ -98,6 +98,47 @@ impl ReviewDisplay {
             hint: ReviewHint::from_category(finding.category),
             size: ReviewSize::from_recorded(finding.size_bytes),
         }
+    }
+}
+
+/// The two small captions identify a recorded origin and one missing
+/// prerequisite, not independently verified ownership or rebuild evidence.
+/// Exact rule IDs are used only to select display copy; no path rematch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReviewOriginCaption {
+    pub(crate) basis: &'static str,
+    pub(crate) missing: &'static str,
+}
+
+impl ReviewOriginCaption {
+    pub(crate) fn of(origin: &SmartReviewOrigin) -> Self {
+        let (basis, missing) = match origin {
+            SmartReviewOrigin::RecordedReviewRule { rule_id } => match rule_id.as_str() {
+                "cargo_cache" => ("قاعدة Cargo", "ناقص: نسخة محلية"),
+                "pip_cache" => ("قاعدة pip", "ناقص: نسخة محلية"),
+                "firefox_cache2" => ("قاعدة Firefox", "ناقص: مصدر المحتوى"),
+                "chromium_cache_data" => ("قاعدة HTTP", "ناقص: مصدر المحتوى"),
+                "cloud_app_cachestorage" => ("قاعدة تخزين ويب", "ناقص: الاحتفاظ"),
+                "win_rdp_bitmap_cache" => ("قاعدة RDP", "ناقص: الاحتفاظ"),
+                "chromium_component_crx_cache" => ("قاعدة CRX", "ناقص: حالة التحديث"),
+                "chromium_grshadercache" => ("قاعدة رسم", "ناقص: مدخلات البناء"),
+                "chromium_gpucache" => ("قاعدة GPU", "ناقص: مدخلات البناء"),
+                "electron_cacheddata" => ("قاعدة IDE", "ناقص: مصدر متوافق"),
+                "win_temp" | "user_temp" => ("قاعدة مؤقت", "ناقص: الاستخدام"),
+                "sys_review_windows_old" => ("تقرير نظام", "خيار الرجوع؟"),
+                "sys_review_recycle_bin" => ("تقرير نظام", "احتياج الاسترجاع؟"),
+                "sys_review_hiberfil" | "sys_review_pagefile" | "sys_review_restore_points" => {
+                    ("تقرير نظام", "الحجم للعرض")
+                }
+                "sys_review_winsxs" | "sys_review_patchcache" => ("تقرير نظام", "مراجعة النظام"),
+                "sys_review_prefetch" => ("تقرير نظام", "الأثر غير مقاس"),
+                _ => ("قاعدة مسجّلة", "لا إثبات مستقل"),
+            },
+            SmartReviewOrigin::AnalyzedObservation => ("ملاحظة تحليل", "لا إثبات مستقل"),
+            SmartReviewOrigin::IndexedFileMetadata => ("فهرس فقط", "الحجم مش دليل"),
+            SmartReviewOrigin::Unavailable => ("دليل غير متاح", "لا إثبات مستقل"),
+        };
+        Self { basis, missing }
     }
 }
 

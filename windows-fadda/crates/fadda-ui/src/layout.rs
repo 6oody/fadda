@@ -3410,8 +3410,21 @@ fn build_cleaner_smart_panel(
     mut y: f32,
     w: f32,
 ) -> f32 {
-    use crate::smart_review_display::{ReviewDisplay, SMART_REVIEW_ORDER_AR};
+    use crate::smart_review_display::{ReviewDisplay, ReviewOriginCaption, SMART_REVIEW_ORDER_AR};
     let p = b.p;
+    // A carried origin is historical evidence from the accepted current
+    // analysis only, not live proof of a volume or file's identity.
+    let evidence_current = !state.cleaner_busy
+        && state.completed_clean_scan == Some(state.clean_scan_id)
+        && state.summary.is_some()
+        && state
+            .inventory
+            .as_ref()
+            .is_some_and(|i| i.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+        && state
+            .drives
+            .iter()
+            .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive));
     let unknown_files = state.file_candidates_require_full_analysis();
     let findings: Vec<_> = state
         .inventory
@@ -3688,6 +3701,24 @@ fn build_cleaner_smart_panel(
             p.accent,
             true,
         );
+        if evidence_current {
+            // Use the existing empty strips around the unchanged category
+            // badge. These are text only: no new hit, row or action.
+            let caption = ReviewOriginCaption::of(&f.review_origin);
+            for (text, offset) in [(caption.basis, 2.0), (caption.missing, 44.0)] {
+                b.text(
+                    text,
+                    Rect::new(row_rect.x + 106.0, ry + offset, 114.0, 16.0),
+                    10.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+            }
+        }
 
         let tx = row_rect.x + 230.0;
         let tw = (cb.x - 10.0 - tx).max(100.0);

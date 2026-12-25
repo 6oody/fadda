@@ -1,0 +1,93 @@
+name: Stage15 compact Smart origin captions (fixed geometry native scene gate)
+on:
+  push:
+    branches: [dot/fadda-stage15-compact-smart-origin-captions-20261226]
+permissions:
+  contents: read
+jobs:
+  caption-fit:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact Stage15 source and isolated paths
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '74ab2076e9b58da2c2070d4bdea26406b7111fd2') { throw 'Unexpected head or parent' }
+          $changed = @(git diff-tree --no-commit-id --name-only -r HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-stage15-compact-smart-origin-captions.yml','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/smart_review_display.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed path' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/smart_review_display.rs').Trim() -cne '58ab4f9b562dbf89142fae324a77d4b3cb39be36') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/smart_review_display.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '3c64fe518754493875b358324e39927f5b90eea4') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '8ea56314b49392c65d92195d0b386ea21cd921c6') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Source pin mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '01a52bebb48cc2a02c146e53adf0ab4a848ff337') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '710dfa75e76bc6150d251e50c6fc22311a4537e6') { throw 'Source pin mismatch: windows-fadda/crates/fadda-proof/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '14db25fcca592ec4160fd565a218fc30c34b34be') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
+      - name: Pinned native compile, lint, format and exact scene gate
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          $rustfmt=Join-Path $tc 'rustfmt.exe'
+          $cargoFmt=Join-Path $tc 'cargo-fmt.exe'
+          $cargoClippy=Join-Path $tc 'cargo-clippy.exe'
+          $clippyDriver=Join-Path $tc 'clippy-driver.exe'
+          foreach($f in @($rustc,$cargo,$rustfmt,$cargoFmt,$cargoClippy,$clippyDriver)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain/component unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTFMT=$rustfmt
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          $phases=@()
+          & $cargo fmt --all -- --check
+          if ($LASTEXITCODE -eq 0) { Write-Output 'CAPTION_FMT_OK' } else { $phases+='fmt'; Write-Output 'CAPTION_FMT_RED' }
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-ui --all-targets
+          if ($LASTEXITCODE -eq 0) { Write-Output 'CAPTION_NATIVE_CHECK_OK' } else { $phases+='check'; Write-Output 'CAPTION_NATIVE_CHECK_RED' }
+          & $cargo clippy --locked --target x86_64-pc-windows-msvc -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -eq 0) { Write-Output 'CAPTION_CLIPPY_OK' } else { $phases+='clippy'; Write-Output 'CAPTION_CLIPPY_RED' }
+          $tests=@(
+            'win_d2d::tests::native_smart_review_origin_captions_fit_existing_geometry',
+            'layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes',
+            'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current'
+          )
+          $passed=0
+          $failed=0
+          foreach($name in $tests) {
+            $out=@(& $cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $name -- --exact --nocapture 2>&1)
+            $code=$LASTEXITCODE
+            $out | Write-Output
+            $str=$out | Out-String
+            $nonzero=($str -match 'running 1 test')
+            if ($code -eq 0 -and $nonzero -and $str -match '1 passed; 0 failed;') {
+              $passed+=1
+              Write-Output "CAPTION_SELECTOR_OK $name"
+            } else {
+              $failed+=1
+              Write-Output "CAPTION_SELECTOR_RED $name code=$code nonzero=$nonzero"
+            }
+          }
+          Write-Output "CAPTION_CENSUS passed=$passed failed=$failed required=3 phaseFailures=$($phases -join ',')"
+          if ($passed+$failed -ne 3 -or $failed -ne 0 -or $phases.Count -ne 0) { throw 'Caption exact scene gate red; do not promote' }

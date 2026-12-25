@@ -6498,6 +6498,285 @@ mod tests {
     }
 
     #[test]
+    fn native_smart_review_origin_captions_fit_existing_geometry() {
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless DirectWrite resources");
+
+        fn accepted(origin: SmartReviewOrigin, theme: ThemeMode) -> AppState {
+            let mut state = AppState::demo_preview("synthetic".into(), false);
+            state.tab = ActiveTab::Cleaner;
+            state.cleaner_subtab = CleanerSubTab::Smart;
+            state.cleaner_drive = "G".into();
+            state.drives.retain(|drive| drive.letter == "G");
+            state.theme = theme;
+            let category = if matches!(
+                &origin,
+                SmartReviewOrigin::AnalyzedObservation | SmartReviewOrigin::IndexedFileMetadata
+            ) {
+                SmartFileCategory::ObservationOnly
+            } else {
+                SmartFileCategory::TempOrCache
+            };
+            let finding = SmartFinding {
+                id: "origin-fixture".into(),
+                path: PathBuf::from("synthetic-origin-path"),
+                name: "origin-fixture-name".into(),
+                size_bytes: 1024 * 1024,
+                file_count: 2,
+                age_days: 0,
+                category,
+                reason_ar: "سبب مسجّل للمراجعة".into(),
+                review_origin: origin,
+                is_dir: true,
+                selected: false,
+            };
+            let eligible = finding.offers_manual_quarantine();
+            let scan_id = state.begin_clean_scan();
+            state.apply_event(WorkerEvent::Analyzed {
+                drive: "G".into(),
+                scan_id,
+                summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+                items: vec![],
+                inventory: Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![finding],
+                    ..Default::default()
+                }),
+                has_quarantine: false,
+            });
+            assert_eq!(state.completed_clean_scan, Some(scan_id));
+            if eligible {
+                state.selected_smart_ids.insert("origin-fixture".into());
+            }
+            state
+        }
+
+        fn draw_index(scene: &Scene, expected: &str) -> usize {
+            let mut matches = scene.cmds.iter().enumerate().filter_map(|(i, cmd)| {
+                matches!(cmd, DrawCmd::Text { text, .. } if text == expected).then_some(i)
+            });
+            let idx = matches.next().unwrap_or_else(|| panic!("missing caption {expected}"));
+            assert!(matches.next().is_none(), "duplicate caption {expected}");
+            idx
+        }
+
+        fn text_rect(draw: &DrawCmd) -> Rect {
+            let DrawCmd::Text { rect, .. } = draw else {
+                panic!("expected text run");
+            };
+            *rect
+        }
+
+        fn check_fit(d2d: &mut D2dResources, draw: &DrawCmd) {
+            let DrawCmd::Text {
+                text,
+                rect,
+                size,
+                weight,
+                rtl,
+                align,
+                valign,
+                wrap,
+                ..
+            } = draw
+            else {
+                panic!("expected caption text run");
+            };
+            assert_eq!((*size, rect.w, rect.h), (10.5, 114.0, 16.0));
+            assert!(*rtl && !*wrap);
+            let format = d2d
+                .text_format(TextFormatKey {
+                    size_tenths: (*size * 10.0).round() as u32,
+                    weight: *weight,
+                    rtl: *rtl,
+                    align: *align,
+                    valign: *valign,
+                    wrap: *wrap,
+                })
+                .expect("production caption font");
+            let utf16 = to_utf16(text);
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                    .expect("production caption layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("caption metrics");
+                let mut lines = [DWRITE_LINE_METRICS::default()];
+                let mut count = 0;
+                layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
+                assert_eq!(count, 1, "{text}");
+                assert_eq!(m.lineCount, 1, "{text}");
+                assert_eq!(lines[0].length as usize, utf16.len(), "{text}");
+                assert!(!lines[0].isTrimmed.as_bool(), "{text}");
+                let ink = layout.GetOverhangMetrics().expect("caption ink");
+                assert!(
+                    m.top >= -EPS
+                        && m.top + m.height <= rect.h + EPS
+                        && m.left >= -EPS
+                        && m.left + m.width <= rect.w + EPS
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|edge| *edge <= EPS),
+                    "origin caption {text} overflows {rect:?}: {m:?}, {ink:?}"
+                );
+            }
+        }
+
+        fn hit_geometry(scene: &Scene) -> Vec<(UiAction, Rect)> {
+            scene.hits.iter().map(|h| (h.action.clone(), h.rect)).collect()
+        }
+
+        fn keyboard_geometry(scene: &Scene) -> Vec<(UiAction, Rect)> {
+            let mut result = Vec::new();
+            let mut current = None;
+            for _ in 0..64 {
+                let Some(next) = scene.next_keyboard_target(current.as_ref(), false) else {
+                    break;
+                };
+                if result.iter().any(|(action, _)| action == &next.action) {
+                    break;
+                }
+                current = Some(next.action.clone());
+                result.push((next.action.clone(), next.rect));
+            }
+            result
+        }
+
+        let rule_cases = [
+            ("cargo_cache", "قاعدة Cargo", "ناقص: نسخة محلية"),
+            ("pip_cache", "قاعدة pip", "ناقص: نسخة محلية"),
+            ("firefox_cache2", "قاعدة Firefox", "ناقص: مصدر المحتوى"),
+            ("chromium_cache_data", "قاعدة HTTP", "ناقص: مصدر المحتوى"),
+            ("cloud_app_cachestorage", "قاعدة تخزين ويب", "ناقص: الاحتفاظ"),
+            ("win_rdp_bitmap_cache", "قاعدة RDP", "ناقص: الاحتفاظ"),
+            (
+                "chromium_component_crx_cache",
+                "قاعدة CRX",
+                "ناقص: حالة التحديث",
+            ),
+            ("chromium_grshadercache", "قاعدة رسم", "ناقص: مدخلات البناء"),
+            ("chromium_gpucache", "قاعدة GPU", "ناقص: مدخلات البناء"),
+            ("electron_cacheddata", "قاعدة IDE", "ناقص: مصدر متوافق"),
+            ("win_temp", "قاعدة مؤقت", "ناقص: الاستخدام"),
+            ("user_temp", "قاعدة مؤقت", "ناقص: الاستخدام"),
+            ("sys_review_windows_old", "تقرير نظام", "خيار الرجوع؟"),
+            ("sys_review_recycle_bin", "تقرير نظام", "احتياج الاسترجاع؟"),
+            ("sys_review_hiberfil", "تقرير نظام", "الحجم للعرض"),
+            ("sys_review_pagefile", "تقرير نظام", "الحجم للعرض"),
+            ("sys_review_restore_points", "تقرير نظام", "الحجم للعرض"),
+            ("sys_review_winsxs", "تقرير نظام", "مراجعة النظام"),
+            ("sys_review_patchcache", "تقرير نظام", "مراجعة النظام"),
+            ("sys_review_prefetch", "تقرير نظام", "الأثر غير مقاس"),
+            ("unknown_review", "قاعدة مسجّلة", "لا إثبات مستقل"),
+            ("cargo_cache ", "قاعدة مسجّلة", "لا إثبات مستقل"),
+        ];
+        let mut cases: Vec<_> = rule_cases
+            .into_iter()
+            .map(|(id, basis, missing)| {
+                (
+                    SmartReviewOrigin::RecordedReviewRule { rule_id: id.into() },
+                    basis,
+                    missing,
+                )
+            })
+            .collect();
+        cases.extend([
+            (
+                SmartReviewOrigin::AnalyzedObservation,
+                "ملاحظة تحليل",
+                "لا إثبات مستقل",
+            ),
+            (
+                SmartReviewOrigin::IndexedFileMetadata,
+                "فهرس فقط",
+                "الحجم مش دليل",
+            ),
+            (
+                SmartReviewOrigin::Unavailable,
+                "دليل غير متاح",
+                "لا إثبات مستقل",
+            ),
+        ]);
+
+        let mut measured = 0;
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 620.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for (origin, basis, missing) in &cases {
+                    let mut state = accepted(origin.clone(), theme);
+                    let initial = build_scene(&state, width, height, None, None);
+                    state.set_current_scroll(initial.max_scroll);
+                    let scene = build_scene(&state, width, height, None, None);
+                    let basis_idx = draw_index(&scene, basis);
+                    let missing_idx = draw_index(&scene, missing);
+                    let basis_rect = text_rect(&scene.cmds[basis_idx]);
+                    let missing_rect = text_rect(&scene.cmds[missing_idx]);
+                    let name_rect = text_rect(&scene.cmds[draw_index(&scene, "origin-fixture-name")]);
+                    let row_x = name_rect.x - 230.0;
+                    let row_y = name_rect.y - 8.0;
+                    let badge_rect = Rect::new(row_x + 104.0, row_y + 19.0, 118.0, 24.0);
+                    assert_eq!(basis_rect, Rect::new(row_x + 106.0, row_y + 2.0, 114.0, 16.0));
+                    assert_eq!(missing_rect, Rect::new(row_x + 106.0, row_y + 44.0, 114.0, 16.0));
+                    for rect in [basis_rect, missing_rect] {
+                        assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                        assert!(rect.intersect(badge_rect).is_none());
+                        assert!(rect.intersect(name_rect).is_none());
+                    }
+                    check_fit(&mut d2d, &scene.cmds[basis_idx]);
+                    check_fit(&mut d2d, &scene.cmds[missing_idx]);
+                    measured += 2;
+
+                    // Retire only the accepted evidence scope in the cloned
+                    // fixture. The original scene is otherwise unchanged.
+                    let mut prior = state.clone();
+                    prior.completed_clean_scan = None;
+                    let old = build_scene(&prior, width, height, None, None);
+                    let without_captions: Vec<_> = scene
+                        .cmds
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != basis_idx && *i != missing_idx)
+                        .map(|(_, cmd)| cmd.clone())
+                        .collect();
+                    assert_eq!(without_captions, old.cmds);
+                    assert_eq!(hit_geometry(&scene), hit_geometry(&old));
+                    assert_eq!(keyboard_geometry(&scene), keyboard_geometry(&old));
+                    assert_eq!(scene.content_height, old.content_height);
+                    assert_eq!(scene.max_scroll, old.max_scroll);
+                    assert_eq!(scene.scroll_offset, old.scroll_offset);
+                    assert_eq!(state.selected_smart_ids, prior.selected_smart_ids);
+                }
+            }
+        }
+        let current = accepted(
+            SmartReviewOrigin::RecordedReviewRule { rule_id: "cargo_cache".into() },
+            ThemeMode::Light,
+        );
+        for invalid in 0..4 {
+            let mut stale = current.clone();
+            match invalid {
+                0 => stale.cleaner_busy = true,
+                1 => stale.clean_scan_id = stale.clean_scan_id.wrapping_add(1),
+                2 => stale.inventory.as_mut().unwrap().drive_letter = "C".into(),
+                _ => stale.drives.clear(),
+            }
+            let scene = build_scene(&stale, 820.0, 560.0, None, None);
+            for cmd in &scene.cmds {
+                assert!(!matches!(cmd, DrawCmd::Text { text, .. } if text == "قاعدة Cargo" || text == "ناقص: نسخة محلية"));
+            }
+        }
+        assert_eq!(measured, cases.len() * 3 * 2 * 2);
+        println!("SMART_ORIGIN_CAPTIONS measured={measured} cases={} viewports=3 themes=2 identical_geometry_and_other_draws=true stale_scope_withheld=true no_new_action=true no_real_io_or_worker=true", cases.len());
+    }
+
+    #[test]
     fn compact_cleaner_unmeasured_usage_caption_fits_without_trimming() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
