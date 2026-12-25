@@ -1670,7 +1670,9 @@ impl AppState {
     ) -> bool {
         self.tab == ActiveTab::Transfer
             && self.transfer_subtab == TransferSubTab::BackupRestore
-            && self.archive_source_path_review.can_reader_action(request_id, row, page, command)
+            && self
+                .archive_source_path_review
+                .can_reader_action(request_id, row, page, command)
     }
 
     #[cfg(any(windows, test))]
@@ -1682,7 +1684,9 @@ impl AppState {
         command: ArchivePathCommand,
     ) -> bool {
         self.can_archive_path_reader_action(request_id, row, page, command)
-            && self.archive_source_path_review.reader_action(request_id, row, page, command)
+            && self
+                .archive_source_path_review
+                .reader_action(request_id, row, page, command)
     }
 
     #[cfg(any(windows, test))]
@@ -3790,7 +3794,10 @@ mod tests {
         state.tab = ActiveTab::Home;
         let (tx, rx) = mpsc::channel();
         let rows = [
-            ArchiveSourcePathObservation::ResolvedPathOnly(format!(r"D:\Synthetic\{}مستندات", "nested\\".repeat(20))),
+            ArchiveSourcePathObservation::ResolvedPathOnly(format!(
+                r"D:\Synthetic\{}مستندات",
+                "nested\\".repeat(20)
+            )),
             ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
             ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
         ];
@@ -3830,12 +3837,22 @@ mod tests {
         state.request_archive_operation(&tx, None, "G");
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
-        assert!(state.archive_path_reader_action(first, ArchivePathRow::Documents, None, ArchivePathCommand::Open));
+        assert!(state.archive_path_reader_action(
+            first,
+            ArchivePathRow::Documents,
+            None,
+            ArchivePathCommand::Open
+        ));
         assert!(state.archive_path_viewer().is_some());
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         state.request_archive_source_paths(&tx);
         assert!(state.archive_path_viewer().is_none());
-        assert!(!state.archive_path_reader_action(first, ArchivePathRow::Documents, Some(0), ArchivePathCommand::Close));
+        assert!(!state.archive_path_reader_action(
+            first,
+            ArchivePathRow::Documents,
+            Some(0),
+            ArchivePathCommand::Close
+        ));
         let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id: second }) = rx.try_recv() else {
             panic!("refresh should enqueue only the read-only command");
         };
