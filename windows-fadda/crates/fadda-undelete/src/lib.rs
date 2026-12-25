@@ -17,6 +17,8 @@
 //!    - Scope: NTFS volumes (Shift+Delete & emptied Recycle Bin). Formatted-drive recovery is
 //!      explicitly out of scope for v1.8.
 
+#[cfg(test)]
+mod deep_evidence_contract_fixture;
 pub mod fat;
 mod mft_stream;
 pub mod signatures;
