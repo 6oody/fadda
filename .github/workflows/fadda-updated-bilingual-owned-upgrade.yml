@@ -1,0 +1,39 @@
+name: Owned R39 to updated ar-default silent upgrade QA
+on:
+  push:
+    branches:
+      - dot/fadda-updated-bilingual-owned-upgrade-20261225
+permissions:
+  contents: read
+jobs:
+  frozen-cross-code-upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 59e0641654eb80b4fc74bee3076a61c8b710bdf4
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 73a6a25a08572e412353ad2c81314c156cf68b1a
+          path: baseline
+          persist-credentials: false
+      - name: Install exact previously verified Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned hosted Rust toolchain unavailable' }
+      - name: Frozen exact baseline/current builds and owned cross-code upgrade
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: ../../gate/windows-fadda/scripts/qa_updated_bilingual_owned_upgrade.ps1
