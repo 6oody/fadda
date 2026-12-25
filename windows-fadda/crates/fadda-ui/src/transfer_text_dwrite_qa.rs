@@ -152,14 +152,25 @@ fn prepare_native_run(
         ].iter().all(|v| v.is_finite())
             || metrics.width <= 0.0
             || metrics.height <= 0.0
-            || metrics.left < -EPS
-            || metrics.top < -EPS
-            || metrics.left + metrics.width > inner_w + EPS
-            || metrics.top + metrics.height > inner_h + EPS
+            // The draw clips only to the padded outer readout. A small
+            // alignment/formatting spill from the inner layout may use that
+            // real padding, but must leave the same safety margin as ink.
+            || metrics.left < -(INK_PAD - INK_MARGIN)
+            || metrics.top < -(INK_PAD - INK_MARGIN)
+            || metrics.left + metrics.width > inner_w + INK_PAD - INK_MARGIN
+            || metrics.top + metrics.height > inner_h + INK_PAD - INK_MARGIN
             || (metrics.layoutWidth - inner_w).abs() > EPS
             || (metrics.layoutHeight - inner_h).abs() > EPS
         {
-            return Err("logical text extent exceeds final layout");
+            eprintln!("NATIVE_LOGICAL_EXTENT_REFUSED role={:?} inner={inner_w}x{inner_h} metrics={metrics:?}", request.role);
+            return Err("logical text extent exceeds final padded layout");
+        }
+        if metrics.left < -EPS
+            || metrics.top < -EPS
+            || metrics.left + metrics.width > inner_w + EPS
+            || metrics.top + metrics.height > inner_h + EPS
+        {
+            println!("NATIVE_INNER_EXTENT_USES_PADDING role={:?} inner={inner_w}x{inner_h} metrics={metrics:?}", request.role);
         }
 
         // GetLineMetrics lengths include whitespace/newline positions. The
@@ -187,6 +198,7 @@ fn prepare_native_run(
         if [ink.left, ink.top, ink.right, ink.bottom].iter().any(|edge| {
             !edge.is_finite() || *edge > INK_PAD - INK_MARGIN
         }) {
+            eprintln!("NATIVE_INK_EXTENT_REFUSED role={:?} ink={ink:?}", request.role);
             return Err("visible ink exceeds outer padding");
         }
 
