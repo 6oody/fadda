@@ -12,7 +12,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
+mod cloud_storage_review_regression;
+#[cfg(test)]
 mod firefox_review_regression;
+#[cfg(test)]
+mod http_cache_data_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -101,8 +105,9 @@ pub struct RebuildRule {
     pub min_age_days: u32,
 }
 
-/// Documented cloud-backed Electron / WebView2 apps whose Service Worker / WebStorage `CacheStorage`
-/// is strictly an HTTP asset cache re-fetched from cloud servers (distinct from IndexedDB / Local Storage).
+/// Legacy app-family path fragments for CacheStorage review observations only.
+/// CacheStorage is app-managed storage, not proof of HTTP cache disposability,
+/// independent ownership, current retention or server/offline regeneration.
 const CLOUD_CACHESTORAGE_APPS: &[&str] = &[
     "\\appdata\\roaming\\notion\\",
     "\\microsoft\\msteams\\",
@@ -187,8 +192,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "chromium_cache_data",
         owner: "Chromium/Electron/WebView2",
         path_contains: "\\cache\\cache_data",
-        reason_ar: "كاش HTTP لتطبيقات Chromium/Electron، بيتبني تاني تلقائي",
-        reason_en: "Chromium/Electron/WebView2 HTTP Cache_Data, rebuilt automatically",
+        reason_ar: "مسار يشبه مخزن كاش HTTP (Cache_Data)؛ للمراجعة فقط. قد تحتاج إلى المحتوى بدون إنترنت أو مع باقة محدودة؛ الملكية والحاجة إلى الاحتفاظ بالمحتوى وإمكانية إعادة البناء من المصدر غير متحققة.",
+        reason_en: "HTTP Cache_Data-shaped path; review only. Cached content may be needed offline or with metered internet; ownership, retention needs, and source availability/rebuild are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -259,8 +264,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "cloud_app_cachestorage",
         owner: "Cloud Electron/WebView2 App",
         path_contains: "\\cachestorage",
-        reason_ar: "كاش ملفات التطبيق السحابي (CacheStorage)، بيتحمل تاني من السيرفر",
-        reason_en: "Cloud-backed app Service Worker CacheStorage, re-fetched from server",
+        reason_ar: "مسار مخزن CacheStorage يديره التطبيق وقد تحتاج إلى محتواه بدون إنترنت؛ للمراجعة فقط. الملكية والحاجة إلى الاحتفاظ بالمحتوى وإمكانية إعادة البناء غير متحققة.",
+        reason_en: "CacheStorage-shaped path; app-managed content may be needed offline; review only. Ownership, retention needs, and rebuild availability are unverified.",
         min_age_days: 0,
     },
     // --- Browser-specific & WebView2 caches ---
@@ -722,13 +727,20 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         // root/name cannot establish current activity, retention or rebuild.
         // This exact scope also refuses stale or mismatched prematched rules.
         || (norm.ends_with("\\cache2") && firefox_cache2_exact_path_v1(norm))
+        // Preserve existing first-match scopes. App-managed CacheStorage
+        // and HTTP Cache_Data may be needed offline or for cache-only loads;
+        // neither matching name establishes retention or source availability.
+        // The cheap prefilter avoids a second match for unrelated paths.
+        || ((norm.contains("\\cachestorage") || norm.contains("\\cache\\cache_data"))
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data")))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
         || matches!(
             rule.id,
-            "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2"
+            "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2" | "cloud_app_cachestorage" | "chromium_cache_data"
         )
 }
 
@@ -2720,7 +2732,12 @@ mod tests {
                 r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
             );
             let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
-            assert_eq!(tier, VerdictTier::Safe, "{path}");
+            let expected_tier = if expected_rule == "chromium_cache_data" {
+                VerdictTier::Review
+            } else {
+                VerdictTier::Safe
+            };
+            assert_eq!(tier, expected_tier, "{path}");
             assert_eq!(rule.map(|rule| rule.id), Some(expected_rule), "{path}");
         }
     }
@@ -2905,9 +2922,6 @@ mod tests {
         let nr = NetRefVerdict::default();
 
         let safe_cases = [
-            "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
-            "C:\\Users\\bodyz\\AppData\\Roaming\\Notion\\Partitions\\notion\\Service Worker\\CacheStorage",
-            "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
             "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
             "C:\\Users\\bodyz\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Default\\Service Worker\\ScriptCache",
             "C:\\Users\\bodyz\\AppData\\Local\\Chromium\\User Data\\Default\\Shared Dictionary\\cache",
@@ -2930,6 +2944,32 @@ mod tests {
             );
             assert!(tok.is_none());
         }
+
+        // Existing HTTP Cache_Data lexical examples are now review-only.
+        // All original C: guard denials and non-HTTP rule controls remain.
+        for p in [
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
+            "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
+        ] {
+            let (class_tier, class_rule) = RebuildProof::classify_path_rules(Path::new(p), Some(&ai), &nr);
+            assert_eq!(class_tier, VerdictTier::Review, "{p}");
+            assert_eq!(class_rule.map(|rule| rule.id), Some("chromium_cache_data"), "{p}");
+            let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{p}");
+            assert!(tok.is_none());
+        }
+
+        // Historical selector retained: app-managed CacheStorage is now a
+        // review-only matched category. The same C: guard denial still holds.
+        let review_sw = Path::new(
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Notion\\Partitions\\notion\\Service Worker\\CacheStorage",
+        );
+        let (class_r, rule_r) = RebuildProof::classify_path_rules(review_sw, Some(&ai), &nr);
+        assert_eq!(class_r, VerdictTier::Review);
+        assert_eq!(rule_r.map(|r| r.id), Some("cloud_app_cachestorage"));
+        let (tier_r, tok_r, _) = RebuildProof::evaluate_and_mint(review_sw, Some(&ai), &nr);
+        assert_eq!(tier_r, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_r.is_none());
 
         // Unknown app CacheStorage must NOT match cloud_app_cachestorage -> never SAFE
         let unknown_sw = Path::new(
