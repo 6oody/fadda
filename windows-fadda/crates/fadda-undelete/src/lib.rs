@@ -1546,6 +1546,176 @@ mod tests {
         rec
     }
 
+
+    /// Build a record-zero unnamed $DATA mapping for the synthetic MFT itself.
+    /// User-file payload data is never opened or saved by these tests.
+    fn make_mft_stream_record(runs: &[(u64, u64)], valid_bytes: u64) -> Vec<u8> {
+        let mut record = make_mft_record(1, 5, "$MFT", None, Some((valid_bytes, runs)));
+        let mut pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+        loop {
+            let kind = u32::from_le_bytes(record[pos..pos + 4].try_into().unwrap());
+            assert_ne!(kind, ATTR_END);
+            let len = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            if kind == ATTR_DATA {
+                let clusters: u64 = runs.iter().map(|(_, count)| count).sum();
+                record[pos + 16..pos + 24].copy_from_slice(&0u64.to_le_bytes());
+                record[pos + 24..pos + 32].copy_from_slice(&(clusters - 1).to_le_bytes());
+                record[pos + 40..pos + 48]
+                    .copy_from_slice(&(clusters * TEST_CLUSTER as u64).to_le_bytes());
+                record[pos + 56..pos + 64].copy_from_slice(&valid_bytes.to_le_bytes());
+                let used = pos + len + 4;
+                record[24..28].copy_from_slice(&(used as u32).to_le_bytes());
+                record[28..32].copy_from_slice(&(TEST_MFT_REC as u32).to_le_bytes());
+                break;
+            }
+            pos += len;
+        }
+        // Use a nonzero, correctly applied update-sequence number in record zero.
+        let usn = [0x34, 0x12];
+        record[48..50].copy_from_slice(&usn);
+        for (sector, usa_entry) in [(1usize, 50usize), (2, 52)] {
+            let off = sector * TEST_SECTOR - 2;
+            let saved = [record[off], record[off + 1]];
+            record[usa_entry..usa_entry + 2].copy_from_slice(&saved);
+            record[off..off + 2].copy_from_slice(&usn);
+        }
+        record
+    }
+
+    fn fixture_mft_physical(runs: &[(u64, u64)], logical_offset: usize) -> usize {
+        let mut remaining = logical_offset;
+        for &(lcn, clusters) in runs {
+            let bytes = clusters as usize * TEST_CLUSTER;
+            if remaining < bytes {
+                return lcn as usize * TEST_CLUSTER + remaining;
+            }
+            remaining -= bytes;
+        }
+        panic!("fixture mapping does not contain logical offset {logical_offset}");
+    }
+
+    struct MftAuditReader<'a> {
+        data: &'a [u8],
+        geom: NtfsGeometry,
+        reads: std::cell::RefCell<Vec<(u64, usize)>>,
+    }
+
+    impl RawVolumeReader for MftAuditReader<'_> {
+        fn geometry(&self) -> NtfsGeometry {
+            self.geom
+        }
+
+        fn read_exact_at(&self, byte_offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.reads.borrow_mut().push((byte_offset, buf.len()));
+            SliceVolumeReader { data: self.data, geom: self.geom }
+                .read_exact_at(byte_offset, buf)
+        }
+    }
+
+    /// 64 clusters in memory, exactly 24 logical MFT records, and a known bitmap.
+    /// The two layouts differ only in where the logical MFT bytes are stored.
+    fn mapped_mft_fixture(
+        runs: &[(u64, u64)],
+        misplaced_bitmap_decoy: bool,
+    ) -> (Vec<u8>, NtfsGeometry, Vec<u8>) {
+        let total_clusters = 64;
+        let mut data = vec![0; total_clusters as usize * TEST_CLUSTER];
+        let valid = 24 * TEST_MFT_REC as u64;
+        let geom = NtfsGeometry {
+            bytes_per_sector: TEST_SECTOR as u32,
+            bytes_per_cluster: TEST_CLUSTER as u32,
+            bytes_per_mft_record: TEST_MFT_REC as u32,
+            total_clusters,
+            mft_start_lcn: runs[0].0,
+            mft_valid_bytes: valid,
+        };
+        let mut bitmap = vec![0xffu8; 8];
+        bitmap[40 / 8] &= !(1 << (40 % 8)); // only 40 is unallocated
+        let write = |data: &mut [u8], index: usize, record: &[u8]| {
+            let logical = index * TEST_MFT_REC;
+            let physical = fixture_mft_physical(runs, logical);
+            data[physical..physical + TEST_MFT_REC].copy_from_slice(record);
+        };
+        write(&mut data, 0, &make_mft_stream_record(runs, valid));
+        write(&mut data, 5, &make_mft_record(3, 5, ".", None, None));
+        write(&mut data, 6, &make_mft_record(1, 5, "$Bitmap", Some(&bitmap), None));
+        write(&mut data, 16, &make_mft_record(3, 5, "Synthetic", None, None));
+        write(
+            &mut data, 17,
+            &make_mft_record(0, 16, "known-resident.txt", Some(b"known fixture"), None),
+        );
+
+        if misplaced_bitmap_decoy {
+            let linear = runs[0].0 as usize * TEST_CLUSTER + 6 * TEST_MFT_REC;
+            let mapped = fixture_mft_physical(runs, 6 * TEST_MFT_REC);
+            assert_ne!(linear, mapped);
+            // A valid-looking but unrelated bitmap at the WRONG linear address.
+            let mut wrong = vec![0xffu8; 8];
+            wrong[41 / 8] &= !(1 << (41 % 8));
+            data[linear..linear + TEST_MFT_REC]
+                .copy_from_slice(&make_mft_record(1, 5, "$Bitmap", Some(&wrong), None));
+        }
+        for cluster in [40usize, 41] {
+            let signature = b"%PDF-1.7\nsynthetic signature only\n%%EOF";
+            let start = cluster * TEST_CLUSTER;
+            data[start..start + signature.len()].copy_from_slice(signature);
+        }
+        (data, geom, bitmap)
+    }
+
+    #[test]
+    fn quick_scan_uses_logical_fragmented_mft_stream() {
+        // Keep record #6 within the first run, so this tests Quick record traversal
+        // rather than depending on the separate Deep bitmap-location regression.
+        for runs in [&[(2u64, 6u64)][..], &[(2, 2), (12, 4)][..]] {
+            let (data, geom, _) = mapped_mft_fixture(runs, false);
+            let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+            let report = quick_scan_mft(&reader, "X", 100).expect("known synthetic MFT map");
+            assert_eq!(report.records_or_clusters_scanned, 24);
+            assert_eq!(
+                report.files.len(), 1,
+                "logical record 17 must remain visible when the MFT itself is fragmented; runs={runs:?}"
+            );
+            let file = &report.files[0];
+            assert_eq!(file.mft_record, Some(17));
+            assert_eq!(file.name, "known-resident.txt");
+            assert_eq!(file.original_path.as_deref(), Some(r"X:\Synthetic\known-resident.txt"));
+            assert_eq!(file.size_bytes, 13);
+            if runs.len() > 1 {
+                let gap_start = 4 * TEST_CLUSTER as u64;
+                let gap_end = 12 * TEST_CLUSTER as u64;
+                assert!(
+                    reader.reads.borrow().iter().all(|&(off, len)|
+                        off + len as u64 <= gap_start || off >= gap_end),
+                    "Quick must not read the physical gap between logical MFT runs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset() {
+        for runs in [&[(2u64, 6u64)][..], &[(2, 1), (10, 5)][..]] {
+            let (data, geom, bitmap) = mapped_mft_fixture(runs, runs.len() > 1);
+            let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+            let report = deep_scan_carve(&reader, "X", 64, 100).expect("known synthetic bitmap map");
+            assert_eq!(report.records_or_clusters_scanned, 64);
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(
+                report.files[0].id, "carve-X-40",
+                "Deep must read logical record #6 rather than the wrong linear decoy; runs={runs:?}"
+            );
+            assert_eq!(read_volume_bitmap(&reader).unwrap(), bitmap);
+            let mapped = fixture_mft_physical(runs, 6 * TEST_MFT_REC) as u64;
+            let reads = reader.reads.borrow();
+            assert!(reads.iter().any(|&(off, len)| off == mapped && len == TEST_MFT_REC));
+            if runs.len() > 1 {
+                let linear = (2 * TEST_CLUSTER + 6 * TEST_MFT_REC) as u64;
+                assert!(reads.iter().all(|&(off, len)| off + len as u64 <= linear || off >= linear + TEST_MFT_REC as u64));
+            }
+        }
+    }
+
     /// Creates a synthetic 64-cluster NTFS volume image with MFT starting at cluster 2.
     fn build_synthetic_ntfs_volume() -> (Vec<u8>, NtfsGeometry, Vec<u8>, Vec<u8>) {
         let total_clusters = 64u64;

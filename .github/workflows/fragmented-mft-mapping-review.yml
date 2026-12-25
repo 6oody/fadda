@@ -1,0 +1,47 @@
+name: Fragmented logical MFT stream baseline red proofs
+on:
+  push:
+    branches: [dot/fadda-fragmented-mft-mapping-review-20261225]
+permissions:
+  contents: read
+jobs:
+  synthetic-mft-only:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact integrated parent and test-only diff
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') {throw 'Wrong integrated parent'}
+          $allowed=@('.github/workflows/fragmented-mft-mapping-review.yml','windows-fadda/crates/fadda-undelete/src/lib.rs')
+          $files=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -ne $allowed.Count) {throw 'Unexpected testing diff'}
+          foreach ($path in $files) {if ($path -cnotin $allowed) {throw 'Unrelated file changed'}}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Execute two exact in-memory expected-red tests
+        run: |
+          rustc -Vv
+          function Require-Red($Name,$Reason) {
+            Write-Output "EXPECTED_RED_BEGIN $Name"
+            $out=@(cargo test --locked -p fadda-undelete --lib $Name -- --exact 2>&1)
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $joined=$out -join [Environment]::NewLine
+            if ($code -eq 0 -or $joined -notmatch 'running 1 test' -or
+                $joined -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or
+                -not $joined.Contains($Reason)) {throw 'Did not reproduce exact expected test failure'}
+            Write-Output "EXPECTED_RED_VERIFIED $Name"
+          }
+          Require-Red 'tests::quick_scan_uses_logical_fragmented_mft_stream' 'logical record 17 must remain visible'
+          Require-Red 'tests::deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset' 'Deep must read logical record #6 rather than the wrong linear decoy'
