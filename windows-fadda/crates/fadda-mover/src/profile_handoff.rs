@@ -12,10 +12,10 @@ use std::fmt;
 
 mod sidecar;
 pub use self::sidecar::{
-    decode_portable_profile_sidecar, encode_portable_profile_sidecar, PortableProfileAppDeclaration,
-    PortableProfileManualReinstall, PortableProfileSidecarDescription, PortableProfileSidecarError,
-    PortableProfileSidecarScope, MAX_PORTABLE_PROFILE_SIDECAR_BYTES,
-    PORTABLE_PROFILE_SIDECAR_VERSION,
+    decode_portable_profile_sidecar, encode_portable_profile_sidecar,
+    PortableProfileAppDeclaration, PortableProfileManualReinstall,
+    PortableProfileSidecarDescription, PortableProfileSidecarError, PortableProfileSidecarScope,
+    MAX_PORTABLE_PROFILE_SIDECAR_BYTES, PORTABLE_PROFILE_SIDECAR_VERSION,
 };
 
 /// Prototype admission limit, not a statement about the VS Code format's maximum size.

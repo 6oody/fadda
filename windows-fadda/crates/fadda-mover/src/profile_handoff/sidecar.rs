@@ -5,9 +5,9 @@
 //! digest matching proves only consistency of the supplied opaque bytes.
 
 use super::{
-    PortableProfileManifest, ProfileContentEvidence,
-    ProfileImportDisposition, ProfilePackageError, ProfileProvenance, ProgramActivationEvidence,
-    ProgramInstallationEvidence, MAX_PORTABLE_PROFILE_BYTES,
+    PortableProfileManifest, ProfileContentEvidence, ProfileImportDisposition, ProfilePackageError,
+    ProfileProvenance, ProgramActivationEvidence, ProgramInstallationEvidence,
+    MAX_PORTABLE_PROFILE_BYTES,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -193,12 +193,18 @@ fn canonical_length(value: &str) -> Result<usize, PortableProfileSidecarError> {
 }
 fn source_error(value: ProfilePackageError) -> PortableProfileSidecarError {
     match value {
-        ProfilePackageError::InvalidDeclaredFileName => PortableProfileSidecarError::InvalidProfileLeaf,
+        ProfilePackageError::InvalidDeclaredFileName => {
+            PortableProfileSidecarError::InvalidProfileLeaf
+        }
         ProfilePackageError::EmptyPayload | ProfilePackageError::PayloadTooLarge => {
             PortableProfileSidecarError::InvalidLength
         }
-        ProfilePackageError::PayloadLengthMismatch => PortableProfileSidecarError::PayloadLengthMismatch,
-        ProfilePackageError::PayloadDigestMismatch => PortableProfileSidecarError::PayloadDigestMismatch,
+        ProfilePackageError::PayloadLengthMismatch => {
+            PortableProfileSidecarError::PayloadLengthMismatch
+        }
+        ProfilePackageError::PayloadDigestMismatch => {
+            PortableProfileSidecarError::PayloadDigestMismatch
+        }
     }
 }
 fn provenance_labels(
@@ -227,7 +233,9 @@ fn provenance_labels(
         ),
     }
 }
-fn verify_existing_contract(manifest: &PortableProfileManifest) -> Result<(), PortableProfileSidecarError> {
+fn verify_existing_contract(
+    manifest: &PortableProfileManifest,
+) -> Result<(), PortableProfileSidecarError> {
     let expected = match manifest.provenance() {
         ProfileProvenance::CallerDeclaredVsCodeLocalExport => {
             ProfileImportDisposition::RequiresUserImportAfterReview
@@ -314,7 +322,8 @@ fn parse_fields(sidecar: &[u8]) -> Result<BTreeMap<&str, &str>, PortableProfileS
     if sidecar.len() > MAX_PORTABLE_PROFILE_SIDECAR_BYTES {
         return Err(PortableProfileSidecarError::TooLarge);
     }
-    let text = std::str::from_utf8(sidecar).map_err(|_| PortableProfileSidecarError::InvalidUtf8)?;
+    let text =
+        std::str::from_utf8(sidecar).map_err(|_| PortableProfileSidecarError::InvalidUtf8)?;
     if !text.is_ascii() {
         return Err(PortableProfileSidecarError::InvalidAscii);
     }
@@ -324,7 +333,9 @@ fn parse_fields(sidecar: &[u8]) -> Result<BTreeMap<&str, &str>, PortableProfileS
     let mut fields = BTreeMap::new();
     let mut order = Vec::new();
     for line in text.split_terminator('\n') {
-        let (key, value) = line.split_once('=').ok_or(PortableProfileSidecarError::InvalidSyntax)?;
+        let (key, value) = line
+            .split_once('=')
+            .ok_or(PortableProfileSidecarError::InvalidSyntax)?;
         if key.is_empty()
             || value.is_empty()
             || value.contains('=')
@@ -425,7 +436,6 @@ pub fn decode_portable_profile_sidecar(
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,14 +495,29 @@ mod tests {
         output.into_bytes()
     }
     fn expect_error(sidecar: &[u8], payload: &[u8], expected: PortableProfileSidecarError) {
-        assert_eq!(decode_portable_profile_sidecar(sidecar, payload).unwrap_err(), expected);
+        assert_eq!(
+            decode_portable_profile_sidecar(sidecar, payload).unwrap_err(),
+            expected
+        );
     }
     fn assert_no_operations(r: &PortableProfileSidecarDescription) {
-        assert_eq!(r.manifest().content_evidence(), ProfileContentEvidence::OpaqueNotInspected);
+        assert_eq!(
+            r.manifest().content_evidence(),
+            ProfileContentEvidence::OpaqueNotInspected
+        );
         assert!(r.manifest().requires_content_review());
-        assert_eq!(r.manifest().program_installation_evidence(), ProgramInstallationEvidence::NotPerformed);
-        assert_eq!(r.manifest().program_activation_evidence(), ProgramActivationEvidence::NotVerified);
-        assert_eq!(r.scope(), PortableProfileSidecarScope::OpaqueByteConsistencyOnlyNoOperations);
+        assert_eq!(
+            r.manifest().program_installation_evidence(),
+            ProgramInstallationEvidence::NotPerformed
+        );
+        assert_eq!(
+            r.manifest().program_activation_evidence(),
+            ProgramActivationEvidence::NotVerified
+        );
+        assert_eq!(
+            r.scope(),
+            PortableProfileSidecarScope::OpaqueByteConsistencyOnlyNoOperations
+        );
         let debug = format!("{r:?}");
         assert!(!debug.contains(r.manifest().declared_file_name()));
         assert!(!debug.contains(r.manifest().sha256()));
@@ -503,7 +528,10 @@ mod tests {
         let (manifest, sidecar) = ordinary();
         let r = decode_portable_profile_sidecar(&sidecar, b"abc").unwrap();
         assert_eq!(r.manifest(), &manifest);
-        assert_eq!(r.declared_app(), PortableProfileAppDeclaration::CallerDeclaredVsCode);
+        assert_eq!(
+            r.declared_app(),
+            PortableProfileAppDeclaration::CallerDeclaredVsCode
+        );
         assert_eq!(
             r.manual_import_disposition(),
             ProfileImportDisposition::RequiresUserImportAfterReview
@@ -512,7 +540,10 @@ mod tests {
             r.manual_reinstall_disposition(),
             PortableProfileManualReinstall::IfAppAbsentReviewOfflinePackageThenUserReinstallAndRecheck
         );
-        assert_eq!(encode_portable_profile_sidecar(r.manifest(), b"abc").unwrap(), sidecar);
+        assert_eq!(
+            encode_portable_profile_sidecar(r.manifest(), b"abc").unwrap(),
+            sidecar
+        );
         assert_no_operations(&r);
     }
 
@@ -525,12 +556,18 @@ mod tests {
         );
         let r = decode_portable_profile_sidecar(&sidecar, b"abc").unwrap();
         assert_eq!(r.manifest(), &manifest);
-        assert_eq!(r.declared_app(), PortableProfileAppDeclaration::SyntheticVsCodeFormatOnly);
+        assert_eq!(
+            r.declared_app(),
+            PortableProfileAppDeclaration::SyntheticVsCodeFormatOnly
+        );
         assert_eq!(
             r.manual_import_disposition(),
             ProfileImportDisposition::SyntheticOnlyNoImport
         );
-        assert_eq!(r.manual_reinstall_disposition(), PortableProfileManualReinstall::SyntheticNotApplicable);
+        assert_eq!(
+            r.manual_reinstall_disposition(),
+            PortableProfileManualReinstall::SyntheticNotApplicable
+        );
         assert_no_operations(&r);
     }
 
@@ -544,7 +581,10 @@ mod tests {
         assert_eq!(r.manifest(), &manifest);
         assert_eq!(r.manifest().declared_file_name(), name);
         assert_eq!(r.manifest().verify_candidate(payload), Ok(()));
-        assert_eq!(encode_portable_profile_sidecar(r.manifest(), payload).unwrap(), sidecar);
+        assert_eq!(
+            encode_portable_profile_sidecar(r.manifest(), payload).unwrap(),
+            sidecar
+        );
         assert_no_operations(&r);
     }
 
@@ -573,19 +613,31 @@ mod tests {
     #[test]
     fn same_length_payload_change_rejected() {
         let (_, s) = ordinary();
-        expect_error(&s, b"abd", PortableProfileSidecarError::PayloadDigestMismatch);
+        expect_error(
+            &s,
+            b"abd",
+            PortableProfileSidecarError::PayloadDigestMismatch,
+        );
     }
 
     #[test]
     fn truncated_payload_rejected() {
         let (_, s) = ordinary();
-        expect_error(&s, b"ab", PortableProfileSidecarError::PayloadLengthMismatch);
+        expect_error(
+            &s,
+            b"ab",
+            PortableProfileSidecarError::PayloadLengthMismatch,
+        );
     }
 
     #[test]
     fn extra_payload_byte_rejected() {
         let (_, s) = ordinary();
-        expect_error(&s, b"abcd", PortableProfileSidecarError::PayloadLengthMismatch);
+        expect_error(
+            &s,
+            b"abcd",
+            PortableProfileSidecarError::PayloadLengthMismatch,
+        );
     }
 
     #[test]
@@ -616,7 +668,11 @@ mod tests {
         );
         assert_ne!(old_m.sha256(), new_m.sha256());
         assert_ne!(old_s, new_s);
-        expect_error(&old_s, b"abd", PortableProfileSidecarError::PayloadDigestMismatch);
+        expect_error(
+            &old_s,
+            b"abd",
+            PortableProfileSidecarError::PayloadDigestMismatch,
+        );
         let r = decode_portable_profile_sidecar(&new_s, b"abd").unwrap();
         assert_eq!(r.manifest(), &new_m);
         assert_no_operations(&r);
@@ -624,7 +680,11 @@ mod tests {
 
     #[test]
     fn outer_invalid_utf8_rejected() {
-        expect_error(&[0xff, 0xfe], b"abc", PortableProfileSidecarError::InvalidUtf8);
+        expect_error(
+            &[0xff, 0xfe],
+            b"abc",
+            PortableProfileSidecarError::InvalidUtf8,
+        );
     }
 
     #[test]
@@ -669,7 +729,11 @@ mod tests {
             let mut changed = s.clone();
             changed.extend_from_slice(line.as_bytes());
             changed.push(b'\n');
-            expect_error(&changed, b"abc", PortableProfileSidecarError::DuplicateField);
+            expect_error(
+                &changed,
+                b"abc",
+                PortableProfileSidecarError::DuplicateField,
+            );
         }
     }
 
@@ -687,7 +751,11 @@ mod tests {
         let mut lines: Vec<&str> = text.lines().collect();
         lines.swap(0, 1);
         let changed = lines.join("\n") + "\n";
-        expect_error(changed.as_bytes(), b"abc", PortableProfileSidecarError::NoncanonicalOrder);
+        expect_error(
+            changed.as_bytes(),
+            b"abc",
+            PortableProfileSidecarError::NoncanonicalOrder,
+        );
     }
 
     #[test]
@@ -708,7 +776,11 @@ mod tests {
     fn crlf_is_not_canonical_rejected() {
         let (_, s) = ordinary();
         let changed = std::str::from_utf8(&s).unwrap().replace('\n', "\r\n");
-        expect_error(changed.as_bytes(), b"abc", PortableProfileSidecarError::InvalidSyntax);
+        expect_error(
+            changed.as_bytes(),
+            b"abc",
+            PortableProfileSidecarError::InvalidSyntax,
+        );
     }
 
     #[test]
@@ -727,42 +799,66 @@ mod tests {
     fn future_schema_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "schema", "other-format");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::UnsupportedSchema);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::UnsupportedSchema,
+        );
     }
 
     #[test]
     fn future_version_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "version", "2");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::UnsupportedVersion);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::UnsupportedVersion,
+        );
     }
 
     #[test]
     fn wrong_app_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "app", "other-app");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::UnsupportedAppOrType);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::UnsupportedAppOrType,
+        );
     }
 
     #[test]
     fn executable_type_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "profile_type", "exe");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::UnsupportedAppOrType);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::UnsupportedAppOrType,
+        );
     }
 
     #[test]
     fn invalid_provenance_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "provenance", "verified-official-export");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::InvalidProvenance);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::InvalidProvenance,
+        );
     }
 
     #[test]
     fn changed_provenance_cannot_gain_manual_semantics() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "provenance", "synthetic-fixture");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::SemanticsMismatch);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::SemanticsMismatch,
+        );
     }
 
     #[test]
@@ -801,9 +897,17 @@ mod tests {
             ProfileProvenance::SyntheticFixture,
         );
         let changed = replace_field(&s, "manual_import", "requires-user-import-after-review");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::SemanticsMismatch);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::SemanticsMismatch,
+        );
         let changed = replace_field(&s, "provenance", "caller-declared-local-export");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::SemanticsMismatch);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::SemanticsMismatch,
+        );
     }
 
     #[test]
@@ -836,7 +940,11 @@ mod tests {
     fn declared_length_mismatch_before_payload_copy() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "logical_bytes", "4");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::PayloadLengthMismatch);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::PayloadLengthMismatch,
+        );
     }
 
     #[test]
@@ -861,7 +969,11 @@ mod tests {
     fn valid_shape_wrong_digest_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "sha256", &"0".repeat(64));
-        expect_error(&changed, b"abc", PortableProfileSidecarError::PayloadDigestMismatch);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::PayloadDigestMismatch,
+        );
     }
 
     #[test]
@@ -880,7 +992,11 @@ mod tests {
     fn filename_decoded_invalid_utf8_rejected() {
         let (_, s) = ordinary();
         let changed = replace_field(&s, "filename_utf8_hex", "ff");
-        expect_error(&changed, b"abc", PortableProfileSidecarError::InvalidFileNameEncoding);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::InvalidFileNameEncoding,
+        );
     }
 
     #[test]
@@ -906,7 +1022,11 @@ mod tests {
             ".code-profile",
         ] {
             let change = replace_field(&s, "filename_utf8_hex", &hex_encode(name.as_bytes()));
-            expect_error(&change, b"abc", PortableProfileSidecarError::InvalidProfileLeaf);
+            expect_error(
+                &change,
+                b"abc",
+                PortableProfileSidecarError::InvalidProfileLeaf,
+            );
         }
     }
 
@@ -915,7 +1035,11 @@ mod tests {
         let (_, s) = ordinary();
         let name = format!("{}.code-profile", "a".repeat(256));
         let changed = replace_field(&s, "filename_utf8_hex", &hex_encode(name.as_bytes()));
-        expect_error(&changed, b"abc", PortableProfileSidecarError::InvalidProfileLeaf);
+        expect_error(
+            &changed,
+            b"abc",
+            PortableProfileSidecarError::InvalidProfileLeaf,
+        );
     }
 
     #[test]
@@ -961,7 +1085,7 @@ mod tests {
             "destination_write=not-performed\n",
         );
         assert_eq!(encoded, expected.as_bytes());
-        let receipt=decode_portable_profile_sidecar(expected.as_bytes(),b"abc").unwrap();
+        let receipt = decode_portable_profile_sidecar(expected.as_bytes(), b"abc").unwrap();
         assert_no_operations(&receipt);
     }
 
@@ -975,19 +1099,26 @@ mod tests {
             MAX_PORTABLE_PROFILE_SIDECAR_BYTES as PUBLIC_BOUND,
             PORTABLE_PROFILE_SIDECAR_VERSION as PUBLIC_VERSION,
         };
-        let owned=PortableProfilePackage::from_opaque_bytes("fixture.code-profile",b"abc".to_vec(),
-            ProfileProvenance::CallerDeclaredVsCodeLocalExport).unwrap();
-        let payload=owned.payload();
-        let before=payload.to_vec();
-        let sidecar=public_encode(owned.manifest(),payload).unwrap();
-        let sidecar_before=sidecar.clone();
-        let receipt: PublicDescription=public_decode(&sidecar,payload).unwrap();
-        assert_eq!(receipt.manifest(),owned.manifest());
-        assert_eq!(receipt.scope(),PublicScope::OpaqueByteConsistencyOnlyNoOperations);
-        assert_eq!(payload,before);
-        assert_eq!(sidecar,sidecar_before);
-        assert_eq!(PUBLIC_VERSION,"1");
-        assert_eq!(PUBLIC_BOUND,4096);
+        let owned = PortableProfilePackage::from_opaque_bytes(
+            "fixture.code-profile",
+            b"abc".to_vec(),
+            ProfileProvenance::CallerDeclaredVsCodeLocalExport,
+        )
+        .unwrap();
+        let payload = owned.payload();
+        let before = payload.to_vec();
+        let sidecar = public_encode(owned.manifest(), payload).unwrap();
+        let sidecar_before = sidecar.clone();
+        let receipt: PublicDescription = public_decode(&sidecar, payload).unwrap();
+        assert_eq!(receipt.manifest(), owned.manifest());
+        assert_eq!(
+            receipt.scope(),
+            PublicScope::OpaqueByteConsistencyOnlyNoOperations
+        );
+        assert_eq!(payload, before);
+        assert_eq!(sidecar, sidecar_before);
+        assert_eq!(PUBLIC_VERSION, "1");
+        assert_eq!(PUBLIC_BOUND, 4096);
         assert_no_operations(&receipt);
     }
 }
