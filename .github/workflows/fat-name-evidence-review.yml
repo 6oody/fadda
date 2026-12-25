@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Exact source and narrow diff
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'ac84c78d1a29d9fd2496762ee672e4d6e6766bac' -or (git rev-parse HEAD^^).Trim() -cne 'f9bb57a8abb5d1a1516d4d44b447c13cb8c32f59' -or (git rev-parse HEAD^^^).Trim() -cne '6b6b43610b72e5f04d32a4d008cf22f5c51255d0') {throw 'Exact baseline parent required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6dcf57a932b541acdd1420f723254169fd1e6181' -or (git rev-parse HEAD^^).Trim() -cne 'ac84c78d1a29d9fd2496762ee672e4d6e6766bac' -or (git rev-parse HEAD^^^).Trim() -cne 'f9bb57a8abb5d1a1516d4d44b447c13cb8c32f59' -or (git rev-parse HEAD^^^^).Trim() -cne '6b6b43610b72e5f04d32a4d008cf22f5c51255d0') {throw 'Exact baseline parent required'}
           $allowed=@('windows-fadda/crates/fadda-undelete/src/fat.rs','.github/workflows/fat-name-evidence-review.yml','docs/wayfinder/fat-name-evidence-review.md')
-          $changed=@(git diff --name-only HEAD^^^ HEAD)
+          $changed=@(git diff --name-only HEAD^^^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected path'}}
           Write-Output "BASELINE_SHA=6b6b43610b72e5f04d32a4d008cf22f5c51255d0"

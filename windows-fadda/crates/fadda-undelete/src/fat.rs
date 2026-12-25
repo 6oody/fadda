@@ -65,9 +65,15 @@ fn complete_single_cluster_payload(
 // Only the surviving ASCII subset is unambiguous for this display alias;
 // remove the prescribed trailing space padding, never repair or decode OEM bytes as UTF-8.
 fn observed_short_component(bytes: &[u8]) -> Option<&str> {
-    let end = bytes.iter().rposition(|&byte| byte != b' ').map_or(0, |idx| idx + 1);
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte != b' ')
+        .map_or(0, |idx| idx + 1);
     let bytes = &bytes[..end];
-    if !bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || b" $%'-_@~\x60!(){}^#&".contains(byte)) {
+    if !bytes
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || b" $%'-_@~\x60!(){}^#&".contains(byte))
+    {
         return None;
     }
     std::str::from_utf8(bytes).ok()
@@ -80,7 +86,11 @@ fn observed_fat32_alias(entry: &[u8]) -> Option<(String, String)> {
         return None; // No surviving name bytes, not even an extension.
     }
     // '_' is a placeholder for the absent first byte, not a recovered character.
-    let name = if ext.is_empty() { format!("_{base}") } else { format!("_{base}.{ext}") };
+    let name = if ext.is_empty() {
+        format!("_{base}")
+    } else {
+        format!("_{base}.{ext}")
+    };
     Some((name, ext))
 }
 
@@ -154,7 +164,12 @@ pub fn scan_fat32_image(
         // Unknown/malformed short-name metadata is information only, not
         // a recoverable output under an invented original filename.
         let payload = if name_observed {
-            complete_single_cluster_payload(volume, cluster_to_offset(first_clus), size, cluster_size)
+            complete_single_cluster_payload(
+                volume,
+                cluster_to_offset(first_clus),
+                size,
+                cluster_size,
+            )
         } else {
             PayloadLocation::Missing
         };
@@ -236,9 +251,12 @@ fn observed_exfat_name(secondaries: &[&[u8]], name_len: usize) -> Option<String>
     }
     words.truncate(name_len);
     let name = String::from_utf16(&words).ok()?;
-    if name == "." || name == ".." || name.chars().any(|ch| {
-        ch <= '\u{1f}' || matches!(ch, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|')
-    }) {
+    if name == "."
+        || name == ".."
+        || name.chars().any(|ch| {
+            ch <= '\u{1f}' || matches!(ch, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|')
+        })
+    {
         return None;
     }
     Some(name)
@@ -315,7 +333,8 @@ pub fn scan_exfat_image(
                         u32::from_le_bytes([stream[20], stream[21], stream[22], stream[23]]) as u64;
                     let observed = observed_exfat_name(&entries[i + 2..=i + sec_count], name_len);
                     let name_observed = observed.is_some();
-                    let ext = observed.as_deref()
+                    let ext = observed
+                        .as_deref()
                         .and_then(|name| std::path::Path::new(name).extension())
                         .and_then(|e| e.to_str())
                         .unwrap_or("")
@@ -574,7 +593,10 @@ mod tests {
         let entry = &report.files[0];
         assert_eq!(entry.name, "_HOTO.jpg");
         assert_eq!(entry.extension, "jpg");
-        assert!(entry.original_path.is_none(), "erased first byte is not an original path");
+        assert!(
+            entry.original_path.is_none(),
+            "erased first byte is not an original path"
+        );
         assert!(entry.note_ar.contains("الحرف الأول"));
         assert_eq!(entry.recoverability, Recoverability::Recoverable);
 
@@ -606,8 +628,8 @@ mod tests {
     #[test]
     fn fat32_unknown_oem_or_forbidden_short_bytes_are_review_only() {
         for (offset, bytes) in [
-            (1usize, &[0x82][..]),      // OEM byte without known code page
-            (1, &[0xC3, 0xA9][..]),    // valid UTF-8 is still not proof of OEM decoding
+            (1usize, &[0x82][..]),  // OEM byte without known code page
+            (1, &[0xC3, 0xA9][..]), // valid UTF-8 is still not proof of OEM decoding
             (2, b"/" as &[u8]),
             (2, b"\\" as &[u8]),
             (2, &[0x00][..]),
@@ -627,7 +649,10 @@ mod tests {
             assert_eq!(entry.size_bytes, 12);
             assert_eq!(entry.payload, PayloadLocation::Missing);
             assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
-            assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 1));
+            assert_eq!(
+                (report.recoverable_count, report.unrecoverable_count),
+                (0, 1)
+            );
         }
     }
 
@@ -648,7 +673,10 @@ mod tests {
         assert_eq!(report.files[0].name, "fat32-entry-0");
         assert!(report.files[0].original_path.is_none());
         assert_eq!(report.files[0].payload, PayloadLocation::Missing);
-        assert_eq!(report.files[0].recoverability, Recoverability::Unrecoverable);
+        assert_eq!(
+            report.files[0].recoverability,
+            Recoverability::Unrecoverable
+        );
     }
 
     fn exfat_with_name_entries(name_len: u8, chunks: &[(u8, Vec<u16>)]) -> Vec<u8> {
@@ -670,7 +698,12 @@ mod tests {
 
     #[test]
     fn exfat_residual_name_is_exact_utf16_observation_not_original_path() {
-        for name in ["note.pdf", "تقرير-تجربة-ملف.txt", "abcdefghijklmn😀.png", "literal-\u{fffd}.txt"] {
+        for name in [
+            "note.pdf",
+            "تقرير-تجربة-ملف.txt",
+            "abcdefghijklmn😀.png",
+            "literal-\u{fffd}.txt",
+        ] {
             let utf16: Vec<_> = name.encode_utf16().collect();
             let chunks: Vec<_> = utf16.chunks(15).map(|part| (0x41, part.to_vec())).collect();
             let volume = exfat_with_name_entries(utf16.len() as u8, &chunks);
@@ -678,7 +711,10 @@ mod tests {
             assert_eq!(report.files.len(), 1);
             let entry = &report.files[0];
             assert_eq!(entry.name, name);
-            assert!(entry.original_path.is_none(), "readable deleted name is not a verified original path");
+            assert!(
+                entry.original_path.is_none(),
+                "readable deleted name is not a verified original path"
+            );
             assert!(entry.note_ar.contains("سجل محذوف"));
             assert_eq!(entry.size_bytes, 11);
             assert_eq!(entry.recoverability, Recoverability::Recoverable);
@@ -704,7 +740,7 @@ mod tests {
             (8, vec![(0x41, short.clone()), (0x41, short.clone())]), // extra name entry
             (8, vec![(0x41, short.clone()), (0x40, vec![])]), // second critical stream
             (2, vec![(0x41, vec![u16::from(b'a'), 0xD800])]), // isolated high surrogate
-            (1, vec![(0x41, vec![0xDC00])]), // isolated low surrogate
+            (1, vec![(0x41, vec![0xDC00])]),  // isolated low surrogate
             (3, vec![(0x41, vec![u16::from(b'a'), 0, u16::from(b'b')])]),
             (3, vec![(0x41, "a/b".encode_utf16().collect())]),
             (3, vec![(0x41, "a\\b".encode_utf16().collect())]),
@@ -715,7 +751,11 @@ mod tests {
         for (name_len, chunks) in cases {
             let volume = exfat_with_name_entries(name_len, &chunks);
             let report = scan_exfat_image("F", &volume, 10).unwrap();
-            assert_eq!(report.files.len(), 1, "retain only observed stream metadata");
+            assert_eq!(
+                report.files.len(),
+                1,
+                "retain only observed stream metadata"
+            );
             let entry = &report.files[0];
             assert_eq!(entry.id, "exfat-0-3");
             assert_eq!(entry.name, "exfat-entry-0");
@@ -724,7 +764,10 @@ mod tests {
             assert_eq!(entry.size_bytes, 11);
             assert_eq!(entry.payload, PayloadLocation::Missing);
             assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
-            assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 1));
+            assert_eq!(
+                (report.recoverable_count, report.unrecoverable_count),
+                (0, 1)
+            );
         }
     }
 
