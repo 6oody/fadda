@@ -6954,6 +6954,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             }
         }
     } else {
+        if !state.undelete_busy() && state.undelete_status.is_none() {
+            b.text(
+                "هل الملف لسه في سلة المحذوفات أو نسخة سابقة؟ راجعهم الأول.",
+                Rect::new(res_rect.x + 20.0, ry + 5.0, res_rect.w - 40.0, 35.0),
+                12.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Center,
+                VAlign::Center,
+                true,
+            );
+        }
         b.text(
             if state
                 .undelete_status
@@ -13125,6 +13138,93 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn recovery_idle_help_suggests_recycle_bin_or_prior_copy_without_action() {
+        const HELP: &str = "هل الملف لسه في سلة المحذوفات أو نسخة سابقة؟ راجعهم الأول.";
+        const PROMPT: &str = "اختار قرص واضغط «فحص سريع» لعرض النتائج.";
+        const WARNING: &str = "بلاش تكتب على قرص المصدر. احفظ نسخة على قرص تاني.";
+        let label_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        for (width, height) in [(640.0, 460.0), (1060.0, 920.0)] {
+            let build = |state: &AppState| build_scene(state, width, height, None, None);
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            state.tab = ActiveTab::Undelete;
+            state.selected_undelete_ids.clear();
+            let fixture = state.undelete_report.take().expect("synthetic report");
+            state.undelete_status = None;
+            state.undelete_activity = None;
+            let top = build(&state);
+            assert!(label_rect(&top, WARNING).is_some());
+            let help = label_rect(&top, HELP).expect("local first-review guidance");
+            let prompt = label_rect(&top, PROMPT).expect("unchanged scan prompt");
+            assert_eq!(help.h, 35.0);
+            assert_eq!(help.x, prompt.x);
+            assert_eq!(help.w, prompt.w);
+            assert!(help.bottom() < prompt.y);
+
+            state.set_current_scroll((prompt.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll));
+            let shown = build(&state);
+            let help = label_rect(&shown, HELP).unwrap();
+            assert_eq!(shown.content_viewport.intersect(help), Some(help));
+            assert!(!shown
+                .hits
+                .iter()
+                .any(|hit| hit.rect.intersect(help).is_some()));
+            assert!(!shown
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+
+            state.set_current_scroll(0.0);
+            state.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: state.undelete_source_drive.clone(),
+            });
+            let scanning = build(&state);
+            assert!(label_rect(&scanning, HELP).is_none());
+            assert!(label_rect(&scanning, "طلب فحص القرص للقراءة فقط قيد المعالجة").is_some());
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: r"G:\Recovered".into(),
+            });
+            let saving = build(&state);
+            assert!(label_rect(&saving, HELP).is_none());
+            assert!(label_rect(&saving, "طلب حفظ الملفات المختارة قيد المعالجة").is_some());
+
+            state.undelete_activity = None;
+            state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+                files: Vec::new(),
+                recoverable_count: 0,
+                partial_count: 0,
+                unrecoverable_count: 0,
+                ..fixture
+            });
+            let empty = build(&state);
+            assert!(label_rect(&empty, HELP).is_none());
+            assert!(label_rect(&empty, "الفحص ده ما لقاش نتائج للعرض.").is_some());
+            state.undelete_report.as_mut().unwrap().unrecoverable_count = 1;
+            let rejected = build(&state);
+            assert!(label_rect(&rejected, HELP).is_none());
+            assert!(label_rect(&rejected, "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة.").is_some());
+
+            state.undelete_report = None;
+            state.undelete_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "الفحص وقف قبل ما يخلّص.".into(),
+            });
+            let failed = build(&state);
+            assert!(label_rect(&failed, HELP).is_none());
+            assert!(label_rect(&failed, "نتائج الفحص مش متاحة للعرض.").is_some());
+        }
     }
 
     #[test]

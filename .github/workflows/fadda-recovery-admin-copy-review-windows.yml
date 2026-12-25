@@ -1,4 +1,4 @@
-name: Recovery source preservation and administrator warning presentation QA
+name: Recovery local first-review help and warning presentation QA
 on:
   push:
     branches: [dot/fadda-recovery-admin-copy-review-20261225]
@@ -21,14 +21,14 @@ jobs:
       - name: Verify exact presentation-only scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '60e20ccc6cc441d64af11f31e6e52d746f0a9abd') { throw 'Unexpected snapshot or parent' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '9450bb0b4077b2d8a8f27120765238e68ade3675') { throw 'Unexpected prior layout' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2445066f68038b276120fbeccc04e462f98d27cd') { throw 'Unexpected candidate layout' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '39101191db12b3b6784ccfe6c3033ace4e3b4a16') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2445066f68038b276120fbeccc04e462f98d27cd') { throw 'Unexpected prior layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '1b25d6ec95e1db26d14bb204a811acd149f86a64') { throw 'Unexpected candidate layout' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Recovery state changed' }
           $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-recovery-admin-copy-review-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs') | Sort-Object
           if (($paths -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed file set' }
-          Write-Output 'PRESENTATION_ONLY_PATHS=2; PRIOR_ADMIN_COPY_GREEN=51862974724; RETAINED_PRE_TOOLCHAIN_RED=51862765208'
+          Write-Output 'PRESENTATION_ONLY_PATHS=2; PRIOR_HEADER_GREEN=51863628581; PRIOR_ADMIN_COPY_GREEN=51862974724; RETAINED_PRE_TOOLCHAIN_RED=51862765208'
       - name: Pinned toolchain, format and compile
         run: |
           $toolchain = '1.100.1-x86_64-pc-windows-msvc'
@@ -49,6 +49,7 @@ jobs:
         run: |
           $toolchain = '1.100.1-x86_64-pc-windows-msvc'
           $names = @(
+            'layout::tests::recovery_idle_help_suggests_recycle_bin_or_prior_copy_without_action',
             'layout::tests::recovery_header_warns_before_review_and_while_pending',
             'layout::tests::recovery_admin_warning_does_not_assume_ntfs',
             'layout::tests::compact_recovery_discloses_after_format_limit_before_scan',
@@ -63,4 +64,4 @@ jobs:
             if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact named scene failed: $name" }
             Write-Output "NAMED_TEST_PASS $name"
           }
-          Write-Output 'PRESENTATION_SCENES_PASSED=4'
+          Write-Output 'PRESENTATION_SCENES_PASSED=5'
