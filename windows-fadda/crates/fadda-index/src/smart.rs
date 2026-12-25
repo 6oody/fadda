@@ -657,7 +657,9 @@ fn largest_non_system_files(rows: &[IndexedFileEntry]) -> Vec<IndexedFileEntry> 
             // Sorting references cannot reproduce unspecified equal-key order.
             // Keep the exact old owned sort on original order for ANY such tie.
             if work.windows(2).all(|w| w[0].size_bytes > w[1].size_bytes)
-                && work.last().is_some_and(|last| last.size_bytes > excluded_size)
+                && work
+                    .last()
+                    .is_some_and(|last| last.size_bytes > excluded_size)
             {
                 return work.iter().copied().cloned().collect();
             }

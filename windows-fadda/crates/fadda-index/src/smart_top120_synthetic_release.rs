@@ -330,8 +330,16 @@ fn top120_exact_identity_and_synthetic_release_measurement() {
         let (candidate, lane, cm) = borrowed::<true>(&c.rows);
         let production = largest_non_system_files(&c.rows);
         assert_eq!(lane, c.expected, "lane for {}", c.label);
-        assert_eq!(candidate, base, "audit model identity/order for {}", c.label);
-        assert_eq!(production, base, "production identity/order for {}", c.label);
+        assert_eq!(
+            candidate, base,
+            "audit model identity/order for {}",
+            c.label
+        );
+        assert_eq!(
+            production, base,
+            "production identity/order for {}",
+            c.label
+        );
         assert_eq!(
             owned_bytes(&production),
             cm.returned_vec_payload_bytes,

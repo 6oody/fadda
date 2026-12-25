@@ -18,20 +18,20 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify exact Stage16 isolated source scope
+      - name: Verify exact formatting-only candidate scope
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7') { throw 'Unexpected head or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '087ef41cd008f15a73cbccc8bdd7e9d1875166cd') { throw 'Unexpected head or parent' }
           $changed = @(git diff-tree --no-commit-id --name-only -r HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-stage16-top120-exact-borrowed-ranking.yml','windows-fadda/crates/fadda-index/src/smart.rs','windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs') | Sort-Object
           if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed path' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '76a0f7b50f3e6b8e5434c033055098e866298129') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs').Trim() -cne '9d19a5e4ddc65cbc064811711f5f45944ea491ce') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs').Trim() -cne 'f99d7db8c8d9d0339631d91d9804e6f8b3b07a38') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Source pin mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source pin mismatch: windows-fadda/Cargo.lock' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '01a52bebb48cc2a02c146e53adf0ab4a848ff337') { throw 'Baseline source mismatch' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '76a0f7b50f3e6b8e5434c033055098e866298129') { throw 'Baseline source mismatch' }
       - name: Pinned formatting, native compile, lint and actual production release parity
         run: |
           $ErrorActionPreference='Stop'
