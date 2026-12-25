@@ -1,0 +1,52 @@
+name: Owned overwritten NTFS negative Quick review only
+on:
+  push:
+    branches: [dot/fadda-owned-overwritten-negative-review-20261225]
+permissions:
+  contents: read
+jobs:
+  owned-packaged-recovery:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact integrated source and harness-only changes
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6c4ccc9ab42fda1df45318bcf605897c03e6c1d3') { throw 'Exact integrated parent required' }
+          $allowed=@('.github/workflows/owned-overwritten-negative-review.yml','docs/wayfinder/owned-overwritten-negative-review.md','windows-fadda/scripts/recovery_owned_fixture_guard.ps1','windows-fadda/scripts/owned_overwritten_negative_review.ps1')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) { throw 'Unexpected diff' }
+          foreach ($name in $changed) { if ($name -cnotin $allowed) { throw 'Product source changed' } }
+          if (@(git status --porcelain --untracked-files=no).Count -ne 0) { throw 'Tracked snapshot not clean' }
+          Write-Output "INTEGRATED_SOURCE_SHA=6c4ccc9ab42fda1df45318bcf605897c03e6c1d3"
+      - name: Require inert nonzero guards before any provisioning
+        run: |
+          $out=@(& pwsh -NoProfile -File scripts/owned_overwritten_negative_review.ps1 -SelfTest 2>&1)
+          $code=$LASTEXITCODE
+          $out | ForEach-Object {Write-Output $_}
+          if ($code -ne 0 -or $out -cnotcontains 'OWNED_PROVISION_GUARD_CASES=29' -or $out -cnotcontains 'OWNED_REUSE_MAP_CASES=16' -or $out -cnotcontains 'OWNED_REUSE_REVIEW_CASES=11' -or $out -cnotcontains 'OWNED_BUILD_SOURCE_CASES=14') {throw 'Guard tests did not execute and pass'}
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build fresh exact integrated release executable
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustc -Vv
+          if (Test-Path -LiteralPath 'target') {throw 'Fresh build required; target already present'}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir target -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath 'target/x86_64-pc-windows-msvc/release/fadda.exe' -PathType Leaf)) {throw 'Exact release build unavailable'}
+      - name: One isolated fully reused old-negative review only
+        run: |
+          & pwsh -NoProfile -File scripts/owned_overwritten_negative_review.ps1 -Acceptance -RunnerEnvironment $env:RUNNER_ENVIRONMENT
+          if ($LASTEXITCODE -ne 0) {throw 'Owned reused-negative classification not qualified'}
