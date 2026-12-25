@@ -4,7 +4,7 @@
 use crate::PersistentIndex;
 use fadda_core::{
     sha256_hex, AnalyzedItem, DriveInventoryReport, DuplicateGroup, DuplicateScanCoverage,
-    FolderClass, FxHashMap, IndexedFileEntry, SmartFileCategory, SmartFinding,
+    FolderClass, FxHashMap, IndexedFileEntry, SmartFileCategory, SmartFinding, SmartReviewOrigin,
     TreeChildrenProjection, TreeNodeSummary, VerdictTier, DUPLICATE_MAX_FILE_BYTES,
 };
 use std::fs::File;
@@ -494,6 +494,16 @@ impl PersistentIndex {
                 // An unmatched model result or ruleless review is useful only as an observation.
                 let observation_only = item.tier == VerdictTier::FoundByAi
                     || item.rule_id.as_deref().is_none_or(str::is_empty);
+                // Carry only the actual Review rule directly into this finding.
+                // No rematch, inferred provenance, or new cleanup authority.
+                let review_origin = match (item.tier, item.rule_id.as_ref()) {
+                    (VerdictTier::Review, Some(rule_id)) if !rule_id.is_empty() => {
+                        SmartReviewOrigin::RecordedReviewRule {
+                            rule_id: rule_id.clone(),
+                        }
+                    }
+                    _ => SmartReviewOrigin::AnalyzedObservation,
+                };
                 let cat = match item.ai.as_ref().map(|a| a.top_class) {
                     _ if observation_only => SmartFileCategory::ObservationOnly,
                     Some(FolderClass::DeadLeftover) => SmartFileCategory::DeadLeftover,
@@ -527,6 +537,7 @@ impl PersistentIndex {
                     } else {
                         item.reason_ar.clone()
                     },
+                    review_origin,
                     is_dir: true,
                     selected: false, // Always unticked by default for transparent user control
                 });
@@ -604,6 +615,7 @@ impl PersistentIndex {
                     age_days,
                     category: cat,
                     reason_ar,
+                    review_origin: SmartReviewOrigin::IndexedFileMetadata,
                     is_dir: false,
                     selected: false,
                 });
@@ -1161,6 +1173,10 @@ mod tests {
         assert_eq!(download_rows.len(), 1);
         let personal = download_rows[0];
         assert_eq!(personal.category, SmartFileCategory::ObservationOnly);
+        assert_eq!(
+            personal.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
         assert!(!personal.selected && !personal.offers_manual_quarantine());
         let installer = report
             .smart_findings
@@ -1168,6 +1184,10 @@ mod tests {
             .find(|f| f.path == elsewhere)
             .unwrap();
         assert!(!installer.selected);
+        assert_eq!(
+            installer.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
         assert!(installer.reason_ar.contains("مش دليل"));
         assert!(!installer.reason_ar.contains("لم تعد تحتاجه"));
         // A duplicate label is an observation, not authorization. No byte hashes
@@ -1176,6 +1196,10 @@ mod tests {
             category: SmartFileCategory::DuplicateCopy,
             ..installer.clone()
         };
+        assert_eq!(
+            duplicate.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
         assert!(!duplicate.selected && !duplicate.offers_manual_quarantine());
     }
 
@@ -1201,6 +1225,10 @@ mod tests {
         assert_eq!(
             diagnostic.reason_ar,
             "ملف تشخيص للمراجعة؛ ممكن يحتوي بيانات شخصية."
+        );
+        assert_eq!(
+            diagnostic.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
         );
     }
 
@@ -1276,6 +1304,10 @@ mod tests {
         ] {
             let finding = find(name);
             assert_eq!(finding.category, SmartFileCategory::ObservationOnly);
+            assert_eq!(
+                finding.review_origin,
+                SmartReviewOrigin::AnalyzedObservation
+            );
             assert_eq!(finding.category.label_ar(), "ملاحظة فقط");
             assert_eq!(finding.size_bytes, 2 * 1024 * 1024);
             assert!(finding.reason_ar.contains("للعرض فقط"));
@@ -1285,9 +1317,85 @@ mod tests {
 
         let rule = find("rule-review");
         assert_eq!(rule.category, SmartFileCategory::SystemReview);
+        assert_eq!(
+            rule.review_origin,
+            SmartReviewOrigin::RecordedReviewRule {
+                rule_id: "sys_review_fixture".into(),
+            }
+        );
         assert_eq!(rule.reason_ar, "سبب الترشيح الأصلي");
         assert!(rule.offers_manual_quarantine());
         assert!(!rule.selected);
+    }
+
+    #[test]
+    fn smart_review_origin_preserves_exact_report_identity_through_dedup_sort_and_cap() {
+        let mut items: Vec<_> = (0..155u64)
+            .map(|i| AnalyzedItem {
+                path: PathBuf::from(format!(r"G:\Fixture\folder-{i}")),
+                size_bytes: 512 * 1024 + i * 1024,
+                file_count: 2,
+                tier: VerdictTier::Review,
+                rule_id: Some(format!("fixture_rule_{i}")),
+                owner_app: None,
+                reason_ar: format!("fixture reason {i}"),
+                reason_en: String::new(),
+                ai: None,
+                netref: Default::default(),
+                selected: true,
+            })
+            .collect();
+        items[154].rule_id = Some("cargo_cache".into());
+        items[153].rule_id = Some(String::new());
+        items[152].tier = VerdictTier::FoundByAi;
+        items[152].rule_id = Some("cargo_cache".into());
+        items[151].rule_id = Some("Mixed_Rule_ID".into());
+        items[150].rule_id = Some("sys_review_windows_old".into());
+        items[149].rule_id = Some("electron_cacheddata".into());
+
+        // A later duplicate must not replace the first item's carried identity,
+        // even with a higher reported size and a different recorded rule.
+        let mut repeated = items[154].clone();
+        repeated.size_bytes = u64::MAX;
+        repeated.rule_id = Some("other_recorded_rule".into());
+        items.push(repeated);
+
+        let report = PersistentIndex::new(1, 0, 0).build_inventory_report("G", 0, 0, &items);
+        assert_eq!(report.smart_findings.len(), 150);
+        for (finding, item) in report.smart_findings.iter().zip(items[5..155].iter().rev()) {
+            assert_eq!(finding.path, item.path);
+            assert_eq!(finding.size_bytes, item.size_bytes);
+            assert_eq!(finding.file_count, item.file_count);
+            assert_eq!(finding.age_days, 0);
+            assert!(finding.is_dir);
+            assert!(!finding.selected);
+
+            let observation = item.tier == VerdictTier::FoundByAi
+                || item.rule_id.as_deref().is_none_or(str::is_empty);
+            let expected_origin = if observation {
+                SmartReviewOrigin::AnalyzedObservation
+            } else {
+                SmartReviewOrigin::RecordedReviewRule {
+                    rule_id: item.rule_id.clone().unwrap(),
+                }
+            };
+            assert_eq!(finding.review_origin, expected_origin);
+            let expected_category = if observation {
+                SmartFileCategory::ObservationOnly
+            } else if item.rule_id.as_deref().unwrap_or("").starts_with("sys_") {
+                SmartFileCategory::SystemReview
+            } else {
+                SmartFileCategory::DeadLeftover
+            };
+            assert_eq!(finding.category, expected_category);
+            assert_eq!(finding.offers_manual_quarantine(), !observation);
+            if observation {
+                assert!(finding.reason_ar.contains("للعرض فقط"));
+            } else {
+                assert_eq!(finding.reason_ar, item.reason_ar);
+            }
+        }
+        println!("SMART_REVIEW_ORIGIN rows=150 considered=156 exact_source_rule=true observations_unpromoted=true first_duplicate_preserved=true sort_cap_unchanged=true no_path_rematch_or_authority=true");
     }
 
     #[test]

@@ -1251,6 +1251,21 @@ pub struct IndexedFileEntry {
     pub category: SmartFileCategory,
 }
 
+/// Recorded origin of a Smart finding, for read-only review context only.
+/// This does not establish current ownership, regeneration, or cleanup authority.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SmartReviewOrigin {
+    /// The exact rule ID carried by a Review result, not a new path match.
+    RecordedReviewRule { rule_id: String },
+    /// An analyzed suggestion without a carried Review rule.
+    AnalyzedObservation,
+    /// A finding derived from indexed file metadata.
+    IndexedFileMetadata,
+    /// Origin not carried, e.g. an older or synthetic finding.
+    #[default]
+    Unavailable,
+}
+
 /// Smart-analysis finding surfaced for review, with quarantine available only when eligible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmartFinding {
@@ -1262,6 +1277,7 @@ pub struct SmartFinding {
     pub age_days: u32,
     pub category: SmartFileCategory,
     pub reason_ar: String,
+    pub review_origin: SmartReviewOrigin,
     pub is_dir: bool,
     pub selected: bool,
 }

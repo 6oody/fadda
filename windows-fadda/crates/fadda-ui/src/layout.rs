@@ -4,6 +4,7 @@
 //! vector icons, and interactive hit-test regions so layout invariants are unit-tested
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
+use crate::archive_source_review::ARCHIVE_SOURCE_LABELS;
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
@@ -353,6 +354,7 @@ pub enum UiAction {
     // Transfer & Backup Suite (PCTrans Pro)
     SetTransferSubTab(TransferSubTab),
     RefreshTransferHub,
+    ReviewArchiveSourcePaths,
     ConfirmArchiveTarget(String),
     CreatePersonalBackup(String),
     RestoreBackup(PathBuf, String),
@@ -673,6 +675,9 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
                 sub @ (TransferSubTab::BackupRestore | TransferSubTab::LanTransfer),
             ),
         ) => state.transfer_subtab != *sub,
+        (ActiveTab::Transfer, UiAction::ReviewArchiveSourcePaths) => {
+            state.can_request_archive_source_paths()
+        }
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
             state.transfer_subtab == TransferSubTab::BackupRestore
                 && state.can_refresh_transfer_hub()
@@ -714,6 +719,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
                 TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
             )
             | UiAction::RefreshTransferHub
+            | UiAction::ReviewArchiveSourcePaths
     )
 }
 
@@ -2408,46 +2414,32 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             true,
         );
         let heading = Rect::new(inner_x + 156.0, hy, (inner_w - 156.0).max(120.0), 34.0);
-        if w <= 640.0 - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0 {
-            // Keyboard reveal can scroll the selected drive row away. Reuse
-            // the heading slot to name only the current target, not coverage.
-            let label = Rect::new(heading.right() - 90.0, heading.y, 90.0, heading.h);
-            let drive = Rect::new(label.x - 44.0, heading.y, 40.0, heading.h);
-            b.text(
-                "قرص الفحص:",
-                label,
-                14.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                format!("{}:", state.cleaner_drive),
-                drive,
-                14.0,
-                TextWeight::SemiBold,
-                p.ink,
-                false,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-        } else {
-            b.text(
-                "ملخص الفحص",
-                heading,
-                20.0,
-                TextWeight::Bold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-        }
+        // The selected drive row can scroll away at any width. Name only
+        // the current target in the existing heading slot, not coverage.
+        let label = Rect::new(heading.right() - 90.0, heading.y, 90.0, heading.h);
+        let drive = Rect::new(label.x - 44.0, heading.y, 40.0, heading.h);
+        b.text(
+            "قرص الفحص:",
+            label,
+            14.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{}:", state.cleaner_drive),
+            drive,
+            14.0,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
         let sub_text = if !analyze_pending && state.file_candidates_require_full_analysis() {
             "ترشيحات الملفات مش متاحة".into()
         } else if state.analyzed_items.is_empty() {
@@ -4984,6 +4976,101 @@ fn build_personal_folders_panel(
 const ARCHIVE_V1_FOLDER_REVIEW_NOTE: &str = "المجلدات الفاضية مش بتتحفظ.";
 const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.";
 
+const ARCHIVE_SOURCE_PREVIEW_LIMIT: &str =
+    "المراجعة بتعرض مسارات ويندوز المسجلة فقط، مش قائمة الملفات اللي هتدخل النسخة ولا موافقة على النسخ.";
+
+fn build_archive_source_review(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let note = Rect::new(x, y, w, 62.0);
+    b.card(note);
+    b.text(
+        ARCHIVE_SOURCE_PREVIEW_LIMIT,
+        Rect::new(x + 12.0, y + 7.0, w - 24.0, 48.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    y += note.h + 6.0;
+    if let Some(rows) = state.archive_source_path_rows() {
+        for (label, observation) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows) {
+            let path = observation.display_path().map(path_display);
+            let path_h = path.as_ref().map_or(0.0, |display| {
+                let chars_per_line = (((w - 24.0) / 16.0) as usize).max(1);
+                let lines = display.encode_utf16().count().div_ceil(chars_per_line) + 1;
+                (lines as f32 * 17.0).max(22.0)
+            });
+            let card = Rect::new(x, y, w, 48.0 + path_h);
+            b.card(card);
+            b.text(
+                label,
+                Rect::new(x + 12.0, y + 4.0, w - 24.0, 19.0),
+                13.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                observation.status_ar(),
+                Rect::new(x + 12.0, y + 24.0, w - 24.0, 20.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+            if let Some(display) = path {
+                b.text(
+                    display,
+                    Rect::new(x + 12.0, y + 44.0, w - 24.0, path_h),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Top,
+                    true,
+                );
+            }
+            y += card.h + 6.0;
+        }
+    } else {
+        let card = Rect::new(x, y, w, 42.0);
+        b.card(card);
+        b.text(
+            if state.archive_source_review_pending() {
+                "جار تحديد المسارات..."
+            } else {
+                "مراجعة المسارات غير متاحة."
+            },
+            Rect::new(x + 12.0, y + 4.0, w - 24.0, 34.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        y += card.h + 6.0;
+    }
+    y + 6.0
+}
+
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -5231,7 +5318,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
                 "اعمل نسخة من ملفاتك",
-                right_line(10.0, 24.0),
+                Rect::new(hero.x + 126.0, hero.y + 10.0, hero.w - 142.0, 24.0),
                 16.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -5239,6 +5326,16 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 TextAlign::Right,
                 VAlign::Center,
                 false,
+            );
+            b.button(
+                Rect::new(hero.x + 16.0, hero.y + 7.0, 100.0, 30.0),
+                "راجع المصادر",
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                state.can_request_archive_source_paths(),
+                UiAction::ReviewArchiveSourcePaths,
             );
             b.text(
                 "بيجمع الملفات اللي يقدر يقراها تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
@@ -5330,7 +5427,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
             } else {
                 (
-                    "اعتمد النطاق والقرص",
+                    "اعتمد قرص الحفظ",
                     UiAction::ConfirmArchiveTarget(candidate.unwrap_or_default().to_owned()),
                 )
             };
@@ -5351,6 +5448,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 create_action,
             );
             y += hero.h + 12.0;
+            if state.archive_source_review_started() {
+                y = build_archive_source_review(b, state, x, y, w);
+            }
 
             let count = state.backups.len();
             let row_h = 74.0;
@@ -6956,6 +7056,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             }
         }
     } else {
+        if !state.undelete_busy() && state.undelete_status.is_none() {
+            b.text(
+                "هل الملف لسه في سلة المحذوفات أو نسخة سابقة؟ راجعهم الأول.",
+                Rect::new(res_rect.x + 20.0, ry + 5.0, res_rect.w - 40.0, 35.0),
+                12.0,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Center,
+                VAlign::Center,
+                true,
+            );
+        }
         b.text(
             if state
                 .undelete_status
@@ -7512,6 +7625,7 @@ mod tests {
             category: SmartFileCategory::LogOrDump,
             reason_ar: "مراجعة".into(),
             is_dir,
+            review_origin: fadda_core::SmartReviewOrigin::Unavailable,
             selected: false,
         };
         let row = |name: &str, is_dir| TreeNodeSummary {
@@ -7893,12 +8007,95 @@ mod tests {
         assert!(drive.right() < label.x && label.bottom() < button.rect.y);
         assert!(button.rect.x <= label.right() && label.x <= button.rect.right());
 
-        let wider = build_scene(&st, 641.0, 460.0, None, None);
-        assert!(wider.cmds.iter().any(|cmd| matches!(cmd,
-            DrawCmd::Text { text, .. } if text == "ملخص الفحص"
+        // More rows than can fit in any of these viewports: the selected
+        // drive must remain identifiable when its row is above the viewport.
+        st.drives = ('C'..='T')
+            .map(|letter| {
+                let mut drive = template.clone();
+                drive.letter = letter.to_string();
+                drive
+            })
+            .collect();
+        st.summary = Some(crate::UiSummary::from_items(
+            &[],
+            11,
+            true,
+            None,
+            None,
+            None,
+        ));
+        for selected in ["C", "G"] {
+            st.cleaner_drive = selected.into();
+            st.inventory = Some(fadda_core::DriveInventoryReport {
+                drive_letter: selected.into(),
+                file_candidate_coverage: fadda_core::FileCandidateCoverage::RequiresFullAnalysis,
+                ..Default::default()
+            });
+            let selected_action = UiAction::SelectCleanerDrive(selected.into());
+            let selected_letter = format!("{selected}:");
+            let viewports = [
+                (640.0, 460.0),
+                (641.0, 460.0),
+                (820.0, 560.0),
+                (1060.0, 720.0),
+            ];
+            for (width, height) in viewports {
+                st.set_current_scroll(0.0);
+                let top = build_scene(&st, width, height, None, None);
+                let offset = top.reveal_keyboard_target(&action).expect("reveal rescan");
+                assert!(offset > 0.0);
+                st.set_current_scroll(offset);
+                let scene = build_scene(&st, width, height, None, None);
+                let button = scene.keyboard_target(&action).expect("rescan button");
+                assert_eq!(
+                    button.rect,
+                    Rect::new(width - 412.0, height - 46.0, 132.0, 38.0)
+                );
+                assert_eq!(
+                    scene.keyboard_activation(&action, false).as_ref(),
+                    Some(&action)
+                );
+                assert!(!scene.hits.iter().any(|hit| hit.action == selected_action));
+                let visible = |value: &str, direction| {
+                    scene
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text, rect, rtl, ..
+                            } if text == value
+                                && *rtl == direction
+                                && scene.content_viewport.intersect(*rect) == Some(*rect) =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("visible selected-scope text")
+                };
+                let label = visible("قرص الفحص:", true);
+                let drive = visible(&selected_letter, false);
+                assert_eq!(label.y, drive.y);
+                assert!(drive.right() < label.x && label.bottom() < button.rect.y);
+                assert!(button.rect.x <= label.right() && label.x <= button.rect.right());
+                assert!(visible("0.01 ث • تحديث الفحص", true).bottom() < button.rect.y);
+                assert!(visible("ترشيحات الملفات مش متاحة", true).bottom() < button.rect.y);
+                assert!(!scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == "ملخص الفحص"
+                )));
+            }
+        }
+
+        // Keep the existing distinct pending heading; this is an inert queue.
+        let (tx, inbox) = std::sync::mpsc::channel();
+        st.submit_clean_scan(&tx);
+        assert!(inbox.try_recv().is_ok());
+        let pending = build_scene(&st, 820.0, 560.0, None, None);
+        assert!(pending.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "في انتظار نتيجة فحص القرص G:"
         )));
-        assert!(!wider.cmds.iter().any(|cmd| matches!(cmd,
-            DrawCmd::Text { text, .. } if text == "قرص الفحص:"
+        assert!(!pending.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "قرص الفحص:"
         )));
     }
 
@@ -8208,6 +8405,7 @@ mod tests {
                         category: SmartFileCategory::TempOrCache,
                         reason_ar: "synthetic observation".into(),
                         is_dir: false,
+                        review_origin: fadda_core::SmartReviewOrigin::Unavailable,
                         selected: false,
                     }],
                     top_dirs: vec![TreeNodeSummary {
@@ -10364,6 +10562,91 @@ mod tests {
     }
 
     #[test]
+    fn archive_source_path_review_displays_only_observed_paths_and_limitations() {
+        use crate::state::{
+            ArchiveSourcePathIssue, ArchiveSourcePathObservation, WorkerCmd, WorkerEvent,
+        };
+        use std::sync::mpsc;
+
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("G"),
+            ],
+            false,
+        );
+        let (tx, rx) = mpsc::channel();
+        let build = |state: &AppState| build_scene(state, 820.0, 600.0, None, None);
+        let text = |scene: &Scene, expected: &str, direction: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == expected && *rtl == direction => Some(*rect),
+                _ => None,
+            })
+        };
+        const FIRST: &str = r"D:\Synthetic\مستندات";
+        const THIRD: &str = r"E:\Synthetic\صور";
+        let review = UiAction::ReviewArchiveSourcePaths;
+        let initial = build(&state);
+        assert!(initial.keyboard_target(&review).is_some());
+        assert!(initial.hits.iter().any(|hit| hit.action == review));
+        assert!(text(&initial, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
+
+        state.request_archive_source_paths(&tx);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
+            panic!("expected only preview request");
+        };
+        let pending = build(&state);
+        assert!(text(&pending, "جار تحديد المسارات...", true).is_some());
+        assert!(!pending.hits.iter().any(|hit| hit.action == review));
+        assert!(pending.keyboard_target(&review).is_none());
+
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id,
+            rows: [
+                ArchiveSourcePathObservation::ResolvedPathOnly(FIRST.into()),
+                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+                ArchiveSourcePathObservation::ResolvedPathOnly(THIRD.into()),
+            ],
+        });
+        let received = build(&state);
+        let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
+        let first_label = text(&received, ARCHIVE_SOURCE_LABELS[0], true).unwrap();
+        let first = text(&received, FIRST, false).unwrap();
+        let second_label = text(&received, ARCHIVE_SOURCE_LABELS[1], true).unwrap();
+        let unresolved = text(&received, "تعذّر تحديد المسار.", true).unwrap();
+        let third_label = text(&received, ARCHIVE_SOURCE_LABELS[2], true).unwrap();
+        let third = text(&received, THIRD, false).unwrap();
+        assert!(disclaimer.bottom() <= first_label.y);
+        assert!(first_label.bottom() <= first.y && first.bottom() <= second_label.y);
+        assert!(second_label.bottom() <= unresolved.y && unresolved.bottom() <= third_label.y);
+        assert!(third_label.bottom() <= third.y);
+        assert!(text(&received, "المسار معروف فقط؛ الملفات ما اتحصرتش.", true).is_some());
+        assert!(received
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::ConfirmArchiveTarget("G".into())));
+        assert!(!received
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::CreatePersonalBackup(_))));
+        state.confirm_archive_destination("G");
+        let confirmed = build(&state);
+        assert!(confirmed
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::CreatePersonalBackup("G".into())));
+        assert!(confirmed
+            .keyboard_target(&UiAction::CreatePersonalBackup("G".into()))
+            .is_none());
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
+        assert!(text(&build(&state), FIRST, false).is_none());
+    }
+
+    #[test]
     fn compact_archive_explains_file_fidelity_before_create() {
         const NOTE: &str =
             "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.";
@@ -10433,7 +10716,7 @@ mod tests {
         let unreviewed = build(&state);
         test_scope(&unreviewed, &UiAction::ConfirmArchiveTarget("G".into()));
         assert!(unreviewed.cmds.iter().any(|cmd| matches!(
-            cmd, DrawCmd::Text { text, .. } if text == "اعتمد النطاق والقرص"
+            cmd, DrawCmd::Text { text, .. } if text == "اعتمد قرص الحفظ"
         )));
         assert!(!unreviewed
             .hits
@@ -12556,6 +12839,7 @@ mod tests {
             category,
             reason_ar: "سبب للمراجعة".into(),
             is_dir: false,
+            review_origin: fadda_core::SmartReviewOrigin::Unavailable,
             selected: false,
         }
     }
@@ -13296,6 +13580,97 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn recovery_idle_help_suggests_recycle_bin_or_prior_copy_without_action() {
+        const HELP: &str = "هل الملف لسه في سلة المحذوفات أو نسخة سابقة؟ راجعهم الأول.";
+        const PROMPT: &str = "اختار قرص واضغط «فحص سريع» لعرض النتائج.";
+        const WARNING: &str = "بلاش تكتب على قرص المصدر. احفظ نسخة على قرص تاني.";
+        let label_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        for (width, height) in [(640.0, 460.0), (1060.0, 920.0)] {
+            let build = |state: &AppState| build_scene(state, width, height, None, None);
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            state.tab = ActiveTab::Undelete;
+            state.selected_undelete_ids.clear();
+            let fixture = state.undelete_report.take().expect("synthetic report");
+            state.undelete_status = None;
+            state.undelete_activity = None;
+            let top = build(&state);
+            assert!(label_rect(&top, WARNING).is_some());
+            let help = label_rect(&top, HELP).expect("local first-review guidance");
+            let prompt = label_rect(&top, PROMPT).expect("unchanged scan prompt");
+            assert_eq!(help.h, 35.0);
+            assert_eq!(help.x, prompt.x);
+            assert_eq!(help.w, prompt.w);
+            assert!(help.bottom() < prompt.y);
+
+            state.set_current_scroll(
+                (prompt.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll),
+            );
+            let shown = build(&state);
+            let help = label_rect(&shown, HELP).unwrap();
+            assert_eq!(shown.content_viewport.intersect(help), Some(help));
+            assert!(!shown
+                .hits
+                .iter()
+                .any(|hit| hit.rect.intersect(help).is_some()));
+            assert!(!shown
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+
+            state.set_current_scroll(0.0);
+            state.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: state.undelete_source_drive.clone(),
+            });
+            let scanning = build(&state);
+            assert!(label_rect(&scanning, HELP).is_none());
+            assert!(label_rect(&scanning, "طلب فحص القرص للقراءة فقط قيد المعالجة").is_some());
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: r"G:\Recovered".into(),
+            });
+            let saving = build(&state);
+            assert!(label_rect(&saving, HELP).is_none());
+            assert!(label_rect(&saving, "طلب حفظ الملفات المختارة قيد المعالجة").is_some());
+
+            state.undelete_activity = None;
+            state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+                files: Vec::new(),
+                recoverable_count: 0,
+                partial_count: 0,
+                unrecoverable_count: 0,
+                ..fixture
+            });
+            let empty = build(&state);
+            assert!(label_rect(&empty, HELP).is_none());
+            assert!(label_rect(&empty, "الفحص ده ما لقاش نتائج للعرض.").is_some());
+            state.undelete_report.as_mut().unwrap().unrecoverable_count = 1;
+            let rejected = build(&state);
+            assert!(label_rect(&rejected, HELP).is_none());
+            assert!(
+                label_rect(&rejected, "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة.").is_some()
+            );
+
+            state.undelete_report = None;
+            state.undelete_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "الفحص وقف قبل ما يخلّص.".into(),
+            });
+            let failed = build(&state);
+            assert!(label_rect(&failed, HELP).is_none());
+            assert!(label_rect(&failed, "نتائج الفحص مش متاحة للعرض.").is_some());
+        }
     }
 
     #[test]

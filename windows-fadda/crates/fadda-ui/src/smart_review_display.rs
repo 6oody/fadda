@@ -117,6 +117,7 @@ mod tests {
             category,
             reason_ar: "سبب غير مثبت مستقلًا".into(),
             is_dir: false,
+            review_origin: fadda_core::SmartReviewOrigin::Unavailable,
             selected: false,
         }
     }

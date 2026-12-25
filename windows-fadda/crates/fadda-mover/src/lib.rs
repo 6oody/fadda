@@ -55,6 +55,13 @@ pub use winget_review::{
     MAX_WINGET_EXPORT_REVIEW_BYTES,
 };
 
+pub use winget_review::{
+    decode_portable_winget_review, encode_portable_winget_review,
+    verify_portable_winget_review_source, PortableWinGetReview, PortableWinGetReviewError,
+    PortableWinGetReviewRow, PortableWinGetReviewScope, MAX_PORTABLE_WINGET_REVIEW_BYTES,
+    PORTABLE_WINGET_REVIEW_VERSION,
+};
+
 use fadda_core::{drives::get_free_bytes_for_path, storage::write_guard, AuditLog, StorageRoot};
 use std::ffi::OsString;
 use std::fs;
