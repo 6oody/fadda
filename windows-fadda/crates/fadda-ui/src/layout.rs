@@ -2408,46 +2408,32 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             true,
         );
         let heading = Rect::new(inner_x + 156.0, hy, (inner_w - 156.0).max(120.0), 34.0);
-        if w <= 640.0 - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0 {
-            // Keyboard reveal can scroll the selected drive row away. Reuse
-            // the heading slot to name only the current target, not coverage.
-            let label = Rect::new(heading.right() - 90.0, heading.y, 90.0, heading.h);
-            let drive = Rect::new(label.x - 44.0, heading.y, 40.0, heading.h);
-            b.text(
-                "قرص الفحص:",
-                label,
-                14.0,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                format!("{}:", state.cleaner_drive),
-                drive,
-                14.0,
-                TextWeight::SemiBold,
-                p.ink,
-                false,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-        } else {
-            b.text(
-                "ملخص الفحص",
-                heading,
-                20.0,
-                TextWeight::Bold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-        }
+        // The selected drive row can scroll away at any width. Name only
+        // the current target in the existing heading slot, not coverage.
+        let label = Rect::new(heading.right() - 90.0, heading.y, 90.0, heading.h);
+        let drive = Rect::new(label.x - 44.0, heading.y, 40.0, heading.h);
+        b.text(
+            "قرص الفحص:",
+            label,
+            14.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{}:", state.cleaner_drive),
+            drive,
+            14.0,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
         let sub_text = if !analyze_pending && state.file_candidates_require_full_analysis() {
             "ترشيحات الملفات مش متاحة".into()
         } else if state.analyzed_items.is_empty() {
@@ -7893,12 +7879,95 @@ mod tests {
         assert!(drive.right() < label.x && label.bottom() < button.rect.y);
         assert!(button.rect.x <= label.right() && label.x <= button.rect.right());
 
-        let wider = build_scene(&st, 641.0, 460.0, None, None);
-        assert!(wider.cmds.iter().any(|cmd| matches!(cmd,
-            DrawCmd::Text { text, .. } if text == "ملخص الفحص"
+        // More rows than can fit in any of these viewports: the selected
+        // drive must remain identifiable when its row is above the viewport.
+        st.drives = ('C'..='T')
+            .map(|letter| {
+                let mut drive = template.clone();
+                drive.letter = letter.to_string();
+                drive
+            })
+            .collect();
+        st.summary = Some(crate::UiSummary::from_items(
+            &[],
+            11,
+            true,
+            None,
+            None,
+            None,
+        ));
+        for selected in ["C", "G"] {
+            st.cleaner_drive = selected.into();
+            st.inventory = Some(fadda_core::DriveInventoryReport {
+                drive_letter: selected.into(),
+                file_candidate_coverage: fadda_core::FileCandidateCoverage::RequiresFullAnalysis,
+                ..Default::default()
+            });
+            let selected_action = UiAction::SelectCleanerDrive(selected.into());
+            let selected_letter = format!("{selected}:");
+            let viewports = [
+                (640.0, 460.0),
+                (641.0, 460.0),
+                (820.0, 560.0),
+                (1060.0, 720.0),
+            ];
+            for (width, height) in viewports {
+                st.set_current_scroll(0.0);
+                let top = build_scene(&st, width, height, None, None);
+                let offset = top.reveal_keyboard_target(&action).expect("reveal rescan");
+                assert!(offset > 0.0);
+                st.set_current_scroll(offset);
+                let scene = build_scene(&st, width, height, None, None);
+                let button = scene.keyboard_target(&action).expect("rescan button");
+                assert_eq!(
+                    button.rect,
+                    Rect::new(width - 412.0, height - 46.0, 132.0, 38.0)
+                );
+                assert_eq!(
+                    scene.keyboard_activation(&action, false).as_ref(),
+                    Some(&action)
+                );
+                assert!(!scene.hits.iter().any(|hit| hit.action == selected_action));
+                let visible = |value: &str, direction| {
+                    scene
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text, rect, rtl, ..
+                            } if text == value
+                                && *rtl == direction
+                                && scene.content_viewport.intersect(*rect) == Some(*rect) =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("visible selected-scope text")
+                };
+                let label = visible("قرص الفحص:", true);
+                let drive = visible(&selected_letter, false);
+                assert_eq!(label.y, drive.y);
+                assert!(drive.right() < label.x && label.bottom() < button.rect.y);
+                assert!(button.rect.x <= label.right() && label.x <= button.rect.right());
+                assert!(visible("0.01 ث • تحديث الفحص", true).bottom() < button.rect.y);
+                assert!(visible("ترشيحات الملفات مش متاحة", true).bottom() < button.rect.y);
+                assert!(!scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == "ملخص الفحص"
+                )));
+            }
+        }
+
+        // Keep the existing distinct pending heading; this is an inert queue.
+        let (tx, inbox) = std::sync::mpsc::channel();
+        st.submit_clean_scan(&tx);
+        assert!(inbox.try_recv().is_ok());
+        let pending = build_scene(&st, 820.0, 560.0, None, None);
+        assert!(pending.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "في انتظار نتيجة فحص القرص G:"
         )));
-        assert!(!wider.cmds.iter().any(|cmd| matches!(cmd,
-            DrawCmd::Text { text, .. } if text == "قرص الفحص:"
+        assert!(!pending.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "قرص الفحص:"
         )));
     }
 
