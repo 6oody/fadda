@@ -458,6 +458,101 @@ fn archive_creation_receipt(files: usize, retained_alias: bool) -> String {
     message
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveSourceWalkPhase {
+    Metadata,
+    OpenDirectory,
+    DirectoryEntry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArchiveSourceWalkFailure {
+    phase: ArchiveSourceWalkPhase,
+    kind: io::ErrorKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveSourcePreflightFailure {
+    Observation {
+        source_index: usize,
+        error: ArchiveSourceWalkFailure,
+    },
+    NoEligibleFiles,
+}
+
+const ARCHIVE_NO_ELIGIBLE_FILES_AR: &str =
+    "مفيش ملفات عادية في المصادر اللي اتحصرت. إنشاء النسخة ما بدأش.";
+
+fn archive_source_observation<T>(
+    phase: ArchiveSourceWalkPhase,
+    result: io::Result<T>,
+) -> Result<T, ArchiveSourceWalkFailure> {
+    result.map_err(|error| ArchiveSourceWalkFailure {
+        phase,
+        kind: error.kind(),
+    })
+}
+
+/// Propagate errors even when they arrive after earlier successful entries.
+fn visit_archive_source_entries<T>(
+    entries: impl IntoIterator<Item = io::Result<T>>,
+    mut visit: impl FnMut(T) -> Result<(), ArchiveSourceWalkFailure>,
+) -> Result<(), ArchiveSourceWalkFailure> {
+    for entry in entries {
+        visit(archive_source_observation(
+            ArchiveSourceWalkPhase::DirectoryEntry,
+            entry,
+        )?)?;
+    }
+    Ok(())
+}
+
+/// Give the writer a plan only after every explicitly supplied root completed
+/// its ordinary-file observation. An error consumes the partial in-memory list.
+fn collect_archive_source_plan<S, T>(
+    sources: &[S],
+    mut collect: impl FnMut(&S, &mut Vec<T>) -> Result<(), ArchiveSourceWalkFailure>,
+) -> Result<Vec<T>, ArchiveSourcePreflightFailure> {
+    let mut files = Vec::new();
+    for (source_index, source) in sources.iter().enumerate() {
+        collect(source, &mut files).map_err(|error| ArchiveSourcePreflightFailure::Observation {
+            source_index,
+            error,
+        })?;
+    }
+    if files.is_empty() {
+        Err(ArchiveSourcePreflightFailure::NoEligibleFiles)
+    } else {
+        Ok(files)
+    }
+}
+
+fn archive_source_stop_message(
+    tag: &str,
+    source_number: usize,
+    failure: ArchiveSourceWalkFailure,
+) -> String {
+    let source = match tag {
+        "documents" => "المستندات",
+        "desktop" => "سطح المكتب",
+        "pictures" => "الصور",
+        _ => "المصدر المحدد",
+    };
+    let step = match failure.phase {
+        ArchiveSourceWalkPhase::Metadata => "تعذّرت قراءة بيانات ملف أو مجلد",
+        ArchiveSourceWalkPhase::OpenDirectory => "تعذّر فتح مجلد للحصر",
+        ArchiveSourceWalkPhase::DirectoryEntry => "تعذّرت قراءة عنصر أثناء الحصر",
+    };
+    let reason = match failure.kind {
+        io::ErrorKind::NotFound => "المسار مش موجود وقت الحصر",
+        io::ErrorKind::PermissionDenied => "الصلاحيات ما سمحتش بالقراءة",
+        _ => "القراءة ما اكتملتش",
+    };
+    format!(
+        "حصر ملفات {source} (المصدر رقم {source_number}) ما اكتملش.\n{step}: {reason}.\nإنشاء النسخة ما بدأش."
+    )
+}
+
 /// Creates an unencrypted `.faddabak` archive with per-file checksums into a non-`C:` archive path.
 pub fn create_backup_archive(
     sources: &[(String, PathBuf)],
@@ -474,17 +569,18 @@ pub fn create_backup_archive(
     windows_archive_target_name(dest_archive_path)
         .map_err(|e| format!("مسار النسخة النهائية غير مدعوم: {e}"))?;
 
-    // Collect regular files first so we can write exact entry_count in the header.
-    let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
-    for (root_tag, src) in sources {
-        if !src.exists() {
-            continue;
-        }
-        collect_files_recursive(src, src, root_tag, &mut files);
-    }
-    if files.is_empty() {
-        return Err("المجلدات المحددة فارغة — لا توجد ملفات للنسخ الاحتياطي".into());
-    }
+    // Complete the ordinary-file observation of every supplied root before
+    // creating a directory or temporary archive. Never publish a partial plan.
+    let files = collect_archive_source_plan(sources, |(root_tag, src), files| {
+        collect_files_recursive(src, src, root_tag, files)
+    })
+    .map_err(|failure| match failure {
+        ArchiveSourcePreflightFailure::Observation {
+            source_index,
+            error,
+        } => archive_source_stop_message(&sources[source_index].0, source_index + 1, error),
+        ArchiveSourcePreflightFailure::NoEligibleFiles => ARCHIVE_NO_ELIGIBLE_FILES_AR.to_owned(),
+    })?;
 
     if let Some(parent) = dest_archive_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد النسخ: {e}"))?;
@@ -735,12 +831,11 @@ fn collect_files_recursive(
     cur: &Path,
     root_tag: &str,
     out: &mut Vec<(String, PathBuf, u64)>,
-) {
-    let Ok(meta) = fs::symlink_metadata(cur) else {
-        return;
-    };
+) -> Result<(), ArchiveSourceWalkFailure> {
+    let meta =
+        archive_source_observation(ArchiveSourceWalkPhase::Metadata, fs::symlink_metadata(cur))?;
     if meta.file_type().is_symlink() {
-        return;
+        return Ok(());
     }
     if meta.is_file() {
         let rel = cur
@@ -757,15 +852,16 @@ fn collect_files_recursive(
             format!("{root_tag}/{rel}")
         };
         out.push((entry_rel, cur.to_path_buf(), meta.len()));
-        return;
+        return Ok(());
     }
     if meta.is_dir() {
-        if let Ok(rd) = fs::read_dir(cur) {
-            for e in rd.flatten() {
-                collect_files_recursive(base, &e.path(), root_tag, out);
-            }
-        }
+        let rd =
+            archive_source_observation(ArchiveSourceWalkPhase::OpenDirectory, fs::read_dir(cur))?;
+        visit_archive_source_entries(rd, |entry| {
+            collect_files_recursive(base, &entry.path(), root_tag, out)
+        })?;
     }
+    Ok(())
 }
 
 fn read_u32(r: &mut impl Read) -> Result<u32, String> {
@@ -929,6 +1025,170 @@ mod tests {
 
         // One ordinary file remains an entry even if its payload is empty.
         assert!(zero_entry_restore_outcome(1, requested).is_none());
+    }
+
+    #[test]
+    fn archive_source_observation_keeps_unknown_error_distinct_from_empty() {
+        for (phase, step) in [
+            (
+                ArchiveSourceWalkPhase::Metadata,
+                "تعذّرت قراءة بيانات ملف أو مجلد",
+            ),
+            (
+                ArchiveSourceWalkPhase::OpenDirectory,
+                "تعذّر فتح مجلد للحصر",
+            ),
+        ] {
+            for (kind, reason) in [
+                (io::ErrorKind::NotFound, "المسار مش موجود وقت الحصر"),
+                (
+                    io::ErrorKind::PermissionDenied,
+                    "الصلاحيات ما سمحتش بالقراءة",
+                ),
+                (io::ErrorKind::Other, "القراءة ما اكتملتش"),
+            ] {
+                let observed = archive_source_observation::<u8>(
+                    phase,
+                    Err(io::Error::new(kind, "synthetic private detail")),
+                )
+                .unwrap_err();
+                assert_eq!(observed, ArchiveSourceWalkFailure { phase, kind });
+                let receipt = archive_source_stop_message("desktop", 2, observed);
+                assert!(receipt.contains("سطح المكتب"));
+                assert!(receipt.contains("المصدر رقم 2"));
+                assert!(receipt.contains(step));
+                assert!(receipt.contains(reason));
+                assert!(receipt.contains("إنشاء النسخة ما بدأش."));
+                assert!(!receipt.contains("synthetic private detail"));
+                assert!(!receipt.contains(ARCHIVE_NO_ELIGIBLE_FILES_AR));
+            }
+            assert_eq!(archive_source_observation(phase, Ok(0)), Ok(0));
+        }
+        let error = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::DirectoryEntry,
+            kind: io::ErrorKind::PermissionDenied,
+        };
+        let generic = archive_source_stop_message("private-root-label", 3, error);
+        assert!(generic.contains("المصدر المحدد"));
+        assert!(generic.contains("المصدر رقم 3"));
+        assert!(!generic.contains("private-root-label"));
+    }
+
+    #[test]
+    fn archive_source_entry_iterator_propagates_early_late_and_nested_errors() {
+        for error_index in 0..3 {
+            let mut visited = Vec::new();
+            let items = (0..3).map(|index| {
+                if index == error_index {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else {
+                    Ok(index)
+                }
+            });
+            let failure = visit_archive_source_entries(items, |index| {
+                visited.push(index);
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(
+                failure,
+                ArchiveSourceWalkFailure {
+                    phase: ArchiveSourceWalkPhase::DirectoryEntry,
+                    kind: io::ErrorKind::PermissionDenied,
+                }
+            );
+            assert_eq!(visited, (0..error_index).collect::<Vec<_>>());
+        }
+
+        let mut visited = Vec::new();
+        let nested = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::OpenDirectory,
+            kind: io::ErrorKind::NotFound,
+        };
+        let result = visit_archive_source_entries([Ok(1), Ok(2), Ok(3)], |index| {
+            visited.push(index);
+            if index == 2 {
+                Err(nested)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err(nested));
+        assert_eq!(visited, vec![1, 2]);
+
+        let mut visited = Vec::new();
+        assert_eq!(
+            visit_archive_source_entries([Ok(2), Ok(4)], |index| {
+                visited.push(index);
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(visited, vec![2, 4]);
+    }
+
+    #[test]
+    fn archive_source_preflight_never_returns_partial_plan_after_root_error() {
+        for stop_index in 0..3 {
+            for phase in [
+                ArchiveSourceWalkPhase::Metadata,
+                ArchiveSourceWalkPhase::OpenDirectory,
+                ArchiveSourceWalkPhase::DirectoryEntry,
+            ] {
+                let error = ArchiveSourceWalkFailure {
+                    phase,
+                    kind: io::ErrorKind::PermissionDenied,
+                };
+                let mut visited = Vec::new();
+                let mut after_preflight = false;
+                let rejected = collect_archive_source_plan(&[0, 1, 2], |root, files| {
+                    visited.push(*root);
+                    // An injected collector may already have observed an
+                    // ordinary member before encountering an error.
+                    files.push(*root);
+                    if *root == stop_index {
+                        Err(error)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .inspect(|_| {
+                    after_preflight = true;
+                });
+                assert_eq!(
+                    rejected,
+                    Err(ArchiveSourcePreflightFailure::Observation {
+                        source_index: stop_index,
+                        error,
+                    })
+                );
+                assert_eq!(visited, (0..=stop_index).collect::<Vec<_>>());
+                assert!(!after_preflight);
+            }
+        }
+    }
+
+    #[test]
+    fn archive_source_preflight_preserves_known_empty_and_zero_byte_file() {
+        // Pure fixtures: no observations below name a real file or path.
+        // A completed, empty/known-excluded scope yields no regular members.
+        let no_files: Result<Vec<u64>, _> =
+            collect_archive_source_plan(&[0, 1], |_, _| Ok(()));
+        assert_eq!(no_files, Err(ArchiveSourcePreflightFailure::NoEligibleFiles));
+        assert_eq!(
+            ARCHIVE_NO_ELIGIBLE_FILES_AR,
+            "مفيش ملفات عادية في المصادر اللي اتحصرت. إنشاء النسخة ما بدأش."
+        );
+
+        let selected = [None, Some(0u64), None, Some(17u64)];
+        let plan = collect_archive_source_plan(&selected, |source, files| {
+            if let Some(bytes) = source {
+                files.push(*bytes);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(plan, vec![0, 17]);
     }
 
     #[test]
