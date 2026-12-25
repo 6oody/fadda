@@ -22,8 +22,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') { throw 'Unexpected head or parent' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '1913075f8c36632f0c10efa7b0c7654d30d7ae0e') { throw 'Proof source pin mismatch' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0fa8844acf86b5d7ca5cb5a0ccc9d92121010a17') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'd67b873d7b4a2ba1a851026bd2945a4baf7866e6') { throw 'Proof source pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Focused fixture pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/third_evidence_frozen.rs').Trim() -cne 'f5ae3e91f6c22528a54039e92f6540ae4e5fe46d') { throw 'Frozen third corpus pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lexical_heldout.rs').Trim() -cne '0be0184529f5d1a9d8f62b15be93b55d323e90cc') { throw 'Frozen fourth corpus pin mismatch' }
@@ -94,8 +94,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') { throw 'Unexpected head or parent' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '1913075f8c36632f0c10efa7b0c7654d30d7ae0e') { throw 'Proof source pin mismatch' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0fa8844acf86b5d7ca5cb5a0ccc9d92121010a17') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'd67b873d7b4a2ba1a851026bd2945a4baf7866e6') { throw 'Proof source pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Focused fixture pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/third_evidence_frozen.rs').Trim() -cne 'f5ae3e91f6c22528a54039e92f6540ae4e5fe46d') { throw 'Frozen third corpus pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lexical_heldout.rs').Trim() -cne '0be0184529f5d1a9d8f62b15be93b55d323e90cc') { throw 'Frozen fourth corpus pin mismatch' }
