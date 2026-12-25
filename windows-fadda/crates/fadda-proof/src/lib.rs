@@ -11,6 +11,13 @@ use fadda_guard::{normalize_path_lower, HardGuard};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+mod firefox_review_regression;
+#[cfg(test)]
+mod third_evidence_frozen;
+#[cfg(test)]
+mod lexical_heldout;
+
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
