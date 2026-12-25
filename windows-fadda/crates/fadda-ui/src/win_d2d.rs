@@ -1083,6 +1083,71 @@ impl WindowHost {
         }
     }
 
+    // Retire pointer geometry and any press/drag latched against it. Logical
+    // keyboard focus remains governed by the current scene and existing policy.
+    fn retire_pointer_scene(&mut self) {
+        self.last_scene = None;
+        self.pressed = None;
+        self.hovered = None;
+        self.dragging_scrollbar = false;
+        // The existing button-up path releases native capture. No retired
+        // pointer latch can dispatch while that release is pending.
+    }
+
+    fn publish_pointer_scene(&mut self, drawn: Option<Scene>) {
+        if let Some(scene) = drawn {
+            self.last_scene = Some(scene);
+        } else {
+            self.retire_pointer_scene();
+        }
+    }
+
+    // A synthetic test can exercise the exact scene preparation without
+    // opening a window or calling BeginDraw/EndDraw.
+    fn prepare_paint_scene(&mut self) -> Scene {
+        let mut scene = build_scene(
+            &self.state,
+            self.width_dip,
+            self.height_dip,
+            self.hovered.as_ref(),
+            self.pressed.as_ref(),
+        );
+        if self.state.current_scroll() > scene.max_scroll {
+            self.state.set_current_scroll(scene.max_scroll);
+            if scene.scroll_offset != self.state.current_scroll() {
+                // Home/Overview already clamp in build_scene; other routes may
+                // still describe the old offset after the state was clamped.
+                scene = build_scene(
+                    &self.state,
+                    self.width_dip,
+                    self.height_dip,
+                    self.hovered.as_ref(),
+                    self.pressed.as_ref(),
+                );
+            }
+        }
+        if let Some(overlay) = self
+            .keyboard_focus
+            .as_ref()
+            .and_then(|focus| scene.keyboard_focus_overlay(focus, self.state.theme))
+        {
+            scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
+            scene.cmds.push(overlay);
+            scene.cmds.push(DrawCmd::PopClip);
+        }
+        scene
+    }
+
+    fn matching_pointer_release(
+        &self,
+        pressed: Option<UiAction>,
+        x: f32,
+        y: f32,
+    ) -> Option<UiAction> {
+        let pressed = pressed?;
+        (self.last_scene.as_ref()?.hit_test(x, y) == Some(&pressed)).then_some(pressed)
+    }
+
     fn px_to_dip(&self, px: i32) -> f32 {
         (px as f32) * 96.0 / (self.dpi.max(96) as f32)
     }
@@ -1093,26 +1158,7 @@ impl WindowHost {
             let _ = BeginPaint(self.hwnd, &mut ps);
 
             if self.ensure_render_target().is_ok() {
-                let mut scene = build_scene(
-                    &self.state,
-                    self.width_dip,
-                    self.height_dip,
-                    self.hovered.as_ref(),
-                    self.pressed.as_ref(),
-                );
-                if let Some(overlay) = self
-                    .keyboard_focus
-                    .as_ref()
-                    .and_then(|focus| scene.keyboard_focus_overlay(focus, self.state.theme))
-                {
-                    scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
-                    scene.cmds.push(overlay);
-                    scene.cmds.push(DrawCmd::PopClip);
-                }
-                // Commit the Overview's already-clamped geometry to the scroll state.
-                if self.state.current_scroll() > scene.max_scroll {
-                    self.state.set_current_scroll(scene.max_scroll);
-                }
+                let scene = self.prepare_paint_scene();
 
                 let mut recreate = false;
                 let mut draw_ok = false;
@@ -1161,11 +1207,13 @@ impl WindowHost {
                         }
                     }
                 }
-                self.last_scene = Some(scene);
+                self.publish_pointer_scene(draw_ok.then_some(scene));
                 if recreate {
                     self.discard_render_target();
                     self.invalidate();
                 }
+            } else {
+                self.publish_pointer_scene(None);
             }
 
             let _ = EndPaint(self.hwnd, &ps);
@@ -1173,6 +1221,7 @@ impl WindowHost {
     }
 
     fn on_resize(&mut self, px_w: u32, px_h: u32) {
+        self.retire_pointer_scene();
         let w = px_w.max(1);
         let h = px_h.max(1);
         self.width_dip = (w as f32) * 96.0 / (self.dpi.max(96) as f32);
@@ -1335,6 +1384,7 @@ impl WindowHost {
             changed = true;
         }
         if changed {
+            self.retire_pointer_scene();
             self.sync_busy_timer();
             self.invalidate();
         }
@@ -2172,11 +2222,9 @@ impl WindowHost {
     }
 
     fn scroll_by(&mut self, delta_dip: f32) {
-        let max_scroll = self
-            .last_scene
-            .as_ref()
-            .map(|s| s.max_scroll)
-            .unwrap_or(0.0);
+        let Some(max_scroll) = self.last_scene.as_ref().map(|s| s.max_scroll) else {
+            return;
+        };
         let next = (self.state.current_scroll() + delta_dip).clamp(0.0, max_scroll);
         if (next - self.state.current_scroll()).abs() > 0.1 {
             self.state.set_current_scroll(next);
@@ -2256,6 +2304,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DPICHANGED => {
+            host.retire_pointer_scene();
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             host.dpi = new_dpi.max(96);
             if let Some(ref rt) = host.render_target {
@@ -2350,6 +2399,9 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
+            if host.last_scene.is_none() {
+                return LRESULT(0);
+            }
             if host.keyboard_focus.take().is_some() {
                 host.invalidate();
             }
@@ -2384,17 +2436,12 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             let pressed = host.pressed.take();
+            let had_press = pressed.is_some();
             let _ = ReleaseCapture();
-            if let Some(act) = pressed {
-                let released_on = host
-                    .last_scene
-                    .as_ref()
-                    .and_then(|s| s.hit_test(x, y).cloned());
-                if released_on.as_ref() == Some(&act) {
-                    host.handle_action(act);
-                } else {
-                    host.invalidate();
-                }
+            if let Some(act) = host.matching_pointer_release(pressed, x, y) {
+                host.handle_action(act);
+            } else if had_press {
+                host.invalidate();
             }
             LRESULT(0)
         }
@@ -3539,6 +3586,278 @@ mod tests {
             ptr as isize
         );
         (SyntheticFocusWindow(hwnd), ptr)
+    }
+
+    fn stale_pointer_fixture_hit(host: &mut WindowHost, action: &UiAction) -> (f32, f32) {
+        let scene = host.prepare_paint_scene();
+        let hit = scene
+            .hits
+            .iter()
+            .find(|hit| &hit.action == action)
+            .expect("current synthetic pointer action");
+        let x = hit.rect.x + hit.rect.w * 0.5;
+        let y = hit.rect.y + hit.rect.h * 0.5;
+        assert_eq!(scene.hit_test(x, y), Some(action));
+        // Inject successful publication, not an actual HWND render or EndDraw.
+        host.publish_pointer_scene(Some(scene));
+        (x, y)
+    }
+
+    fn stale_pointer_selected_cleaner_state() -> AppState {
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        let drive = state.cleaner_drive.clone();
+        let items = state.analyzed_items.clone();
+        let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive,
+            scan_id,
+            summary,
+            items,
+            inventory: None,
+            has_quarantine: false,
+        });
+        state.toggle_safe_item(0);
+        assert_eq!(state.completed_clean_scan, Some(scan_id));
+        assert_eq!(state.selected_safe_paths.len(), 1);
+        state
+    }
+
+    #[test]
+    fn native_pointer_frame_retires_resize_async_and_failed_publication() {
+        use crate::state::{archive_test_drive, HomeGoal};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.apply_drives(vec![archive_test_drive("C")], false);
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let (window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let action = UiAction::OpenHomeGoal(HomeGoal::RecoverDeleted);
+        let focus = UiAction::OpenHomeGoal(HomeGoal::ArchiveFiles);
+        let scene = host.cleaner_keyboard_scene();
+        let scroll = scene.reveal_keyboard_target(&action).unwrap();
+        host.state.set_current_scroll(scroll);
+        host.keyboard_focus = Some(focus.clone());
+        let (old_x, old_y) = stale_pointer_fixture_hit(&mut host, &action);
+        host.hovered = Some(action.clone());
+        host.pressed = Some(action.clone());
+
+        // Real existing resize handler with no HWND render target. The owned
+        // message-only endpoint receives invalidation; no device/worker runs.
+        let before = host.invalidation_requests.get();
+        host.on_resize(820, 560);
+        assert!(host.last_scene.is_none());
+        assert!(host.pressed.is_none() && host.hovered.is_none());
+        assert!(!host.dragging_scrollbar);
+        assert_eq!(host.keyboard_focus, Some(focus.clone()));
+        assert_eq!(host.invalidation_requests.get(), before + 1);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), old_x, old_y),
+            None
+        );
+
+        // An input received before a new frame is painted cannot retire the
+        // logical keyboard focus or reset an existing scroll to zero.
+        host.state.set_current_scroll(31.0);
+        let before = host.invalidation_requests.get();
+        host.scroll_by(48.0);
+        assert_eq!(host.state.current_scroll(), 31.0);
+        assert_eq!(host.invalidation_requests.get(), before);
+        assert_eq!(
+            unsafe { wnd_proc(window.0, WM_LBUTTONDOWN, WPARAM(0), LPARAM(0)) }.0,
+            0
+        );
+        assert!(host.pressed.is_none() && !host.dragging_scrollbar);
+        assert_eq!(host.keyboard_focus, Some(focus.clone()));
+        assert_eq!(host.invalidation_requests.get(), before);
+
+        // A fresh successful publication admits only a fresh matching latch.
+        let scene = host.cleaner_keyboard_scene();
+        host.state
+            .set_current_scroll(scene.reveal_keyboard_target(&action).unwrap());
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        let retired_press = host.pressed.take();
+        assert_eq!(host.matching_pointer_release(retired_press, x, y), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            Some(action.clone())
+        );
+        assert_eq!(
+            host.matching_pointer_release(Some(focus.clone()), x, y),
+            None
+        );
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), -1.0, -1.0),
+            None
+        );
+
+        // An empty worker poll retains the ordinary current pointer frame.
+        host.pressed = Some(action.clone());
+        host.hovered = Some(action.clone());
+        let before = host.invalidation_requests.get();
+        host.poll_worker();
+        assert!(host.last_scene.is_some());
+        assert_eq!(host.pressed, Some(action.clone()));
+        assert_eq!(host.hovered, Some(action.clone()));
+        assert_eq!(host.invalidation_requests.get(), before);
+
+        // A real typed synthetic async completion passes through the existing
+        // poll path. Home's logical focus policy must stay as before.
+        evt_tx
+            .send(DesktopWorkerMessage::Event {
+                event: Box::new(WorkerEvent::Drives(vec![
+                    archive_test_drive("C"),
+                    archive_test_drive("G"),
+                ])),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                analyze_ready_at: None,
+            })
+            .unwrap();
+        let before = host.invalidation_requests.get();
+        host.poll_worker();
+        assert_eq!(host.state.drives.len(), 2);
+        assert_eq!(host.keyboard_focus, Some(focus.clone()));
+        assert!(host.last_scene.is_none());
+        assert!(host.pressed.is_none() && host.hovered.is_none());
+        assert_eq!(host.invalidation_requests.get(), before + 1);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            None
+        );
+
+        // Failure of acquisition or EndDraw uses this same publication gate.
+        // Inject None, not a pretend D2D error or actual failed draw.
+        let scene = host.cleaner_keyboard_scene();
+        host.state
+            .set_current_scroll(scene.reveal_keyboard_target(&action).unwrap());
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        host.hovered = Some(action.clone());
+        host.dragging_scrollbar = true;
+        host.publish_pointer_scene(None);
+        assert!(!host.dragging_scrollbar && host.hovered.is_none());
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.keyboard_focus, Some(focus));
+        assert_eq!(host.matching_pointer_release(Some(action), x, y), None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_frame_retires_old_cleanup_request_after_typed_analyze() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let state = stale_pointer_selected_cleaner_state();
+        let scan_id = state.clean_scan_id;
+        let drive = state.cleaner_drive.clone();
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 1200.0;
+        host.height_dip = 800.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let action = UiAction::RequestConfirmClean;
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        host.pressed = Some(action.clone());
+        host.hovered = Some(action.clone());
+        host.keyboard_focus = Some(action.clone());
+
+        evt_tx
+            .send(DesktopWorkerMessage::Event {
+                event: Box::new(WorkerEvent::Analyzed {
+                    drive,
+                    scan_id,
+                    summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+                    items: vec![],
+                    inventory: None,
+                    has_quarantine: false,
+                }),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                analyze_ready_at: None,
+            })
+            .unwrap();
+        host.poll_worker();
+        assert_eq!(host.state.completed_clean_scan, Some(scan_id));
+        assert!(host.state.analyzed_items.is_empty());
+        assert!(host.state.selected_safe_paths.is_empty());
+        assert!(host.state.pending_clean.is_none());
+        // Existing non-Home analyze focus retirement policy remains intact.
+        assert!(host.keyboard_focus.is_none());
+        assert!(host.last_scene.is_none());
+        assert!(host.pressed.is_none() && host.hovered.is_none());
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            None
+        );
+        let frame = host.prepare_paint_scene();
+        assert!(!frame.hits.iter().any(|hit| hit.action == action));
+        host.publish_pointer_scene(Some(frame));
+        assert_eq!(host.matching_pointer_release(Some(action), x, y), None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_paint_scene_rebuilds_after_scroll_clamp_before_focus_overlay() {
+        use std::sync::mpsc;
+
+        let _com = init_com();
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = synthetic_host(stale_pointer_selected_cleaner_state(), cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let stale_scroll = 100_000.0;
+        host.state.set_current_scroll(stale_scroll);
+        let old = host.cleaner_keyboard_scene();
+        assert_eq!(old.scroll_offset, stale_scroll);
+        assert!(old.scroll_offset > old.max_scroll);
+        let clamped = old.max_scroll;
+        host.state.set_current_scroll(clamped);
+        let mut expected = host.cleaner_keyboard_scene();
+        let (focus, overlay) = expected
+            .hits
+            .iter()
+            .find_map(|hit| {
+                expected
+                    .keyboard_focus_overlay(&hit.action, host.state.theme)
+                    .map(|overlay| (hit.action.clone(), overlay))
+            })
+            .expect("visible focus target in clamped fixture");
+        host.keyboard_focus = Some(focus.clone());
+        expected
+            .cmds
+            .push(DrawCmd::PushClip(expected.content_viewport));
+        expected.cmds.push(overlay);
+        expected.cmds.push(DrawCmd::PopClip);
+
+        host.state.set_current_scroll(stale_scroll);
+        let current = host.prepare_paint_scene();
+        assert_eq!(host.state.current_scroll(), clamped);
+        assert_eq!(current.scroll_offset, clamped);
+        assert_eq!(current.max_scroll, expected.max_scroll);
+        assert_eq!(current.content_height, expected.content_height);
+        assert_eq!(current.cmds, expected.cmds);
+        let hit_geometry = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .map(|hit| (hit.action.clone(), hit.rect))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hit_geometry(&current), hit_geometry(&expected));
+        assert_eq!(host.keyboard_focus, Some(focus));
+        host.publish_pointer_scene(Some(current));
+        assert_eq!(host.last_scene.as_ref().unwrap().scroll_offset, clamped);
+        // Headless scene preparation only; no paint, actual display or input.
+        assert!(host.render_target.is_none());
     }
 
     #[test]
