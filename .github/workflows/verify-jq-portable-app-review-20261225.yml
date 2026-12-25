@@ -1,0 +1,63 @@
+name: Verify real jq portable app via owned local Archive
+
+on:
+  push:
+    branches:
+      - dot/fadda-jq-portable-app-review-20261225
+    paths:
+      - .github/workflows/verify-jq-portable-app-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/tests/portable_profile_archive_handoff.rs
+      - windows-fadda/crates/fadda-mover/tests/fixtures/jq-1.8.2-COPYING.txt
+      - windows-fadda/crates/fadda-mover/tests/fixtures/jq-1.8.2-oniguruma-COPYING.txt
+
+permissions:
+  contents: read
+
+jobs:
+  owned-real-jq-archive:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check already-present tools without downloads
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $registered = & rustup toolchain list
+          if ($LASTEXITCODE -ne 0 -or -not ($registered | Select-String -SimpleMatch '1.100.1-x86_64-pc-windows-msvc')) { throw 'BLOCKED: pinned Rust toolchain absent; no toolchain install' }
+          $rg = Get-Command rg.exe -CommandType Application -ErrorAction SilentlyContinue
+          Write-Host "RIPGREP_EXECUTABLE_ON_PATH=$([bool]$rg)"
+          Write-Host 'No ripgrep or jq download, install, arbitrary replacement or public binary artifact.'
+      - name: Compile owned fixture offline
+        run: cargo test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc --no-run
+      - name: Verify exact pinned release admission refuses wrong bytes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'real_jq_release_admission_rejects_bad_size_and_digest'
+          $lines = & cargo test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "jq release admission test failed ($code)" }
+          if (-not ($lines | Select-String -SimpleMatch "test $name ... ok")) { throw 'Exact named result missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Nonzero exact count missing' }
+      - name: Require actual local jq Archive and startup library receipt
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'windows_hosted_real_jq_launches_with_restored_startup_library'
+          $lines = & cargo test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc $name -- --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "Owned real jq fixture failed ($code)" }
+          if (-not ($lines | Select-String -SimpleMatch "test $name ... ok")) { throw 'Exact named result missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Nonzero exact count missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'JQ_PUBLIC_PAYLOAD_PIN_MATCH version=jq-1.8.2 size=1035264')) { throw 'No exact installed payload evidence' }
+          if (-not ($lines | Select-String -SimpleMatch 'REAL_JQ_PORTABLE_ARCHIVE_PASS files=4')) { throw 'No actual owned receiver launch evidence' }
+          Write-Host "NAMED_REAL_JQ_TEST_PASS=$name"

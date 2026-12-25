@@ -369,3 +369,180 @@ fn windows_hosted_owned_portable_app_launches_with_restored_setting() {
     // setting were transferred/launched on the same hosted runner, in distinct dirs.
     println!("PORTABLE_SYNTHETIC_APP_PASS files=2 logical_bytes={} exe_sha256={} settings_sha256={} receiver_empty_before=true exact_receiver_bytes=true negative_control_missing_setting=true receiver_launch=true expected_setting=uppercase_true source_unchanged=true synthetic_only=true app_installation=not_performed activation=not_verified", expected_bytes, exe_digest, setting_digest);
 }
+
+
+// Real upstream jq fixture, limited to the *already present* official Windows AMD64
+// release bytes and a synthetic, declared startup library. No setup download, real
+// profile, PATH-based program execution, account, installed-app migration or artifact.
+const JQ_RELEASE: &str = "jq-1.8.2";
+const JQ_EXE: &str = "jq.exe";
+const JQ_SIZE: u64 = 1_035_264;
+const JQ_SHA256: &str = "a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627";
+const JQ_CONFIG: &str = ".jq";
+const JQ_CONFIG_BYTES: &[u8] = b"def fadda_lab_pref: ascii_upcase;\n";
+const JQ_FILTER: &str = r#""Fadda portable fixture" | fadda_lab_pref"#;
+const JQ_EXPECTED: &str = "FADDA PORTABLE FIXTURE";
+const JQ_COPYING_NAME: &str = "jq-COPYING.txt";
+const JQ_ONIG_COPYING_NAME: &str = "oniguruma-COPYING.txt";
+const JQ_COPYING_BYTES: &[u8] = include_bytes!("fixtures/jq-1.8.2-COPYING.txt");
+const JQ_ONIG_COPYING_BYTES: &[u8] = include_bytes!("fixtures/jq-1.8.2-oniguruma-COPYING.txt");
+const JQ_ARCHIVE_LIMIT: u64 = JQ_SIZE + 64 * 1024;
+
+fn admits_pinned_jq_release(bytes: &[u8]) -> bool {
+    bytes.len() as u64 == JQ_SIZE && sha256_hex(bytes) == JQ_SHA256
+}
+
+#[test]
+fn real_jq_release_admission_rejects_bad_size_and_digest() {
+    assert!(!admits_pinned_jq_release(b""));
+    assert!(!admits_pinned_jq_release(&vec![0; JQ_SIZE as usize - 1]));
+    assert!(!admits_pinned_jq_release(&vec![0; JQ_SIZE as usize]));
+    assert!(!admits_pinned_jq_release(&vec![0; JQ_SIZE as usize + 1]));
+}
+
+fn run_owned_jq(exe: &Path, home: &Path, version_only: bool) -> std::process::Output {
+    // Exact verified exe, never an inherited PATH command. HOME and USERPROFILE
+    // are both controlled owned fixture dirs; jq 1.8.2 source gives HOME priority.
+    // Clear *all* inherited environment (including account/token/config values),
+    // explicitly constrain module search, use no input files, no external command.
+    let mut command = std::process::Command::new(exe);
+    command.current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("APPDATA", home)
+        .env("LOCALAPPDATA", home)
+        .env("TEMP", home)
+        .env("TMP", home);
+    if version_only {
+        command.arg("--version");
+    } else {
+        command.args(["-n", "-r", "-L"]).arg(home).arg(JQ_FILTER);
+    }
+    command.output().expect("run only the verified jq release and fixed fixture invocation")
+}
+
+fn require_jq_output(output: std::process::Output, expected: &str) {
+    assert!(output.status.success(), "verified jq fixture invocation failed");
+    assert!(output.stderr.is_empty(), "unexpected jq fixture diagnostic");
+    let actual = std::str::from_utf8(&output.stdout).expect("jq fixture stdout UTF-8");
+    assert_eq!(actual.trim_end_matches(&['\r', '\n'][..]), expected);
+}
+
+#[test]
+#[ignore = "requires exact already-present upstream jq on a non-system owned hosted runner fixture"]
+fn windows_hosted_real_jq_launches_with_restored_startup_library() {
+    // Existing hosted/non-system/ordinary exclusive root guard is unmodified.
+    let (root, canonical_root) = owned_hosted_root("refs/heads/dot/fadda-jq-portable-app-review-20261225");
+    let (sender, canonical_sender) = fresh_child(&root, &canonical_root, "sender");
+    let (media, canonical_media) = fresh_child(&root, &canonical_root, "media");
+    let (receiver, canonical_receiver) = fresh_child(&root, &canonical_root, "receiver");
+    let (empty_home, _) = fresh_child(&root, &canonical_root, "negative-control-home");
+    assert_ne!(canonical_sender, canonical_receiver);
+    for dir in [&sender, &media, &receiver, &empty_home] { assert_entries(dir, &[]); }
+
+    // GitHub's pinned Windows image toolset includes the jq Chocolatey package.
+    // The package script uses the official exe directly at tools/jq.exe.
+    // Read only this explicit public installed payload, not shims or other paths.
+    // Its exact upstream size and SHA-256 must match *before* any copy or launch.
+    let public_parent = PathBuf::from(r"C:\ProgramData\chocolatey\lib\jq\tools");
+    assert!(
+        std::env::var("ChocolateyInstall").is_ok_and(|p| p.eq_ignore_ascii_case(r"C:\ProgramData\chocolatey")),
+        "BLOCKED_JQ: standard hosted package root not established"
+    );
+    for ancestor in public_parent.ancestors() { ordinary_dir(ancestor); }
+    let public_canonical_parent = fs::canonicalize(&public_parent).expect("BLOCKED_JQ: pinned public package path missing");
+    assert_eq!(disk_letter(&public_canonical_parent, true), b'C');
+    let public_exe = public_parent.join(JQ_EXE);
+    let metadata = fs::symlink_metadata(&public_exe).expect("BLOCKED_JQ: preinstalled executable unavailable");
+    assert!(metadata.is_file() && metadata.file_attributes() & REPARSE_POINT == 0);
+    assert_eq!(metadata.len(), JQ_SIZE, "BLOCKED_JQ: exact release size does not match");
+    let public_modified = metadata.modified().unwrap();
+    let binary = read_bounded_regular(&public_exe, &public_canonical_parent, JQ_SIZE);
+    assert!(admits_pinned_jq_release(&binary), "BLOCKED_JQ: exact upstream executable digest did not match; no copy or invocation");
+    println!("JQ_PUBLIC_PAYLOAD_PIN_MATCH version={} size={} exe_sha256={} no_download=true", JQ_RELEASE, binary.len(), JQ_SHA256);
+
+    // Transfer only these fixed four leaves. Preserve the upstream jq and built-in
+    // Oniguruma notices with the copied binary, including the declared synthetic
+    // startup library. No installed tree, license/activation state or real profile.
+    let payloads: [(&str, &[u8]); 4] = [
+        (JQ_EXE, &binary),
+        (JQ_CONFIG, JQ_CONFIG_BYTES),
+        (JQ_COPYING_NAME, JQ_COPYING_BYTES),
+        (JQ_ONIG_COPYING_NAME, JQ_ONIG_COPYING_BYTES),
+    ];
+    let names: [&str; 4] = payloads.map(|(name, _)| name);
+    let mut source_modified = Vec::new();
+    let mut logical_bytes = 0_u64;
+    for (name, bytes) in payloads {
+        let leaf = sender.join(name);
+        write_new_fixture_file(&leaf, bytes);
+        assert!(read_bounded_regular(&leaf, &canonical_sender, bytes.len() as u64).as_slice() == bytes,
+            "declared source payload mismatch");
+        source_modified.push(fs::metadata(&leaf).unwrap().modified().unwrap());
+        logical_bytes += bytes.len() as u64;
+    }
+    assert_entries(&sender, &names);
+    require_jq_output(run_owned_jq(&sender.join(JQ_EXE), &sender, true), JQ_RELEASE);
+    require_jq_output(run_owned_jq(&sender.join(JQ_EXE), &sender, false), JQ_EXPECTED);
+
+    let archive = media.join("real-jq.faddabak");
+    let label = "تجربة برنامج محمول حقيقي بإعدادات اصطناعية";
+    let created = create_backup_archive(&[("PortableJq".into(), sender.clone())], &archive, label).unwrap();
+    assert_eq!((created.files_processed, created.total_bytes), (4, logical_bytes));
+    assert_entries(&media, &["real-jq.faddabak"]);
+    let archive_before = read_bounded_regular(&archive, &canonical_media, JQ_ARCHIVE_LIMIT);
+    let header = inspect_backup_archive(&archive).unwrap();
+    assert_eq!(header.entry_count, 4);
+    assert_eq!(header.label, label);
+    assert_entries(&receiver, &[]);
+
+    let restored = restore_backup_archive(&archive, &receiver).unwrap();
+    assert_eq!((restored.files_processed, restored.total_bytes), (4, logical_bytes));
+    assert_entries(&receiver, &["PortableJq"]);
+    let app = receiver.join("PortableJq");
+    ordinary_dir(&app);
+    let canonical_app = fs::canonicalize(&app).unwrap();
+    assert_eq!(canonical_app.parent(), Some(canonical_receiver.as_path()));
+    assert_entries(&app, &names);
+    for (name, bytes) in payloads {
+        let leaf = app.join(name);
+        let reread = read_bounded_regular(&leaf, &canonical_app, bytes.len() as u64);
+        assert!(reread.as_slice() == bytes, "restored declared payload bytes differ");
+        assert_eq!(sha256_hex(&reread), sha256_hex(bytes));
+    }
+    let restored_exe = app.join(JQ_EXE);
+    assert!(admits_pinned_jq_release(&read_bounded_regular(&restored_exe, &canonical_app, JQ_SIZE)));
+
+    // The same restored executable must fail to resolve our *declared* custom
+    // function when the home/module search dir is independent and empty. This
+    // is a non-destructive control, not deletion/modification of the receiver.
+    assert_entries(&empty_home, &[]);
+    let negative = run_owned_jq(&restored_exe, &empty_home, false);
+    assert!(!negative.status.success(), "empty isolated home must not provide synthetic startup function");
+    assert!(negative.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&negative.stderr).contains("fadda_lab_pref"));
+    assert_entries(&empty_home, &[]);
+    // Successful actual app invocation uses the restored home startup library,
+    // independently checked executable, and explicit isolated runtime inputs.
+    require_jq_output(run_owned_jq(&restored_exe, &app, true), JQ_RELEASE);
+    require_jq_output(run_owned_jq(&restored_exe, &app, false), JQ_EXPECTED);
+    assert_entries(&app, &names);
+    assert_entries(&sender, &names);
+    for (index, (name, bytes)) in payloads.into_iter().enumerate() {
+        let source_leaf = sender.join(name);
+        assert!(read_bounded_regular(&source_leaf, &canonical_sender, bytes.len() as u64).as_slice() == bytes,
+            "owned source file changed");
+        assert_eq!(fs::metadata(&source_leaf).unwrap().modified().unwrap(), source_modified[index]);
+        assert!(read_bounded_regular(&app.join(name), &canonical_app, bytes.len() as u64).as_slice() == bytes,
+            "receiver file changed during exact invocation");
+    }
+    assert!(read_bounded_regular(&public_exe, &public_canonical_parent, JQ_SIZE) == binary,
+        "preinstalled public exe changed");
+    assert_eq!(fs::metadata(&public_exe).unwrap().modified().unwrap(), public_modified);
+    assert!(read_bounded_regular(&archive, &canonical_media, JQ_ARCHIVE_LIMIT) == archive_before,
+        "archive changed");
+    // No binary artifact production/public upload, actual profile use, installation,
+    // activation, off-host migration or network is claimed by this local fixture.
+    println!("REAL_JQ_PORTABLE_ARCHIVE_PASS files=4 logical_bytes={} exe_sha256={} startup_sha256={} jq_notice_sha256={} onig_notice_sha256={} archive_sha256={} exact_receiver_bytes=true empty_receiver_before=true same_exe_missing_library_control=true receiver_launch=true expected_startup_function=true installed_public_source_unchanged=true owned_source_unchanged=true app_installation=not_performed activation=not_verified same_host=true public_artifact=false", logical_bytes, JQ_SHA256, sha256_hex(JQ_CONFIG_BYTES), sha256_hex(JQ_COPYING_BYTES), sha256_hex(JQ_ONIG_COPYING_BYTES), sha256_hex(&archive_before));
+}
