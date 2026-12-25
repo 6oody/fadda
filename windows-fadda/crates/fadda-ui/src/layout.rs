@@ -6657,7 +6657,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .filter(|_| !state.undelete_busy())
     {
         if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
-            let pcard = Rect::new(x, y, w, 158.0);
+            let pcard = Rect::new(x, y, w, 194.0);
             b.recovery_preview_card = Some(pcard);
             b.card(pcard);
             b.text(
@@ -6697,7 +6697,39 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
-            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 58.0, pcard.w - 28.0, 92.0);
+            let recorded_path = entry
+                .original_path
+                .as_deref()
+                .filter(|path| !path.trim().is_empty());
+            b.text(
+                if recorded_path.is_some() {
+                    "المسار المسجّل"
+                } else {
+                    "المسار الأصلي غير معروف"
+                },
+                Rect::new(pcard.x + 14.0, pcard.y + 55.0, pcard.w - 28.0, 16.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            if let Some(path) = recorded_path {
+                b.text(
+                    path_display(path),
+                    Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+            }
+            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 94.0, pcard.w - 28.0, 92.0);
             let (preview_text, rtl) = match &entry.payload {
                 fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
                     ("مفيش عيّنة بايتات للعرض.".into(), true)
@@ -14224,6 +14256,150 @@ mod tests {
             assert_eq!(save.is_some(), can_save);
             if let Some(save) = save {
                 assert!(save.rect.intersect(shortcut).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_preview_shows_only_the_current_recorded_location_or_unknown() {
+        const A: &str = "location-fixture-a";
+        const B: &str = "location-fixture-b";
+        const NAME: &str = "تقرير.pdf";
+        const PATH_A: &str = r"C:\First\تقرير.pdf";
+        const PATH_B: &str = r"C:\Second\تقرير.pdf";
+        const RECORDED: &str = "المسار المسجّل";
+        const UNKNOWN: &str = "المسار الأصلي غير معروف";
+        let in_card = |scene: &Scene, card: Rect, expected: &str, direction: bool| {
+            scene.cmds.iter().find_map(|cmd| {
+                let DrawCmd::Text { text, rect, rtl, .. } = cmd else {
+                    return None;
+                };
+                let inside = card.intersect(*rect) == Some(*rect);
+                (text == expected && *rtl == direction && inside).then_some(*rect)
+            })
+        };
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].id = A.into();
+        report.files[0].name = NAME.into();
+        report.files[0].original_path = Some(PATH_A.into());
+        let mut duplicate = report.files[0].clone();
+        duplicate.id = B.into();
+        duplicate.original_path = Some(PATH_B.into());
+        report.files.push(duplicate);
+        report.recoverable_count = 2;
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert(A.into());
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+                let build = |state: &AppState| build_scene(state, width, height, None, None);
+                let reveal = |state: &mut AppState| {
+                    let scene = build(state);
+                    state.set_current_scroll(scene.reveal_recovery_preview_card().unwrap());
+                    let shown = build(state);
+                    let card = shown.recovery_preview_card.unwrap();
+                    assert_eq!(card.h, 194.0);
+                    assert_eq!(shown.content_viewport.intersect(card), Some(card));
+                    shown
+                };
+                state.undelete_preview_id = None;
+                state.set_current_scroll(0.0);
+                let initial = build(&state);
+                state.set_current_scroll(
+                    initial
+                        .restore_recovery_preview_row(B, initial.content_viewport.y + 8.0)
+                        .unwrap(),
+                );
+                let positioned = build(&state);
+                let origin = positioned.recovery_preview_origin_y(B).unwrap();
+                let opener = positioned.recovery_preview_opener(B).unwrap();
+                assert_eq!(
+                    positioned.hit_test(opener.x + opener.w / 2.0, opener.y + opener.h / 2.0),
+                    Some(&UiAction::ToggleUndeletePreview(B.into()))
+                );
+
+                for (id, path, other) in [(A, PATH_A, PATH_B), (B, PATH_B, PATH_A)] {
+                    state.undelete_preview_id = Some(id.into());
+                    let scene = reveal(&mut state);
+                    let card = scene.recovery_preview_card.unwrap();
+                    let name = in_card(&scene, card, NAME, false).unwrap();
+                    let label = in_card(&scene, card, RECORDED, true).unwrap();
+                    let value = in_card(&scene, card, path, false).unwrap();
+                    assert_eq!(
+                        label,
+                        Rect::new(card.x + 14.0, card.y + 55.0, card.w - 28.0, 16.0)
+                    );
+                    assert_eq!(
+                        value,
+                        Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0)
+                    );
+                    assert!(name.bottom() <= label.y && label.bottom() <= value.y);
+                    assert!(value.bottom() <= card.y + 94.0);
+                    assert!(in_card(&scene, card, other, false).is_none());
+                    assert!(in_card(&scene, card, UNKNOWN, true).is_none());
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::Text { rect, .. }
+                            if card.intersect(*rect) == Some(*rect)
+                                && rect.y >= card.y + 94.0
+                                && rect.bottom() == card.y + 186.0
+                    )));
+                    let close = Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0);
+                    assert_eq!(
+                        scene.hit_test(close.x + close.w / 2.0, close.y + close.h / 2.0),
+                        Some(&UiAction::ToggleUndeletePreview(id.into()))
+                    );
+                }
+
+                for missing in [None, Some("   ".into())] {
+                    state.undelete_report.as_mut().unwrap().files[1].original_path = missing;
+                    state.undelete_preview_id = Some(B.into());
+                    let scene = reveal(&mut state);
+                    let card = scene.recovery_preview_card.unwrap();
+                    assert!(in_card(&scene, card, UNKNOWN, true).is_some());
+                    assert!(in_card(&scene, card, RECORDED, true).is_none());
+                    let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
+                    assert!(!scene
+                        .cmds
+                        .iter()
+                        .any(|cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)));
+                    assert!(in_card(&scene, card, PATH_A, false).is_none());
+                    assert!(in_card(&scene, card, PATH_B, false).is_none());
+                }
+                let report = state.undelete_report.as_mut().unwrap();
+                report.files[1].original_path = Some(PATH_B.into());
+                state.undelete_preview_id = None;
+                let closed = build(&state);
+                let return_scroll = closed.restore_recovery_preview_row(B, origin).unwrap();
+                state.set_current_scroll(return_scroll);
+                let returned = build(&state);
+                assert!(returned.recovery_preview_card.is_none());
+                assert_eq!(returned.recovery_preview_origin_y(B), Some(origin));
+                let opener = returned.recovery_preview_opener(B).unwrap();
+                assert_eq!(
+                    returned.hit_test(opener.x + opener.w / 2.0, opener.y + opener.h / 2.0),
+                    Some(&UiAction::ToggleUndeletePreview(B.into()))
+                );
+                assert_eq!(state.selected_undelete_ids.len(), 1);
+                assert!(state.selected_undelete_ids.contains(A));
+
+                state.undelete_preview_id = Some("stale-location-fixture".into());
+                let stale = build(&state);
+                assert!(stale.recovery_preview_card.is_none());
+                state.undelete_preview_id = Some(B.into());
+                state.undelete_activity = Some(UndeleteActivity::Scan {
+                    source_drive: "C".into(),
+                });
+                let pending = build(&state);
+                assert!(pending.recovery_preview_card.is_none());
+                state.undelete_activity = None;
             }
         }
     }
