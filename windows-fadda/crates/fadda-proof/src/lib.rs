@@ -21,6 +21,9 @@ mod lexical_heldout;
 #[cfg(test)]
 mod http_cache_data_review_regression;
 
+#[cfg(test)]
+mod grshader_review_regression;
+
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
