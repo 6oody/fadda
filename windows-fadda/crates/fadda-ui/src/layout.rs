@@ -9,7 +9,7 @@ use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
     StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
-    UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
+    UndeleteSubTab, LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
@@ -4977,6 +4977,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += card.h + 12.0;
         }
         TransferSubTab::DataRescue => {
+            if let Some(detail) = state.displayed_rescue_error_detail() {
+                y = build_recovery_receipt_detail(b, x, y, w, "تفاصيل التوقف", detail, true);
+            }
             if let Some(target) = state.displayed_rescue_destination() {
                 let detail = Rect::new(x, y, w, 62.0);
                 b.card(detail);
@@ -6108,9 +6111,14 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         VAlign::Center,
         false,
     );
-    if let Some(rep) = scoped_report {
+    if scoped_report.is_some() && recovery_pending.is_none() {
+        let count_label = if files_count == UNDELETE_VISIBLE_CAP {
+            format!("للمراجعة: {files_count} (حد العرض)")
+        } else {
+            format!("للمراجعة: {files_count}")
+        };
         b.text(
-            format!("المعروض: {files_count} من {} نتيجة", rep.files.len()),
+            count_label,
             Rect::new(
                 res_rect.x + 140.0,
                 res_rect.y + 28.0,
@@ -6126,7 +6134,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             false,
         );
     }
-    if files_count > 0 {
+    if files_count > 0 && recovery_pending.is_none() {
         let all_selected = sel_count == files_count;
         b.button(
             Rect::new(res_rect.x + 14.0, res_rect.y + 8.0, 114.0, 30.0),
@@ -11735,6 +11743,9 @@ mod tests {
                 .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
         };
 
+        // Retain an old nonempty report in this fixture; the pending body
+        // replaces its rows, so its count and selection toolbar must not render.
+        assert!(st.visible_undelete_entries().next().is_some());
         st.undelete_activity = Some(UndeleteActivity::Scan {
             source_drive: "X".into(),
         });
@@ -11760,6 +11771,13 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+        assert!([&scan, &save].into_iter().all(|scene| {
+            !draws(scene, "للمراجعة:")
+                && !draws(scene, "المعروض:")
+                && !draws(scene, "حدد المعروض")
+                && !draws(scene, "إلغاء التحديد")
+                && !scene.hits.iter().any(|hit| hit.action == UiAction::ToggleUndeleteSelectAll)
+        }));
 
         st.undelete_subtab = UndeleteSubTab::Protection;
         let protection = build_scene(&st, 1060.0, 720.0, None, None);

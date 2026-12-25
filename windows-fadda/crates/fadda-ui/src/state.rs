@@ -515,7 +515,7 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 }
 
 pub const SAFE_PAGE_SIZE: usize = 40;
-const UNDELETE_VISIBLE_CAP: usize = 250;
+pub(crate) const UNDELETE_VISIBLE_CAP: usize = 250;
 
 /// A frozen, explicit selection from one completed GUI scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1111,6 +1111,7 @@ pub(crate) enum UndeleteActivity {
 struct DataRescueNotice {
     status: StatusBanner,
     copied_to: Option<PathBuf>,
+    error_detail: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1626,6 +1627,10 @@ impl AppState {
 
     pub(crate) fn displayed_rescue_destination(&self) -> Option<&Path> {
         self.displayed_data_rescue_notice()?.copied_to.as_deref()
+    }
+
+    pub(crate) fn displayed_rescue_error_detail(&self) -> Option<&str> {
+        self.displayed_data_rescue_notice()?.error_detail.as_deref()
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -2267,6 +2272,7 @@ impl AppState {
                 self.data_rescue_notice = Some(DataRescueNotice {
                     status,
                     copied_to: None,
+                    error_detail: None,
                 });
             }
             WorkerEvent::RescueDone(res) => {
@@ -2278,13 +2284,15 @@ impl AppState {
                             text: out.summary_ar(),
                         },
                         copied_to: Some(out.dest_path),
+                        error_detail: None,
                     },
                     Err(e) => DataRescueNotice {
                         status: StatusBanner {
                             tone: StatusTone::Error,
-                            text: e,
+                            text: "عملية النسخ ما اكتملتش.".into(),
                         },
                         copied_to: None,
+                        error_detail: Some(e),
                     },
                 });
             }
@@ -3342,7 +3350,8 @@ mod tests {
         state.apply_event(WorkerEvent::RescueDone(Err(partial.clone())));
         let status = state.displayed_transfer_status().unwrap();
         assert_eq!(status.tone, StatusTone::Error);
-        assert_eq!(status.text, partial);
+        assert_eq!(status.text, "عملية النسخ ما اكتملتش.");
+        assert_eq!(state.displayed_rescue_error_detail(), Some(partial.as_str()));
         assert!(state.displayed_rescue_destination().is_none());
     }
 
@@ -4029,7 +4038,8 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
         };
-        assert!(drawn("250 من 253"));
+        assert!(drawn("للمراجعة: 250 (حد العرض)"));
+        assert!(!drawn("250 من 253"));
         assert!(drawn("حفظ (250)"));
         assert!(drawn("document-249"));
         assert!(!drawn("document-250"));

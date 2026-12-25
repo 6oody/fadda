@@ -1,0 +1,54 @@
+name: Verify independent Recovery and Data Rescue UI receipts
+
+on:
+  push:
+    branches:
+      - dot/fadda-rescue-ui-review-20261225
+    paths:
+      - .github/workflows/verify-rescue-ui-review-20261225.yml
+      - windows-fadda/crates/fadda-ui/src/state.rs
+      - windows-fadda/crates/fadda-ui/src/layout.rs
+      - windows-fadda/crates/fadda-ui/src/win_d2d.rs
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-ui-receipts:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned MSVC Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Compile only native UI library tests
+        run: cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc --no-run
+      - name: Require exact synthetic UI test receipts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(
+            'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report',
+            'layout::tests::undelete_scene_names_the_pending_operation_and_freezes_its_scope',
+            'state::tests::rescue_receipt_is_informational_and_partial_write_errors_stay_visible',
+            'layout::tests::data_rescue_destination_metadata_error_replaces_previous_receipt',
+            'win_d2d::tests::compact_data_rescue_receipt_and_arabic_destination_fit_separately',
+            'win_d2d::tests::compact_data_rescue_partial_error_retains_separate_readable_diagnostic'
+          )
+          foreach ($test in $tests) {
+            $lines = & cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { throw "Test command failed: $test ($code)" }
+            if (-not ($lines | Select-String -SimpleMatch "test $test ... ok")) { throw "Exact named result missing: $test" }
+            if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw "Nonzero exact count missing: $test" }
+            Write-Host "NAMED_UI_TEST_PASS=$test"
+          }
+          Write-Host "NAMED_UI_TEST_TOTAL=$($tests.Count)"

@@ -4633,6 +4633,31 @@ mod tests {
     }
 
     #[test]
+    fn compact_data_rescue_partial_error_retains_separate_readable_diagnostic() {
+        use crate::state::TransferSubTab;
+
+        const STOPPED: &str = "عملية النسخ ما اكتملتش.";
+        let detail = format!(
+            "النسخ ما اكتملش؛ ممكن تلاقي ملفات ناقصة في مجلد الحفظ: {}",
+            "تفاصيل اختبار صناعي. ".repeat(4)
+        );
+        let mut state = AppState::new("اختبار صناعي".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.apply_event(WorkerEvent::RescueDone(Err(detail.clone())));
+        let scene = build_scene(&state, 640.0, 720.0, None, None);
+        assert_receipt_text_fits(
+            &scene,
+            "Data Rescue partial error",
+            &[(STOPPED, true), (detail.as_str(), true)],
+        );
+        assert!(state.displayed_rescue_destination().is_none());
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rtl: true, wrap: false, .. } if text == "تفاصيل التوقف"
+        )));
+    }
+
+    #[test]
     fn compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line() {
         use crate::state::archive_test_drive;
 
