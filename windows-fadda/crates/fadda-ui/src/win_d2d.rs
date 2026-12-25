@@ -1336,9 +1336,9 @@ impl WindowHost {
     fn handle_action(&mut self, action: UiAction) {
         let was_scaled = self.scaled_scene_active();
         if self.scaled_cleaner_active() {
-            // In the enlarged pilot, only the measured Safe review and its
-            // navigation are exposed. No ConfirmClean, Undo, Smart/Tree
-            // quarantine, duplicate picker or other unmeasured mutation
+            // Enlarged Safe review, Smart local selection, and read-only
+            // Tree snapshot only. No ConfirmClean, Undo, Smart/Tree
+            // quarantine, worker-backed Tree drill/back, duplicate picker or other unmeasured mutation
             // can be dispatched through this path. Existing Ctrl+digit
             // navigation and safe Escape cancellation remain.
             let allowed = match &action {
@@ -1362,6 +1362,9 @@ impl WindowHost {
                 | UiAction::SafePageNext => self
                     .interactive_scene()
                     .is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action)),
+                UiAction::ToggleSmartFinding(_) | UiAction::ToggleSmartSelectAll =>
+                    self.state.cleaner_subtab==CleanerSubTab::Smart
+                    && self.interactive_scene().is_some_and(|scene|scene.hits.iter().any(|hit|hit.action==action)),
                 _ => false,
             };
             if !allowed {
@@ -3565,6 +3568,96 @@ mod tests {
             .iter()
             .all(|hit| stale.content_viewport.intersect(hit.rect).is_none()));
         println!("TRANSFER_INFORMATIONAL_HOLD_AND_STALE_FRAME_PASS");
+    }
+
+    #[test]
+    fn enlarged_smart_local_selection_and_tree_snapshot_never_dispatch_worker_or_quarantine(){
+        use super::text_size_snapshot::ProbeFailure;
+        use super::transfer_text_dwrite_qa::{synthetic_smart_review_state,synthetic_tree_review_state};
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        let (cmd_tx,cmd_rx)=mpsc::channel();
+        let (_evt_tx,evt_rx)=mpsc::channel();
+        let mut state=synthetic_smart_review_state();
+        state.selected_smart_ids.clear();
+        let eligible=state.inventory.as_ref().unwrap().smart_findings.iter()
+            .filter(|f|f.offers_manual_quarantine()).map(|f|f.id.clone()).collect::<std::collections::HashSet<_>>();
+        let mut host=synthetic_host(state,cmd_tx,evt_rx);
+        host.width_dip=640.0;host.height_dip=460.0;
+        let scale=TextScale::from_percent(225.0).unwrap();
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.state.selected_smart_ids.is_empty(),"classifier selected flags are not consent");
+        let choose=UiAction::ToggleSmartFinding("installer".into());
+        let scene=host.interactive_scene().unwrap();
+        assert!(scene.keyboard_target(&choose).is_none());
+        let label=scene.cmds.iter().find_map(|cmd|match cmd{
+            DrawCmd::MeasuredTransferText{text,rect,style,..}if text.starts_with("اختيار synthetic-installer للمراجعة")&&style.align==TextAlign::Center=>Some(*rect),
+            _=>None
+        }).unwrap();
+        let scroll=(label.bottom()+20.0-scene.height).clamp(0.0,scene.max_scroll);
+        host.state.set_current_scroll(scroll);host.retire_scaled_scroll();
+        assert!(host.interactive_scene().is_none());
+        host.handle_action(choose.clone());
+        assert!(host.state.selected_smart_ids.is_empty());
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().hits.iter().any(|h|h.action==choose));
+        host.handle_action(choose.clone());
+        assert_eq!(host.state.selected_smart_ids,["installer".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        host.handle_action(UiAction::ToggleSmartFinding("duplicate".into()));
+        host.handle_action(UiAction::ToggleSmartFinding("observation".into()));
+        host.handle_action(UiAction::QuarantineSelectedSmart);
+        assert_eq!(host.state.selected_smart_ids.len(),1);
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        let scene=host.interactive_scene().unwrap();
+        let all=scene.cmds.iter().find_map(|cmd|match cmd{
+            DrawCmd::MeasuredTransferText{text,rect,..}if text=="اختيار كل المرشحات للمراجعة"=>Some(*rect),_=>None,
+        }).unwrap();
+        let scroll=(all.bottom()+20.0-scene.height).clamp(0.0,scene.max_scroll);
+        host.state.set_current_scroll(scroll);host.retire_scaled_scroll();
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().hits.iter().any(|h|h.action==UiAction::ToggleSmartSelectAll));
+        host.handle_action(UiAction::ToggleSmartSelectAll);
+        assert_eq!(host.state.selected_smart_ids,eligible);
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+        host.handle_action(UiAction::ToggleSmartSelectAll);
+        assert_eq!(host.state.selected_smart_ids,eligible);
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().hits.is_empty());
+        host.handle_action(UiAction::ToggleSmartSelectAll);
+        host.handle_action(UiAction::QuarantineSelectedSmart);
+        host.handle_action(UiAction::RunAnalyze);
+        assert_eq!(host.state.selected_smart_ids,eligible);
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+
+        // Tree snapshot has existing original FRN/name/path state, but
+        // enlarged read-only review intentionally offers no worker-backed
+        // drill/back or quarantine authority, by pointer or direct dispatch.
+        host.state=synthetic_tree_review_state();
+        let original_stack=host.state.tree_stack.clone();
+        let original_nodes=host.state.tree_nodes.clone();
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        let node=original_nodes[0].clone();
+        for action in [UiAction::DrillTreeNode(node.frn,node.name.clone()),UiAction::TreeGoUp,
+            UiAction::QuarantineTreePath(node.full_path.clone()),UiAction::RunAnalyze,UiAction::RunUndo,UiAction::ConfirmClean]{
+            host.handle_action(action);
+        }
+        assert_eq!(host.state.tree_stack,original_stack);
+        assert_eq!(host.state.tree_nodes,original_nodes);
+        assert!(!host.state.tree_loading&&!host.state.cleaner_busy);
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Ok(TextScale::from_percent(100.0).unwrap())}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        let baseline=build_scene(&host.state,640.0,460.0,None,None);
+        assert_eq!(host.last_scene.as_ref().unwrap().cmds,baseline.cmds);
+        println!("ENLARGED_SMART_TREE_SELECTION_READONLY_NO_WORKER_PASS");
     }
 
     fn synthetic_safe_cleaner_host_state(count: usize) -> AppState {
