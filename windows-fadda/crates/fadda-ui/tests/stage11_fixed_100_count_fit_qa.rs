@@ -282,7 +282,10 @@ fn count_label(sub: CleanerSubTab, count: usize) -> String {
 }
 
 fn check_deadline(start: Instant) {
-    assert!(start.elapsed() < MAX_DURATION, "bounded native fit precheck timed out");
+    assert!(
+        start.elapsed() < MAX_DURATION,
+        "bounded native fit precheck timed out"
+    );
 }
 
 fn exhaustive_counts(
@@ -312,7 +315,14 @@ fn exhaustive_counts(
 
 fn fallback_values() -> BTreeSet<usize> {
     // Strings only: never construct any item vector or allocate any real files.
-    let mut counts = BTreeSet::from([10000, 10001, 99999, usize::MAX / 2, usize::MAX - 1, usize::MAX]);
+    let mut counts = BTreeSet::from([
+        10000,
+        10001,
+        99999,
+        usize::MAX / 2,
+        usize::MAX - 1,
+        usize::MAX,
+    ]);
     let mut power = 10000usize;
     loop {
         counts.insert(power);
@@ -530,5 +540,8 @@ fn stage11_actual_fixed_100_finite_count_domains_and_fallback() {
     check_deadline(started);
     assert_eq!(all_cases, 20020 + 2 * fallback.len());
     println!("STAGE11_FIXED_COUNT_TOTAL cases={all_cases} failures={all_fail} representative_fallback_values={} elapsed_ms={}",fallback.len(),started.elapsed().as_millis());
-    assert_eq!(all_fail, 0, "provisional fit domain red; narrow before product activation");
+    assert_eq!(
+        all_fail, 0,
+        "provisional fit domain red; narrow before product activation"
+    );
 }
