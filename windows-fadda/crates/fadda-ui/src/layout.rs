@@ -865,7 +865,13 @@ impl<'a> Builder<'a> {
                 text: "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا.",
             });
             stale_rows = with_notice;
-            (stale_rows.as_slice(), SafetyAction { enabled: false, ..action })
+            (
+                stale_rows.as_slice(),
+                SafetyAction {
+                    enabled: false,
+                    ..action
+                },
+            )
         };
         let measured = measure_safety_flow(rows, Some(action), ctx.scale, w, |request| {
             (ctx.measure)(request)
@@ -1031,7 +1037,9 @@ pub fn build_transfer_scene_with_measurement<'a>(
     scale: TextScale,
     measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
 ) -> Scene {
-    build_transfer_scene_with_measurement_policy(state,width,height,hovered,pressed,scale,true,measure)
+    build_transfer_scene_with_measurement_policy(
+        state, width, height, hovered, pressed, scale, true, measure,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

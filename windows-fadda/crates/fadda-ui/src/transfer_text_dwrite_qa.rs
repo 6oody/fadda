@@ -4,12 +4,12 @@
 //! change the default renderer, native window, app settings, or Text Size
 //! provider. All callers here use synthetic text and in-memory WIC bitmaps.
 
+use super::transfer_text_native::*;
 use super::*;
 use crate::transfer_text_flow::{
     measure_safety_flow, FlowError, MeasureRequest, MeasuredSafetyFlow, SafetyAction, SafetyText,
     TextScale, TransferTextRole, TransferTextStyle,
 };
-use super::transfer_text_native::*;
 
 fn draw_run(
     target: &ID2D1RenderTarget,

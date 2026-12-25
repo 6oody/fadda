@@ -22,13 +22,13 @@ use crate::state::{
     WorkerEvent,
 };
 use crate::transfer_text_flow::TransferTextStyle;
-use text_size_snapshot::{ScaleReceipt, TextSizeState};
-use transfer_text_native::{is_transfer_safety_action, NativeTransferFrame};
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
+use text_size_snapshot::{ScaleReceipt, TextSizeState};
+use transfer_text_native::{is_transfer_safety_action, NativeTransferFrame};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     BOOL, D2DERR_RECREATE_TARGET, GENERIC_WRITE, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
@@ -1025,9 +1025,13 @@ impl WindowHost {
     }
 
     fn scaled_transfer_active(&self) -> bool {
-        self.text_size.enlarged() && self.state.tab == ActiveTab::Transfer
-            && matches!(self.state.transfer_subtab,
-                crate::state::TransferSubTab::BackupRestore | crate::state::TransferSubTab::DataRescue)
+        self.text_size.enlarged()
+            && self.state.tab == ActiveTab::Transfer
+            && matches!(
+                self.state.transfer_subtab,
+                crate::state::TransferSubTab::BackupRestore
+                    | crate::state::TransferSubTab::DataRescue
+            )
     }
 
     fn interactive_scene(&self) -> Option<&Scene> {
@@ -1054,7 +1058,9 @@ impl WindowHost {
             self.keyboard_focus = None;
         }
         if cancel_capture && !self.hwnd.is_invalid() {
-            unsafe { let _ = ReleaseCapture(); }
+            unsafe {
+                let _ = ReleaseCapture();
+            }
         }
     }
 
@@ -1081,9 +1087,15 @@ impl WindowHost {
 
     fn prepare_scene_frame(&mut self) -> NativeTransferFrame {
         NativeTransferFrame::build(
-            &mut self.d2d, &self.state, self.width_dip, self.height_dip,
-            self.hovered.as_ref(), self.pressed.as_ref(),
-            self.text_size.effective_scale(), self.text_size.stale(), None,
+            &mut self.d2d,
+            &self.state,
+            self.width_dip,
+            self.height_dip,
+            self.hovered.as_ref(),
+            self.pressed.as_ref(),
+            self.text_size.effective_scale(),
+            self.text_size.stale(),
+            None,
         )
     }
 
@@ -1112,10 +1124,15 @@ impl WindowHost {
             if self.ensure_render_target().is_ok() {
                 let epoch = self.scene_epoch;
                 let mut frame = self.prepare_scene_frame();
-                if let Some(overlay) = self.keyboard_focus.as_ref()
+                if let Some(overlay) = self
+                    .keyboard_focus
+                    .as_ref()
                     .and_then(|focus| frame.scene.keyboard_focus_overlay(focus, self.state.theme))
                 {
-                    frame.scene.cmds.push(DrawCmd::PushClip(frame.scene.content_viewport));
+                    frame
+                        .scene
+                        .cmds
+                        .push(DrawCmd::PushClip(frame.scene.content_viewport));
                     frame.scene.cmds.push(overlay);
                     frame.scene.cmds.push(DrawCmd::PopClip);
                 }
@@ -1161,7 +1178,9 @@ impl WindowHost {
                 }
             }
         }
-        if self.scaled_transfer_active() { self.retire_geometry(true, true); }
+        if self.scaled_transfer_active() {
+            self.retire_geometry(true, true);
+        }
         self.invalidate();
     }
 
@@ -1257,7 +1276,9 @@ impl WindowHost {
             changed = true;
         }
         if changed {
-            if self.scaled_transfer_active() { self.retire_geometry(true, true); }
+            if self.scaled_transfer_active() {
+                self.retire_geometry(true, true);
+            }
             self.sync_busy_timer();
             self.invalidate();
         }
@@ -1271,12 +1292,17 @@ impl WindowHost {
 
     fn handle_action(&mut self, action: UiAction) {
         let was_scaled = self.scaled_transfer_active();
-        if was_scaled && is_transfer_safety_action(&action)
-            && !self.interactive_scene().is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action))
+        if was_scaled
+            && is_transfer_safety_action(&action)
+            && !self
+                .interactive_scene()
+                .is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action))
         {
             return;
         }
-        if was_scaled { self.retire_geometry(true, true); }
+        if was_scaled {
+            self.retire_geometry(true, true);
+        }
         match action {
             UiAction::OpenHomeGoal(goal) => {
                 // Unlike SwitchTab, opening a Home goal cannot send work.
@@ -1871,7 +1897,9 @@ impl WindowHost {
                 });
             }
         }
-        if !was_scaled && self.scaled_transfer_active() { self.retire_geometry(true, true); }
+        if !was_scaled && self.scaled_transfer_active() {
+            self.retire_geometry(true, true);
+        }
         self.sync_busy_timer();
         self.invalidate();
     }
@@ -1987,7 +2015,9 @@ impl WindowHost {
         self.keyboard_focus = Some(action.clone());
         let moved = (self.state.current_scroll() - next).abs() > 0.1;
         self.state.set_current_scroll(next);
-        if moved { self.retire_scaled_scroll(); }
+        if moved {
+            self.retire_scaled_scroll();
+        }
         self.invalidate();
     }
 
@@ -2000,7 +2030,9 @@ impl WindowHost {
     }
 
     fn move_cleaner_keyboard_focus(&mut self, backward: bool) {
-        let Some(scene) = self.keyboard_scene_for_input() else { return; };
+        let Some(scene) = self.keyboard_scene_for_input() else {
+            return;
+        };
         if let Some(target) = scene.next_keyboard_target(self.keyboard_focus.as_ref(), backward) {
             self.focus_cleaner_target(&scene, &target.action);
         }
@@ -2013,7 +2045,9 @@ impl WindowHost {
         let Some(focus) = self.keyboard_focus.clone() else {
             return;
         };
-        let Some(scene) = self.keyboard_scene_for_input() else { return; };
+        let Some(scene) = self.keyboard_scene_for_input() else {
+            return;
+        };
         if let Some(action) = scene.keyboard_activation(&focus, repeat) {
             if matches!(self.state.tab, ActiveTab::Undelete | ActiveTab::Transfer) {
                 if !crate::layout::first_screen_read_only_key(&self.state, &action) {
@@ -2022,7 +2056,9 @@ impl WindowHost {
                 if let UiAction::SetTransferSubTab(sub) = action {
                     // The allowlisted archive/receive selectors only change the view.
                     // Bypass the pointer handler's implicit hub load; no Start action.
-                    if self.scaled_transfer_active() { self.retire_geometry(true, true); }
+                    if self.scaled_transfer_active() {
+                        self.retire_geometry(true, true);
+                    }
                     self.state.set_navigation_view(self.state.tab, sub);
                     self.state.set_current_scroll(0.0);
                     self.keyboard_focus = None;
@@ -2126,7 +2162,9 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             host.dpi = new_dpi.max(96);
-            if host.scaled_transfer_active() { host.retire_geometry(true, true); }
+            if host.scaled_transfer_active() {
+                host.retire_geometry(true, true);
+            }
             if let Some(ref rt) = host.render_target {
                 rt.SetDpi(host.dpi as f32, host.dpi as f32);
             }
@@ -2183,7 +2221,9 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
 
-            let next_hover = host.interactive_scene().and_then(|s| s.hit_test(x, y).cloned());
+            let next_hover = host
+                .interactive_scene()
+                .and_then(|s| s.hit_test(x, y).cloned());
             if next_hover != host.hovered {
                 host.hovered = next_hover;
                 host.invalidate();
@@ -2228,7 +2268,9 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(0);
                 }
             }
-            host.pressed = host.interactive_scene().and_then(|s| s.hit_test(x, y).cloned());
+            host.pressed = host
+                .interactive_scene()
+                .and_then(|s| s.hit_test(x, y).cloned());
             if host.pressed.is_some() {
                 SetCapture(hwnd);
                 host.invalidate();
@@ -2246,7 +2288,9 @@ unsafe extern "system" fn wnd_proc(
             let pressed = host.pressed.take();
             let _ = ReleaseCapture();
             if let Some(act) = pressed {
-                let released_on = host.interactive_scene().and_then(|s| s.hit_test(x, y).cloned());
+                let released_on = host
+                    .interactive_scene()
+                    .and_then(|s| s.hit_test(x, y).cloned());
                 if released_on.as_ref() == Some(&act) {
                     host.handle_action(act);
                 } else {
@@ -2317,7 +2361,9 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_KILLFOCUS => {
-            if host.scaled_transfer_active() { host.retire_geometry(true, true); }
+            if host.scaled_transfer_active() {
+                host.retire_geometry(true, true);
+            }
             host.keyboard_focus = None;
             host.invalidate();
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2847,39 +2893,56 @@ mod tests {
             frame.runs.clear();
         }
         unsafe {
-            let bitmap = wic.CreateBitmap(frame.scene.width as u32, frame.scene.height as u32,
-                &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand).unwrap();
+            let bitmap = wic
+                .CreateBitmap(
+                    frame.scene.width as u32,
+                    frame.scene.height as u32,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapCacheOnDemand,
+                )
+                .unwrap();
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
-                dpiX: 96.0, dpiY: 96.0,
+                dpiX: 96.0,
+                dpiY: 96.0,
                 usage: D2D1_RENDER_TARGET_USAGE_NONE,
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
-            let rt = host.d2d.d2d_factory.CreateWicBitmapRenderTarget(&bitmap, &props).unwrap();
+            let rt = host
+                .d2d
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&bitmap, &props)
+                .unwrap();
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let brush = rt.CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None).unwrap();
+            let brush = rt
+                .CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
+                .unwrap();
             rt.BeginDraw();
             let rendered = frame.render(&mut host.d2d, &rt, &brush);
             let ended = rt.EndDraw(None, None).is_ok();
-            host.publish_scene_frame(epoch, frame.scene, rendered && ended && !inject_end_draw_failure)
+            host.publish_scene_frame(
+                epoch,
+                frame.scene,
+                rendered && ended && !inject_end_draw_failure,
+            )
         }
     }
 
     #[test]
     fn injected_text_size_host_scene_publication_and_stale_hit_retirement() {
+        use super::text_size_snapshot::{ProbeFailure, ScaleStatus};
         use crate::state::{archive_test_drive, TransferSubTab};
         use crate::transfer_text_flow::TextScale;
-        use super::text_size_snapshot::{ProbeFailure, ScaleStatus};
         use std::sync::mpsc::{self, TryRecvError};
 
         let _com = init_com();
-        let wic: IWICImagingFactory = unsafe {
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-        }.unwrap();
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .unwrap();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (_evt_tx, evt_rx) = mpsc::channel();
         let mut state = AppState::new("synthetic".into(), false, false, false);
@@ -2887,7 +2950,10 @@ mod tests {
         state.transfer_subtab = TransferSubTab::BackupRestore;
         state.transfer_loaded = true;
         state.appmove_target_drive = "H".into();
-        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("H")], false);
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
         state.confirm_archive_destination("H");
         let mut host = synthetic_host(state, cmd_tx, evt_rx);
         host.width_dip = 640.0;
@@ -2899,25 +2965,49 @@ mod tests {
         assert_eq!(host.text_size.status(), ScaleStatus::Unknown(None));
         assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
-        assert_eq!(host.last_scene.as_ref().unwrap().hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>(),
-            baseline.hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>());
+        assert_eq!(
+            host.last_scene
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .map(|h| (&h.action, h.rect))
+                .collect::<Vec<_>>(),
+            baseline
+                .hits
+                .iter()
+                .map(|h| (&h.action, h.rect))
+                .collect::<Vec<_>>()
+        );
 
         let scale150 = TextScale::from_percent(150.0).unwrap();
         let scale225 = TextScale::from_percent(225.0).unwrap();
         let scale100 = TextScale::from_percent(100.0).unwrap();
-        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 1, result: Ok(scale150) }));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 1,
+            result: Ok(scale150)
+        }));
         assert!(host.interactive_scene().is_none());
         assert!(host.keyboard_scene_for_input().is_none());
         assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         let scene150 = host.interactive_scene().unwrap().clone();
-        assert!(scene150.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { .. })));
+        assert!(scene150
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { .. })));
         assert_eq!(host.keyboard_scene_for_input().unwrap().cmds, scene150.cmds);
         // Scroll to the measured Create button using this same frame's label
         // rectangle. No input scene is usable while the new scroll paints.
-        let label = scene150.cmds.iter().find_map(|cmd| match cmd {
-            DrawCmd::MeasuredTransferText { text, rect, .. } if text == "إنشاء نسخة ملفات" => Some(*rect),
-            _ => None,
-        }).unwrap();
+        let label = scene150
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::MeasuredTransferText { text, rect, .. } if text == "إنشاء نسخة ملفات" => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .unwrap();
         let scroll = (label.bottom() + 20.0 - scene150.height).clamp(0.0, scene150.max_scroll);
         host.state.set_current_scroll(scroll);
         host.retire_scaled_scroll();
@@ -2926,9 +3016,20 @@ mod tests {
         host.handle_action(create.clone()); // stale/unpainted action must not enqueue
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         assert!(paint_snapshot_headless(&mut host, &wic, false, false));
-        let visible = host.interactive_scene().unwrap().hits.iter()
-            .find(|hit| hit.action == create).expect("measured action now reachable").rect;
-        assert_eq!(host.interactive_scene().unwrap().hit_test(visible.x + 2.0, visible.y + 2.0), Some(&create));
+        let visible = host
+            .interactive_scene()
+            .unwrap()
+            .hits
+            .iter()
+            .find(|hit| hit.action == create)
+            .expect("measured action now reachable")
+            .rect;
+        assert_eq!(
+            host.interactive_scene()
+                .unwrap()
+                .hit_test(visible.x + 2.0, visible.y + 2.0),
+            Some(&create)
+        );
         host.pressed = Some(create.clone());
         host.keyboard_focus = Some(UiAction::SetTransferSubTab(TransferSubTab::BackupRestore));
 
@@ -2936,11 +3037,17 @@ mod tests {
         // prior action coordinates or pending pointer press back.
         let stale_epoch = host.scene_epoch;
         let stale_frame = host.prepare_scene_frame();
-        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 2, result: Ok(scale225) }));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 2,
+            result: Ok(scale225)
+        }));
         assert!(host.pressed.is_none() && host.keyboard_focus.is_none());
         assert!(!host.publish_scene_frame(stale_epoch, stale_frame.scene, true));
         assert!(host.interactive_scene().is_none());
-        assert!(!host.apply_text_size_receipt(ScaleReceipt { sequence: 1, result: Ok(scale150) }));
+        assert!(!host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 1,
+            result: Ok(scale150)
+        }));
         host.state.set_current_scroll(0.0);
         assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         assert!(host.interactive_scene().unwrap().content_height > scene150.content_height);
@@ -2957,22 +3064,48 @@ mod tests {
 
         // Provider failure keeps the last measured scale but visibly disables
         // its safety actions. Failure is stale, not fake 100%.
-        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 3, result: Err(ProbeFailure::Read) }));
-        assert_eq!(host.text_size.status(), ScaleStatus::Stale(scale225, ProbeFailure::Read));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 3,
+            result: Err(ProbeFailure::Read)
+        }));
+        assert_eq!(
+            host.text_size.status(),
+            ScaleStatus::Stale(scale225, ProbeFailure::Read)
+        );
         assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         let stale = host.interactive_scene().unwrap();
-        assert!(stale.hits.iter().all(|h| !is_transfer_safety_action(&h.action)));
-        assert!(stale.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { text, .. }
-            if text == "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا.")));
+        assert!(stale
+            .hits
+            .iter()
+            .all(|h| !is_transfer_safety_action(&h.action)));
+        assert!(stale.cmds.iter().any(
+            |cmd| matches!(cmd, DrawCmd::MeasuredTransferText { text, .. }
+            if text == "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا.")
+        ));
         host.handle_action(create);
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
 
-        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 4, result: Ok(scale100) }));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 4,
+            result: Ok(scale100)
+        }));
         host.state.set_current_scroll(0.0);
         assert!(paint_snapshot_headless(&mut host, &wic, false, false));
         assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
-        assert_eq!(host.last_scene.as_ref().unwrap().hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>(),
-            baseline.hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>());
+        assert_eq!(
+            host.last_scene
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .map(|h| (&h.action, h.rect))
+                .collect::<Vec<_>>(),
+            baseline
+                .hits
+                .iter()
+                .map(|h| (&h.action, h.rect))
+                .collect::<Vec<_>>()
+        );
         println!("TEXT_SIZE_HOST_PUBLICATION_AND_EPOCH_PASS");
     }
 

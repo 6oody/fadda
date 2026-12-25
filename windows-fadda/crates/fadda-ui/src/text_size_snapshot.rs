@@ -5,8 +5,8 @@
 
 use crate::transfer_text_flow::TextScale;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use windows::UI::ViewManagement::UISettings;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+use windows::UI::ViewManagement::UISettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProbeFailure {
@@ -57,8 +57,9 @@ impl TextSizeState {
         let next = match receipt.result {
             Ok(scale) => ScaleStatus::Observed(scale),
             Err(error) => match self.status {
-                ScaleStatus::Observed(scale) | ScaleStatus::Stale(scale, _) =>
-                    ScaleStatus::Stale(scale, error),
+                ScaleStatus::Observed(scale) | ScaleStatus::Stale(scale, _) => {
+                    ScaleStatus::Stale(scale, error)
+                }
                 ScaleStatus::Unknown(_) => ScaleStatus::Unknown(Some(error)),
             },
         };
@@ -75,7 +76,8 @@ impl TextSizeState {
     }
 
     pub(super) fn enlarged(self) -> bool {
-        self.effective_scale().is_some_and(|scale| Some(scale) != TextScale::from_percent(100.0))
+        self.effective_scale()
+            .is_some_and(|scale| Some(scale) != TextScale::from_percent(100.0))
     }
 
     pub(super) fn stale(self) -> bool {
@@ -144,7 +146,11 @@ impl ScaleProbe {
             })
             .map_err(|_| ProbeFailure::Spawn)?;
         drop(worker); // detach; never join on the caller/UI thread
-        Ok(Self { sequence, done: false, rx })
+        Ok(Self {
+            sequence,
+            done: false,
+            rx,
+        })
     }
 
     pub(super) fn poll(&mut self) -> Option<ScaleReceipt> {
@@ -179,13 +185,19 @@ mod tests {
         let mut probe = ScaleProbe::start_with_reader(12, move || {
             worker_gate.wait();
             checked_factor(1.5)
-        }).unwrap();
+        })
+        .unwrap();
         assert!(probe.poll().is_none());
         gate.wait();
         let deadline = Instant::now() + Duration::from_secs(5);
         let receipt = loop {
-            if let Some(receipt) = probe.poll() { break receipt; }
-            assert!(Instant::now() < deadline, "injected provider did not return");
+            if let Some(receipt) = probe.poll() {
+                break receipt;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "injected provider did not return"
+            );
             std::thread::yield_now();
         };
         assert_eq!(receipt.sequence, 12);
@@ -197,23 +209,50 @@ mod tests {
     fn observation_distinguishes_unknown_stale_and_out_of_order() {
         let mut state = TextSizeState::default();
         assert_eq!(state.status(), ScaleStatus::Unknown(None));
-        assert!(state.apply(ScaleReceipt { sequence: 1, result: Err(ProbeFailure::Activation) }));
-        assert_eq!(state.status(), ScaleStatus::Unknown(Some(ProbeFailure::Activation)));
+        assert!(state.apply(ScaleReceipt {
+            sequence: 1,
+            result: Err(ProbeFailure::Activation)
+        }));
+        assert_eq!(
+            state.status(),
+            ScaleStatus::Unknown(Some(ProbeFailure::Activation))
+        );
         assert_eq!(state.effective_scale(), None);
         let s150 = checked_factor(1.5).unwrap();
         let s225 = checked_factor(2.25).unwrap();
-        assert!(state.apply(ScaleReceipt { sequence: 2, result: Ok(s150) }));
-        assert!(!state.apply(ScaleReceipt { sequence: 1, result: Ok(s225) }));
+        assert!(state.apply(ScaleReceipt {
+            sequence: 2,
+            result: Ok(s150)
+        }));
+        assert!(!state.apply(ScaleReceipt {
+            sequence: 1,
+            result: Ok(s225)
+        }));
         assert_eq!(state.status(), ScaleStatus::Observed(s150));
-        assert!(state.apply(ScaleReceipt { sequence: 3, result: Err(ProbeFailure::Read) }));
+        assert!(state.apply(ScaleReceipt {
+            sequence: 3,
+            result: Err(ProbeFailure::Read)
+        }));
         assert_eq!(state.status(), ScaleStatus::Stale(s150, ProbeFailure::Read));
         assert_eq!(state.effective_scale(), Some(s150));
         assert!(state.enlarged() && state.stale());
-        assert!(state.apply(ScaleReceipt { sequence: 4, result: Ok(s225) }));
+        assert!(state.apply(ScaleReceipt {
+            sequence: 4,
+            result: Ok(s225)
+        }));
         assert_eq!(state.status(), ScaleStatus::Observed(s225));
-        assert!(!state.apply(ScaleReceipt { sequence: 5, result: Ok(s225) }));
-        assert!(!state.apply(ScaleReceipt { sequence: 4, result: Ok(s150) }));
-        assert!(state.apply(ScaleReceipt { sequence: 6, result: checked_factor(1.0) }));
+        assert!(!state.apply(ScaleReceipt {
+            sequence: 5,
+            result: Ok(s225)
+        }));
+        assert!(!state.apply(ScaleReceipt {
+            sequence: 4,
+            result: Ok(s150)
+        }));
+        assert!(state.apply(ScaleReceipt {
+            sequence: 6,
+            result: checked_factor(1.0)
+        }));
         assert!(!state.enlarged());
         for bad in [0.99, 2.26, f64::NAN, f64::INFINITY] {
             assert_eq!(checked_factor(bad), Err(ProbeFailure::InvalidFactor));

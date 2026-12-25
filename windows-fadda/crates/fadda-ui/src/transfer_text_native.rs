@@ -2,9 +2,13 @@
 //! The live feature is not activated by the provider until full UX coverage is verified.
 
 use super::*;
-use crate::transfer_text_flow::{MeasureRequest, TextMeasurement, TextScale, TransferTextRole, TransferTextStyle};
+use crate::transfer_text_flow::{
+    MeasureRequest, TextMeasurement, TextScale, TransferTextRole, TransferTextStyle,
+};
 use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE;
-use windows::Win32::Graphics::DirectWrite::{IDWriteTextLayout, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteTextLayout, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
+};
 
 const INK_PAD: f32 = 6.0;
 const INK_MARGIN: f32 = 0.5;
@@ -280,7 +284,13 @@ impl NativeTransferFrame {
         let mut runs = Vec::new();
         let mut scene = if let Some(scale) = scale {
             crate::layout::build_transfer_scene_with_measurement_policy(
-                state, width, height, hovered, pressed, scale, !stale,
+                state,
+                width,
+                height,
+                hovered,
+                pressed,
+                scale,
+                !stale,
                 &mut |request| {
                     if reject_role == Some(request.role) {
                         return None;
@@ -296,9 +306,13 @@ impl NativeTransferFrame {
         };
         // Only the enlarged snapshot pilot uses stale scale for continuity.
         // Its prior reviewed geometry is not fresh permission to write.
-        if stale && scale.is_some_and(|s| Some(s) != TextScale::from_percent(100.0))
-            && state.tab == ActiveTab::Transfer {
-            scene.hits.retain(|hit| !is_transfer_safety_action(&hit.action));
+        if stale
+            && scale.is_some_and(|s| Some(s) != TextScale::from_percent(100.0))
+            && state.tab == ActiveTab::Transfer
+        {
+            scene
+                .hits
+                .retain(|hit| !is_transfer_safety_action(&hit.action));
         }
         Self { scene, runs }
     }
@@ -309,11 +323,18 @@ impl NativeTransferFrame {
         rt: &ID2D1RenderTarget,
         brush: &ID2D1SolidColorBrush,
     ) -> bool {
-        let Some(prepared) = self.scene.cmds.iter().filter_map(|cmd| match cmd {
-            DrawCmd::MeasuredTransferText { text, rect, style, .. } =>
-                Some(matching_run(&self.runs, text, *rect, *style)),
-            _ => None,
-        }).collect::<Option<Vec<_>>>() else {
+        let Some(prepared) = self
+            .scene
+            .cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::MeasuredTransferText {
+                    text, rect, style, ..
+                } => Some(matching_run(&self.runs, text, *rect, *style)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
             return false;
         };
         if prepared.is_empty() {
@@ -321,11 +342,21 @@ impl NativeTransferFrame {
         }
         let mut checked = prepared.into_iter();
         let mut valid = true;
-        let mut draw = |target: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, text: &str,
-            rect: Rect, style: TransferTextStyle, color: Color| {
-            let Some(run) = checked.next() else { valid = false; return; };
-            if run.text != text || run.style != style
-                || (run.outer_w - rect.w).abs() > EPS || (run.outer_h - rect.h).abs() > EPS {
+        let mut draw = |target: &ID2D1RenderTarget,
+                        brush: &ID2D1SolidColorBrush,
+                        text: &str,
+                        rect: Rect,
+                        style: TransferTextStyle,
+                        color: Color| {
+            let Some(run) = checked.next() else {
+                valid = false;
+                return;
+            };
+            if run.text != text
+                || run.style != style
+                || (run.outer_w - rect.w).abs() > EPS
+                || (run.outer_h - rect.h).abs() > EPS
+            {
                 valid = false;
                 return;
             }
@@ -337,7 +368,11 @@ impl NativeTransferFrame {
 }
 
 pub(super) fn is_transfer_safety_action(action: &UiAction) -> bool {
-    matches!(action,
-        UiAction::ConfirmArchiveTarget(_) | UiAction::CreatePersonalBackup(_)
-        | UiAction::RestoreBackup(_, _) | UiAction::RescueOfflineProfile(_))
+    matches!(
+        action,
+        UiAction::ConfirmArchiveTarget(_)
+            | UiAction::CreatePersonalBackup(_)
+            | UiAction::RestoreBackup(_, _)
+            | UiAction::RescueOfflineProfile(_)
+    )
 }
