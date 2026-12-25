@@ -1,13 +1,11 @@
 //! Private read-only WinGet review projection. The native route is admitted
 //! only by an explicit cfg(test) fixture. There is no actual picker, IO,
 //! worker, install, transfer, or source lookup.
+#[cfg(test)]
+use fadda_mover::{review_winget_export_bytes, WinGetReviewError, MAX_WINGET_EXPORT_REVIEW_BYTES};
 use fadda_mover::{
     WinGetDeclaredChannel, WinGetDeclaredScope, WinGetDeclaredVersion, WinGetNextReview,
     WinGetPackageReview, WinGetReviewEvidence, WinGetReviewPlan, WinGetWarningDeclaration,
-};
-#[cfg(test)]
-use fadda_mover::{
-    review_winget_export_bytes, WinGetReviewError, MAX_WINGET_EXPORT_REVIEW_BYTES,
 };
 use std::sync::Arc;
 
@@ -75,7 +73,10 @@ enum Failure {
 #[cfg_attr(not(test), allow(dead_code))]
 enum Phase {
     Empty,
-    Choosing { ticket: u64, prior: Option<Ready> },
+    Choosing {
+        ticket: u64,
+        prior: Option<Ready>,
+    },
     Pending {
         ticket: u64,
         binding: InputBinding,
@@ -94,7 +95,10 @@ pub(crate) struct WinGetReviewPane {
 
 impl Default for WinGetReviewPane {
     fn default() -> Self {
-        Self { serial: 0, phase: Phase::Empty }
+        Self {
+            serial: 0,
+            phase: Phase::Empty,
+        }
     }
 }
 
@@ -135,7 +139,10 @@ impl WinGetReviewPane {
 
     #[cfg(test)]
     pub(crate) fn begin_injected_selection(&mut self) -> Option<u64> {
-        if matches!(self.phase, Phase::Choosing { .. } | Phase::Pending { .. } | Phase::Exhausted) {
+        if matches!(
+            self.phase,
+            Phase::Choosing { .. } | Phase::Pending { .. } | Phase::Exhausted
+        ) {
             return None;
         }
         let Some(ticket) = self.serial.checked_add(1) else {
@@ -153,12 +160,19 @@ impl WinGetReviewPane {
 
     #[cfg(test)]
     pub(crate) fn cancel_injected_selection(&mut self, ticket: u64) -> bool {
-        let Phase::Choosing { ticket: expected, prior } = &self.phase else {
+        let Phase::Choosing {
+            ticket: expected,
+            prior,
+        } = &self.phase
+        else {
             return false;
         };
         if *expected == ticket {
             self.phase = match prior {
-                Some(ready) => Phase::Ready(Ready { ticket, ..ready.clone() }),
+                Some(ready) => Phase::Ready(Ready {
+                    ticket,
+                    ..ready.clone()
+                }),
                 None => Phase::Empty,
             };
             true
@@ -181,24 +195,44 @@ impl WinGetReviewPane {
             self.phase = Phase::Failed(Failure::TooLarge);
             return None;
         }
-        self.phase = Phase::Pending { ticket, binding: InputBinding::of(&bytes), warnings };
-        Some(InjectedRequest { ticket, warnings, bytes })
+        self.phase = Phase::Pending {
+            ticket,
+            binding: InputBinding::of(&bytes),
+            warnings,
+        };
+        Some(InjectedRequest {
+            ticket,
+            warnings,
+            bytes,
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn complete_injected(&mut self, reply: InjectedReply) -> bool {
-        let Phase::Pending { ticket, binding, warnings } = &self.phase else {
+        let Phase::Pending {
+            ticket,
+            binding,
+            warnings,
+        } = &self.phase
+        else {
             return false;
         };
         if *ticket != reply.ticket || *warnings != reply.warnings || *binding != reply.binding {
             return false;
         }
         self.phase = match reply.result {
-            Ok(plan) if plan.rows().len() <= MAX_ROWS
-                && plan.warning_declaration() == reply.warnings
-                && plan.export_coverage() == WinGetReviewEvidence::ExportOnlyNotComplete
-                && plan.manifest_authentication() == WinGetReviewEvidence::NotVerified => {
-                Phase::Ready(Ready { ticket: reply.ticket, plan: Arc::new(plan), page: 0, detail: None })
+            Ok(plan)
+                if plan.rows().len() <= MAX_ROWS
+                    && plan.warning_declaration() == reply.warnings
+                    && plan.export_coverage() == WinGetReviewEvidence::ExportOnlyNotComplete
+                    && plan.manifest_authentication() == WinGetReviewEvidence::NotVerified =>
+            {
+                Phase::Ready(Ready {
+                    ticket: reply.ticket,
+                    plan: Arc::new(plan),
+                    page: 0,
+                    detail: None,
+                })
             }
             Ok(_) => Phase::Failed(Failure::Contract),
             Err(WinGetReviewError::InputTooLarge) => Phase::Failed(Failure::TooLarge),
@@ -217,7 +251,9 @@ impl WinGetReviewPane {
 
     pub(crate) fn allowed(&self, control: ReviewControl) -> bool {
         match control {
-            ReviewControl::Clear(ticket) => ticket == self.ticket() && !matches!(self.phase, Phase::Empty),
+            ReviewControl::Clear(ticket) => {
+                ticket == self.ticket() && !matches!(self.phase, Phase::Empty)
+            }
             ReviewControl::Previous(ticket, page) => matches!(&self.phase, Phase::Ready(ready)
                 if ready.ticket == ticket && ready.page == page && ready.page > 0),
             ReviewControl::Next(ticket, page) => matches!(&self.phase, Phase::Ready(ready)
@@ -237,7 +273,9 @@ impl WinGetReviewPane {
             self.retire();
             return Some(ReviewEffect::ResetScroll);
         }
-        let Phase::Ready(ready) = &mut self.phase else { return None };
+        let Phase::Ready(ready) = &mut self.phase else {
+            return None;
+        };
         match control {
             ReviewControl::Previous(..) => {
                 ready.page -= 1;
@@ -270,7 +308,9 @@ impl WinGetReviewPane {
             page: None,
             rows: Vec::new(),
             detail: None,
-            clear: self.allowed(ReviewControl::Clear(ticket)).then_some(ReviewControl::Clear(ticket)),
+            clear: self
+                .allowed(ReviewControl::Clear(ticket))
+                .then_some(ReviewControl::Clear(ticket)),
             previous: None,
             next: None,
             ticket,
@@ -290,10 +330,19 @@ impl WinGetReviewPane {
                 view.warning = Some(warning_copy(ready.plan.warning_declaration()));
                 let start = ready.page * PAGE_SIZE;
                 let end = (start + PAGE_SIZE).min(count);
-                view.rows = ready.plan.rows()[start..end].iter().enumerate()
-                    .map(|(offset,row)| RowProjection { index: start + offset, row }).collect();
+                view.rows = ready.plan.rows()[start..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, row)| RowProjection {
+                        index: start + offset,
+                        row,
+                    })
+                    .collect();
                 view.detail = ready.detail.filter(|&i| (start..end).contains(&i));
-                for control in [ReviewControl::Previous(ticket,ready.page), ReviewControl::Next(ticket,ready.page)] {
+                for control in [
+                    ReviewControl::Previous(ticket, ready.page),
+                    ReviewControl::Next(ticket, ready.page),
+                ] {
                     if self.allowed(control) {
                         match control {
                             ReviewControl::Previous(..) => view.previous = Some(control),
@@ -305,7 +354,7 @@ impl WinGetReviewPane {
                 if count == 0 {
                     "مفيش عناصر مُعلنة في الملف؛ ده مش دليل إن الجهاز مفيهوش برامج."
                 } else {
-                    view.page = Some((ready.page + 1,pages));
+                    view.page = Some((ready.page + 1, pages));
                     "العناصر المُعلنة للمراجعة فقط."
                 }
             }
@@ -315,11 +364,20 @@ impl WinGetReviewPane {
 }
 
 fn warning_copy(declaration: WinGetWarningDeclaration) -> String {
-    let count = |value: Option<u64>| value.map_or_else(|| "غير معروف".to_owned(), |n| n.to_string());
+    let count =
+        |value: Option<u64>| value.map_or_else(|| "غير معروف".to_owned(), |n| n.to_string());
     match declaration {
-        WinGetWarningDeclaration::NotProvided => "عدد التحذيرات والبرامج غير المطابقة: غير معروف.".into(),
-        WinGetWarningDeclaration::CallerDeclared { warning_count, unmatched_application_count } =>
-            format!("حسب ما أدخلته: التحذيرات {}، البرامج غير المطابقة {}. القائمة مش حصر كامل.", count(warning_count), count(unmatched_application_count)),
+        WinGetWarningDeclaration::NotProvided => {
+            "عدد التحذيرات والبرامج غير المطابقة: غير معروف.".into()
+        }
+        WinGetWarningDeclaration::CallerDeclared {
+            warning_count,
+            unmatched_application_count,
+        } => format!(
+            "حسب ما أدخلته: التحذيرات {}، البرامج غير المطابقة {}. القائمة مش حصر كامل.",
+            count(warning_count),
+            count(unmatched_application_count)
+        ),
     }
 }
 
@@ -327,7 +385,7 @@ pub(crate) struct Projection<'a> {
     pub(crate) headline: &'static str,
     pub(crate) count: Option<usize>,
     pub(crate) warning: Option<String>,
-    pub(crate) page: Option<(usize,usize)>,
+    pub(crate) page: Option<(usize, usize)>,
     pub(crate) rows: Vec<RowProjection<'a>>,
     pub(crate) detail: Option<usize>,
     pub(crate) clear: Option<ReviewControl>,
@@ -428,16 +486,21 @@ impl<'a> RowProjection<'a> {
     }
 }
 
-
 #[cfg(test)]
 pub(crate) fn fixture_bytes(count: usize) -> Vec<u8> {
     let rows = (0..count)
         .map(|i| format!(r#"{{"PackageIdentifier":"Example.App{i:04}","Version":"1.0"}}"#))
-        .collect::<Vec<_>>().join(",");
-    let group = if count == 0 { String::new() } else {
-        format!(r#"{{"SourceDetails":{{"Name":"مصدر مُعلن","Identifier":"Example.Source","Argument":"PRIVATE_SYNTHETIC","Type":"Microsoft.PreIndexed.Package"}},"Packages":[{rows}]}}"#)
+        .collect::<Vec<_>>()
+        .join(",");
+    let group = if count == 0 {
+        String::new()
+    } else {
+        format!(
+            r#"{{"SourceDetails":{{"Name":"مصدر مُعلن","Identifier":"Example.Source","Argument":"PRIVATE_SYNTHETIC","Type":"Microsoft.PreIndexed.Package"}},"Packages":[{rows}]}}"#
+        )
     };
-    format!(r#"{{"$schema":"https://aka.ms/winget-packages.schema.2.0.json","Sources":[{group}]}}"#).into_bytes()
+    format!(r#"{{"$schema":"https://aka.ms/winget-packages.schema.2.0.json","Sources":[{group}]}}"#)
+        .into_bytes()
 }
 
 #[cfg(test)]
@@ -474,20 +537,23 @@ mod tests {
         let request = begin(&mut pane, fixture_bytes(23));
         let ticket = request.ticket;
         pane.complete_injected(request.parse());
-        assert!(pane.act(ReviewControl::Next(ticket,0)).is_some());
-        assert!(pane.act(ReviewControl::Row(ticket,22)).is_some());
-        assert!(pane.act(ReviewControl::Next(ticket,0)).is_none());
+        assert!(pane.act(ReviewControl::Next(ticket, 0)).is_some());
+        assert!(pane.act(ReviewControl::Row(ticket, 22)).is_some());
+        assert!(pane.act(ReviewControl::Next(ticket, 0)).is_none());
         let fresh = pane.begin_injected_selection().unwrap();
         assert!(pane.projection().rows.is_empty());
         pane.cancel_injected_selection(ticket);
         assert!(pane.projection().rows.is_empty());
         pane.cancel_injected_selection(fresh);
         let view = pane.projection();
-        assert_eq!(view.page, Some((2,2)));
+        assert_eq!(view.page, Some((2, 2)));
         assert_eq!(view.detail, Some(22));
         assert_eq!(view.ticket, fresh);
-        assert!(pane.act(ReviewControl::Row(ticket,22)).is_none());
-        assert_eq!(pane.act(ReviewControl::Row(fresh,22)), Some(ReviewEffect::CloseDetail));
+        assert!(pane.act(ReviewControl::Row(ticket, 22)).is_none());
+        assert_eq!(
+            pane.act(ReviewControl::Row(fresh, 22)),
+            Some(ReviewEffect::CloseDetail)
+        );
     }
 
     #[test]
@@ -511,13 +577,18 @@ mod tests {
         let request = begin(&mut pane, fixture_bytes(1));
         pane.complete_injected(request.parse());
         let ticket = pane.begin_injected_selection().unwrap();
-        assert!(pane.accept_injected_bytes(ticket, vec![b' '; MAX_WINGET_EXPORT_REVIEW_BYTES+1], WARN).is_none());
+        assert!(pane
+            .accept_injected_bytes(ticket, vec![b' '; MAX_WINGET_EXPORT_REVIEW_BYTES + 1], WARN)
+            .is_none());
         assert!(pane.projection().rows.is_empty());
         assert!(pane.projection().headline.contains("حد المراجعة"));
         let request = begin(&mut pane, b"INVALID_SYNTHETIC_MARKER".to_vec());
         pane.complete_injected(request.parse());
         assert!(pane.projection().headline.contains("غير صالح"));
-        assert!(!pane.projection().headline.contains("INVALID_SYNTHETIC_MARKER"));
+        assert!(!pane
+            .projection()
+            .headline
+            .contains("INVALID_SYNTHETIC_MARKER"));
         assert!(pane.projection().count.is_none());
     }
 
@@ -536,16 +607,16 @@ mod tests {
             assert!(pane.act(next).is_some());
             assert!(pane.act(next).is_none());
         }
-        assert_eq!(seen,(0..MAX_ROWS).collect::<Vec<_>>());
+        assert_eq!(seen, (0..MAX_ROWS).collect::<Vec<_>>());
     }
 
     #[test]
     fn zero_declared_rows_and_unknown_warning_not_complete() {
         let mut pane = WinGetReviewPane::default();
-        let request = begin(&mut pane,fixture_bytes(0));
+        let request = begin(&mut pane, fixture_bytes(0));
         pane.complete_injected(request.parse());
         let view = pane.projection();
-        assert_eq!(view.count,Some(0));
+        assert_eq!(view.count, Some(0));
         assert!(view.page.is_none() && view.rows.is_empty());
         assert!(view.headline.contains("مش دليل"));
         assert!(view.warning.unwrap().contains("غير معروف"));
@@ -554,9 +625,12 @@ mod tests {
 
     #[test]
     fn ticket_exhaustion_never_reuses_generation() {
-        let mut pane = WinGetReviewPane { serial: u64::MAX-1, phase: Phase::Empty };
+        let mut pane = WinGetReviewPane {
+            serial: u64::MAX - 1,
+            phase: Phase::Empty,
+        };
         let ticket = pane.begin_injected_selection().unwrap();
-        assert_eq!(ticket,u64::MAX);
+        assert_eq!(ticket, u64::MAX);
         pane.cancel_injected_selection(ticket);
         assert!(pane.begin_injected_selection().is_none());
         pane.retire();

@@ -1463,9 +1463,13 @@ impl AppState {
 
     pub(crate) fn winget_review_enabled(&self) -> bool {
         #[cfg(test)]
-        { self.winget_review_fixture_enabled }
+        {
+            self.winget_review_fixture_enabled
+        }
         #[cfg(not(test))]
-        { false }
+        {
+            false
+        }
     }
 
     pub(crate) fn in_winget_review(&self) -> bool {
@@ -1481,7 +1485,9 @@ impl AppState {
 
     #[cfg(test)]
     pub(crate) fn begin_winget_review_fixture(&mut self) -> Option<u64> {
-        if !self.in_winget_review() { return None; }
+        if !self.in_winget_review() {
+            return None;
+        }
         let ticket = self.winget_review.begin_injected_selection()?;
         self.winget_review_fixture_scroll = Some((ticket, self.current_scroll()));
         self.set_current_scroll(0.0);
@@ -1492,24 +1498,38 @@ impl AppState {
     pub(crate) fn cancel_winget_review_fixture(&mut self, ticket: u64) {
         if self.in_winget_review() && self.winget_review.cancel_injected_selection(ticket) {
             if let Some((saved, offset)) = self.winget_review_fixture_scroll.take() {
-                if saved == ticket { self.set_current_scroll(offset); }
+                if saved == ticket {
+                    self.set_current_scroll(offset);
+                }
             }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn accept_winget_review_fixture(
-        &mut self, ticket: u64, bytes: Vec<u8>, warnings: fadda_mover::WinGetWarningDeclaration,
+        &mut self,
+        ticket: u64,
+        bytes: Vec<u8>,
+        warnings: fadda_mover::WinGetWarningDeclaration,
     ) -> Option<crate::winget_review_pane::InjectedRequest> {
-        if !self.in_winget_review() { return None; }
-        if self.winget_review_fixture_scroll.is_some_and(|(expected, _)| expected == ticket) {
+        if !self.in_winget_review() {
+            return None;
+        }
+        if self
+            .winget_review_fixture_scroll
+            .is_some_and(|(expected, _)| expected == ticket)
+        {
             self.winget_review_fixture_scroll = None;
         }
-        self.winget_review.accept_injected_bytes(ticket, bytes, warnings)
+        self.winget_review
+            .accept_injected_bytes(ticket, bytes, warnings)
     }
 
     #[cfg(test)]
-    pub(crate) fn complete_winget_review_fixture(&mut self, reply: crate::winget_review_pane::InjectedReply) {
+    pub(crate) fn complete_winget_review_fixture(
+        &mut self,
+        reply: crate::winget_review_pane::InjectedReply,
+    ) {
         if self.in_winget_review() && self.winget_review.complete_injected(reply) {
             self.set_current_scroll(0.0);
         }
@@ -1518,12 +1538,17 @@ impl AppState {
     /// Retire page-local review and reveal states without dropping loaded data.
     #[cfg(any(windows, test))]
     pub(crate) fn set_navigation_view(&mut self, tab: ActiveTab, transfer_subtab: TransferSubTab) {
-        let next_review = tab == ActiveTab::Transfer && transfer_subtab == TransferSubTab::WinGetReview;
-        if next_review && !self.winget_review_enabled() { return; }
+        let next_review =
+            tab == ActiveTab::Transfer && transfer_subtab == TransferSubTab::WinGetReview;
+        if next_review && !self.winget_review_enabled() {
+            return;
+        }
         if self.in_winget_review() != next_review {
             self.winget_review.retire();
             #[cfg(test)]
-            { self.winget_review_fixture_scroll = None; }
+            {
+                self.winget_review_fixture_scroll = None;
+            }
             self.scroll_offsets[ActiveTab::Transfer.index()] = 0.0;
         }
         if self.tab == ActiveTab::Cleaner && tab != ActiveTab::Cleaner {
