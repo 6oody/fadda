@@ -3310,6 +3310,37 @@ fn build_cleaner_smart_panel(
     y + card.h + 12.0
 }
 
+// For display only: the producer's Option still gates availability, but the
+// exact byte counts determine the label. Tiny positive shares must not
+// appear as zero, and rounded near-full shares must not appear complete.
+fn indexed_share_display(
+    row_bytes: u64,
+    reported_share: Option<f32>,
+    indexed_total_bytes: Option<u64>,
+) -> (String, Option<f64>) {
+    let Some(total) = indexed_total_bytes.filter(|&total| total != 0 && row_bytes <= total) else {
+        return ("غير متاح".into(), None);
+    };
+    if !reported_share.is_some_and(|share| share.is_finite() && (0.0..=100.0).contains(&share)) {
+        return ("غير متاح".into(), None);
+    }
+
+    let label = if row_bytes == 0 {
+        "0.0%".into()
+    } else if row_bytes == total {
+        "100.0%".into()
+    } else {
+        // Round to tenths of a percent in u128 before interpreting endpoints.
+        let tenths = (u128::from(row_bytes) * 1000 + u128::from(total) / 2) / u128::from(total);
+        match tenths {
+            0 => "<0.1%".into(),
+            1000 => ">99.9%".into(),
+            _ => format!("{}.{}%", tenths / 10, tenths % 10),
+        }
+    };
+    (label, Some(row_bytes as f64 / total as f64))
+}
+
 fn build_cleaner_tree_panel(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -3319,6 +3350,11 @@ fn build_cleaner_tree_panel(
 ) -> f32 {
     let p = b.p;
     let count = state.tree_nodes.len().min(120);
+    let indexed_total_bytes = state
+        .inventory
+        .as_ref()
+        .filter(|inv| inv.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+        .map(|inv| inv.total_bytes);
     let tracked_count = state
         .tree_tracked_count
         .filter(|&n| n >= state.tree_nodes.len());
@@ -3508,14 +3544,15 @@ fn build_cleaner_tree_panel(
             VAlign::Center,
             false,
         );
-        let indexed_share = node.pct_of_drive;
+        let (share_label, share_fraction) =
+            indexed_share_display(node.size_bytes, node.pct_of_drive, indexed_total_bytes);
         b.text(
-            indexed_share.map_or_else(|| "غير متاح".into(), |pct| format!("{pct:.1}%")),
+            share_label,
             Rect::new(row_rect.x + 92.0, ry + 28.0, 88.0, 18.0),
             11.0,
             TextWeight::Regular,
             p.muted,
-            indexed_share.is_none(),
+            share_fraction.is_none(),
             TextAlign::Left,
             VAlign::Center,
             false,
@@ -3541,13 +3578,20 @@ fn build_cleaner_tree_panel(
         );
         let bar_rect = Rect::new(mid_x, ry + 34.0, mid_w, 7.0);
         b.fill_rounded(bar_rect, 3.5, p.track);
-        if let Some(pct) = indexed_share.filter(|pct| *pct > 0.0) {
-            let fill_w = (bar_rect.w * (pct / 100.0)).clamp(4.0, bar_rect.w);
-            b.fill_rounded(
-                Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
-                3.5,
-                if pct >= 25.0 { p.warning_fg } else { p.accent },
-            );
+        if let Some(fraction) = share_fraction.filter(|fraction| *fraction > 0.0) {
+            // No minimum fill: a tiny share may be below a display pixel.
+            let fill_w = (f64::from(bar_rect.w) * fraction) as f32;
+            if fill_w > 0.0 {
+                b.fill_rounded(
+                    Rect::new(bar_rect.right() - fill_w, bar_rect.y, fill_w, bar_rect.h),
+                    3.5_f32.min(fill_w / 2.0),
+                    if fraction >= 0.25 {
+                        p.warning_fg
+                    } else {
+                        p.accent
+                    },
+                );
+            }
         }
 
         if node.is_dir && node.frn > 0 {
@@ -4783,6 +4827,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 Rect::new(hero.x + 16.0, hero.y + 100.0 + FIDELITY_ROW_H, 160.0, 36.0),
                 if state.transfer_busy {
                     "جارٍ العمل..."
+                } else if candidate.is_none() {
+                    "الوجهة غير جاهزة"
                 } else {
                     create_label
                 },
@@ -4813,17 +4859,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                if state.archive_refresh_pending() {
-                    "جارٍ تحديث الأقراص وقائمة النسخ..."
-                } else if !state.transfer_loaded && state.transfer_busy {
-                    "جارٍ تحميل قائمة النسخ..."
-                } else if count == 0 {
-                    "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
-                } else if reviewed.is_none() {
-                    "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
-                } else {
-                    "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
-                },
+                state.archive_list_guidance(),
                 right_line(38.0, 36.0),
                 13.0,
                 TextWeight::Regular,
@@ -8935,6 +8971,225 @@ mod tests {
     }
 
     #[test]
+    fn archive_guidance_distinguishes_receipts_and_pending_list_requests() {
+        use crate::state::{archive_test_drive, WorkerCmd, WorkerEvent};
+        use fadda_mover::{ArchiveRestoreError, BackupArchiveSummary, BackupOutcome};
+        use std::sync::mpsc;
+
+        const NOT_LOADED: &str = "قائمة النسخ لسه ما اتحمّلتش. اضغط تحديث الأقراص.";
+        const NOT_READY: &str = "قائمة النسخ لسه ما اتحمّلتش. بيانات الأقراص مش جاهزة.";
+        const LOAD: &str = "جارٍ تحميل قائمة النسخ...";
+        const WAIT: &str = "في انتظار ردّ العملية...";
+        const REFRESH: &str = "جارٍ تحديث الأقراص وقائمة النسخ...";
+        const EMPTY: &str = "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس.";
+        const FAIL_NONE: &str = "القائمة لسه ما وصلتش. جرّب تحديث الأقراص.";
+        const FAIL_PREVIOUS: &str = "التحديث ما اكتملش. دي آخر بيانات وصلتنا؛ حدّث الأقراص.";
+        const REJECTED: &str = "طلب تحميل قائمة النسخ ما اتبعتش.";
+        const LOST: &str = "تحميل القائمة ما اكتملش؛ الرد ما وصلش.";
+        const NO_TARGET: &str = "مفيش وجهة قابلة للاعتماد دلوقتي. حدّث الأقراص.";
+        const APPROVE: &str = "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل.";
+        const CHOOSE: &str = "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل.";
+        let labels = [
+            NOT_LOADED,
+            NOT_READY,
+            LOAD,
+            WAIT,
+            REFRESH,
+            EMPTY,
+            FAIL_NONE,
+            FAIL_PREVIOUS,
+            REJECTED,
+            LOST,
+            NO_TARGET,
+            APPROVE,
+            CHOOSE,
+            "مفيش وجهة قابلة للاعتماد دلوقتي.",
+            "التحديث ما اكتملش. دي آخر بيانات وصلتنا.",
+            "القائمة لسه ما وصلتش.",
+        ];
+        let assert_guidance = |st: &AppState, expected: &str| {
+            let scene = build_scene(st, 820.0, 720.0, None, None);
+            for label in labels {
+                let n = scene
+                    .cmds
+                    .iter()
+                    .filter(|cmd| {
+                        matches!(cmd,
+                            DrawCmd::Text { text, rtl: true, wrap: true, .. } if text == label
+                        )
+                    })
+                    .count();
+                assert_eq!(
+                    n,
+                    if label == expected { 1 } else { 0 },
+                    "{label}: expected {expected}"
+                );
+            }
+        };
+        let fresh = || {
+            let mut st = AppState::new(r"G:\Fixture".into(), false, false, false);
+            assert!(st.open_home_goal(HomeGoal::ArchiveFiles));
+            st
+        };
+        let ready = || {
+            let mut st = fresh();
+            st.apply_drives(
+                vec![archive_test_drive("C"), archive_test_drive("G")],
+                false,
+            );
+            st
+        };
+        let listing = || BackupArchiveSummary {
+            archive_path: PathBuf::from(r"G:\Fixture\backups\sample.faddabak"),
+            label: "نسخة تجريبية".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 12,
+        };
+        let result = || BackupOutcome {
+            archive_path: PathBuf::from(r"G:\Fixture\saved"),
+            files_processed: 1,
+            total_bytes: 12,
+            message_ar: "اكتملت العملية التجريبية.".into(),
+        };
+        let hub = |backups| WorkerEvent::TransferHubLoaded {
+            backups,
+            keys: vec![],
+        };
+        let fail_refresh = |st: &mut AppState| {
+            let (tx, rx) = mpsc::channel::<WorkerCmd>();
+            drop(rx);
+            st.request_transfer_hub_refresh(&tx);
+        };
+
+        // First Home navigation itself has received no list; don't silently show empty.
+        assert_guidance(&fresh(), NOT_READY);
+        let st = ready();
+        assert_guidance(&st, NOT_LOADED);
+        assert!(!st.transfer_loaded);
+        assert!(build_scene(&st, 820.0, 720.0, None, None)
+            .hits
+            .iter()
+            .any(|h| h.action == UiAction::RefreshTransferHub));
+
+        // Direct list send observed, and explicit receipt (even no visible rows).
+        let mut loading = ready();
+        loading.transfer_busy = true;
+        loading.note_transfer_hub_send(true);
+        assert_guidance(&loading, LOAD);
+        loading.apply_event(hub(vec![]));
+        assert_guidance(&loading, EMPTY);
+
+        // Direct send failure and loss of the worker reply are not loading or empty.
+        let mut rejected = ready();
+        rejected.transfer_busy = true;
+        rejected.note_transfer_hub_send(false);
+        assert_guidance(&rejected, REJECTED);
+        assert!(!rejected.note_transfer_hub_disconnect());
+        let mut lost = ready();
+        lost.transfer_busy = true;
+        lost.note_transfer_hub_send(true);
+        assert!(lost.note_transfer_hub_disconnect());
+        assert!(!lost.note_transfer_hub_disconnect());
+        assert_guidance(&lost, LOST);
+        // Presentation observation does not loosen the existing operational guard.
+        assert!(lost.transfer_busy && !lost.can_refresh_transfer_hub());
+
+        // Create from a Home goal can precede any hub request.
+        let mut create = ready();
+        create.confirm_archive_destination("G");
+        let (tx, rx) = mpsc::channel();
+        create.request_archive_operation(&tx, None, "G");
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::CreatePersonalBackup(d)) if d == "G"));
+        assert_guidance(&create, WAIT);
+        assert!(!create.transfer_loaded);
+        create.apply_event(WorkerEvent::BackupDone {
+            result: Ok(result()),
+            backups: vec![],
+        });
+        assert!(!create.transfer_loaded);
+        assert_guidance(&create, EMPTY);
+
+        // All three other list-bearing replies count even without a hub receipt.
+        for event in [
+            WorkerEvent::BackupDone {
+                result: Err("تجربة".into()),
+                backups: vec![listing()],
+            },
+            WorkerEvent::BackupRestored {
+                outcome: result(),
+                backups: vec![listing()],
+            },
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other("تجربة".into()),
+                backups: vec![listing()],
+            },
+        ] {
+            let mut st = ready();
+            st.apply_event(event);
+            assert!(!st.transfer_loaded);
+            assert_guidance(&st, APPROVE);
+            st.confirm_archive_destination("G");
+            assert_guidance(&st, CHOOSE);
+            st.apply_drives(vec![archive_test_drive("C")], false);
+            assert_guidance(&st, NO_TARGET);
+            let scene = build_scene(&st, 820.0, 720.0, None, None);
+            assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+                DrawCmd::Text { text, rtl: true, .. } if text == "الوجهة غير جاهزة")));
+            assert!(!scene.hits.iter().any(|h| matches!(
+                &h.action,
+                UiAction::ConfirmArchiveTarget(_)
+                    | UiAction::CreatePersonalBackup(_)
+                    | UiAction::RestoreBackup(_, _)
+            )));
+        }
+
+        // Refresh covers both inventory and list replies; failed refresh keeps prior list separate.
+        let mut refreshing = ready();
+        let (tx, rx) = mpsc::channel::<WorkerCmd>();
+        refreshing.request_transfer_hub_refresh(&tx);
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::RefreshDrives)));
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
+        assert_guidance(&refreshing, REFRESH);
+        refreshing.apply_event(WorkerEvent::Drives(vec![
+            archive_test_drive("C"),
+            archive_test_drive("G"),
+        ]));
+        assert_guidance(&refreshing, REFRESH);
+        refreshing.apply_event(hub(vec![listing()]));
+        assert_guidance(&refreshing, APPROVE);
+        fail_refresh(&mut refreshing);
+        assert_guidance(&refreshing, FAIL_PREVIOUS);
+        let mut never_received = ready();
+        fail_refresh(&mut never_received);
+        assert_guidance(&never_received, FAIL_NONE);
+
+        // A previous failed archive refresh remains visible even if a later
+        // inventory request leaves the refresh control disabled.
+        for (st, expected) in [
+            (&mut refreshing, "التحديث ما اكتملش. دي آخر بيانات وصلتنا."),
+            (&mut never_received, "القائمة لسه ما وصلتش."),
+        ] {
+            st.drives_busy = true;
+            assert!(!st.can_refresh_transfer_hub());
+            assert_guidance(st, expected);
+            // Restore fixture state; production behavior is unchanged.
+            st.drives_busy = false;
+        }
+
+        refreshing.transfer_subtab = TransferSubTab::LanTransfer;
+        let paused = build_scene(&refreshing, 820.0, 720.0, None, None);
+        assert!(paused.cmds.iter().any(|cmd| matches!(cmd,
+            DrawCmd::Text { text, .. } if text == LAN_RECEIVE_PAUSED_AR)));
+        assert!(!paused
+            .hits
+            .iter()
+            .any(|h| h.action == UiAction::StartLanReceive));
+        refreshing.transfer_subtab = TransferSubTab::BackupRestore;
+        assert_guidance(&refreshing, FAIL_PREVIOUS);
+    }
+
+    #[test]
     fn transfer_guides_first_backup_and_restores_only_listed_archives() {
         const SCOPE: &str = "مش لنقل ويندوز أو البرامج أو الإعدادات.";
         const CREATE_TITLE: &str = "اعمل نسخة من ملفاتك";
@@ -9065,13 +9320,16 @@ mod tests {
 
         state.transfer_loaded = false;
         state.transfer_busy = true;
+        state.note_transfer_hub_send(true);
         let loading = build(&state);
         text_rect(&loading, "جارٍ تحميل قائمة النسخ", true);
         assert!(pointer_target(&loading, &UiAction::CreatePersonalBackup("H".into())).is_none());
         assert!(pointer_target(&loading, &UiAction::RefreshTransferHub).is_none());
 
-        state.transfer_loaded = true;
-        state.transfer_busy = false;
+        state.apply_event(crate::state::WorkerEvent::TransferHubLoaded {
+            backups: vec![],
+            keys: vec![],
+        });
         let fake = list_path.join("sample.faddabak");
         state.backups.push(fadda_mover::BackupArchiveSummary {
             archive_path: fake.clone(),
@@ -9309,6 +9567,118 @@ mod tests {
         state.cleaner_subtab = CleanerSubTab::Tree;
         state.summary = None;
         assert_eq!(make_scene(&state).keyboard_activation(&back, false), None);
+    }
+
+    #[test]
+    fn indexed_share_display_preserves_unknown_and_exact_endpoints() {
+        let mib = 1_u64 << 20;
+        let tib = 1_u64 << 40;
+        let cases = [
+            (1, None, Some(1.0), "غير متاح"),
+            (mib, Some(tib), None, "غير متاح"),
+            (0, Some(0), Some(0.0), "غير متاح"),
+            (11, Some(10), Some(100.0), "غير متاح"),
+            (1, Some(10), Some(f32::NAN), "غير متاح"),
+            (1, Some(10), Some(-1.0), "غير متاح"),
+            (1, Some(10), Some(101.0), "غير متاح"),
+            (0, Some(tib), Some(0.0), "0.0%"),
+            (mib, Some(tib), Some(0.0), "<0.1%"),
+            (tib - mib, Some(tib), Some(100.0), ">99.9%"),
+            (u64::MAX - 1, Some(u64::MAX), Some(100.0), ">99.9%"),
+            (tib / 4, Some(tib), Some(25.0), "25.0%"),
+            (tib, Some(tib), Some(100.0), "100.0%"),
+            (u64::MAX, Some(u64::MAX), Some(100.0), "100.0%"),
+            (1, Some(3), Some(33.33333), "33.3%"),
+            (9994, Some(10000), Some(99.94), "99.9%"),
+            (1, Some(1000), Some(0.1), "0.1%"),
+            (5, Some(10000), Some(0.05), "0.1%"),
+        ];
+        for (bytes, total, reported, expected) in cases {
+            let (label, fraction) = indexed_share_display(bytes, reported, total);
+            assert_eq!(label, expected);
+            assert_eq!(fraction.is_none(), expected == "غير متاح");
+            if let Some(fraction) = fraction {
+                assert_eq!(fraction, bytes as f64 / total.unwrap() as f64);
+                assert!((0.0..=1.0).contains(&fraction));
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill() {
+        use fadda_core::{DriveInventoryReport, TreeNodeSummary};
+
+        let mib = 1_u64 << 20;
+        let tib = 1_u64 << 40;
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.cleaner_drive = "G".into();
+        let name = "مجلد طويل للملفات المفهرسة والبيانات التجريبية 123";
+        state.tree_nodes.push(TreeNodeSummary {
+            frn: 1,
+            parent_frn: 0,
+            name: name.into(),
+            full_path: PathBuf::from("fixture-row"),
+            size_bytes: mib,
+            pct_of_drive: Some(0.0),
+            file_count: 1,
+            is_dir: false,
+            mtime_secs: 0,
+        });
+        let palette = Palette::for_theme(state.theme);
+        for (width, track_width) in [(352.0, 110.0), (512.0, 270.0)] {
+            for (drive, label, expected_fill) in [
+                ("G", "<0.1%", Some(track_width / 1_048_576.0)),
+                ("H", "غير متاح", None),
+            ] {
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: drive.into(),
+                    total_bytes: tib,
+                    total_files: 2,
+                    total_dirs: 1,
+                    ..Default::default()
+                });
+                let mut b = Builder::new(palette, None, None);
+                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, width);
+                assert!(b.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, rtl, rect, .. }
+                        if text == label && *rtl == (drive == "H") && rect.w == 88.0
+                )));
+                assert!(b.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == name
+                )));
+                let track = b
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect { rect, color, .. }
+                            if rect.h == 7.0 && *color == palette.track =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("indexed share track");
+                assert_eq!(track.w, track_width);
+                let fills = b
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect {
+                            rect,
+                            color,
+                            radius,
+                        } if rect.h == 7.0 && *color == palette.accent => Some((rect.w, *radius)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(fill) = expected_fill {
+                    assert_eq!(fills, vec![(fill, fill / 2.0)]);
+                    assert!(fill < 0.001);
+                } else {
+                    assert!(fills.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

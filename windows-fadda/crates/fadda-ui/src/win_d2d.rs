@@ -1115,10 +1115,9 @@ impl WindowHost {
             }
             changed = true;
         };
-        if receive_error == std::sync::mpsc::TryRecvError::Disconnected
-            && self.state.handle_archive_refresh_disconnect()
-        {
-            changed = true;
+        if receive_error == std::sync::mpsc::TryRecvError::Disconnected {
+            changed |= self.state.handle_archive_refresh_disconnect();
+            changed |= self.state.note_transfer_hub_disconnect();
         }
         if self
             .state
@@ -1184,7 +1183,8 @@ impl WindowHost {
                         && !self.state.transfer_busy
                     {
                         self.state.transfer_busy = true;
-                        let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
+                        let accepted = self.cmd_tx.send(WorkerCmd::LoadTransferHub).is_ok();
+                        self.state.note_transfer_hub_send(accepted);
                     }
                 }
             }
@@ -1571,7 +1571,8 @@ impl WindowHost {
                 self.state.set_current_scroll(0.0);
                 if !self.state.transfer_loaded && !self.state.transfer_busy {
                     self.state.transfer_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::LoadTransferHub);
+                    let accepted = self.cmd_tx.send(WorkerCmd::LoadTransferHub).is_ok();
+                    self.state.note_transfer_hub_send(accepted);
                 }
             }
             UiAction::RefreshTransferHub => {

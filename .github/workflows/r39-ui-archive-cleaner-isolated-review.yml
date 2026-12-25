@@ -1,4 +1,4 @@
-name: R39 Archive and Cleaner isolated review
+name: R39 Archive and Cleaner combined review
 
 on:
   push:
@@ -9,18 +9,16 @@ permissions:
   contents: read
 
 jobs:
-  isolated-ui-review:
-    name: ${{ matrix.lane }} isolated MSVC review
+  combined-ui-review:
+    name: ${{ matrix.lane }} combined MSVC review
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - lane: archive
-            snapshot: ddcde7a063a8a3a062c2b09819d3a5d9d3a4baa9
-          - lane: cleaner
-            snapshot: 445f69bc78a274e7f7fd5a6c4a771041e93e58ac
+          - lane: combined
+            snapshot: ${{ github.sha }}
     defaults:
       run:
         working-directory: windows-fadda
@@ -59,21 +57,16 @@ jobs:
       - name: Require exact named tests
         shell: pwsh
         run: |
-          if ("${{ matrix.lane }}" -eq "archive") {
-            $names = @(
-              "layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests",
-              "layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives",
-              "state::tests::explicit_archive_refresh_holds_writes_until_inventory_and_list_replies",
-              "state::tests::archive_refresh_disconnect_does_not_reenable_a_stale_target",
-              "win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size"
-            )
-          } else {
-            $names = @(
-              "layout::tests::indexed_share_display_preserves_unknown_and_exact_endpoints",
-              "layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill",
-              "layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy"
-            )
-          }
+          $names = @(
+            "layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests",
+            "layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives",
+            "state::tests::explicit_archive_refresh_holds_writes_until_inventory_and_list_replies",
+            "state::tests::archive_refresh_disconnect_does_not_reenable_a_stale_target",
+            "win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size",
+            "layout::tests::indexed_share_display_preserves_unknown_and_exact_endpoints",
+            "layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill",
+            "layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy"
+          )
           foreach ($name in $names) {
             Write-Output "NAMED_TEST_BEGIN $name"
             $out = cargo test -p fadda-ui --lib $name -- --exact 2>&1

@@ -1135,6 +1135,16 @@ enum ArchiveOutcome {
     },
 }
 
+/// Presentation-only state of a hub-list request; never grants write authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+enum ArchiveListRequest {
+    Idle,
+    Pending,
+    EnqueueRejected,
+    ReplyLost,
+}
+
 /// Complete UI state rendered by the Direct2D layout engine.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -1195,6 +1205,9 @@ pub struct AppState {
     archive_confirmed_target: Option<String>,
     archive_refresh_in_flight: bool,
     archive_refresh_notice: Option<StatusBanner>,
+    // A list-bearing reply was received. An empty vector does not prove folder readability.
+    archive_list_received: bool,
+    archive_list_request: ArchiveListRequest,
     transfer_archive_outcome: Option<ArchiveOutcome>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
@@ -1287,6 +1300,8 @@ impl AppState {
             archive_confirmed_target: None,
             archive_refresh_in_flight: false,
             archive_refresh_notice: None,
+            archive_list_received: false,
+            archive_list_request: ArchiveListRequest::Idle,
             transfer_archive_outcome: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
@@ -1469,12 +1484,77 @@ impl AppState {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn note_transfer_hub_send(&mut self, accepted: bool) {
+        self.archive_list_request = if accepted {
+            ArchiveListRequest::Pending
+        } else {
+            ArchiveListRequest::EnqueueRejected
+        };
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn note_transfer_hub_disconnect(&mut self) -> bool {
+        if self.archive_list_request != ArchiveListRequest::Pending {
+            return false;
+        }
+        self.archive_list_request = ArchiveListRequest::ReplyLost;
+        true
+    }
+
+    pub(crate) fn archive_list_guidance(&self) -> &'static str {
+        if self.archive_refresh_pending() {
+            return "جارٍ تحديث الأقراص وقائمة النسخ...";
+        }
+        match self.archive_list_request {
+            ArchiveListRequest::Pending => return "جارٍ تحميل قائمة النسخ...",
+            ArchiveListRequest::EnqueueRejected => return "طلب تحميل قائمة النسخ ما اتبعتش.",
+            ArchiveListRequest::ReplyLost => return "تحميل القائمة ما اكتملش؛ الرد ما وصلش.",
+            ArchiveListRequest::Idle => {}
+        }
+        if self.transfer_busy {
+            return "في انتظار ردّ العملية...";
+        }
+        // transfer_loaded itself is also a receipt of a hub reply (including demo fixtures).
+        let received = self.archive_list_received || self.transfer_loaded;
+        if self.displayed_archive_refresh_notice().is_some() {
+            return match (received, self.can_refresh_transfer_hub()) {
+                (true, true) => "التحديث ما اكتملش. دي آخر بيانات وصلتنا؛ حدّث الأقراص.",
+                (true, false) => "التحديث ما اكتملش. دي آخر بيانات وصلتنا.",
+                (false, true) => "القائمة لسه ما وصلتش. جرّب تحديث الأقراص.",
+                (false, false) => "القائمة لسه ما وصلتش.",
+            };
+        }
+        if !received {
+            return if self.can_refresh_transfer_hub() {
+                "قائمة النسخ لسه ما اتحمّلتش. اضغط تحديث الأقراص."
+            } else {
+                "قائمة النسخ لسه ما اتحمّلتش. بيانات الأقراص مش جاهزة."
+            };
+        }
+        if self.backups.is_empty() {
+            // This describes visible rows only, not an empty/readable directory.
+            "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
+        } else if self.archive_suggested_target().is_none() {
+            if self.can_refresh_transfer_hub() {
+                "مفيش وجهة قابلة للاعتماد دلوقتي. حدّث الأقراص."
+            } else {
+                "مفيش وجهة قابلة للاعتماد دلوقتي."
+            }
+        } else if self.archive_reviewed_target().is_none() {
+            "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
+        } else {
+            "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
+        }
+    }
+
+    #[cfg(any(windows, test))]
     fn fail_archive_refresh(&mut self) {
         if std::mem::take(&mut self.archive_refresh_in_flight) {
             self.drives_busy = false;
             self.transfer_busy = false;
         }
         self.archive_confirmed_target = None;
+        self.archive_list_request = ArchiveListRequest::Idle;
         // A list refresh is not an archive write. Keep its failure independent
         // from the last completed Create/Restore result and recorded byte count.
         self.archive_refresh_notice = Some(StatusBanner {
@@ -1499,7 +1579,9 @@ impl AppState {
             self.drives_busy = true;
             self.archive_refresh_in_flight = true;
         }
-        if tx.send(WorkerCmd::LoadTransferHub).is_ok() {
+        let accepted = tx.send(WorkerCmd::LoadTransferHub).is_ok();
+        self.note_transfer_hub_send(accepted);
+        if accepted {
             self.transfer_busy = true;
             if archive {
                 self.archive_refresh_notice = None;
@@ -2171,11 +2253,18 @@ impl AppState {
                 self.transfer_busy = false;
                 self.archive_refresh_in_flight = false;
                 self.transfer_loaded = true;
+                self.archive_list_received = true;
+                self.archive_list_request = ArchiveListRequest::Idle;
                 self.backups = backups;
                 self.product_keys = keys;
             }
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
+                self.archive_list_received = true;
+                // Only a matching hub reply retires an outstanding hub-list request.
+                if self.archive_list_request != ArchiveListRequest::Pending {
+                    self.archive_list_request = ArchiveListRequest::Idle;
+                }
                 self.backups = backups;
                 self.transfer_archive_logical_bytes =
                     result.as_ref().ok().map(|out| out.total_bytes);
@@ -2195,6 +2284,11 @@ impl AppState {
             }
             WorkerEvent::BackupRestored { outcome, backups } => {
                 self.transfer_busy = false;
+                self.archive_list_received = true;
+                // Only a matching hub reply retires an outstanding hub-list request.
+                if self.archive_list_request != ArchiveListRequest::Pending {
+                    self.archive_list_request = ArchiveListRequest::Idle;
+                }
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = Some(outcome.total_bytes);
                 self.transfer_archive_outcome =
@@ -2206,6 +2300,11 @@ impl AppState {
             }
             WorkerEvent::BackupRestoreFailed { error, backups } => {
                 self.transfer_busy = false;
+                self.archive_list_received = true;
+                // Only a matching hub reply retires an outstanding hub-list request.
+                if self.archive_list_request != ArchiveListRequest::Pending {
+                    self.archive_list_request = ArchiveListRequest::Idle;
+                }
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = None;
                 self.transfer_archive_outcome = Some(match error {
