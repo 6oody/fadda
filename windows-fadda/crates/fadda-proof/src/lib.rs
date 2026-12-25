@@ -28,6 +28,10 @@ mod cargo_cache_review_regression;
 mod gpucache_review_regression;
 #[cfg(test)]
 mod rdp_bitmap_review_regression;
+#[cfg(test)]
+mod component_crx_review_regression;
+#[cfg(test)]
+mod electron_cacheddata_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -133,7 +137,8 @@ const CLOUD_CACHESTORAGE_APPS: &[&str] = &[
     "\\claude\\",
 ];
 
-/// Electron / VS Code-family apps whose `CachedData` holds V8 bytecode snapshots regenerated on launch.
+/// Legacy Electron IDE CachedData-shaped paths; not proof of the actual owner,
+/// current product version, activity, compatible retained source or rebuild cost.
 const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
     "\\appdata\\roaming\\code\\",
     "\\appdata\\roaming\\antigravity ide\\",
@@ -211,8 +216,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "chromium_component_crx_cache",
         owner: "Chromium/WebView2",
         path_contains: "\\component_crx_cache",
-        reason_ar: "كاش حزم تحديثات مكونات Chromium، بيتحمل تاني عند الحاجة",
-        reason_en: "Chromium component updater CRX archive cache, re-downloaded on demand",
+        reason_ar: "مسار يشبه كاش حزم CRX لتحديث مكونات Chromium؛ للمراجعة فقط. قد يلزم الاحتفاظ بالحزم لتحديث جارٍ أو تحديث تفاضلي؛ الملكية والاستخدام الحالي والحاجة للاحتفاظ بالحزم وتوافر المصدر وتكلفة التنزيل غير متحققة.",
+        reason_en: "Chromium component updater CRX archive cache-shaped path; review only. Packages may be retained for current or differential updates; ownership, activity, retention needs, source availability, and download bandwidth cost are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -471,8 +476,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "electron_cacheddata",
         owner: "VS Code / Electron IDE",
         path_contains: "\\cacheddata",
-        reason_ar: "كاش بيانات V8 المترجمة للـ IDE، بيتبني تاني تلقائي",
-        reason_en: "Electron IDE CachedData bytecode cache, rebuilt automatically",
+        reason_ar: "مسار يشبه كاش بيانات V8 المترجمة للـ IDE؛ للمراجعة فقط. قد يسرّع بدء التشغيل؛ الملكية والإصدار والاستخدام الحالي وتوافر المصدر المتوافق وتكلفة إعادة البناء غير متحققة.",
+        reason_en: "Electron IDE CachedData-shaped code cache; review only. It may improve startup; ownership, version, activity, compatible retained source, and rebuild cost are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -759,6 +764,16 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         || (norm.contains("\\appdata\\local\\microsoft\\terminal server client\\cache")
             && RebuildProof::match_rule_norm(norm)
                 .is_some_and(|rule| rule.id == "win_rdp_bitmap_cache"))
+        // Component CRX archives may be current or differential update inputs.
+        // Preserve the actual first-match owner category and withhold proof.
+        || (norm.contains("\\component_crx_cache")
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| rule.id == "chromium_component_crx_cache"))
+        // Owner-selected current IDE version and compatible source must be known.
+        // Preserve the actual first-match owner category and withhold proof.
+        || (norm.contains("\\cacheddata")
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| rule.id == "electron_cacheddata"))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
@@ -770,6 +785,8 @@ fn rule_requires_review(rule: &RebuildRule) -> bool {
                 | "pip_cache"
                 | "cargo_cache"
                 | "win_rdp_bitmap_cache"
+                | "chromium_component_crx_cache"
+                | "electron_cacheddata"
                 | "firefox_cache2"
                 | "cloud_app_cachestorage"
                 | "chromium_cache_data"
@@ -2954,7 +2971,6 @@ mod tests {
         let nr = NetRefVerdict::default();
 
         let safe_cases = [
-            "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
             "C:\\Users\\bodyz\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Default\\Service Worker\\ScriptCache",
             "C:\\Users\\bodyz\\AppData\\Local\\Chromium\\User Data\\Default\\Shared Dictionary\\cache",
         ];
@@ -2976,6 +2992,22 @@ mod tests {
             );
             assert!(tok.is_none());
         }
+
+        // Retained component archives may be current/differential update inputs.
+        // Preserve the prior C: refusal, but the exact lexical category is Review.
+        let review_crx = Path::new(
+            "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
+        );
+        let (class_crx, rule_crx) =
+            RebuildProof::classify_path_rules(review_crx, Some(&ai), &nr);
+        assert_eq!(class_crx, VerdictTier::Review);
+        assert_eq!(
+            rule_crx.map(|rule| rule.id),
+            Some("chromium_component_crx_cache")
+        );
+        let (tier_crx, tok_crx, _) = RebuildProof::evaluate_and_mint(review_crx, Some(&ai), &nr);
+        assert_eq!(tier_crx, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_crx.is_none());
 
         // Existing HTTP Cache_Data lexical examples are now review-only.
         // All original C: guard denials and non-HTTP rule controls remain.
