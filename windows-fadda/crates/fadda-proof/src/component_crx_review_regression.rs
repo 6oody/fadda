@@ -10,14 +10,18 @@ use std::cell::Cell;
 
 const ROOT: &str = r"g:\users\fixture\appdata\local\microsoft\edge\user data\component_crx_cache";
 const SPOTIFY: &str = r"g:\users\fixture\appdata\local\spotify\component_crx_cache";
-const NESTED: &str = r"g:\users\fixture\appdata\local\microsoft\edge\user data\component_crx_cache\archive";
+const NESTED: &str =
+    r"g:\users\fixture\appdata\local\microsoft\edge\user data\component_crx_cache\archive";
 const LOOKALIKE: &str = r"g:\users\fixture\appdata\local\sceneapp\component_crx_cache-backup";
 const COMPETING: &str = r"g:\users\fixture\appdata\local\d3dscache";
 const EARLIER: &str = r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content\ordinary\appdata\local\sceneapp\component_crx_cache";
-const EARLIER_RDP: &str = r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\component_crx_cache";
-const EARLIER_HTTP: &str = r"g:\users\fixture\appdata\roaming\code\cache\cache_data\component_crx_cache";
+const EARLIER_RDP: &str =
+    r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\component_crx_cache";
+const EARLIER_HTTP: &str =
+    r"g:\users\fixture\appdata\roaming\code\cache\cache_data\component_crx_cache";
 const EARLIER_TEMP: &str = r"g:\users\fixture\appdata\local\temp\ordinary\component_crx_cache";
-const LATER_CARGO: &str = r"g:\users\fixture\appdata\local\sceneapp\component_crx_cache\ordinary\.cargo\registry\cache";
+const LATER_CARGO: &str =
+    r"g:\users\fixture\appdata\local\sceneapp\component_crx_cache\ordinary\.cargo\registry\cache";
 const LATER_GPU: &str = r"g:\users\fixture\appdata\local\sceneapp\component_crx_cache\gpucache";
 const NOW: u64 = 1_706_000_000;
 const DAY: u64 = 86_400;
@@ -277,8 +281,16 @@ fn component_crx_unrelated_controls_and_earlier_rule_win_unchanged() {
         // Existing earlier first-match scopes remain, not proof that their
         // underlying cache is independently rebuildable.
         (EARLIER, Some("win_cryptnet_urlcache"), VerdictTier::Safe),
-        (EARLIER_RDP, Some("win_rdp_bitmap_cache"), VerdictTier::Review),
-        (EARLIER_HTTP, Some("chromium_cache_data"), VerdictTier::Review),
+        (
+            EARLIER_RDP,
+            Some("win_rdp_bitmap_cache"),
+            VerdictTier::Review,
+        ),
+        (
+            EARLIER_HTTP,
+            Some("chromium_cache_data"),
+            VerdictTier::Review,
+        ),
         (EARLIER_TEMP, Some("user_temp"), VerdictTier::Review),
         (
             r"g:\users\fixture\.cargo\registry\cache",

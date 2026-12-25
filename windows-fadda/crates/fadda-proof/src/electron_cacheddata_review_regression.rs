@@ -15,9 +15,12 @@ const LOOKALIKE: &str = r"g:\users\fixture\appdata\roaming\cursor\cacheddata-bac
 const COMPETING: &str = r"g:\users\fixture\appdata\local\d3dscache";
 const EARLIER_CODE: &str = r"g:\users\fixture\appdata\roaming\code\cacheddata";
 const EARLIER_HTTP: &str = r"g:\users\fixture\appdata\roaming\cursor\cache\cache_data\cacheddata";
-const EARLIER_CLOUD: &str = r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\cacheddata";
-const EARLIER_COMPONENT: &str = r"g:\users\fixture\appdata\roaming\cursor\component_crx_cache\cacheddata";
-const EARLIER_TEMP: &str = r"g:\users\fixture\appdata\local\temp\ordinary\appdata\roaming\cursor\cacheddata";
+const EARLIER_CLOUD: &str =
+    r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\cacheddata";
+const EARLIER_COMPONENT: &str =
+    r"g:\users\fixture\appdata\roaming\cursor\component_crx_cache\cacheddata";
+const EARLIER_TEMP: &str =
+    r"g:\users\fixture\appdata\local\temp\ordinary\appdata\roaming\cursor\cacheddata";
 const LATER_LOG: &str = r"g:\users\fixture\appdata\roaming\cursor\cacheddata\saved\logs";
 const NOW: u64 = 1_706_000_000;
 const DAY: u64 = 86_400;
@@ -271,9 +274,21 @@ fn electron_cacheddata_unrelated_controls_and_earlier_rule_win_unchanged() {
         // VS Code's normal CachedData root is shadowed by the earlier
         // vscode_cache prefix. Keep this known residual, not proof of safety.
         (EARLIER_CODE, Some("vscode_cache"), VerdictTier::Safe),
-        (EARLIER_HTTP, Some("chromium_cache_data"), VerdictTier::Review),
-        (EARLIER_CLOUD, Some("cloud_app_cachestorage"), VerdictTier::Review),
-        (EARLIER_COMPONENT, Some("chromium_component_crx_cache"), VerdictTier::Review),
+        (
+            EARLIER_HTTP,
+            Some("chromium_cache_data"),
+            VerdictTier::Review,
+        ),
+        (
+            EARLIER_CLOUD,
+            Some("cloud_app_cachestorage"),
+            VerdictTier::Review,
+        ),
+        (
+            EARLIER_COMPONENT,
+            Some("chromium_component_crx_cache"),
+            VerdictTier::Review,
+        ),
         (EARLIER_TEMP, Some("user_temp"), VerdictTier::Review),
         (
             r"g:\users\fixture\.cargo\registry\cache",
@@ -316,12 +331,7 @@ fn electron_cacheddata_exact_winning_scope_copy_acknowledges_commit_activity_and
     let rule = RebuildProof::match_rule_norm(ROOT).unwrap();
     assert_eq!(
         (rule.id, rule.owner, rule.path_contains, rule.min_age_days),
-        (
-            LEGACY_IDE.id,
-            LEGACY_IDE.owner,
-            LEGACY_IDE.path_contains,
-            0
-        )
+        (LEGACY_IDE.id, LEGACY_IDE.owner, LEGACY_IDE.path_contains, 0)
     );
     let default = net(NetRefLabel::Unknown);
     let results: Vec<_> = [ROOT, ANTIGRAVITY, NESTED, LOOKALIKE, LATER_LOG]
@@ -343,10 +353,7 @@ fn electron_cacheddata_exact_winning_scope_copy_acknowledges_commit_activity_and
         "IDE_CACHEDDATA_SCOPE results={results:?} copy_en={:?}",
         rule.reason_en
     );
-    assert_eq!(
-        results,
-        vec![(VerdictTier::Review, Some(LEGACY_IDE.id)); 5]
-    );
+    assert_eq!(results, vec![(VerdictTier::Review, Some(LEGACY_IDE.id)); 5]);
     assert!(rule_requires_review(rule));
     assert!(rule.reason_en.contains("CachedData-shaped code cache"));
     assert!(rule.reason_en.contains("review only"));

@@ -25,13 +25,13 @@ mod grshader_review_regression;
 #[cfg(test)]
 mod cargo_cache_review_regression;
 #[cfg(test)]
-mod gpucache_review_regression;
-#[cfg(test)]
-mod rdp_bitmap_review_regression;
-#[cfg(test)]
 mod component_crx_review_regression;
 #[cfg(test)]
 mod electron_cacheddata_review_regression;
+#[cfg(test)]
+mod gpucache_review_regression;
+#[cfg(test)]
+mod rdp_bitmap_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -2995,11 +2995,9 @@ mod tests {
 
         // Retained component archives may be current/differential update inputs.
         // Preserve the prior C: refusal, but the exact lexical category is Review.
-        let review_crx = Path::new(
-            "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
-        );
-        let (class_crx, rule_crx) =
-            RebuildProof::classify_path_rules(review_crx, Some(&ai), &nr);
+        let review_crx =
+            Path::new("C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache");
+        let (class_crx, rule_crx) = RebuildProof::classify_path_rules(review_crx, Some(&ai), &nr);
         assert_eq!(class_crx, VerdictTier::Review);
         assert_eq!(
             rule_crx.map(|rule| rule.id),
