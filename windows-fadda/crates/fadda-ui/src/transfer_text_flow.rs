@@ -299,7 +299,9 @@ impl TransferTextRole {
             ReadoutHeading => (14.0, 0.8, TextWeight::SemiBold, true, TextAlign::Right),
             ReadoutNarrative => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ReadoutStatus => (12.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
-            ReadoutPath | ReadoutOrderedPath => (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left),
+            ReadoutPath | ReadoutOrderedPath => {
+                (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left)
+            }
             ReadoutValue => (12.5, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
             ReadoutDrive => (12.5, 1.0, TextWeight::SemiBold, false, TextAlign::Center),
             ArchiveFidelityNote => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
@@ -863,20 +865,33 @@ mod tests {
 
     #[test]
     fn readout_roles_keep_status_and_scope_separate_from_path_and_drive_identity() {
-        for (i, percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate(){
-            let scale=TextScale::from_percent(percent).unwrap();
-            for(role,sizes,rtl,align)in[
-                (ReadoutTitle,[220,275,358,220],true,TextAlign::Right),
-                (ReadoutHeading,[140,196,280,140],true,TextAlign::Right),
-                (ReadoutNarrative,[120,180,270,120],true,TextAlign::Right),
-                (ReadoutStatus,[125,188,281,125],true,TextAlign::Right),
-                (ReadoutPath,[115,173,259,115],false,TextAlign::Left),
-                (ReadoutOrderedPath,[115,173,259,115],false,TextAlign::Left),
-                (ReadoutValue,[125,188,281,125],false,TextAlign::Left),
-                (ReadoutDrive,[125,188,281,125],false,TextAlign::Center),
-            ]{
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths,style.rtl,style.align,style.full_wrap),(sizes[i],rtl,align,true));
+        for (i, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
+            let scale = TextScale::from_percent(percent).unwrap();
+            for (role, sizes, rtl, align) in [
+                (ReadoutTitle, [220, 275, 358, 220], true, TextAlign::Right),
+                (ReadoutHeading, [140, 196, 280, 140], true, TextAlign::Right),
+                (
+                    ReadoutNarrative,
+                    [120, 180, 270, 120],
+                    true,
+                    TextAlign::Right,
+                ),
+                (ReadoutStatus, [125, 188, 281, 125], true, TextAlign::Right),
+                (ReadoutPath, [115, 173, 259, 115], false, TextAlign::Left),
+                (
+                    ReadoutOrderedPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextAlign::Left,
+                ),
+                (ReadoutValue, [125, 188, 281, 125], false, TextAlign::Left),
+                (ReadoutDrive, [125, 188, 281, 125], false, TextAlign::Center),
+            ] {
+                let style = role.style(scale);
+                assert_eq!(
+                    (style.size_tenths, style.rtl, style.align, style.full_wrap),
+                    (sizes[i], rtl, align, true)
+                );
             }
         }
     }

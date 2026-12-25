@@ -5741,165 +5741,513 @@ fn measured_appmove_display_cap_and_current_index_identity_are_exact() {
         .any(|h| matches!(h.action, RequestMoveApp(200) | ConfirmMoveApp(_))));
 }
 
-
-pub(super) fn synthetic_settings_readout()->AppState{
-    let mut state=AppState::new(r"G:\Synthetic\ليلى\مريم\FaddaData".into(),true,true,false);
-    state.tab=ActiveTab::Settings;
-    state.quarantine_days=7;
+pub(super) fn synthetic_settings_readout() -> AppState {
+    let mut state = AppState::new(
+        r"G:\Synthetic\ليلى\مريم\FaddaData".into(),
+        true,
+        true,
+        false,
+    );
+    state.tab = ActiveTab::Settings;
+    state.quarantine_days = 7;
     state
 }
-pub(super) fn synthetic_protection_readout()->AppState{
+pub(super) fn synthetic_protection_readout() -> AppState {
     use crate::state::UndeleteSubTab;
-    let mut state=synthetic_settings_readout();
-    state.tab=ActiveTab::Undelete;
-    state.undelete_subtab=UndeleteSubTab::Protection;
-    state.undelete_source_drive="C".into();
-    state.appmove_target_drive="G".into();
+    let mut state = synthetic_settings_readout();
+    state.tab = ActiveTab::Undelete;
+    state.undelete_subtab = UndeleteSubTab::Protection;
+    state.undelete_source_drive = "C".into();
+    state.appmove_target_drive = "G".into();
     state
 }
-pub(super) fn synthetic_disk_health_readout()->AppState{
+pub(super) fn synthetic_disk_health_readout() -> AppState {
     use crate::state::UndeleteSubTab;
-    use fadda_undelete::{DiskHealthInfo,DiskHealthStatus};
-    let mut state=synthetic_protection_readout();
-    state.undelete_subtab=UndeleteSubTab::DiskHealth;
+    use fadda_undelete::{DiskHealthInfo, DiskHealthStatus};
+    let mut state = synthetic_protection_readout();
+    state.undelete_subtab = UndeleteSubTab::DiskHealth;
     state.apply_event(WorkerEvent::DiskHealthLoaded(vec![
-        DiskHealthInfo{index:0,device_path:r"\\.\SyntheticDrive0".into(),model:"Synthetic Unknown".into(),size_bytes:0,status:DiskHealthStatus::Unavailable},
-        DiskHealthInfo{index:1,device_path:r"\\.\SyntheticDrive1".into(),model:"Synthetic No Warning".into(),size_bytes:1234567,status:DiskHealthStatus::NoWarning},
-        DiskHealthInfo{index:2,device_path:r"\\.\SyntheticDrive2".into(),model:"وحدة صناعية تحذير".into(),size_bytes:7654321,status:DiskHealthStatus::Warning},
+        DiskHealthInfo {
+            index: 0,
+            device_path: r"\\.\SyntheticDrive0".into(),
+            model: "Synthetic Unknown".into(),
+            size_bytes: 0,
+            status: DiskHealthStatus::Unavailable,
+        },
+        DiskHealthInfo {
+            index: 1,
+            device_path: r"\\.\SyntheticDrive1".into(),
+            model: "Synthetic No Warning".into(),
+            size_bytes: 1234567,
+            status: DiskHealthStatus::NoWarning,
+        },
+        DiskHealthInfo {
+            index: 2,
+            device_path: r"\\.\SyntheticDrive2".into(),
+            model: "وحدة صناعية تحذير".into(),
+            size_bytes: 7654321,
+            status: DiskHealthStatus::Warning,
+        },
     ]));
     state
 }
 
 #[test]
-fn measured_settings_protection_and_disk_health_readouts_are_truthful_reachable_and_have_no_write_hits(){
-    use crate::state::{ThemeMode,UndeleteActivity,UndeleteSubTab};
-    use fadda_undelete::{ByteBackupOutcome,VaultSnapshotSummary};
+fn measured_settings_protection_and_disk_health_readouts_are_truthful_reachable_and_have_no_write_hits(
+) {
+    use crate::state::{ThemeMode, UndeleteActivity, UndeleteSubTab};
+    use fadda_undelete::{ByteBackupOutcome, VaultSnapshotSummary};
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let settings=synthetic_settings_readout();
-    let mut elevated=settings.clone();elevated.is_elevated=true;elevated.refpack_enabled=false;elevated.live_query_opt_in=false;elevated.quarantine_days=60;elevated.storage_root_display=r"C:\Synthetic\NotAllowed".into();
-    let mut invalid=settings.clone();invalid.quarantine_days=999;invalid.storage_root_display=String::new();
-    let protection=synthetic_protection_readout();
-    let mut vault=protection.clone();
-    vault.undelete_activity=Some(UndeleteActivity::VaultSnapshot);
-    vault.apply_event(WorkerEvent::VaultSnapshotDone(Ok(VaultSnapshotSummary{copied_files:1,copied_bytes:8,same_length_unverified_entries:2,
-        vault_dir:PathBuf::from(r"G:\Synthetic\PREVIOUS_VAULT_DIR_NOT_RETAINED"),message_ar:"اتنسخ 1 ملف للخزنة. اتخطّينا 2 عنصر موجود بنفس الحجم من غير مقارنة المحتوى.".into()})));
-    let mut image=protection.clone();image.undelete_activity=Some(UndeleteActivity::ByteBackup{source_drive:"D".into()});
-    image.apply_event(WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome{output_path:PathBuf::from(r"G:\Synthetic\صور خام\old-image.img"),bytes_imaged:12345,sha256:"synthetic".into(),message_ar:"synthetic".into()})));
-    image.undelete_source_drive="C".into();image.appmove_target_drive="F".into();
-    let mut zero=protection.clone();zero.undelete_activity=Some(UndeleteActivity::ByteBackup{source_drive:"D".into()});
-    zero.apply_event(WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome{output_path:PathBuf::from(r"G:\Synthetic\zero-image.img"),bytes_imaged:0,sha256:"synthetic".into(),message_ar:"synthetic".into()})));
-    let mut error=image.clone();error.undelete_activity=Some(UndeleteActivity::ByteBackup{source_drive:"C".into()});
-    error.apply_event(WorkerEvent::ByteBackupDone(Err("تفاصيل فشل صورة خام صناعية".into())));
-    let mut pending_image=image.clone();pending_image.undelete_activity=Some(UndeleteActivity::ByteBackup{source_drive:"X".into()});
-    let mut pending_vault=vault.clone();pending_vault.undelete_activity=Some(UndeleteActivity::VaultSnapshot);
-    let mut other=image.clone();other.undelete_activity=Some(UndeleteActivity::Scan{source_drive:"C".into()});
-    let health=synthetic_disk_health_readout();
-    let mut missing_health=health.clone();missing_health.disk_health_loaded=false;
-    let mut empty_health=health.clone();empty_health.apply_event(WorkerEvent::DiskHealthLoaded(vec![]));
-    let mut pending_health=health.clone();pending_health.undelete_activity=Some(UndeleteActivity::DiskHealth);
-    let mut other_health=health.clone();other_health.undelete_activity=Some(UndeleteActivity::VaultSnapshot);
-    for(name,mut state,wanted,forbidden)in[
-        ("settings",settings,vec!["مراجعة القيم الحالية فقط","لا يثبت دعم حجم النص على مستوى ويندوز","المرجع المحلي: مفعّل","غير متاح في النسخة الحالية","قيمة الإذن القديمة المعروضة: مفعّلة؛ ليست إثباتًا","7 يوم",r"G:\Synthetic\ليلى\مريم\FaddaData","حالة الصلاحيات: مستخدم قياسي","Rust • Win32 + Direct2D + DirectWrite"],vec!["التحقق من اسم المجلد فقط دون إرسال"]),
-        ("settings_elevated",elevated,vec!["المرجع المحلي: غير مفعّل","قيمة الإذن القديمة المعروضة: غير مفعّلة","60 يوم",r"C:\Synthetic\NotAllowed","مسؤول النظام","سياسة التخزين الحالية G: فقط"],vec![]),
-        ("settings_invalid",invalid,vec!["999 يوم","القيمة الحالية ليست من خيارات المدة المعتادة","المسار غير متاح للعرض بدقة"],vec![]),
-        ("protection",protection,vec!["الخزنة: نسخة محدودة","16 MiB / file","المستندات وسطح المكتب والصور","بنفس الحجم من غير مقارنة المحتوى","512 MiB (536870912 B)","لا نعتبرها صورة كاملة","حرف المصدر المختار حاليًا","حرف الوجهة المقترح حاليًا",r"G:\Synthetic\ليلى\مريم\FaddaData\recovery_vault"],vec!["مسار ملف الصورة الذي أبلغه المحرك"]),
-        ("vault",vault,vec!["اتنسخ 1 ملف للخزنة","اتخطّينا 2 عنصر موجود بنفس الحجم من غير مقارنة المحتوى","ليس إثباتًا لمكان نسخة سابقة"],vec!["PREVIOUS_VAULT_DIR_NOT_RETAINED"]),
-        ("image",image,vec!["صورة خام جزئية من وحدة D: (12345 بايت)","اكتمال المصدر مش متحقق منه",r"G:\Synthetic\صور خام\old-image.img","مسار ملف الصورة الذي أبلغه المحرك","ليس دليلًا على اكتمال الصورة","حرف الوجهة المقترح حاليًا (ليس وجهة طلب سابق)"],vec![]),
-        ("zero",zero,vec!["ما اتكتبش أي بايت من وحدة D: (0 بايت)",r"G:\Synthetic\zero-image.img","ليس دليلًا على اكتمال الصورة"],vec![]),
-        ("image_error",error,vec!["سبب تعذّر إنشاء الصورة كما وصل","تفاصيل فشل صورة خام صناعية"],vec!["old-image.img"]),
-        ("pending_image",pending_image,vec!["طلب إنشاء صورة خام جزئية قيد المعالجة","حرف المصدر الثابت للطلب الجاري","X:","حرف الوجهة المرسَل مع الطلب غير محفوظ هنا","الرسائل والاختيارات السابقة للحماية مخفية"],vec!["old-image.img","حرف الوجهة المقترح حاليًا","12345 بايت"]),
-        ("pending_vault",pending_vault,vec!["طلب نسخ للخزنة قيد المعالجة","مسارات المجلدات التي اختارها المحرك فعليًا مش محفوظة"],vec!["اتنسخ 1 ملف للخزنة","512 MiB"]),
-        ("other_protection",other,vec!["طلب آخر قيد المعالجة؛ لا نعتبره نسخًا للخزنة أو إنشاء صورة خام"],vec!["old-image.img","طلب إنشاء صورة خام جزئية قيد المعالجة"]),
-        ("health",health,vec!["ظهر تحذير S.M.A.R.T. في 1 من 2 قراءة متاحة","قراءات مش متاحة: 1","Synthetic Unknown","سعة الوحدة غير متاحة (مش صفرًا معروفًا)","Synthetic No Warning","1234567 B","وحدة صناعية تحذير","7654321 B","مش ضمان للسلامة","احفظ نسخة من بياناتك المهمة",r"\\.\SyntheticDrive2"],vec![]),
-        ("missing_health",missing_health,vec!["لسه مفيش قراءة أقراص مؤكدة وصلت للعرض"],vec!["Synthetic No Warning"]),
-        ("empty_health",empty_health,vec!["مفيش قراءات أقراص للعرض؛ صحة الأقراص مش مؤكّدة"],vec!["Synthetic No Warning"]),
-        ("pending_health",pending_health,vec!["طلب قراءة مؤشرات الأقراص قيد المعالجة؛ القراءات القديمة مخفية"],vec!["Synthetic No Warning"]),
-        ("other_health",other_health,vec!["طلب آخر قيد المعالجة؛ لا نعتبره قراءة جديدة لصحة الأقراص"],vec!["Synthetic No Warning"]),
-    ]{
-        let settings=state.tab==ActiveTab::Settings;
-        let allowed=if settings{vec![]}else{UndeleteSubTab::ALL.into_iter().map(SetUndeleteSubTab).collect::<Vec<_>>()};
-        for(width,height,theme)in[(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
-            state.theme=theme;state.set_current_scroll(0.0);
-            assert_default_scene_exact(&mut native,&state,width,height);
-            let baseline=build_scene(&state,width,height,None,None);
-            let keyboard=content_keyboard_order(&baseline).into_iter().filter(|a|allowed.contains(a)).collect::<Vec<_>>();
-            for percent in [150.0,225.0]{
-                let scale=TextScale::from_percent(percent).unwrap();
-                let mut offset=0.0;let mut words=vec![false;wanted.len()];let mut seen=Vec::new();
-                let mut rail=None;let mut theme_seen=false;let mut ordered=false;
-                loop{
+    let (_com, mut native, wic) = headless();
+    let settings = synthetic_settings_readout();
+    let mut elevated = settings.clone();
+    elevated.is_elevated = true;
+    elevated.refpack_enabled = false;
+    elevated.live_query_opt_in = false;
+    elevated.quarantine_days = 60;
+    elevated.storage_root_display = r"C:\Synthetic\NotAllowed".into();
+    let mut invalid = settings.clone();
+    invalid.quarantine_days = 999;
+    invalid.storage_root_display = String::new();
+    let protection = synthetic_protection_readout();
+    let mut vault = protection.clone();
+    vault.undelete_activity = Some(UndeleteActivity::VaultSnapshot);
+    vault.apply_event(WorkerEvent::VaultSnapshotDone(Ok(VaultSnapshotSummary {
+        copied_files: 1,
+        copied_bytes: 8,
+        same_length_unverified_entries: 2,
+        vault_dir: PathBuf::from(r"G:\Synthetic\PREVIOUS_VAULT_DIR_NOT_RETAINED"),
+        message_ar: "اتنسخ 1 ملف للخزنة. اتخطّينا 2 عنصر موجود بنفس الحجم من غير مقارنة المحتوى."
+            .into(),
+    })));
+    let mut image = protection.clone();
+    image.undelete_activity = Some(UndeleteActivity::ByteBackup {
+        source_drive: "D".into(),
+    });
+    image.apply_event(WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome {
+        output_path: PathBuf::from(r"G:\Synthetic\صور خام\old-image.img"),
+        bytes_imaged: 12345,
+        sha256: "synthetic".into(),
+        message_ar: "synthetic".into(),
+    })));
+    image.undelete_source_drive = "C".into();
+    image.appmove_target_drive = "F".into();
+    let mut zero = protection.clone();
+    zero.undelete_activity = Some(UndeleteActivity::ByteBackup {
+        source_drive: "D".into(),
+    });
+    zero.apply_event(WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome {
+        output_path: PathBuf::from(r"G:\Synthetic\zero-image.img"),
+        bytes_imaged: 0,
+        sha256: "synthetic".into(),
+        message_ar: "synthetic".into(),
+    })));
+    let mut error = image.clone();
+    error.undelete_activity = Some(UndeleteActivity::ByteBackup {
+        source_drive: "C".into(),
+    });
+    error.apply_event(WorkerEvent::ByteBackupDone(Err(
+        "تفاصيل فشل صورة خام صناعية".into(),
+    )));
+    let mut pending_image = image.clone();
+    pending_image.undelete_activity = Some(UndeleteActivity::ByteBackup {
+        source_drive: "X".into(),
+    });
+    let mut pending_vault = vault.clone();
+    pending_vault.undelete_activity = Some(UndeleteActivity::VaultSnapshot);
+    let mut other = image.clone();
+    other.undelete_activity = Some(UndeleteActivity::Scan {
+        source_drive: "C".into(),
+    });
+    let health = synthetic_disk_health_readout();
+    let mut missing_health = health.clone();
+    missing_health.disk_health_loaded = false;
+    let mut empty_health = health.clone();
+    empty_health.apply_event(WorkerEvent::DiskHealthLoaded(vec![]));
+    let mut pending_health = health.clone();
+    pending_health.undelete_activity = Some(UndeleteActivity::DiskHealth);
+    let mut other_health = health.clone();
+    other_health.undelete_activity = Some(UndeleteActivity::VaultSnapshot);
+    for (name, mut state, wanted, forbidden) in [
+        (
+            "settings",
+            settings,
+            vec![
+                "مراجعة القيم الحالية فقط",
+                "لا يثبت دعم حجم النص على مستوى ويندوز",
+                "المرجع المحلي: مفعّل",
+                "غير متاح في النسخة الحالية",
+                "قيمة الإذن القديمة المعروضة: مفعّلة؛ ليست إثباتًا",
+                "7 يوم",
+                r"G:\Synthetic\ليلى\مريم\FaddaData",
+                "حالة الصلاحيات: مستخدم قياسي",
+                "Rust • Win32 + Direct2D + DirectWrite",
+            ],
+            vec!["التحقق من اسم المجلد فقط دون إرسال"],
+        ),
+        (
+            "settings_elevated",
+            elevated,
+            vec![
+                "المرجع المحلي: غير مفعّل",
+                "قيمة الإذن القديمة المعروضة: غير مفعّلة",
+                "60 يوم",
+                r"C:\Synthetic\NotAllowed",
+                "مسؤول النظام",
+                "سياسة التخزين الحالية G: فقط",
+            ],
+            vec![],
+        ),
+        (
+            "settings_invalid",
+            invalid,
+            vec![
+                "999 يوم",
+                "القيمة الحالية ليست من خيارات المدة المعتادة",
+                "المسار غير متاح للعرض بدقة",
+            ],
+            vec![],
+        ),
+        (
+            "protection",
+            protection,
+            vec![
+                "الخزنة: نسخة محدودة",
+                "16 MiB / file",
+                "المستندات وسطح المكتب والصور",
+                "بنفس الحجم من غير مقارنة المحتوى",
+                "512 MiB (536870912 B)",
+                "لا نعتبرها صورة كاملة",
+                "حرف المصدر المختار حاليًا",
+                "حرف الوجهة المقترح حاليًا",
+                r"G:\Synthetic\ليلى\مريم\FaddaData\recovery_vault",
+            ],
+            vec!["مسار ملف الصورة الذي أبلغه المحرك"],
+        ),
+        (
+            "vault",
+            vault,
+            vec![
+                "اتنسخ 1 ملف للخزنة",
+                "اتخطّينا 2 عنصر موجود بنفس الحجم من غير مقارنة المحتوى",
+                "ليس إثباتًا لمكان نسخة سابقة",
+            ],
+            vec!["PREVIOUS_VAULT_DIR_NOT_RETAINED"],
+        ),
+        (
+            "image",
+            image,
+            vec![
+                "صورة خام جزئية من وحدة D: (12345 بايت)",
+                "اكتمال المصدر مش متحقق منه",
+                r"G:\Synthetic\صور خام\old-image.img",
+                "مسار ملف الصورة الذي أبلغه المحرك",
+                "ليس دليلًا على اكتمال الصورة",
+                "حرف الوجهة المقترح حاليًا (ليس وجهة طلب سابق)",
+            ],
+            vec![],
+        ),
+        (
+            "zero",
+            zero,
+            vec![
+                "ما اتكتبش أي بايت من وحدة D: (0 بايت)",
+                r"G:\Synthetic\zero-image.img",
+                "ليس دليلًا على اكتمال الصورة",
+            ],
+            vec![],
+        ),
+        (
+            "image_error",
+            error,
+            vec![
+                "سبب تعذّر إنشاء الصورة كما وصل",
+                "تفاصيل فشل صورة خام صناعية",
+            ],
+            vec!["old-image.img"],
+        ),
+        (
+            "pending_image",
+            pending_image,
+            vec![
+                "طلب إنشاء صورة خام جزئية قيد المعالجة",
+                "حرف المصدر الثابت للطلب الجاري",
+                "X:",
+                "حرف الوجهة المرسَل مع الطلب غير محفوظ هنا",
+                "الرسائل والاختيارات السابقة للحماية مخفية",
+            ],
+            vec!["old-image.img", "حرف الوجهة المقترح حاليًا", "12345 بايت"],
+        ),
+        (
+            "pending_vault",
+            pending_vault,
+            vec![
+                "طلب نسخ للخزنة قيد المعالجة",
+                "مسارات المجلدات التي اختارها المحرك فعليًا مش محفوظة",
+            ],
+            vec!["اتنسخ 1 ملف للخزنة", "512 MiB"],
+        ),
+        (
+            "other_protection",
+            other,
+            vec!["طلب آخر قيد المعالجة؛ لا نعتبره نسخًا للخزنة أو إنشاء صورة خام"],
+            vec!["old-image.img", "طلب إنشاء صورة خام جزئية قيد المعالجة"],
+        ),
+        (
+            "health",
+            health,
+            vec![
+                "ظهر تحذير S.M.A.R.T. في 1 من 2 قراءة متاحة",
+                "قراءات مش متاحة: 1",
+                "Synthetic Unknown",
+                "سعة الوحدة غير متاحة (مش صفرًا معروفًا)",
+                "Synthetic No Warning",
+                "1234567 B",
+                "وحدة صناعية تحذير",
+                "7654321 B",
+                "مش ضمان للسلامة",
+                "احفظ نسخة من بياناتك المهمة",
+                r"\\.\SyntheticDrive2",
+            ],
+            vec![],
+        ),
+        (
+            "missing_health",
+            missing_health,
+            vec!["لسه مفيش قراءة أقراص مؤكدة وصلت للعرض"],
+            vec!["Synthetic No Warning"],
+        ),
+        (
+            "empty_health",
+            empty_health,
+            vec!["مفيش قراءات أقراص للعرض؛ صحة الأقراص مش مؤكّدة"],
+            vec!["Synthetic No Warning"],
+        ),
+        (
+            "pending_health",
+            pending_health,
+            vec!["طلب قراءة مؤشرات الأقراص قيد المعالجة؛ القراءات القديمة مخفية"],
+            vec!["Synthetic No Warning"],
+        ),
+        (
+            "other_health",
+            other_health,
+            vec!["طلب آخر قيد المعالجة؛ لا نعتبره قراءة جديدة لصحة الأقراص"],
+            vec!["Synthetic No Warning"],
+        ),
+    ] {
+        let settings = state.tab == ActiveTab::Settings;
+        let allowed = if settings {
+            vec![]
+        } else {
+            UndeleteSubTab::ALL
+                .into_iter()
+                .map(SetUndeleteSubTab)
+                .collect::<Vec<_>>()
+        };
+        for (width, height, theme) in [
+            (820.0, 560.0, ThemeMode::Light),
+            (640.0, 460.0, ThemeMode::Dark),
+        ] {
+            state.theme = theme;
+            state.set_current_scroll(0.0);
+            assert_default_scene_exact(&mut native, &state, width, height);
+            let baseline = build_scene(&state, width, height, None, None);
+            let keyboard = content_keyboard_order(&baseline)
+                .into_iter()
+                .filter(|a| allowed.contains(a))
+                .collect::<Vec<_>>();
+            for percent in [150.0, 225.0] {
+                let scale = TextScale::from_percent(percent).unwrap();
+                let mut offset = 0.0;
+                let mut words = vec![false; wanted.len()];
+                let mut seen = Vec::new();
+                let mut rail = None;
+                let mut theme_seen = false;
+                let mut ordered = false;
+                loop {
                     state.set_current_scroll(offset);
-                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,49.0,None);
-                    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-                    let scene=&frame.scene;
-                    assert_eq!(*rail.get_or_insert(scene.sidebar.as_ref().unwrap().scroll_offset),scene.sidebar.as_ref().unwrap().scroll_offset);
-                    assert_eq!(content_keyboard_order(scene),keyboard);
-                    assert!(!scene.hits.iter().any(|h|matches!(h.action,ToggleTheme|ToggleRefpack|ToggleLiveQuery|SetQuarantineDays(_)|ElevateAdmin|RefreshDiskHealth|RunVaultSnapshot|RunByteBackup|RunUndeleteRecover|RunUndeleteQuick|RunUndeleteDeep|PickUndeleteFolder)));
+                    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                        &mut native,
+                        &state,
+                        width,
+                        height,
+                        None,
+                        None,
+                        Some(scale),
+                        false,
+                        49.0,
+                        None,
+                    );
+                    render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs)
+                        .unwrap();
+                    let scene = &frame.scene;
+                    assert_eq!(
+                        *rail.get_or_insert(scene.sidebar.as_ref().unwrap().scroll_offset),
+                        scene.sidebar.as_ref().unwrap().scroll_offset
+                    );
+                    assert_eq!(content_keyboard_order(scene), keyboard);
+                    assert!(!scene.hits.iter().any(|h| matches!(
+                        h.action,
+                        ToggleTheme
+                            | ToggleRefpack
+                            | ToggleLiveQuery
+                            | SetQuarantineDays(_)
+                            | ElevateAdmin
+                            | RefreshDiskHealth
+                            | RunVaultSnapshot
+                            | RunByteBackup
+                            | RunUndeleteRecover
+                            | RunUndeleteQuick
+                            | RunUndeleteDeep
+                            | PickUndeleteFolder
+                    )));
                     assert!(scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("المظهر الحالي:")&&text.contains("(للقراءة فقط)"))));
-                    let cmds=transfer_content_commands(scene);
-                    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"unmeasured {name} {width} {percent}");
-                    for cmd in cmds{
-                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
-                            let run=matching_run(&frame.runs,text,*rect,*style).expect("complete readout native run");
-                            assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
-                            assert!(!forbidden.iter().any(|needle|text.contains(*needle)),"{name}: {text}");
-                            if matches!(run.role,TransferTextRole::ReadoutPath|TransferTextRole::ReadoutOrderedPath|TransferTextRole::ReadoutValue|TransferTextRole::ReadoutDrive){assert!(!style.rtl);}
-                            if cleaner_contains_exact(scene.content_viewport,*rect){
-                                for(i,want)in wanted.iter().enumerate(){words[i]|=text.contains(*want);}
-                                if settings{
-                                    theme_seen|=text==if theme.is_dark(){"المظهر الحالي: داكن"}else{"المظهر الحالي: فاتح"};
+                    let cmds = transfer_content_commands(scene);
+                    assert!(
+                        cmds.iter().all(|cmd| !matches!(cmd, DrawCmd::Text { .. })),
+                        "unmeasured {name} {width} {percent}"
+                    );
+                    for cmd in cmds {
+                        if let DrawCmd::MeasuredTransferText {
+                            text, rect, style, ..
+                        } = cmd
+                        {
+                            let run = matching_run(&frame.runs, text, *rect, *style)
+                                .expect("complete readout native run");
+                            assert!(
+                                style.full_wrap && run.utf16_count == text.encode_utf16().count()
+                            );
+                            assert!(
+                                !forbidden.iter().any(|needle| text.contains(*needle)),
+                                "{name}: {text}"
+                            );
+                            if matches!(
+                                run.role,
+                                TransferTextRole::ReadoutPath
+                                    | TransferTextRole::ReadoutOrderedPath
+                                    | TransferTextRole::ReadoutValue
+                                    | TransferTextRole::ReadoutDrive
+                            ) {
+                                assert!(!style.rtl);
+                            }
+                            if cleaner_contains_exact(scene.content_viewport, *rect) {
+                                for (i, want) in wanted.iter().enumerate() {
+                                    words[i] |= text.contains(*want);
                                 }
-                                if name=="settings"{
-                                    ordered|=run.role==TransferTextRole::ReadoutOrderedPath&&text==&crate::transfer_text_flow::ordered_path_display(r"G:\Synthetic\ليلى\مريم\FaddaData").unwrap();
+                                if settings {
+                                    theme_seen |= text
+                                        == if theme.is_dark() {
+                                            "المظهر الحالي: داكن"
+                                        } else {
+                                            "المظهر الحالي: فاتح"
+                                        };
+                                }
+                                if name == "settings" {
+                                    ordered |= run.role == TransferTextRole::ReadoutOrderedPath
+                                        && text
+                                            == &crate::transfer_text_flow::ordered_path_display(
+                                                r"G:\Synthetic\ليلى\مريم\FaddaData",
+                                            )
+                                            .unwrap();
                                 }
                             }
-                            if run.role==TransferTextRole::ReadoutOrderedPath{assert!(run.line_count>=text.lines().count() as u32);}
+                            if run.role == TransferTextRole::ReadoutOrderedPath {
+                                assert!(run.line_count >= text.lines().count() as u32);
+                            }
                         }
                     }
-                    for h in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
-                        assert!(allowed.contains(&h.action),"{name} {:?}",h.action);
-                        assert!(cleaner_contains_exact(scene.content_viewport,h.rect));
-                        if !seen.contains(&h.action){seen.push(h.action.clone());}
+                    for h in scene
+                        .hits
+                        .iter()
+                        .filter(|h| scene.content_viewport.intersect(h.rect).is_some())
+                    {
+                        assert!(allowed.contains(&h.action), "{name} {:?}", h.action);
+                        assert!(cleaner_contains_exact(scene.content_viewport, h.rect));
+                        if !seen.contains(&h.action) {
+                            seen.push(h.action.clone());
+                        }
                     }
-                    if offset==scene.max_scroll{break;}
-                    offset=(offset+100.0).min(scene.max_scroll);
+                    if offset == scene.max_scroll {
+                        break;
+                    }
+                    offset = (offset + 100.0).min(scene.max_scroll);
                 }
-                assert!(words.iter().all(|v|*v),"{name} {width} {percent} {words:?}");
-                assert!(!settings||theme_seen);
-                assert!(name!="settings"||ordered);
-                assert!(allowed.iter().all(|a|seen.contains(a)),"{name} {seen:?}");
+                assert!(
+                    words.iter().all(|v| *v),
+                    "{name} {width} {percent} {words:?}"
+                );
+                assert!(!settings || theme_seen);
+                assert!(name != "settings" || ordered);
+                assert!(allowed.iter().all(|a| seen.contains(a)), "{name} {seen:?}");
             }
         }
     }
 }
 
 #[test]
-fn measured_settings_and_protection_failed_readout_or_stale_scale_never_gain_actions(){
+fn measured_settings_and_protection_failed_readout_or_stale_scale_never_gain_actions() {
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let scale=TextScale::from_percent(225.0).unwrap();
-    for mut state in [synthetic_settings_readout(),synthetic_protection_readout(),synthetic_disk_health_readout()]{
-        for(role,stale)in[(Some(TransferTextRole::ReadoutPath),false),(Some(TransferTextRole::ReadoutStatus),false),(None,true)]{
-            let mut offset=0.0;let mut visible_warning=false;
-            loop{
+    let (_com, mut native, wic) = headless();
+    let scale = TextScale::from_percent(225.0).unwrap();
+    for mut state in [
+        synthetic_settings_readout(),
+        synthetic_protection_readout(),
+        synthetic_disk_health_readout(),
+    ] {
+        for (role, stale) in [
+            (Some(TransferTextRole::ReadoutPath), false),
+            (Some(TransferTextRole::ReadoutStatus), false),
+            (None, true),
+        ] {
+            let mut offset = 0.0;
+            let mut visible_warning = false;
+            loop {
                 state.set_current_scroll(offset);
-                let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,role);
-                render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-                let scene=&frame.scene;
-                assert!(!scene.hits.iter().any(|h|matches!(h.action,ToggleTheme|ToggleRefpack|ToggleLiveQuery|SetQuarantineDays(_)|ElevateAdmin|RefreshDiskHealth|RunVaultSnapshot|RunByteBackup)));
-                if stale{assert!(scene.hits.is_empty());}
-                for cmd in transfer_content_commands(scene){
-                    if let DrawCmd::Text{text,rect,..}|DrawCmd::MeasuredTransferText{text,rect,..}=cmd{
-                        if scene.content_viewport.intersect(*rect).is_some(){
-                            visible_warning|=text.contains("تعذّر عرض التفاصيل")||text.contains("حجم النص غير مؤكّد");
+                let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                    &mut native,
+                    &state,
+                    640.0,
+                    460.0,
+                    None,
+                    None,
+                    Some(scale),
+                    stale,
+                    0.0,
+                    role,
+                );
+                render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+                let scene = &frame.scene;
+                assert!(!scene.hits.iter().any(|h| matches!(
+                    h.action,
+                    ToggleTheme
+                        | ToggleRefpack
+                        | ToggleLiveQuery
+                        | SetQuarantineDays(_)
+                        | ElevateAdmin
+                        | RefreshDiskHealth
+                        | RunVaultSnapshot
+                        | RunByteBackup
+                )));
+                if stale {
+                    assert!(scene.hits.is_empty());
+                }
+                for cmd in transfer_content_commands(scene) {
+                    if let DrawCmd::Text { text, rect, .. }
+                    | DrawCmd::MeasuredTransferText { text, rect, .. } = cmd
+                    {
+                        if scene.content_viewport.intersect(*rect).is_some() {
+                            visible_warning |= text.contains("تعذّر عرض التفاصيل")
+                                || text.contains("حجم النص غير مؤكّد");
                         }
                     }
                 }
-                if offset==scene.max_scroll{break;}
-                offset=(offset+100.0).min(scene.max_scroll);
+                if offset == scene.max_scroll {
+                    break;
+                }
+                offset = (offset + 100.0).min(scene.max_scroll);
             }
-            assert!(visible_warning,"{:?} {role:?} {stale}",state.tab);
+            assert!(visible_warning, "{:?} {role:?} {stale}", state.tab);
         }
     }
 }
