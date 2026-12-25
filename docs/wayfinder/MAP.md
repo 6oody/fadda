@@ -12,6 +12,8 @@
 
 - [القياس المتحقق لحد دلوقتي](tickets/00-current-baseline.md): نسخة QA مثبتة على بيئة ويندوز تجريبية؛ مش منتجًا جاهزًا للبيع.
 
+- [بوابات القبول المتجددة: Stage15](acceptance-stage15.md): ما ثبت، وما يمنع إغلاق كل هدف حتى الآن.
+
 ## Decision frontier
 
 - [نقل البيانات والبرامج بين أجهزة ويندوز](tickets/10-windows-pc-migration.md): منافسة EaseUS Todo PCTrans، منفصل عن النقل بين أقسام نفس الجهاز.
