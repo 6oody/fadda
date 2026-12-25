@@ -1351,7 +1351,10 @@ fn run_bench(engine: &mut Engine) {
         all_warm &= sum.warm_path;
     }
     if let Some(inventory) = engine.last_inventory.as_ref() {
-        println!("[Tracked files] {} (directory aggregate timing only when unavailable)", inventory.file_candidate_coverage.cli_status());
+        println!(
+            "[Tracked files] {} (directory aggregate timing only when unavailable)",
+            inventory.file_candidate_coverage.cli_status()
+        );
     }
     if !all_warm {
         eprintln!("--bench NOT COMPARABLE: one or more timed scans fell back from the warm path");
@@ -1661,8 +1664,11 @@ impl DesktopGuiBackend for Engine {
             }
         }
         if !current_manual_review_selection(
-            self.cached_index.as_ref(), self.last_inventory.as_ref(),
-            paths, drive, &self.target_root,
+            self.cached_index.as_ref(),
+            self.last_inventory.as_ref(),
+            paths,
+            drive,
+            &self.target_root,
         ) {
             return ActionResult::Err("العناصر مش موجودة في المراجعة الحالية — أعد الفحص".into());
         }
@@ -2246,7 +2252,10 @@ fn main() {
             }
             println!("{}", sum.headline_ar());
             if let Some(inventory) = engine.last_inventory.as_ref() {
-                println!("[Tracked files] {}", inventory.file_candidate_coverage.cli_status());
+                println!(
+                    "[Tracked files] {}",
+                    inventory.file_candidate_coverage.cli_status()
+                );
             }
             if let Some(ref rep) = engine.last_completeness {
                 print!("{}", rep.format_cli_report());
@@ -2261,7 +2270,10 @@ fn main() {
             let (sum, _) = engine.analyze();
             println!("DRY-RUN: {}", sum.headline_ar());
             if let Some(inventory) = engine.last_inventory.as_ref() {
-                println!("[Tracked files] {}", inventory.file_candidate_coverage.cli_status());
+                println!(
+                    "[Tracked files] {}",
+                    inventory.file_candidate_coverage.cli_status()
+                );
             }
             if let Some(ref rep) = engine.last_completeness {
                 print!("{}", rep.format_cli_report());
@@ -2306,11 +2318,14 @@ fn current_manual_review_selection(
     }
     let mut unique = HashSet::new();
     paths.iter().all(|path| {
-        path.as_path() != root && path.starts_with(root) &&
-        unique.insert(path.as_path()) && index.contains_current_review_path(path) &&
-        (fadda_core::tree_path_offers_manual_quarantine(path) ||
-            inventory.visible_smart_findings().any(|finding|
-                finding.path == *path && finding.offers_manual_quarantine()))
+        path.as_path() != root
+            && path.starts_with(root)
+            && unique.insert(path.as_path())
+            && index.contains_current_review_path(path)
+            && (fadda_core::tree_path_offers_manual_quarantine(path)
+                || inventory
+                    .visible_smart_findings()
+                    .any(|finding| finding.path == *path && finding.offers_manual_quarantine()))
     })
 }
 
@@ -2352,63 +2367,170 @@ mod tests {
 
     #[test]
     fn unknown_candidate_projection_refuses_stale_manual_file_selection() {
-        use fadda_core::{DirAggregate, DriveInventoryReport, FileCandidateCoverage,
-            IndexedFileEntry, SmartFileCategory};
-        let root=PathBuf::from("fabricated");
-        let folder=root.join("folder");
-        let prior=root.join("prior.log");
-        let mut index=PersistentIndex::new(1,2,3);
-        index.nodes.insert(10,DirAggregate{
-            frn:10,parent_frn:5,name:"folder".into(),full_path:folder.clone(),
-            own_bytes:100,own_files:1,subtree_bytes:100,subtree_files:1,
-            newest_mtime_secs:1,oldest_mtime_secs:1,ext_hist:[0;16],
-            has_cache_tag:false,has_executables:false,dirty:false,cached_ai:None,
+        use fadda_core::{
+            DirAggregate, DriveInventoryReport, FileCandidateCoverage, IndexedFileEntry,
+            SmartFileCategory,
+        };
+        let root = PathBuf::from("fabricated");
+        let folder = root.join("folder");
+        let prior = root.join("prior.log");
+        let mut index = PersistentIndex::new(1, 2, 3);
+        index.nodes.insert(
+            10,
+            DirAggregate {
+                frn: 10,
+                parent_frn: 5,
+                name: "folder".into(),
+                full_path: folder.clone(),
+                own_bytes: 100,
+                own_files: 1,
+                subtree_bytes: 100,
+                subtree_files: 1,
+                newest_mtime_secs: 1,
+                oldest_mtime_secs: 1,
+                ext_hist: [0; 16],
+                has_cache_tag: false,
+                has_executables: false,
+                dirty: false,
+                cached_ai: None,
+            },
+        );
+        index.indexed_files.push(IndexedFileEntry {
+            path: prior.clone(),
+            name: "prior.log".into(),
+            size_bytes: 1024 * 1024,
+            mtime_secs: 1,
+            parent_frn: 5,
+            category: SmartFileCategory::LogOrDump,
         });
-        index.indexed_files.push(IndexedFileEntry{
-            path:prior.clone(),name:"prior.log".into(),size_bytes:1024*1024,
-            mtime_secs:1,parent_frn:5,category:SmartFileCategory::LogOrDump,
-        });
-        let inv=DriveInventoryReport { drive_letter:"G".into(),
-            file_candidate_coverage:FileCandidateCoverage::RequiresFullAnalysis,
-            ..Default::default() };
-        assert!(current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&folder),"G",&root));
-        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&prior),"G",&root));
-        assert!(!current_manual_review_selection(Some(&index),Some(&inv),&[folder.clone(),prior.clone()],"G",&root));
-        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&folder),"H",&root));
-        assert!(!current_manual_review_selection(Some(&index),None,std::slice::from_ref(&folder),"G",&root));
-        assert!(!current_manual_review_selection(Some(&index),Some(&inv),&[folder.clone(),folder.clone()],"G",&root));
-        let missing=root.join("missing.log");
-        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&missing),"G",&root));
-        assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&folder),"G",Path::new("different")));
-        let wrong_projection=DriveInventoryReport{
-            file_candidate_coverage:FileCandidateCoverage::RecordedBounded{retained:0},
+        let inv = DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RequiresFullAnalysis,
+            ..Default::default()
+        };
+        assert!(current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            std::slice::from_ref(&folder),
+            "G",
+            &root
+        ));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            std::slice::from_ref(&prior),
+            "G",
+            &root
+        ));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            &[folder.clone(), prior.clone()],
+            "G",
+            &root
+        ));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            std::slice::from_ref(&folder),
+            "H",
+            &root
+        ));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            None,
+            std::slice::from_ref(&folder),
+            "G",
+            &root
+        ));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            &[folder.clone(), folder.clone()],
+            "G",
+            &root
+        ));
+        let missing = root.join("missing.log");
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            std::slice::from_ref(&missing),
+            "G",
+            &root
+        ));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&inv),
+            std::slice::from_ref(&folder),
+            "G",
+            Path::new("different")
+        ));
+        let wrong_projection = DriveInventoryReport {
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 0 },
             ..inv.clone()
         };
-        assert!(!current_manual_review_selection(Some(&index),Some(&wrong_projection),std::slice::from_ref(&folder),"G",&root));
+        assert!(!current_manual_review_selection(
+            Some(&index),
+            Some(&wrong_projection),
+            std::slice::from_ref(&folder),
+            "G",
+            &root
+        ));
         #[cfg(windows)]
         {
             use fadda_core::SmartFinding;
-            let hidden=root.join("windows-fixture");
-            let mut hidden_node=index.nodes[&10].clone();
-            hidden_node.frn=11;
-            hidden_node.name="windows-fixture".into();
-            hidden_node.full_path=hidden.clone();
-            index.nodes.insert(11,hidden_node);
-            assert!(!current_manual_review_selection(Some(&index),Some(&inv),std::slice::from_ref(&hidden),"G",&root));
-            let mut smart_inv=inv.clone();
-            smart_inv.smart_findings.push(SmartFinding{
-                id:"fixture-observation".into(),path:hidden.clone(),name:"windows-fixture".into(),
-                size_bytes:100,file_count:1,age_days:0,category:SmartFileCategory::ObservationOnly,
-                reason_ar:"مراجعة".into(),is_dir:true,selected:false
+            let hidden = root.join("windows-fixture");
+            let mut hidden_node = index.nodes[&10].clone();
+            hidden_node.frn = 11;
+            hidden_node.name = "windows-fixture".into();
+            hidden_node.full_path = hidden.clone();
+            index.nodes.insert(11, hidden_node);
+            assert!(!current_manual_review_selection(
+                Some(&index),
+                Some(&inv),
+                std::slice::from_ref(&hidden),
+                "G",
+                &root
+            ));
+            let mut smart_inv = inv.clone();
+            smart_inv.smart_findings.push(SmartFinding {
+                id: "fixture-observation".into(),
+                path: hidden.clone(),
+                name: "windows-fixture".into(),
+                size_bytes: 100,
+                file_count: 1,
+                age_days: 0,
+                category: SmartFileCategory::ObservationOnly,
+                reason_ar: "مراجعة".into(),
+                is_dir: true,
+                selected: false,
             });
-            assert!(!current_manual_review_selection(Some(&index),Some(&smart_inv),std::slice::from_ref(&hidden),"G",&root));
+            assert!(!current_manual_review_selection(
+                Some(&index),
+                Some(&smart_inv),
+                std::slice::from_ref(&hidden),
+                "G",
+                &root
+            ));
             // Existing separately offered directory review is still eligible
             // for the original executor's guards, not permission to move.
-            smart_inv.smart_findings[0].category=SmartFileCategory::SystemReview;
-            assert!(current_manual_review_selection(Some(&index),Some(&smart_inv),std::slice::from_ref(&hidden),"G",&root));
+            smart_inv.smart_findings[0].category = SmartFileCategory::SystemReview;
+            assert!(current_manual_review_selection(
+                Some(&index),
+                Some(&smart_inv),
+                std::slice::from_ref(&hidden),
+                "G",
+                &root
+            ));
         }
-        assert_eq!(inv.file_candidate_coverage.cli_status(),"file_candidates=REQUIRES_FULL_ANALYSIS retained=unavailable");
-        assert_eq!(FileCandidateCoverage::RecordedBounded{retained:0}.cli_status(),"file_candidates=RECORDED_BOUNDED retained=0");
+        assert_eq!(
+            inv.file_candidate_coverage.cli_status(),
+            "file_candidates=REQUIRES_FULL_ANALYSIS retained=unavailable"
+        );
+        assert_eq!(
+            FileCandidateCoverage::RecordedBounded { retained: 0 }.cli_status(),
+            "file_candidates=RECORDED_BOUNDED retained=0"
+        );
     }
 
     use fadda_core::NtfsMetadataBreakdown;

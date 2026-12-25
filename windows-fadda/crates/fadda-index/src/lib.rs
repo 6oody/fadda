@@ -59,8 +59,8 @@ macro_rules! ci_measure_walk {
 }
 
 use fadda_core::{
-    crc32c, CachedAiVerdict, DirAggregate, FileCandidateCoverage, FxHashMap, FxHashSet, IndexedFileEntry,
-    ScanCompletenessReport, ScanMode,
+    crc32c, CachedAiVerdict, DirAggregate, FileCandidateCoverage, FxHashMap, FxHashSet,
+    IndexedFileEntry, ScanCompletenessReport, ScanMode,
 };
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -127,7 +127,9 @@ impl PersistentIndex {
         match self.file_candidate_coverage {
             FileCandidateCoverage::RecordedBounded { retained }
                 if retained == self.indexed_files.len() && retained <= smart::MAX_TRACKED_FILES =>
-                    self.file_candidate_coverage,
+            {
+                self.file_candidate_coverage
+            }
             _ => FileCandidateCoverage::RequiresFullAnalysis,
         }
     }
@@ -155,8 +157,13 @@ impl PersistentIndex {
     /// Current indexed row membership only, not deletion permission.
     /// Directory observations are independent of the file candidate projection.
     pub fn contains_current_review_path(&self, path: &Path) -> bool {
-        self.nodes.values().any(|node| node.frn != node.parent_frn && node.full_path == path)
-            || self.recorded_file_candidates().iter().any(|row| row.path == path)
+        self.nodes
+            .values()
+            .any(|node| node.frn != node.parent_frn && node.full_path == path)
+            || self
+                .recorded_file_candidates()
+                .iter()
+                .any(|row| row.path == path)
     }
 
     /// If the embedded AI model hash changed, clear all cached AI verdicts and update the prefix.
@@ -1837,7 +1844,7 @@ mod tests {
         legacy.extend_from_slice(&123u64.to_le_bytes());
         legacy.extend_from_slice(&456u64.to_le_bytes());
         legacy.extend_from_slice(&789i64.to_le_bytes());
-        legacy.extend_from_slice(&[0u8;8]);
+        legacy.extend_from_slice(&[0u8; 8]);
         legacy.push(ScanMode::MftDirect as u8);
         legacy.extend_from_slice(&99u64.to_le_bytes());
         legacy.extend_from_slice(&0u32.to_le_bytes());
@@ -1846,16 +1853,29 @@ mod tests {
         assert_eq!(legacy.len(), 61);
         let mut loaded = PersistentIndex::parse_verified_slice(&legacy).unwrap();
         assert_eq!(loaded.schema_version, 6);
-        assert_eq!((loaded.volume_serial,loaded.usn_journal_id,loaded.last_usn), (123,456,789));
+        assert_eq!(
+            (loaded.volume_serial, loaded.usn_journal_id, loaded.last_usn),
+            (123, 456, 789)
+        );
         assert_eq!(loaded.mft_total_records, 99);
         assert_eq!(loaded.base_scan_mode, ScanMode::MftDirect);
-        assert_eq!(loaded.file_candidate_coverage(), FileCandidateCoverage::RequiresFullAnalysis);
+        assert_eq!(
+            loaded.file_candidate_coverage(),
+            FileCandidateCoverage::RequiresFullAnalysis
+        );
         assert!(loaded.recorded_file_candidates().is_empty());
         // A completed empty candidate collection is distinct, not inferred from V6 bytes.
         loaded.record_file_candidates(Vec::new());
-        assert_eq!(loaded.file_candidate_coverage(), FileCandidateCoverage::RecordedBounded { retained: 0 });
-        assert_eq!(PersistentIndex::parse_verified_slice(&legacy).unwrap().file_candidate_coverage(),
-            FileCandidateCoverage::RequiresFullAnalysis);
+        assert_eq!(
+            loaded.file_candidate_coverage(),
+            FileCandidateCoverage::RecordedBounded { retained: 0 }
+        );
+        assert_eq!(
+            PersistentIndex::parse_verified_slice(&legacy)
+                .unwrap()
+                .file_candidate_coverage(),
+            FileCandidateCoverage::RequiresFullAnalysis
+        );
     }
 
     use fadda_core::{AiSuggestion, FolderClass};

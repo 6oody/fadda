@@ -432,7 +432,10 @@ impl PersistentIndex {
             }
         }
 
-        let tracked_count = self.file_candidate_coverage().retained_count().map(|_| out.len());
+        let tracked_count = self
+            .file_candidate_coverage()
+            .retained_count()
+            .map(|_| out.len());
         out.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         out.truncate(150);
         TreeChildrenProjection {
@@ -650,52 +653,110 @@ mod tests {
         let folder = root.join("group");
         let stale = root.join("changed.log");
         let mib = 1024 * 1024;
-        let node = |frn:u64,parent:u64,path:&Path,own:u64,sub:u64,own_count:u32,sub_count:u32| DirAggregate {
-            frn,parent_frn:parent,name:path.file_name().unwrap().to_str().unwrap().into(),
-            full_path:path.to_path_buf(),own_bytes:own,own_files:own_count,
-            subtree_bytes:sub,subtree_files:sub_count,newest_mtime_secs:0,oldest_mtime_secs:0,
-            ext_hist:[0;16],has_cache_tag:false,has_executables:false,dirty:false,cached_ai:None
+        let node = |frn: u64,
+                    parent: u64,
+                    path: &Path,
+                    own: u64,
+                    sub: u64,
+                    own_count: u32,
+                    sub_count: u32| DirAggregate {
+            frn,
+            parent_frn: parent,
+            name: path.file_name().unwrap().to_str().unwrap().into(),
+            full_path: path.to_path_buf(),
+            own_bytes: own,
+            own_files: own_count,
+            subtree_bytes: sub,
+            subtree_files: sub_count,
+            newest_mtime_secs: 0,
+            oldest_mtime_secs: 0,
+            ext_hist: [0; 16],
+            has_cache_tag: false,
+            has_executables: false,
+            dirty: false,
+            cached_ai: None,
         };
-        index.nodes.insert(5,node(5,5,&root,mib,3*mib,1,2));
-        index.nodes.insert(10,node(10,5,&folder,2*mib,2*mib,1,1));
+        index.nodes.insert(5, node(5, 5, &root, mib, 3 * mib, 1, 2));
+        index
+            .nodes
+            .insert(10, node(10, 5, &folder, 2 * mib, 2 * mib, 1, 1));
         let review = AnalyzedItem {
-            path:folder.clone(),size_bytes:2*mib,file_count:1,tier:VerdictTier::Review,
-            rule_id:Some("fixture_review".into()),owner_app:None,reason_ar:"مراجعة".into(),
-            reason_en:"Review".into(),ai:None,netref:Default::default(),selected:false,
+            path: folder.clone(),
+            size_bytes: 2 * mib,
+            file_count: 1,
+            tier: VerdictTier::Review,
+            rule_id: Some("fixture_review".into()),
+            owner_app: None,
+            reason_ar: "مراجعة".into(),
+            reason_en: "Review".into(),
+            ai: None,
+            netref: Default::default(),
+            selected: false,
         };
-        let entry=IndexedFileEntry {
-            path:stale.clone(),name:"changed.log".into(),size_bytes:mib,mtime_secs:0,
-            parent_frn:5,category:SmartFileCategory::LogOrDump,
+        let entry = IndexedFileEntry {
+            path: stale.clone(),
+            name: "changed.log".into(),
+            size_bytes: mib,
+            mtime_secs: 0,
+            parent_frn: 5,
+            category: SmartFileCategory::LogOrDump,
         };
         index.record_file_candidates(vec![entry.clone()]);
-        let cold=index.build_inventory_report("G",1,0,std::slice::from_ref(&review));
-        assert_eq!(cold.file_candidate_coverage,FileCandidateCoverage::RecordedBounded{retained:1});
-        assert_eq!(cold.largest_files.len(),1);
-        assert_eq!(cold.top_dirs_tracked_count,Some(2));
-        assert!(cold.smart_findings.iter().any(|f| !f.is_dir && f.path == stale));
+        let cold = index.build_inventory_report("G", 1, 0, std::slice::from_ref(&review));
+        assert_eq!(
+            cold.file_candidate_coverage,
+            FileCandidateCoverage::RecordedBounded { retained: 1 }
+        );
+        assert_eq!(cold.largest_files.len(), 1);
+        assert_eq!(cold.top_dirs_tracked_count, Some(2));
+        assert!(cold
+            .smart_findings
+            .iter()
+            .any(|f| !f.is_dir && f.path == stale));
         assert!(index.contains_current_review_path(&stale));
         index.invalidate_file_candidates();
         // Even an erroneous stale vector insertion after invalidation is hidden.
         index.indexed_files.push(entry);
-        let warm=index.build_inventory_report("G",1,0,std::slice::from_ref(&review));
-        assert_eq!(warm.file_candidate_coverage,FileCandidateCoverage::RequiresFullAnalysis);
-        assert_eq!((warm.total_files,warm.total_dirs,warm.total_bytes),
-            (cold.total_files,cold.total_dirs,cold.total_bytes));
-        assert_eq!(warm.top_dirs_tracked_count,None);
-        assert_eq!(warm.top_dirs.len(),1);
-        assert_eq!(warm.top_dirs[0].full_path,folder);
+        let warm = index.build_inventory_report("G", 1, 0, std::slice::from_ref(&review));
+        assert_eq!(
+            warm.file_candidate_coverage,
+            FileCandidateCoverage::RequiresFullAnalysis
+        );
+        assert_eq!(
+            (warm.total_files, warm.total_dirs, warm.total_bytes),
+            (cold.total_files, cold.total_dirs, cold.total_bytes)
+        );
+        assert_eq!(warm.top_dirs_tracked_count, None);
+        assert_eq!(warm.top_dirs.len(), 1);
+        assert_eq!(warm.top_dirs[0].full_path, folder);
         assert!(warm.largest_files.is_empty());
-        assert_eq!(warm.smart_findings.len(),1);
+        assert_eq!(warm.smart_findings.len(), 1);
         assert!(warm.smart_findings[0].is_dir);
-        assert_eq!(warm.smart_findings[0],cold.smart_findings.iter().find(|f| f.is_dir).unwrap().clone());
+        assert_eq!(
+            warm.smart_findings[0],
+            cold.smart_findings
+                .iter()
+                .find(|f| f.is_dir)
+                .unwrap()
+                .clone()
+        );
         assert!(!index.contains_current_review_path(&stale));
         assert!(index.contains_current_review_path(&folder));
-        assert_eq!(index.tree_children_projection(10,3*mib).tracked_count,None);
+        assert_eq!(
+            index.tree_children_projection(10, 3 * mib).tracked_count,
+            None
+        );
         index.record_file_candidates(Vec::new());
-        let known_zero=index.build_inventory_report("G",1,0,&[]);
-        assert_eq!(known_zero.file_candidate_coverage,FileCandidateCoverage::RecordedBounded{retained:0});
-        assert_eq!(known_zero.top_dirs_tracked_count,Some(1));
-        assert_eq!(index.tree_children_projection(10,3*mib).tracked_count,Some(0));
+        let known_zero = index.build_inventory_report("G", 1, 0, &[]);
+        assert_eq!(
+            known_zero.file_candidate_coverage,
+            FileCandidateCoverage::RecordedBounded { retained: 0 }
+        );
+        assert_eq!(known_zero.top_dirs_tracked_count, Some(1));
+        assert_eq!(
+            index.tree_children_projection(10, 3 * mib).tracked_count,
+            Some(0)
+        );
     }
 
     use std::time::{SystemTime, UNIX_EPOCH};

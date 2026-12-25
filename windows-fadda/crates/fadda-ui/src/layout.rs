@@ -3419,7 +3419,9 @@ fn build_cleaner_smart_panel(
     use crate::smart_review_display::{ReviewDisplay, SMART_REVIEW_ORDER_AR};
     let p = b.p;
     let unknown_files = state.file_candidates_require_full_analysis();
-    let findings: Vec<_> = state.inventory.as_ref()
+    let findings: Vec<_> = state
+        .inventory
+        .as_ref()
         .map(|i| i.visible_smart_findings().collect())
         .unwrap_or_default();
     let dup_wasted: u64 = state
@@ -3472,7 +3474,15 @@ fn build_cleaner_smart_panel(
         .count();
 
     // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
-    let files_notice_h = if unknown_files { if w < 400.0 { 40.0 } else { 24.0 } } else { 0.0 };
+    let files_notice_h = if unknown_files {
+        if w < 400.0 {
+            40.0
+        } else {
+            24.0
+        }
+    } else {
+        0.0
+    };
     let bar = Rect::new(x, y, w, 82.0 + files_notice_h);
     b.card(bar);
     let observation_count = findings.len() - selectable_count;
@@ -3578,8 +3588,13 @@ fn build_cleaner_smart_panel(
         b.text(
             "ترشيحات الملفات تحتاج فحص كامل؛ نتائج المجلدات فقط معروضة.",
             Rect::new(bar.x + 14.0, bar.y + 78.0, bar.w - 28.0, files_notice_h),
-            11.0, TextWeight::SemiBold, p.muted, true,
-            TextAlign::Right, VAlign::Center, true,
+            11.0,
+            TextWeight::SemiBold,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
         );
     }
     y += 94.0 + files_notice_h;
@@ -3754,7 +3769,12 @@ fn build_cleaner_tree_panel(
 ) -> f32 {
     let p = b.p;
     let unknown_files = state.file_candidates_require_full_analysis();
-    let count = state.tree_nodes.iter().filter(|row| row.is_dir || !unknown_files).count().min(120);
+    let count = state
+        .tree_nodes
+        .iter()
+        .filter(|row| row.is_dir || !unknown_files)
+        .count()
+        .min(120);
     let indexed_total_bytes = state
         .inventory
         .as_ref()
@@ -3765,8 +3785,13 @@ fn build_cleaner_tree_panel(
         .filter(|&n| !unknown_files && n >= state.tree_nodes.len());
     // Keep the caveat independent of the nested Back button and path.
     let scope_h = if w < 400.0 { 40.0 } else { 22.0 };
-    let base_h = if unknown_files && w < 400.0 { 116.0 }
-        else if unknown_files || tracked_count.is_some() { 96.0 } else { 74.0 };
+    let base_h = if unknown_files && w < 400.0 {
+        116.0
+    } else if unknown_files || tracked_count.is_some() {
+        96.0
+    } else {
+        74.0
+    };
     let bar = Rect::new(x, y, w, base_h + scope_h - 22.0);
     let scope = Rect::new(bar.x + 14.0, bar.y + 5.0, bar.w - 28.0, scope_h);
     let detail_y = scope.bottom();
@@ -3853,10 +3878,19 @@ fn build_cleaner_tree_panel(
     if unknown_files {
         b.text(
             "المجلدات فقط • ترشيحات الملفات تحتاج فحص كامل",
-            Rect::new(bar.x + 14.0, detail_y + 42.0, bar.w - 28.0,
-                if w < 400.0 { 40.0 } else { 20.0 }),
-            11.5, TextWeight::SemiBold, p.muted, true,
-            TextAlign::Right, VAlign::Center, true,
+            Rect::new(
+                bar.x + 14.0,
+                detail_y + 42.0,
+                bar.w - 28.0,
+                if w < 400.0 { 40.0 } else { 20.0 },
+            ),
+            11.5,
+            TextWeight::SemiBold,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
         );
     } else if let Some(tracked) = tracked_count {
         b.text(
@@ -3906,7 +3940,13 @@ fn build_cleaner_tree_panel(
     }
 
     let mut ry = card.y;
-    for (idx, node) in state.tree_nodes.iter().filter(|row| row.is_dir || !unknown_files).take(count).enumerate() {
+    for (idx, node) in state
+        .tree_nodes
+        .iter()
+        .filter(|row| row.is_dir || !unknown_files)
+        .take(count)
+        .enumerate()
+    {
         if idx > 0 {
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
@@ -7454,65 +7494,100 @@ mod tests {
 
     #[test]
     fn warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions() {
-        use fadda_core::{DriveInventoryReport,FileCandidateCoverage,SmartFinding,SmartFileCategory,TreeNodeSummary};
-        let mut state=AppState::new("synthetic".into(),false,false,false);
-        state.cleaner_drive="G".into();
-        let finding=|id:&str,is_dir| SmartFinding {
-            id:id.into(),path:PathBuf::from(id),name:id.into(),size_bytes:2*1024*1024,
-            file_count:1,age_days:1,category:SmartFileCategory::LogOrDump,reason_ar:"مراجعة".into(),
-            is_dir,selected:false,
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            TreeNodeSummary,
         };
-        let row=|name:&str,is_dir| TreeNodeSummary {
-            frn:if is_dir {10}else{0},parent_frn:5,name:name.into(),full_path:PathBuf::from(name),
-            size_bytes:2*1024*1024,pct_of_drive:Some(50.0),file_count:1,is_dir,mtime_secs:0,
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.cleaner_drive = "G".into();
+        let finding = |id: &str, is_dir| SmartFinding {
+            id: id.into(),
+            path: PathBuf::from(id),
+            name: id.into(),
+            size_bytes: 2 * 1024 * 1024,
+            file_count: 1,
+            age_days: 1,
+            category: SmartFileCategory::LogOrDump,
+            reason_ar: "مراجعة".into(),
+            is_dir,
+            selected: false,
         };
-        let folder=finding("folder-observed",true);
-        let stale=finding("stale-file",false);
-        state.inventory=Some(DriveInventoryReport{
-            drive_letter:"G".into(),total_files:2,total_dirs:2,total_bytes:4*1024*1024,
-            file_candidate_coverage:FileCandidateCoverage::RequiresFullAnalysis,
-            smart_findings:vec![folder.clone(),stale.clone()],
+        let row = |name: &str, is_dir| TreeNodeSummary {
+            frn: if is_dir { 10 } else { 0 },
+            parent_frn: 5,
+            name: name.into(),
+            full_path: PathBuf::from(name),
+            size_bytes: 2 * 1024 * 1024,
+            pct_of_drive: Some(50.0),
+            file_count: 1,
+            is_dir,
+            mtime_secs: 0,
+        };
+        let folder = finding("folder-observed", true);
+        let stale = finding("stale-file", false);
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            total_files: 2,
+            total_dirs: 2,
+            total_bytes: 4 * 1024 * 1024,
+            file_candidate_coverage: FileCandidateCoverage::RequiresFullAnalysis,
+            smart_findings: vec![folder.clone(), stale.clone()],
             ..Default::default()
         });
-        state.tree_nodes=vec![row("folder-observed",true),row("stale-file",false)];
-        state.tree_tracked_count=Some(2); // fabricated stale mixed count
+        state.tree_nodes = vec![row("folder-observed", true), row("stale-file", false)];
+        state.tree_tracked_count = Some(2); // fabricated stale mixed count
         state.selected_smart_ids.insert(stale.id.clone());
-        let has=|b:&Builder<'_>,needle:&str| b.cmds.iter().any(|c| matches!(c,DrawCmd::Text{text,..} if text.contains(needle)));
-        for w in [352.0,532.0] {
-            let mut b=Builder::new(Palette::for_theme(state.theme),None,None);
-            build_cleaner_smart_panel(&mut b,&state,0.0,0.0,w);
-            assert!(has(&b,"ترشيحات الملفات تحتاج فحص كامل"));
-            assert!(has(&b,"folder-observed"));
-            assert!(!has(&b,"stale-file"));
-            assert!(!b.hits.iter().any(|h| h.action==UiAction::ToggleSmartFinding(stale.id.clone())));
-            assert!(b.hits.iter().any(|h| h.action==UiAction::ToggleSmartFinding(folder.id.clone())));
-            assert!(!has(&b,"حجر المختار (1"));
-            let mut b=Builder::new(Palette::for_theme(state.theme),None,None);
-            build_cleaner_tree_panel(&mut b,&state,0.0,0.0,w);
-            assert!(has(&b,"المجلدات فقط"));
-            assert!(has(&b,"folder-observed"));
-            assert!(!has(&b,"stale-file"));
-            assert!(!has(&b,"المعروض:"));
-            assert!(!b.hits.iter().any(|h| h.action==UiAction::QuarantineTreePath(stale.path.clone())));
+        let has = |b: &Builder<'_>, needle: &str| {
+            b.cmds
+                .iter()
+                .any(|c| matches!(c,DrawCmd::Text{text,..} if text.contains(needle)))
+        };
+        for w in [352.0, 532.0] {
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_smart_panel(&mut b, &state, 0.0, 0.0, w);
+            assert!(has(&b, "ترشيحات الملفات تحتاج فحص كامل"));
+            assert!(has(&b, "folder-observed"));
+            assert!(!has(&b, "stale-file"));
+            assert!(!b
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::ToggleSmartFinding(stale.id.clone())));
+            assert!(b
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::ToggleSmartFinding(folder.id.clone())));
+            assert!(!has(&b, "حجر المختار (1"));
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert!(has(&b, "المجلدات فقط"));
+            assert!(has(&b, "folder-observed"));
+            assert!(!has(&b, "stale-file"));
+            assert!(!has(&b, "المعروض:"));
+            assert!(!b
+                .hits
+                .iter()
+                .any(|h| h.action == UiAction::QuarantineTreePath(stale.path.clone())));
         }
         // Fresh bounded collection presents the same existing file row.
-        state.inventory.as_mut().unwrap().file_candidate_coverage=FileCandidateCoverage::RecordedBounded{retained:1};
-        let mut b=Builder::new(Palette::for_theme(state.theme),None,None);
-        build_cleaner_smart_panel(&mut b,&state,0.0,0.0,532.0);
-        assert!(has(&b,"stale-file"));
-        assert!(!has(&b,"ترشيحات الملفات تحتاج فحص كامل"));
-        let mut b=Builder::new(Palette::for_theme(state.theme),None,None);
-        build_cleaner_tree_panel(&mut b,&state,0.0,0.0,532.0);
-        assert!(has(&b,"stale-file"));
-        assert!(has(&b,"المعروض: 2 من 2"));
+        state.inventory.as_mut().unwrap().file_candidate_coverage =
+            FileCandidateCoverage::RecordedBounded { retained: 1 };
+        let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_smart_panel(&mut b, &state, 0.0, 0.0, 532.0);
+        assert!(has(&b, "stale-file"));
+        assert!(!has(&b, "ترشيحات الملفات تحتاج فحص كامل"));
+        let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 532.0);
+        assert!(has(&b, "stale-file"));
+        assert!(has(&b, "المعروض: 2 من 2"));
         // Empty unknown should not imply zero observations of files.
-        state.inventory.as_mut().unwrap().file_candidate_coverage=FileCandidateCoverage::RequiresFullAnalysis;
+        state.inventory.as_mut().unwrap().file_candidate_coverage =
+            FileCandidateCoverage::RequiresFullAnalysis;
         state.inventory.as_mut().unwrap().smart_findings.clear();
         state.tree_nodes.clear();
-        let mut b=Builder::new(Palette::for_theme(state.theme),None,None);
-        build_cleaner_smart_panel(&mut b,&state,0.0,0.0,352.0);
-        assert!(has(&b,"ترشيحات الملفات غير متاحة"));
-        assert!(!has(&b,"مفيش ملاحظات في الفحص الحالي"));
+        let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_smart_panel(&mut b, &state, 0.0, 0.0, 352.0);
+        assert!(has(&b, "ترشيحات الملفات غير متاحة"));
+        assert!(!has(&b, "مفيش ملاحظات في الفحص الحالي"));
     }
 
     // WCAG relative luminance on opaque sRGB fills. Check contrast against the
@@ -7945,7 +8020,9 @@ mod tests {
                 items: vec![item],
                 inventory: Some(DriveInventoryReport {
                     drive_letter: "G".into(),
-                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                        retained: 1,
+                    },
                     total_files: files,
                     total_dirs: 1,
                     total_bytes: 1000,
@@ -10933,7 +11010,9 @@ mod tests {
                 ("H", "غير متاح", None),
             ] {
                 state.inventory = Some(DriveInventoryReport {
-                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                        retained: 1,
+                    },
                     drive_letter: drive.into(),
                     total_bytes: tib,
                     total_files: 2,
@@ -11075,7 +11154,9 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.cleaner_drive = "G".into();
         st.inventory = Some(DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 1,
+            },
             total_bytes: 2 * 1024 * 1024 * 1024,
             total_files: 123,
             total_dirs: 7,
@@ -11191,7 +11272,9 @@ mod tests {
                     drive_letter: "G".into(),
                     total_dirs: dirs,
                     elapsed_ms: 10,
-                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                        retained: 1,
+                    },
                     scan_mode: ScanMode::WalkFallback,
                     top_dirs_tracked_count: tracked,
                     ..Default::default()
@@ -12342,7 +12425,9 @@ mod tests {
             expected[6].id.clone(),
         ]);
         state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 1,
+            },
             smart_findings: expected.clone(),
             ..Default::default()
         });
@@ -12434,7 +12519,9 @@ mod tests {
         let row = UiAction::ToggleSmartFinding(observation.id.clone());
         state.selected_smart_ids.insert(observation.id.clone());
         state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 1,
+            },
             smart_findings: vec![observation],
             ..Default::default()
         });
@@ -12482,7 +12569,9 @@ mod tests {
             .selected_smart_ids
             .extend([eligible.id.clone(), observation.id.clone()]);
         state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 1,
+            },
             smart_findings: vec![eligible, observation],
             ..Default::default()
         });
@@ -12516,7 +12605,9 @@ mod tests {
         let finding = smart_layout_finding(OLD_NAME, SmartFileCategory::OldInstaller, 1);
         state.selected_smart_ids.insert(finding.id.clone());
         state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 1,
+            },
             smart_findings: vec![finding],
             ..Default::default()
         });
@@ -12574,7 +12665,9 @@ mod tests {
             .any(|hit| smart_layout_action(&hit.action)));
 
         state.inventory = Some(fadda_core::DriveInventoryReport {
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 0 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 0,
+            },
             ..Default::default()
         });
         let empty = build_scene(&state, 820.0, 460.0, None, None);

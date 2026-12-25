@@ -1337,7 +1337,9 @@ pub struct DuplicateGroup {
 pub enum FileCandidateCoverage {
     #[default]
     RequiresFullAnalysis,
-    RecordedBounded { retained: usize },
+    RecordedBounded {
+        retained: usize,
+    },
 }
 impl FileCandidateCoverage {
     pub fn retained_count(self) -> Option<usize> {
@@ -1349,10 +1351,12 @@ impl FileCandidateCoverage {
 
     pub fn cli_status(self) -> String {
         match self {
-            Self::RequiresFullAnalysis =>
-                "file_candidates=REQUIRES_FULL_ANALYSIS retained=unavailable".into(),
-            Self::RecordedBounded { retained } =>
-                format!("file_candidates=RECORDED_BOUNDED retained={retained}"),
+            Self::RequiresFullAnalysis => {
+                "file_candidates=REQUIRES_FULL_ANALYSIS retained=unavailable".into()
+            }
+            Self::RecordedBounded { retained } => {
+                format!("file_candidates=RECORDED_BOUNDED retained={retained}")
+            }
         }
     }
 }
@@ -1383,7 +1387,9 @@ impl DriveInventoryReport {
     /// Never offer stale file findings from a directory-only aggregate.
     /// Existing independently produced folder review keeps its existing policy.
     pub fn visible_smart_findings(&self) -> impl Iterator<Item = &SmartFinding> {
-        self.smart_findings.iter().filter(|f| f.is_dir || self.file_candidates_recorded())
+        self.smart_findings
+            .iter()
+            .filter(|f| f.is_dir || self.file_candidates_recorded())
     }
 }
 

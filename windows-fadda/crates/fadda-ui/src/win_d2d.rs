@@ -1595,8 +1595,9 @@ impl WindowHost {
             UiAction::QuarantineTreePath(path) => {
                 let unknown = self.state.file_candidates_require_full_analysis();
                 let displayed = self.state.tree_nodes.iter().any(|row| {
-                    row.full_path == path && (row.is_dir || !unknown) &&
-                    fadda_core::tree_path_offers_manual_quarantine(&row.full_path)
+                    row.full_path == path
+                        && (row.is_dir || !unknown)
+                        && fadda_core::tree_path_offers_manual_quarantine(&row.full_path)
                 });
                 if !self.state.cleaner_busy && displayed {
                     self.state.cleaner_busy = true;
@@ -2890,41 +2891,63 @@ mod tests {
 
     #[test]
     fn warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine() {
-        use fadda_core::{DriveInventoryReport,FileCandidateCoverage,SmartFinding,SmartFileCategory,TreeNodeSummary};
-        use std::sync::mpsc::{self,TryRecvError};
-        let _com=init_com();
-        let (cmd_tx,cmd_rx)=mpsc::channel();
-        let (_evt_tx,evt_rx)=mpsc::channel();
-        let mut state=AppState::new("synthetic".into(),false,false,false);
-        state.tab=ActiveTab::Cleaner;
-        state.cleaner_subtab=CleanerSubTab::Smart;
-        state.cleaner_drive="G".into();
-        let stale=PathBuf::from("stale-file.log");
-        let finding=|id:&str,is_dir:bool,path:PathBuf| SmartFinding{
-            id:id.into(),path,name:id.into(),size_bytes:2*1024*1024,file_count:1,age_days:1,
-            category:SmartFileCategory::LogOrDump,reason_ar:"مراجعة".into(),is_dir,selected:false,
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            TreeNodeSummary,
         };
-        state.inventory=Some(DriveInventoryReport{
-            drive_letter:"G".into(),file_candidate_coverage:FileCandidateCoverage::RequiresFullAnalysis,
-            smart_findings:vec![finding("stale",false,stale.clone()),finding("folder",true,PathBuf::from("folder"))],
+        use std::sync::mpsc::{self, TryRecvError};
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        state.cleaner_drive = "G".into();
+        let stale = PathBuf::from("stale-file.log");
+        let finding = |id: &str, is_dir: bool, path: PathBuf| SmartFinding {
+            id: id.into(),
+            path,
+            name: id.into(),
+            size_bytes: 2 * 1024 * 1024,
+            file_count: 1,
+            age_days: 1,
+            category: SmartFileCategory::LogOrDump,
+            reason_ar: "مراجعة".into(),
+            is_dir,
+            selected: false,
+        };
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RequiresFullAnalysis,
+            smart_findings: vec![
+                finding("stale", false, stale.clone()),
+                finding("folder", true, PathBuf::from("folder")),
+            ],
             ..Default::default()
         });
-        state.tree_nodes=vec![TreeNodeSummary{
-            frn:0,parent_frn:5,name:"stale".into(),full_path:stale.clone(),size_bytes:50,
-            pct_of_drive:None,file_count:1,is_dir:false,mtime_secs:0,
+        state.tree_nodes = vec![TreeNodeSummary {
+            frn: 0,
+            parent_frn: 5,
+            name: "stale".into(),
+            full_path: stale.clone(),
+            size_bytes: 50,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir: false,
+            mtime_secs: 0,
         }];
-        let mut host=synthetic_host(state,cmd_tx,evt_rx);
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
         host.handle_action(UiAction::ToggleSmartFinding("stale".into()));
         assert!(!host.state.selected_smart_ids.contains("stale"));
         host.state.selected_smart_ids.insert("stale".into());
         host.handle_action(UiAction::QuarantineSelectedSmart);
         host.handle_action(UiAction::QuarantineTreePath(stale));
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         assert!(!host.state.cleaner_busy);
         host.handle_action(UiAction::ToggleSmartSelectAll);
-        assert_eq!(host.state.selected_smart_ids.len(),1);
+        assert_eq!(host.state.selected_smart_ids.len(), 1);
         assert!(host.state.selected_smart_ids.contains("folder"));
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     use crate::duplicate_review::{DuplicateReview, MatchGroup};
@@ -5741,7 +5764,9 @@ mod tests {
         state.drives.retain(|drive| drive.letter == "G");
         state.inventory = Some(fadda_core::DriveInventoryReport {
             drive_letter: "G".into(),
-            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: 1,
+            },
             total_files: 2,
             total_dirs: 1,
             total_bytes: 4096,
