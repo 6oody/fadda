@@ -852,21 +852,31 @@ impl<'a> Builder<'a> {
         action: SafetyAction<'_>,
         fill: Color,
     ) -> f32 {
-        self.transfer_measured_card(x, y, w, rows, Some(action), fill).0
+        self.transfer_measured_card(x, y, w, rows, Some(action), fill)
+            .0
     }
 
     // Receipt/list readouts share the complete measured-text path, but never
     // publish an action. Callers can withhold a later restore on incomplete
     // receipt/list evidence rather than silently proceeding.
     fn transfer_readout_card(
-        &mut self, x: f32, y: f32, w: f32, rows: &[SafetyText<'_>],
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        rows: &[SafetyText<'_>],
     ) -> (f32, bool) {
         self.transfer_measured_card(x, y, w, rows, None, self.p.card)
     }
 
     fn transfer_measured_card(
-        &mut self, x: f32, y: f32, w: f32, rows: &[SafetyText<'_>],
-        action: Option<SafetyAction<'_>>, fill: Color,
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        rows: &[SafetyText<'_>],
+        action: Option<SafetyAction<'_>>,
+        fill: Color,
     ) -> (f32, bool) {
         let Some(ctx) = self.transfer_measure.as_mut() else {
             return (y, false);
@@ -883,18 +893,23 @@ impl<'a> Builder<'a> {
             stale_rows = with_notice;
             (
                 stale_rows.as_slice(),
-                action.map(|action| SafetyAction { enabled: false, ..action }),
+                action.map(|action| SafetyAction {
+                    enabled: false,
+                    ..action
+                }),
             )
         };
-        let measured = measure_safety_flow(rows, action, ctx.scale, w, |request| {
-            (ctx.measure)(request)
-        });
+        let measured =
+            measure_safety_flow(rows, action, ctx.scale, w, |request| (ctx.measure)(request));
         let Ok(flow) = measured else {
             let blocked = Rect::new(x, y, w, 64.0);
             self.card(blocked);
             self.text(
-                if action.is_some() { "تعذّر عرض تفاصيل العملية. العملية غير متاحة." }
-                else { "تعذّر عرض التفاصيل كاملة. الاستعادة غير متاحة." },
+                if action.is_some() {
+                    "تعذّر عرض تفاصيل العملية. العملية غير متاحة."
+                } else {
+                    "تعذّر عرض التفاصيل كاملة. الاستعادة غير متاحة."
+                },
                 Rect::new(x + 14.0, y + 8.0, w - 28.0, 48.0),
                 13.0,
                 TextWeight::SemiBold,
@@ -4683,7 +4698,11 @@ fn build_personal_folders_panel(
 /// Enlarged Archive receipt/list evidence: use the existing typed state
 /// receipts, not the intended next destination, and no pointer targets.
 fn build_measured_archive_readouts(
-    b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32,
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
 ) -> (f32, bool) {
     use TransferTextRole::*;
     let mut all_ok = true;
@@ -4692,26 +4711,57 @@ fn build_measured_archive_readouts(
         let summary = format!("اتحفظ {} ملف.", receipt.files_saved);
         let destination = path_display(&receipt.destination.to_string_lossy());
         let rows = [
-            SafetyText { role: Body, text: &summary },
-            SafetyText { role: RestoreReceiptProof, text: "بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ." },
-            SafetyText { role: RestoreReceiptUnread, text: "الناتج ما اتقراش تاني." },
-            SafetyText { role: ArchivePathLabel, text: "مجلد الحفظ" },
-            SafetyText { role: RestoreReceiptPath, text: &destination },
+            SafetyText {
+                role: Body,
+                text: &summary,
+            },
+            SafetyText {
+                role: RestoreReceiptProof,
+                text: "بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.",
+            },
+            SafetyText {
+                role: RestoreReceiptUnread,
+                text: "الناتج ما اتقراش تاني.",
+            },
+            SafetyText {
+                role: ArchivePathLabel,
+                text: "مجلد الحفظ",
+            },
+            SafetyText {
+                role: RestoreReceiptPath,
+                text: &destination,
+            },
         ];
         let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
         y = next;
         all_ok &= ok;
     } else if archive_restore.is_some() {
-        let (next, ok) = b.transfer_readout_card(x, y, w, &[
-            SafetyText { role: Body, text: "مفيش ملفات مسجّلة للاستعادة." },
-        ]);
+        let (next, ok) = b.transfer_readout_card(
+            x,
+            y,
+            w,
+            &[SafetyText {
+                role: Body,
+                text: "مفيش ملفات مسجّلة للاستعادة.",
+            }],
+        );
         y = next;
         all_ok &= ok;
     } else if let Some(status) = state.displayed_transfer_status() {
         let role = if matches!(status.tone, StatusTone::Error | StatusTone::Warning) {
             RestoreNotice
-        } else { Body };
-        let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText { role, text: &status.text }]);
+        } else {
+            Body
+        };
+        let (next, ok) = b.transfer_readout_card(
+            x,
+            y,
+            w,
+            &[SafetyText {
+                role,
+                text: &status.text,
+            }],
+        );
         y = next;
         all_ok &= ok;
     }
@@ -4719,11 +4769,20 @@ fn build_measured_archive_readouts(
         let files = format!("ملفات اتكتبت قبل التوقف: {}", prefix.files_written);
         let bytes = format!("حجمها المنطقي: {} B", prefix.logical_bytes);
         let mut rows = vec![
-            SafetyText { role: Body, text: &files },
-            SafetyText { role: Body, text: &bytes },
+            SafetyText {
+                role: Body,
+                text: &files,
+            },
+            SafetyText {
+                role: Body,
+                text: &bytes,
+            },
         ];
         if prefix.files_written > 0 {
-            rows.push(SafetyText { role: RestoreReceiptUnread, text: "الناتج ما اتقراش تاني." });
+            rows.push(SafetyText {
+                role: RestoreReceiptUnread,
+                text: "الناتج ما اتقراش تاني.",
+            });
         }
         let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
         y = next;
@@ -4732,23 +4791,46 @@ fn build_measured_archive_readouts(
     if let Some(path) = state.displayed_created_archive_path() {
         let display = path_display(&path.to_string_lossy());
         let rows = [
-            SafetyText { role: ArchivePathLabel, text: "ملف النسخة اللي اتحفظ" },
-            SafetyText { role: RestoreReceiptPath, text: &display },
+            SafetyText {
+                role: ArchivePathLabel,
+                text: "ملف النسخة اللي اتحفظ",
+            },
+            SafetyText {
+                role: RestoreReceiptPath,
+                text: &display,
+            },
         ];
         let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
         y = next;
         all_ok &= ok;
     }
     if let Some(bytes) = state.displayed_archive_logical_bytes() {
-        let display = format!("حجم الملفات المنطقي في آخر عملية: {}", format_bytes_human(bytes));
-        let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText { role: Body, text: &display }]);
+        let display = format!(
+            "حجم الملفات المنطقي في آخر عملية: {}",
+            format_bytes_human(bytes)
+        );
+        let (next, ok) = b.transfer_readout_card(
+            x,
+            y,
+            w,
+            &[SafetyText {
+                role: Body,
+                text: &display,
+            }],
+        );
         y = next;
         all_ok &= ok;
     }
     if let Some(notice) = state.displayed_archive_refresh_notice() {
-        let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText {
-            role: RestoreNotice, text: &notice.text,
-        }]);
+        let (next, ok) = b.transfer_readout_card(
+            x,
+            y,
+            w,
+            &[SafetyText {
+                role: RestoreNotice,
+                text: &notice.text,
+            }],
+        );
         y = next;
         all_ok &= ok;
     }
@@ -4956,12 +5038,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             y += receipt.h + 12.0;
         }
-    
+
         if let Some(notice) = state.displayed_archive_refresh_notice() {
             b.status_banner(Rect::new(x, y, w, 42.0), notice);
             y += 54.0;
         }
-    
     }
 
     match state.transfer_subtab {
@@ -5145,10 +5226,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 };
                 let list_display = path_display(&list_dir.to_string_lossy());
                 let heading_rows = [
-                    SafetyText { role: CardTitle, text: "استعد من نسخة موجودة" },
-                    SafetyText { role: Body, text: guidance },
-                    SafetyText { role: ArchivePathLabel, text: "مجلد قائمة النسخ" },
-                    SafetyText { role: RestoreListPath, text: &list_display },
+                    SafetyText {
+                        role: CardTitle,
+                        text: "استعد من نسخة موجودة",
+                    },
+                    SafetyText {
+                        role: Body,
+                        text: guidance,
+                    },
+                    SafetyText {
+                        role: ArchivePathLabel,
+                        text: "مجلد قائمة النسخ",
+                    },
+                    SafetyText {
+                        role: RestoreListPath,
+                        text: &list_display,
+                    },
                 ];
                 let (next, ok) = b.transfer_readout_card(x, y, w, &heading_rows);
                 y = next;
@@ -5164,28 +5257,59 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         storage.join("restored")
                     }
                 });
-                let destination_display = reviewed_path.as_ref()
+                let destination_display = reviewed_path
+                    .as_ref()
                     .map(|path| path_display(&path.to_string_lossy()));
                 for bk in &state.backups {
                     let source_display = path_display(&bk.archive_path.to_string_lossy());
                     let size = format!("حجم ملف النسخة: {}", format_bytes_human(bk.archive_bytes));
                     let entry_count = format!("{} ملف مُسجّل", bk.entry_count);
                     let rows = [
-                        SafetyText { role: CardTitle, text: &bk.label },
-                        SafetyText { role: RestoreArchiveSize, text: &size },
-                        SafetyText { role: RestoreEntryCount, text: &entry_count },
-                        SafetyText { role: RestoreNoReplacementWarning, text: "لو ملف موجود في الوجهة، مش هيتستبدل." },
-                        SafetyText { role: RestoreSpaceWarning, text: "المساحة المطلوبة للاستعادة مش مقاسة" },
-                        SafetyText { role: RestoreSourceLabel, text: "ملف النسخة اللي هنستعيد منه:" },
-                        SafetyText { role: RestoreSourcePath, text: &source_display },
-                        SafetyText { role: RestoreTargetLabel, text: "وجهة الاستعادة المعتمدة:" },
                         SafetyText {
-                            role: if destination_display.is_some() { RestoreTargetPath } else { Body },
+                            role: CardTitle,
+                            text: &bk.label,
+                        },
+                        SafetyText {
+                            role: RestoreArchiveSize,
+                            text: &size,
+                        },
+                        SafetyText {
+                            role: RestoreEntryCount,
+                            text: &entry_count,
+                        },
+                        SafetyText {
+                            role: RestoreNoReplacementWarning,
+                            text: "لو ملف موجود في الوجهة، مش هيتستبدل.",
+                        },
+                        SafetyText {
+                            role: RestoreSpaceWarning,
+                            text: "المساحة المطلوبة للاستعادة مش مقاسة",
+                        },
+                        SafetyText {
+                            role: RestoreSourceLabel,
+                            text: "ملف النسخة اللي هنستعيد منه:",
+                        },
+                        SafetyText {
+                            role: RestoreSourcePath,
+                            text: &source_display,
+                        },
+                        SafetyText {
+                            role: RestoreTargetLabel,
+                            text: "وجهة الاستعادة المعتمدة:",
+                        },
+                        SafetyText {
+                            role: if destination_display.is_some() {
+                                RestoreTargetPath
+                            } else {
+                                Body
+                            },
                             text: destination_display.as_deref().unwrap_or("مفيش وجهة معتمدة"),
                         },
                     ];
                     let identity = UiAction::RestoreBackup(
-                        bk.archive_path.clone(), reviewed.unwrap_or_default().to_owned());
+                        bk.archive_path.clone(),
+                        reviewed.unwrap_or_default().to_owned(),
+                    );
                     let action = SafetyAction {
                         label: "استعادة النسخة",
                         action: &identity,

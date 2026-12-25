@@ -882,13 +882,19 @@ fn actual_scaled_scene_withholds_hits_if_measure_or_paired_layout_missing() {
     println!("ACTUAL_TRANSFER_SCENE_MISSING_EVIDENCE_REFUSED");
 }
 
-
 fn restore_readout_rects(scene: &Scene, source: &str, target: &str) -> Vec<Rect> {
-    let texts: Vec<_> = scene.cmds.iter().filter_map(|cmd| match cmd {
-        DrawCmd::MeasuredTransferText { text, rect, .. } => Some((text.as_str(), *rect)),
-        _ => None,
-    }).collect();
-    let index = texts.iter().position(|(text, _)| *text == source).expect("exact archive source readout");
+    let texts: Vec<_> = scene
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::MeasuredTransferText { text, rect, .. } => Some((text.as_str(), *rect)),
+            _ => None,
+        })
+        .collect();
+    let index = texts
+        .iter()
+        .position(|(text, _)| *text == source)
+        .expect("exact archive source readout");
     assert!(index >= 6 && index + 3 < texts.len());
     assert!(texts[index - 5].0.starts_with("حجم ملف النسخة:"));
     assert!(texts[index - 4].0.ends_with("ملف مُسجّل"));
@@ -898,7 +904,10 @@ fn restore_readout_rects(scene: &Scene, source: &str, target: &str) -> Vec<Rect>
     assert_eq!(texts[index + 1].0, "وجهة الاستعادة المعتمدة:");
     assert_eq!(texts[index + 2].0, target);
     assert_eq!(texts[index + 3].0, "استعادة النسخة");
-    let rects: Vec<_> = texts[index - 5..=index + 2].iter().map(|(_,rect)| *rect).collect();
+    let rects: Vec<_> = texts[index - 5..=index + 2]
+        .iter()
+        .map(|(_, rect)| *rect)
+        .collect();
     assert!(rects.windows(2).all(|pair| pair[0].bottom() < pair[1].y));
     rects
 }
@@ -917,7 +926,10 @@ fn check_restore_card_scroll(
     state.set_current_scroll(0.0);
     let (initial, initial_runs) = prepared_app_scene(native, state, w, h, percent, None);
     let initial_rects = restore_readout_rects(&initial, source, target);
-    let source_run = initial_runs.iter().find(|run| run.text == source).expect("source shaped");
+    let source_run = initial_runs
+        .iter()
+        .find(|run| run.text == source)
+        .expect("source shaped");
     assert!(source_run.line_count > 1);
     assert_eq!(source_run.utf16_count, source.encode_utf16().count());
     let last_bottom = initial_rects.last().unwrap().bottom();
@@ -935,17 +947,25 @@ fn check_restore_card_scroll(
             if let Some(visible) = scene.content_viewport.intersect(rect) {
                 assert!(visible.y + offset <= covered[i] + EPS);
                 covered[i] = covered[i].max(visible.bottom() + offset);
-                assert_eq!(scene.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0), None);
+                assert_eq!(
+                    scene.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0),
+                    None
+                );
             }
         }
         for hit in scene.hits.iter().filter(|hit| &hit.action == restore) {
             assert_eq!(scene.content_viewport.intersect(hit.rect), Some(hit.rect));
             assert!(hit.rect.y + offset >= last_bottom);
-            assert_eq!(scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0), Some(restore));
+            assert_eq!(
+                scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+                Some(restore)
+            );
             seen = true;
         }
         assert!(scene.keyboard_target(restore).is_none());
-        if offset == max { break; }
+        if offset == max {
+            break;
+        }
         offset = (offset + h * 0.4).min(max);
     }
     assert!(seen, "exact reviewed listed candidate reached by scroll");
@@ -970,8 +990,13 @@ fn assert_no_restore_hits_across_scroll(
     loop {
         state.set_current_scroll(offset);
         let (scene, _) = prepared_app_scene(native, state, w, h, percent, reject);
-        assert!(scene.hits.iter().all(|hit| !matches!(hit.action, UiAction::RestoreBackup(_, _))));
-        if offset == max { break; }
+        assert!(scene
+            .hits
+            .iter()
+            .all(|hit| !matches!(hit.action, UiAction::RestoreBackup(_, _))));
+        if offset == max {
+            break;
+        }
         offset = (offset + h * 0.4).min(max);
     }
 }
@@ -984,12 +1009,33 @@ fn synthetic_restore_state() -> (AppState, PathBuf, PathBuf) {
     state.transfer_subtab = TransferSubTab::BackupRestore;
     state.transfer_loaded = true;
     state.appmove_target_drive = "H".into();
-    state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("H")], false);
-    let first = PathBuf::from(format!(r"G:\Fixture\backups\مَلَفّات عربية\{}-A.faddabak", "LongSyntheticArchive".repeat(10)));
-    let second = PathBuf::from(format!(r"G:\Fixture\backups\أرشيف آخر\{}-B.faddabak", "LongSyntheticArchive".repeat(10)));
+    state.apply_drives(
+        vec![archive_test_drive("C"), archive_test_drive("H")],
+        false,
+    );
+    let first = PathBuf::from(format!(
+        r"G:\Fixture\backups\مَلَفّات عربية\{}-A.faddabak",
+        "LongSyntheticArchive".repeat(10)
+    ));
+    let second = PathBuf::from(format!(
+        r"G:\Fixture\backups\أرشيف آخر\{}-B.faddabak",
+        "LongSyntheticArchive".repeat(10)
+    ));
     state.backups = vec![
-        fadda_mover::BackupArchiveSummary { archive_path: first.clone(), label: "نسخة ألف".into(), created_unix: 1, entry_count: 2, archive_bytes: 1234 },
-        fadda_mover::BackupArchiveSummary { archive_path: second.clone(), label: "نسخة باء".into(), created_unix: 2, entry_count: 3, archive_bytes: 2345 },
+        fadda_mover::BackupArchiveSummary {
+            archive_path: first.clone(),
+            label: "نسخة ألف".into(),
+            created_unix: 1,
+            entry_count: 2,
+            archive_bytes: 1234,
+        },
+        fadda_mover::BackupArchiveSummary {
+            archive_path: second.clone(),
+            label: "نسخة باء".into(),
+            created_unix: 2,
+            entry_count: 3,
+            archive_bytes: 2345,
+        },
     ];
     (state, first, second)
 }
@@ -1009,10 +1055,22 @@ fn actual_restore_cards_keep_exact_listed_candidate_and_reviewed_target_150_225(
         for percent in [150.0, 225.0] {
             for candidate in [&first, &second] {
                 let identity = UiAction::RestoreBackup(candidate.clone(), "H".into());
-                let height = check_restore_card_scroll(&mut native, &wic, &mut state,
-                    w, h, percent, candidate.to_string_lossy().as_ref(), &identity);
-                println!("ACTUAL_RESTORE_CARD_PASS width={w} scale={percent} content_height={height}");
-                if candidate == &first { heights.push(height); }
+                let height = check_restore_card_scroll(
+                    &mut native,
+                    &wic,
+                    &mut state,
+                    w,
+                    h,
+                    percent,
+                    candidate.to_string_lossy().as_ref(),
+                    &identity,
+                );
+                println!(
+                    "ACTUAL_RESTORE_CARD_PASS width={w} scale={percent} content_height={height}"
+                );
+                if candidate == &first {
+                    heights.push(height);
+                }
             }
         }
         assert!(heights[1] > heights[0]);
@@ -1022,25 +1080,46 @@ fn actual_restore_cards_keep_exact_listed_candidate_and_reviewed_target_150_225(
     state.transfer_busy = true;
     assert_no_restore_hits_across_scroll(&mut native, &mut state, 640.0, 460.0, 225.0, None);
     state.transfer_busy = false;
-    for failed in [TransferTextRole::RestoreSourcePath, TransferTextRole::RestoreTargetPath,
-                   TransferTextRole::RestoreNoReplacementWarning, TransferTextRole::RestoreListPath] {
-        assert_no_restore_hits_across_scroll(&mut native, &mut state, 640.0, 460.0, 225.0, Some(failed));
+    for failed in [
+        TransferTextRole::RestoreSourcePath,
+        TransferTextRole::RestoreTargetPath,
+        TransferTextRole::RestoreNoReplacementWarning,
+        TransferTextRole::RestoreListPath,
+    ] {
+        assert_no_restore_hits_across_scroll(
+            &mut native,
+            &mut state,
+            640.0,
+            460.0,
+            225.0,
+            Some(failed),
+        );
         state.set_current_scroll(0.0);
-        let (blocked, runs) = prepared_app_scene(&mut native, &state, 640.0, 460.0, 225.0, Some(failed));
+        let (blocked, runs) =
+            prepared_app_scene(&mut native, &state, 640.0, 460.0, 225.0, Some(failed));
         render_prepared_app_scene(&mut native, &wic, &blocked, &runs).unwrap();
     }
     println!("ACTUAL_RESTORE_UNREVIEWED_BUSY_AND_MEASURE_FAILURE_PASS");
 }
 
 fn verify_receipt_scroll(
-    native: &mut D2dResources, wic: &IWICImagingFactory, state: &mut AppState,
-    w: f32, h: f32, percent: f32, expected: &[&str],
+    native: &mut D2dResources,
+    wic: &IWICImagingFactory,
+    state: &mut AppState,
+    w: f32,
+    h: f32,
+    percent: f32,
+    expected: &[&str],
 ) {
     state.set_current_scroll(0.0);
     let (initial, _) = prepared_app_scene(native, state, w, h, percent, None);
-    let rects: Vec<_> = expected.iter().map(|text| {
-        measured_text_rect(&initial, text).unwrap_or_else(|| panic!("missing receipt readout {text}"))
-    }).collect();
+    let rects: Vec<_> = expected
+        .iter()
+        .map(|text| {
+            measured_text_rect(&initial, text)
+                .unwrap_or_else(|| panic!("missing receipt readout {text}"))
+        })
+        .collect();
     assert!(rects.windows(2).all(|pair| pair[0].bottom() < pair[1].y));
     let mut covered: Vec<_> = rects.iter().map(|rect| rect.y).collect();
     let max = initial.max_scroll;
@@ -1054,10 +1133,15 @@ fn verify_receipt_scroll(
             if let Some(visible) = scene.content_viewport.intersect(rect) {
                 assert!(visible.y + offset <= covered[index] + EPS);
                 covered[index] = covered[index].max(visible.bottom() + offset);
-                assert_eq!(scene.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0), None);
+                assert_eq!(
+                    scene.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0),
+                    None
+                );
             }
         }
-        if offset == max { break; }
+        if offset == max {
+            break;
+        }
         offset = (offset + h * 0.4).min(max);
     }
     for (rect, end) in rects.iter().zip(covered) {
@@ -1071,10 +1155,15 @@ fn actual_restore_receipts_preserve_actual_destination_unread_caveat_and_stop_pr
     let (mut state, _, _) = synthetic_restore_state();
     state.confirm_archive_destination("H");
     let backups = state.backups.clone();
-    let actual = PathBuf::from(format!(r"H:\FaddaRestored\مشروع محلي\{}", "SyntheticOutput".repeat(12)));
+    let actual = PathBuf::from(format!(
+        r"H:\FaddaRestored\مشروع محلي\{}",
+        "SyntheticOutput".repeat(12)
+    ));
     state.apply_event(WorkerEvent::BackupRestored {
         outcome: fadda_mover::BackupOutcome {
-            archive_path: actual.clone(), files_processed: 2, total_bytes: 17,
+            archive_path: actual.clone(),
+            files_processed: 2,
+            total_bytes: 17,
             message_ar: "synthetic receipt; not a real write".into(),
         },
         backups: backups.clone(),
@@ -1097,15 +1186,23 @@ fn actual_restore_receipts_preserve_actual_destination_unread_caveat_and_stop_pr
         assert_default_scene_exact(&mut native, &state, w, h);
     }
     // A failed receipt measurement must not leave a following restore armed.
-    assert_no_restore_hits_across_scroll(&mut native, &mut state, 640.0, 460.0, 225.0,
-        Some(TransferTextRole::RestoreReceiptUnread));
+    assert_no_restore_hits_across_scroll(
+        &mut native,
+        &mut state,
+        640.0,
+        460.0,
+        225.0,
+        Some(TransferTextRole::RestoreReceiptUnread),
+    );
     state.transfer_busy = true;
     let (busy, _) = prepared_app_scene(&mut native, &state, 640.0, 460.0, 225.0, None);
     assert!(measured_text_rect(&busy, actual_text.as_ref()).is_none());
 
     state.apply_event(WorkerEvent::BackupRestored {
         outcome: fadda_mover::BackupOutcome {
-            archive_path: actual.clone(), files_processed: 0, total_bytes: 0,
+            archive_path: actual.clone(),
+            files_processed: 0,
+            total_bytes: 0,
             message_ar: "synthetic empty".into(),
         },
         backups: backups.clone(),
@@ -1121,10 +1218,15 @@ fn actual_restore_receipts_preserve_actual_destination_unread_caveat_and_stop_pr
     }
     state.apply_event_with_archive_prefix(
         WorkerEvent::BackupRestoreFailed {
-            error: fadda_mover::ArchiveRestoreError::DestinationOccupied("synthetic conflict".into()),
+            error: fadda_mover::ArchiveRestoreError::DestinationOccupied(
+                "synthetic conflict".into(),
+            ),
             backups,
         },
-        Some(fadda_mover::ArchiveRestoreWritePrefix { files_written: 2, logical_bytes: 17 }),
+        Some(fadda_mover::ArchiveRestoreWritePrefix {
+            files_written: 2,
+            logical_bytes: 17,
+        }),
     );
     let prefix = [
         "الاستعادة وقفت: ملف موجود ما اتبدّلش.",
