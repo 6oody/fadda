@@ -2,10 +2,12 @@
 use fadda_core::sha256_hex;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, CLSID_WICPngDecoder, GUID_ContainerFormatPng,
-    GUID_WICPixelFormat24bppBGR, IWICBitmapDecoder, IWICImagingFactory, WICDecodeMetadataCacheOnDemand,
+    GUID_WICPixelFormat24bppBGR, IWICBitmapDecoder, IWICImagingFactory,
+    WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
 };
 
 #[rustfmt::skip]
@@ -204,7 +206,9 @@ impl Fixture {
         match self {
             Self::ValidOne => "5e54f017f96ed9503a11c82604264b35c732b4fb2eab144fb589ddfb90d0b177",
             Self::EmbeddedOne => "70cdb78cdb9a1d872674651e89fc7051f02e107eecfaa0a8be72e303d61f11d3",
-            Self::ValidTwentyFour => "dcef7a00d06baac8b81bc3c317abf3484d25b68786c9727344d3ea813436a630",
+            Self::ValidTwentyFour => {
+                "dcef7a00d06baac8b81bc3c317abf3484d25b68786c9727344d3ea813436a630"
+            }
             Self::BadZlibOne => "0e0ff8bdbb4e57091065087d1ed4563df90a75330e188df2641604d420a62089",
         }
     }

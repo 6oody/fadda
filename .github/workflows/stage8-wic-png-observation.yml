@@ -16,14 +16,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact source and test-only scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') {throw 'Wrong exact stage8 parent'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0b09fecc187e6529c87a12e773fdc01ea0041222' -or (git rev-parse HEAD^^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') {throw 'Wrong exact stage8 parent'}
+          $formatOnly=@(git diff --name-only HEAD^ HEAD)
+          if ($formatOnly.Count -ne 2 -or 'windows-fadda/crates/fadda-ui/src/wic_png_decode_fixture.rs' -cnotin $formatOnly -or '.github/workflows/stage8-wic-png-observation.yml' -cnotin $formatOnly) {throw 'Unexpected format-only change scope'}
           $allowed=@('windows-fadda/crates/fadda-ui/src/lib.rs','windows-fadda/crates/fadda-ui/src/wic_png_decode_fixture.rs','.github/workflows/stage8-wic-png-observation.yml')
-          $changed=@(git diff --name-only HEAD^ HEAD)
+          $changed=@(git diff --name-only HEAD^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 3) {throw 'Unexpected source scope'}
           foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/Cargo.toml).Trim() -cne 'b46adcdcdb071394bbc764ab958b8674e0ac0799') {throw 'UI manifest changed'}
@@ -32,9 +34,9 @@ jobs:
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-cli/src/main.rs).Trim() -cne '45fd14eed4063b4aabb4ef61cd2ea0eac6cca20b') {throw 'CLI changed'}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/src/state.rs).Trim() -cne 'cb496997cc4dabe14b8072837101bb4ad571da44') {throw 'UI state changed'}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs).Trim() -cne '793f23379febb7c874f4aa17e36b5c975a523f6f') {throw 'UI native runtime changed'}
-          $registration=@(git diff --unified=0 HEAD^ HEAD -- crates/fadda-ui/src/lib.rs | Where-Object {$_ -match '^\+' -and $_ -notmatch '^\+\+\+'})
+          $registration=@(git diff --unified=0 HEAD^^ HEAD -- crates/fadda-ui/src/lib.rs | Where-Object {$_ -match '^\+' -and $_ -notmatch '^\+\+\+'})
           if ($registration.Count -ne 2 -or $registration[0] -cne '+#[cfg(all(test, windows))]' -or $registration[1] -cne '+mod wic_png_decode_fixture;') {throw 'Registration not test-only'}
-          $removed=@(git diff --unified=0 HEAD^ HEAD -- crates/fadda-ui/src/lib.rs | Where-Object {$_ -match '^-' -and $_ -notmatch '^---'})
+          $removed=@(git diff --unified=0 HEAD^^ HEAD -- crates/fadda-ui/src/lib.rs | Where-Object {$_ -match '^-' -and $_ -notmatch '^---'})
           if ($removed.Count -ne 0) {throw 'Unexpected existing source removal'}
           Write-Output 'SCOPE_OK existing Windows 0.58 locked features; test-only source'
       - name: Stable Rust x64 MSVC
