@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify exact hosted snapshot and immutable product source pins
         shell: pwsh
@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify exact hosted snapshot and immutable product source pins
         shell: pwsh
@@ -104,7 +104,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
           if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
-          $paths = @(git -C .. diff --name-only '4945b3fdcc018a7d05f78427a6270fc750f87d5c' HEAD)
+          $paths = @(git -C .. diff --name-only '0425989f00aec127e1e65810c43a3a2a3cbe8f89' HEAD)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage9_subtab_reflow_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage9-subtab-reflow-fixture.yml') { throw 'Unexpected product diff' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '05f4c442e95e96a5bf2a9745b1ec5a00e077fbc6') { throw 'Product source layout.rs changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Product source state.rs changed' }
