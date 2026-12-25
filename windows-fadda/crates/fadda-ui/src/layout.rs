@@ -6507,7 +6507,46 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
     }
 
-    y + res_rect.h + 12.0
+    // Keep the worker's aggregate separate from the actionable projection.
+    // This is a report count across all categories, not a count of distinct
+    // candidate rows or proof of current on-disk bytes. No row, preview opener
+    // or hit target is constructed for these outcomes.
+    let mut next_y = y + res_rect.h + 12.0;
+    if let Some(report) = scoped_report.filter(|report| {
+        report.unrecoverable_count > 0
+            && !state.undelete_busy()
+            && !state
+                .undelete_status
+                .as_ref()
+                .is_some_and(|status| status.tone == StatusTone::Error)
+    }) {
+        let card = Rect::new(x, next_y, w, 94.0);
+        b.card(card);
+        b.text(
+            format!("حسب التقرير: {} نتيجة غير متاحة للحفظ", report.unrecoverable_count),
+            Rect::new(card.x + 14.0, card.y + 8.0, card.w - 28.0, 36.0),
+            13.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        b.text(
+            "العدد لكل التصنيفات. النتائج دي من غير معاينة أو اختيار.",
+            Rect::new(card.x + 14.0, card.y + 48.0, card.w - 28.0, 38.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        next_y += card.h + 12.0;
+    }
+    next_y
 }
 
 fn build_recovery_receipt_detail(
@@ -12052,6 +12091,136 @@ mod tests {
                     .any(|hit| hit.action == UiAction::RunUndeleteRecover));
             }
         }
+    }
+
+    #[test]
+    fn recovery_nonselectable_report_count_preserves_action_projection() {
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        state.selected_undelete_ids.clear();
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        let positive = report.files[0].clone();
+        let mut unavailable = positive.clone();
+        unavailable.id = "synthetic-unavailable".into();
+        unavailable.name = "synthetic-metadata-only-name".into();
+        unavailable.original_path = Some(r"C:\Synthetic\NeverDrawThis".into());
+        unavailable.recoverability = Recoverability::Unrecoverable;
+        unavailable.payload = fadda_undelete::PayloadLocation::Resident(vec![1, 2, 3]);
+        report.files.push(unavailable.clone());
+        report.recoverable_count = 1;
+        report.partial_count = 0;
+        report.unrecoverable_count = 0;
+
+        // An injected hidden row still cannot be selected or previewed.
+        state.toggle_undelete_entry(unavailable.id.clone());
+        assert!(!state.toggle_undelete_preview(unavailable.id.clone()));
+        assert!(state.undelete_entries_to_recover().is_empty());
+        state.toggle_visible_undelete_entries();
+        assert_eq!(state.undelete_entries_to_recover()[0].id, positive.id);
+        let snapshot = |targets: &[HitRegion]| {
+            targets.iter().map(|hit| (hit.action.clone(), hit.rect)).collect::<Vec<_>>()
+        };
+        let count_label = "حسب التقرير: 7 نتيجة غير متاحة للحفظ";
+        let caption = "العدد لكل التصنيفات. النتائج دي من غير معاينة أو اختيار.";
+        for width in [640.0, 820.0, 1060.0] {
+            state.set_current_scroll(0.0);
+            state.undelete_report.as_mut().unwrap().unrecoverable_count = 0;
+            let without = build_scene(&state, width, 720.0, None, None);
+            state.undelete_report.as_mut().unwrap().unrecoverable_count = 7;
+            let with = build_scene(&state, width, 720.0, None, None);
+            assert_eq!(snapshot(&with.hits), snapshot(&without.hits));
+            assert_eq!(
+                snapshot(&with.keyboard_targets),
+                snapshot(&without.keyboard_targets)
+            );
+            assert_eq!(with.recovery_preview_openers, without.recovery_preview_openers);
+            assert!(!with.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == &unavailable.name
+                    || text.contains("NeverDrawThis")
+            )));
+            let top = build_scene(&state, width, 460.0, None, None);
+            state.set_current_scroll(top.max_scroll);
+            let shown = build_scene(&state, width, 460.0, None, None);
+            for label in [count_label, caption] {
+                let rect = shown.cmds.iter().find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, rtl: true, wrap: true, .. } if text == label => Some(*rect),
+                    _ => None,
+                }).expect("informational count reachable");
+                assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
+                assert!(shown.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(shown.keyboard_targets.iter().all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(shown.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0).is_none());
+            }
+            assert_eq!(state.undelete_entries_to_recover().len(), 1);
+            assert_eq!(state.undelete_entries_to_recover()[0].id, positive.id);
+        }
+    }
+
+    #[test]
+    fn recovery_nonselectable_count_requires_current_idle_report() {
+        use crate::state::WorkerEvent;
+
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.selected_undelete_ids.clear();
+        let mut report = state.undelete_report.take().unwrap();
+        // Exactly the worker's real output shape: rows were dropped, count retained.
+        report.files.clear();
+        report.recoverable_count = 0;
+        report.partial_count = 0;
+        report.unrecoverable_count = 9;
+        let visible = |state: &AppState| {
+            let scene = build_scene(state, 820.0, 720.0, None, None);
+            let has_count = scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == "حسب التقرير: 9 نتيجة غير متاحة للحفظ"
+            ));
+            assert!(!scene.hits.iter().any(|hit| matches!(
+                hit.action,
+                UiAction::ToggleUndeleteSelect(_)
+                | UiAction::ToggleUndeleteSelectAll
+                | UiAction::ToggleUndeletePreview(_)
+                | UiAction::RunUndeleteRecover
+            )));
+            has_count
+        };
+        assert!(!visible(&state));
+        state.undelete_report = Some(report.clone());
+        for filter in UndeleteCategoryFilter::ALL {
+            state.set_undelete_filter(filter);
+            assert!(visible(&state), "report count is across categories");
+        }
+        // Both pending scan/save (and other busy activity) suppress the count.
+        for activity in [
+            UndeleteActivity::Scan { source_drive: "C".into() },
+            UndeleteActivity::Save { destination: PathBuf::from(r"G:\Synthetic") },
+            UndeleteActivity::DiskHealth,
+        ] {
+            state.undelete_activity = Some(activity);
+            assert!(!visible(&state));
+        }
+        state.undelete_activity = None;
+        state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, false);
+        assert!(!visible(&state), "failed new request must not look fresh");
+        state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, true);
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        assert!(visible(&state));
+
+        state.undelete_report.as_mut().unwrap().drive_letter = "X".into();
+        assert!(!visible(&state));
+        state.undelete_report = Some(report.clone());
+        state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: "C".into() });
+        state.set_undelete_source_drive("X".into());
+        assert!(!visible(&state));
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        assert!(!visible(&state));
+        state.undelete_activity = Some(UndeleteActivity::Scan { source_drive: "X".into() });
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report)));
+        assert!(!visible(&state), "mismatched reply");
+        assert!(state.undelete_report.is_none());
     }
 
     #[test]

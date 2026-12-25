@@ -1,0 +1,72 @@
+name: Recovery unavailable report count UI review
+on:
+  push:
+    branches: [dot/fadda-recovery-unavailable-count-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-recovery-scene:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact source and narrow diff
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 only' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') { throw 'Wrong exact parent' }
+          $allowed=@('windows-fadda/crates/fadda-ui/src/layout.rs','.github/workflows/recovery-unavailable-count-review.yml','docs/wayfinder/recovery-unavailable-count-review.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) { throw 'Unexpected diff' }
+          foreach ($name in $changed) { if ($name -cnotin $allowed) { throw 'Unexpected product scope' } }
+          Write-Output "BASELINE_SHA=7f528b1f7a804b47fdabebfacb7e50d1cf7a4026"
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy,rustfmt
+      - name: Require exact nonzero pure headless state and scene tests
+        run: |
+          $tests=@(
+            'layout::tests::recovery_nonselectable_report_count_preserves_action_projection',
+            'layout::tests::recovery_nonselectable_count_requires_current_idle_report',
+            'layout::tests::compact_recovery_empty_results_explain_why_without_offering_save',
+            'layout::tests::undelete_scene_names_the_pending_operation_and_freezes_its_scope',
+            'layout::tests::compact_recovery_preview_labels_scan_evidence_without_expanding_the_sample',
+            'layout::tests::recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation',
+            'layout::tests::undelete_recovery_steps_keep_review_and_save_distinct_on_compact_scenes',
+            'layout::tests::compact_recovery_destination_shortcut_has_its_own_ltr_drive_and_no_save_hit',
+            'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report',
+            'state::tests::undelete_discards_a_stale_source_or_mismatched_scan_response'
+          )
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $output = $out -join "`n"
+            if ($code -ne 0 -or $output -notmatch 'running 1 test' -or $output -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {
+              throw "Exact nonzero headless test failed: $name"
+            }
+            Write-Output "NAMED_TEST_PASS $name"
+          }
+      - name: Lint UI crate only
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Verify committed formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failure' }
+            Write-Output "FMT_DIFF_BEGIN"
+            git diff --no-ext-diff --color=never
+            Write-Output "FMT_DIFF_END"
+            throw 'Formatting needed'
+          }
