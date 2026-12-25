@@ -3597,7 +3597,7 @@ mod tests {
             DrawCmd::MeasuredTransferText{text,rect,style,..}if text.starts_with("اختيار synthetic-installer للمراجعة")&&style.align==TextAlign::Center=>Some(*rect),
             _=>None
         }).unwrap();
-        let scroll=(label.bottom()+20.0-scene.height).clamp(0.0,scene.max_scroll);
+        let scroll=(scene.scroll_offset+label.bottom()+20.0-scene.height).clamp(0.0,scene.max_scroll);
         host.state.set_current_scroll(scroll);host.retire_scaled_scroll();
         assert!(host.interactive_scene().is_none());
         host.handle_action(choose.clone());
@@ -3616,7 +3616,7 @@ mod tests {
         let all=scene.cmds.iter().find_map(|cmd|match cmd{
             DrawCmd::MeasuredTransferText{text,rect,..}if text=="اختيار كل المرشحات للمراجعة"=>Some(*rect),_=>None,
         }).unwrap();
-        let scroll=(all.bottom()+20.0-scene.height).clamp(0.0,scene.max_scroll);
+        let scroll=(scene.scroll_offset+all.bottom()+20.0-scene.height).clamp(0.0,scene.max_scroll);
         host.state.set_current_scroll(scroll);host.retire_scaled_scroll();
         assert!(paint_snapshot_headless(&mut host,&wic,false,false));
         assert!(host.interactive_scene().unwrap().hits.iter().any(|h|h.action==UiAction::ToggleSmartSelectAll));
