@@ -2906,7 +2906,47 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += list_rect.h + 12.0;
     }
 
+    // This is general education, separate from rows and action confirmation.
+    if state.cleaner_subtab == CleanerSubTab::Safe
+        && !state.cleaner_busy
+        && state.pending_clean.is_none()
+    {
+        y = build_os_storage_education(b, x, y, w);
+    }
+
     y
+}
+
+fn build_os_storage_education(b: &mut Builder<'_>, x: f32, y: f32, w: f32) -> f32 {
+    use crate::os_storage_advisory::{StorageAdvisoryTopic, HEADING_AR, SCOPE_AR, SYSTEM_SCOPE_AR};
+
+    let p = b.p;
+    // Reserve more wrapping space at the synthetic minimum and ordinary compact sizes.
+    let compact = w < 540.0;
+    let header_h = if compact { 104.0 } else { 88.0 };
+    let row_h = if compact { 100.0 } else { 76.0 };
+    let cloud_extra = if compact { 44.0 } else { 22.0 };
+    let height = header_h + row_h * StorageAdvisoryTopic::ALL.len() as f32 + cloud_extra + 8.0;
+    b.card(Rect::new(x, y, w, height));
+    let left = x + 14.0;
+    let width = w - 28.0;
+    b.text(HEADING_AR, Rect::new(left, y + 6.0, width, 26.0), 14.0,
+        TextWeight::SemiBold, p.ink, true, TextAlign::Right, VAlign::Center, true);
+    b.text(SCOPE_AR, Rect::new(left, y + 34.0, width, if compact { 36.0 } else { 25.0 }), 12.0,
+        TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+    b.text(SYSTEM_SCOPE_AR, Rect::new(left, y + if compact { 70.0 } else { 59.0 }, width, if compact { 34.0 } else { 27.0 }), 12.0,
+        TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+    let mut row_y = y + header_h;
+    for topic in StorageAdvisoryTopic::ALL {
+        let h = row_h + if topic == StorageAdvisoryTopic::CloudOnDemand { cloud_extra } else { 0.0 };
+        b.hairline(left, x + w - 14.0, row_y);
+        b.text(topic.heading_ar(), Rect::new(left, row_y + 4.0, width, 23.0), 13.0,
+            TextWeight::SemiBold, p.ink, true, TextAlign::Right, VAlign::Center, true);
+        b.text(topic.details_ar(), Rect::new(left, row_y + 28.0, width, h - 32.0), 12.0,
+            TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+        row_y += h;
+    }
+    y + height + 12.0
 }
 
 fn build_cleaner_duplicates_panel(
@@ -7029,6 +7069,104 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn storage_education_card_is_text_only_and_reserves_wrapped_rectangles() {
+        use crate::os_storage_advisory::StorageAdvisoryTopic;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for width in [320.0, 504.0, 744.0] {
+                let mut b = Builder::new(Palette::for_theme(theme), None, None);
+                // Card has no action interface. Verify actual builder outputs independently.
+                let y = 20.0;
+                let end = build_os_storage_education(&mut b, 16.0, y, width);
+                assert!(b.hits.is_empty() && b.keyboard_targets.is_empty());
+                let card = Rect::new(16.0, y, width, end - y - 12.0);
+                let mut last_bottom = y;
+                let mut text_count = 0;
+                for cmd in &b.cmds {
+                    if let DrawCmd::Text { rect, rtl, wrap, .. } = cmd {
+                        assert!(*rtl && *wrap);
+                        assert_eq!(rect.intersect(card), Some(*rect));
+                        assert!(rect.y >= last_bottom);
+                        last_bottom = rect.bottom();
+                        text_count += 1;
+                    }
+                }
+                assert_eq!(text_count, 3 + StorageAdvisoryTopic::ALL.len() * 2);
+                assert!(last_bottom < card.bottom());
+            }
+        }
+        println!("OS_STORAGE_EDUCATION_CARD exact_five_topics=true six_theme_width_models=true wrapping_rectangles=true no_pointer_or_keyboard_targets=true no_live_render=true");
+    }
+
+    #[test]
+    fn storage_education_is_independent_of_names_settings_and_pending_results() {
+        use crate::os_storage_advisory::{StorageAdvisoryTopic, HEADING_AR, SCOPE_AR, SYSTEM_SCOPE_AR};
+        let mut expected = vec![HEADING_AR, SCOPE_AR, SYSTEM_SCOPE_AR];
+        for topic in StorageAdvisoryTopic::ALL {
+            expected.push(topic.heading_ar());
+            expected.push(topic.details_ar());
+        }
+        let guidance = |scene: &Scene| -> Vec<String> {
+            scene.cmds.iter().filter_map(|command| match command {
+                DrawCmd::Text { text, .. } if expected.contains(&text.as_str()) => Some(text.clone()),
+                _ => None,
+            }).collect()
+        };
+        let expected_owned: Vec<String> = expected.iter().map(|s| (*s).into()).collect();
+
+        let mut no_scan = AppState::new(r"G:\Fixture".into(), false, false, false);
+        no_scan.tab = ActiveTab::Cleaner;
+        no_scan.cleaner_subtab = CleanerSubTab::Safe;
+        assert!(no_scan.summary.is_none());
+        assert_eq!(guidance(&build_scene(&no_scan, 820.0, 560.0, None, None)), expected_owned);
+
+        // Synthetic scene inputs, deliberately NOT classifier fixtures. Contradictory
+        // ordinary names are not category, eligibility, ownership or setting evidence.
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.completed_clean_scan = None;
+        let baseline = build_scene(&state, 820.0, 560.0, None, None);
+        assert_eq!(guidance(&baseline), expected_owned);
+        let original_focus: Vec<_> = baseline.keyboard_targets.iter()
+            .map(|hit| (hit.rect, hit.action.clone())).collect();
+        let original_hits: Vec<_> = baseline.hits.iter()
+            .map(|hit| (hit.rect, hit.action.clone())).collect();
+        let original_selected = state.selected_safe_paths.clone();
+        for (i, path) in [
+            r"C:\Users\Fixture\Downloads\Windows.old",
+            r"G:\Photos\Temp",
+            r"G:\Projects\OneDrive",
+            r"G:\Personal\$Recycle.Bin",
+            r"C:\Windows.old\Users\Fixture\Downloads",
+        ].into_iter().enumerate() {
+            state.analyzed_items[0].path = PathBuf::from(path);
+            state.live_query_opt_in = i % 2 == 0; // unrelated option is not a Windows policy observation
+            let scene = build_scene(&state, 820.0, 560.0, None, None);
+            assert_eq!(guidance(&scene), expected_owned);
+            assert_eq!(scene.keyboard_targets.iter().map(|hit| (hit.rect, hit.action.clone())).collect::<Vec<_>>(), original_focus);
+            assert_eq!(scene.hits.iter().map(|hit| (hit.rect, hit.action.clone())).collect::<Vec<_>>(), original_hits);
+            assert_eq!(state.selected_safe_paths, original_selected);
+            assert!(state.completed_clean_scan.is_none());
+        }
+
+        // Neither an active rescan nor the explicit confirmation should show
+        // the general card as if it were evidence about a pending operation.
+        state.cleaner_busy = true;
+        assert!(guidance(&build_scene(&state, 820.0, 560.0, None, None)).is_empty());
+        state.cleaner_busy = false;
+        state.pending_clean = Some(crate::state::CleanupSelection {
+            scan_id: 42, drive: "C".into(), paths: vec![state.analyzed_items[0].path.clone()],
+            estimated_bytes: 10,
+        });
+        assert!(guidance(&build_scene(&state, 820.0, 560.0, None, None)).is_empty());
+        state.pending_clean = None;
+        for sub in [CleanerSubTab::Smart, CleanerSubTab::Tree, CleanerSubTab::Duplicates] {
+            state.cleaner_subtab = sub;
+            assert!(guidance(&build_scene(&state, 820.0, 560.0, None, None)).is_empty());
+        }
+        println!("OS_STORAGE_EDUCATION_SCENE five_contradictory_names_same_general_copy=true no_scan_general=true unrelated_settings_not_measured=true existing_targets_selection_unchanged=true omitted_busy_confirm_other_subtabs=true no_live_render=true");
     }
 
     #[test]

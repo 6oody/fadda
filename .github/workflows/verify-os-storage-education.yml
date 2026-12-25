@@ -1,0 +1,68 @@
+name: Verify Windows storage review education
+
+on:
+  push:
+    branches:
+      - dot/fadda-os-storage-education-review-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  storage-education:
+    if: github.ref == 'refs/heads/dot/fadda-os-storage-education-review-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile non-test native application with storage education
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test application compile failed' }
+          Write-Output 'Verified non-test application check'
+      - name: Execute only named pure educational and scene tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Crate, [string[]]$Target, [string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p $Crate @Target $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'os_storage_advisory::tests::storage_education_keeps_unmeasured_policy_and_consequences_distinct'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::storage_education_card_is_text_only_and_reserves_wrapped_rectangles'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::storage_education_is_independent_of_names_settings_and_pending_results'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_surfaces_summary_notices_and_undo_only_when_quarantine_exists'

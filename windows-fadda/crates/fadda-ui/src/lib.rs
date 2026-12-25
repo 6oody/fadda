@@ -7,6 +7,7 @@ pub mod batch_scan;
 pub mod duplicate_review;
 pub mod fast_overview;
 pub mod layout;
+mod os_storage_advisory;
 pub mod profile_advisory;
 #[cfg(any(windows, test))]
 mod startup_placement;
