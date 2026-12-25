@@ -1,0 +1,96 @@
+name: Reviewed pure MFT directory path resolution A-B
+
+on:
+  push:
+    branches:
+      - dot/fadda-dir-path-copy-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  pure-directory-resolution:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact checkout and pure-only test scope
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-dir-path-copy-review-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed pure path resolution context refused'
+          }
+          $head=(& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not event-bound' }
+          $parent=(& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') {
+            throw 'Reviewed path resolution baseline changed'
+          }
+          $changed=@(& git diff --name-only 'HEAD^' HEAD)
+          $expected=@('.github/workflows/r39-pure-dir-resolution-review.yml','windows-fadda/crates/fadda-index/src/mft.rs')
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unexpected changes beyond reviewed pure path optimization'
+          }
+          $old=(& git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/mft.rs' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $old -cne 'c0b48c8dfed62091bcff3df180da057acb29ac26') { throw 'R39 shared MFT baseline changed' }
+          $idx=(& git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $idx -cne '9719b92c50032483976e9aec083d4d081c782d19') { throw 'Shared index baseline changed' }
+          $lock=(& git rev-parse 'HEAD:windows-fadda/Cargo.lock' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $lock -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Pinned dependency lock changed' }
+
+      - name: Run only named fabricated path and aggregation parity tests
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          foreach ($test in @(
+              'mft::tests::r39_directory_resolution_parent_move_matches_pinned_reference',
+              'mft::tests::parses_synthetic_mft_tree_and_aggregates_subtrees',
+              'mft::tests::merges_extension_record_data_before_and_after_base_record',
+              'mft::tests::indexes_wof_reparse_files_while_skipping_junctions_and_cloud_placeholders')) {
+            $output=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --lib $test -- --exact --nocapture --test-threads=1 | Out-String)
+            $exit=$LASTEXITCODE
+            $output | Write-Output
+            if ($exit -ne 0 -or $output -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $output.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+              throw 'Named fabricated path/aggregation parity did not pass'
+            }
+          }
+          Write-Output 'R39_PURE_DIR_PARITY_NAMED_COUNT=4'
+
+      - name: Measure fixed pure in-memory path-resolution phase A-B
+        run: |
+          $ErrorActionPreference='Stop'
+          $test='mft::tests::r39_directory_resolution_parent_move_pure_ab'
+          $output=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --lib $test -- --exact --ignored --nocapture --test-threads=1 | Out-String)
+          $exit=$LASTEXITCODE
+          $output | Write-Output
+          if ($exit -ne 0 -or $output -cnotmatch '1 passed; 0 failed; 0 ignored') { throw 'Pure path phase A-B did not pass' }
+          $prefix='R39_DIR_RESOLUTION_AB_JSON='
+          $lines=@($output -split "\r?\n" | Where-Object { $_.Contains($prefix,[StringComparison]::Ordinal) })
+          if ($lines.Count -ne 1) { throw 'Pure path phase receipt missing' }
+          $receipt=($lines[0].Substring($lines[0].IndexOf($prefix,[StringComparison]::Ordinal)+$prefix.Length)) | ConvertFrom-Json
+          if ($receipt.manifest_sha256 -cne '192ae88d2a1e2db47f887cda7e1804b6e83818abb5dd8196f0db49ee5db1da5a' -or
+              $receipt.nodes -ne 65538 -or $receipt.directory_capacity_hint -ne 185728 -or
+              $receipt.samples_per_variant -ne 8 -or $receipt.warmups_per_variant -ne 2 -or
+              @($receipt.reference_ns).Count -ne 8 -or @($receipt.candidate_ns).Count -ne 8 -or
+              $receipt.all_paths_equal -ne $true -or $receipt.reparse_skipped -ne 0 -or
+              @($receipt.reference_ns + $receipt.candidate_ns | Where-Object { $null -eq $_ -or $_ -le 0 }).Count -ne 0) {
+            throw 'Pure path phase receipt mismatched predeclared workload'
+          }
+          Write-Output "R39_PURE_DIR_RUN_SHA=$env:GITHUB_SHA"
+          Write-Output "R39_PURE_DIR_RUN_IMAGE=$env:ImageOS/$env:ImageVersion"
+          Write-Output "R39_PURE_DIR_RUN_CPU=$([Environment]::GetEnvironmentVariable('PROCESSOR_IDENTIFIER'))"
+          Write-Output 'R39_PURE_DIR_PHASE_AB_PASS'
