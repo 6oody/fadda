@@ -352,7 +352,7 @@ pub const RULES: &[RebuildRule] = &[
         id: "firefox_cache2",
         owner: "Mozilla Firefox",
         path_contains: "\\mozilla\\firefox\\profiles\\",
-        reason_ar: "مسار كاش فايرفوكس؛ للمراجعة فقط. الملكية وحالة الاستخدام والحاجة للاحتفاظ وإمكانية إعادة البناء بدون إنترنت غير متحققة.",
+        reason_ar: "مسار كاش فايرفوكس؛ للمراجعة فقط. الملكية وحالة الاستخدام والحاجة إلى الاحتفاظ بالمحتوى وإمكانية إعادة البناء بدون إنترنت غير متحققة.",
         reason_en: "Firefox cache2-shaped path; review only. Ownership, activity, retention needs, and offline regenerability are unverified.",
         min_age_days: 0,
     },
