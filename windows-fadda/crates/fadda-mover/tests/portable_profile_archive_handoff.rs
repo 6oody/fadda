@@ -374,7 +374,7 @@ fn windows_hosted_owned_portable_app_launches_with_restored_setting() {
 // Distinct hosted job fixture: only the synthetic archive and its digest manifest
 // travel through the same-run GitHub Actions artifact. Neither job accepts an
 // arbitrary carrier path. No real app/user/profile or LAN is involved.
-const TWO_JOB_REF: &str = "refs/heads/dot/fadda-portable-app-two-job-review-20261225";
+const TWO_JOB_REF: &str = "refs/heads/dot/fadda-portable-app-boot-witness-review-20261225";
 const TWO_JOB_ARCHIVE: &str = "portable-app.faddabak";
 const TWO_JOB_MANIFEST: &str = "manifest.txt";
 const TWO_JOB_LABEL: &str = "برنامج محمول صناعي بين بيئتين";
@@ -388,7 +388,52 @@ fn is_hex_digest(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn hosted_job_identity(expected_job: &str) -> (String, String, String, String) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostedBootWitness {
+    registration: u64,
+    boot_sha: String,
+    uuid_sha: String,
+}
+
+fn distinct_boot_witnesses(producer: &HostedBootWitness, receiver: &HostedBootWitness) -> bool {
+    producer.registration > 0
+        && receiver.registration > 0
+        && producer.registration != receiver.registration
+        && is_hex_digest(&producer.boot_sha, 64)
+        && is_hex_digest(&receiver.boot_sha, 64)
+        && is_hex_digest(&producer.uuid_sha, 64)
+        && is_hex_digest(&receiver.uuid_sha, 64)
+        && producer.boot_sha != receiver.boot_sha
+        && producer.uuid_sha != receiver.uuid_sha
+}
+
+#[test]
+fn boot_witness_contract_requires_distinct_registration_boot_and_uuid() {
+    // Synthetic digest-shaped strings, not machine identifiers.
+    let a = HostedBootWitness { registration: 1, boot_sha: "a".repeat(64), uuid_sha: "b".repeat(64) };
+    let b = HostedBootWitness { registration: 2, boot_sha: "c".repeat(64), uuid_sha: "d".repeat(64) };
+    assert!(distinct_boot_witnesses(&a, &b));
+    let mut bad = b.clone();
+    bad.registration = a.registration;
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.boot_sha = a.boot_sha.clone();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.uuid_sha = a.uuid_sha.clone();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.boot_sha.clear();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.uuid_sha = "not-a-digest".into();
+    assert!(!distinct_boot_witnesses(&a, &bad));
+    bad = b.clone();
+    bad.registration = 0;
+    assert!(!distinct_boot_witnesses(&a, &bad));
+}
+
+fn hosted_job_identity(expected_job: &str) -> (String, String, String, HostedBootWitness) {
     assert_eq!(required_env("GITHUB_JOB"), expected_job);
     let head = required_env("GITHUB_SHA");
     assert!(is_hex_digest(&head, 40));
@@ -397,11 +442,18 @@ fn hosted_job_identity(expected_job: &str) -> (String, String, String, String) {
     for part in [&run, &attempt] {
         assert!(!part.is_empty() && part.len() <= 32 && part.bytes().all(|b| b.is_ascii_digit()));
     }
-    // Hash only the hosted VM's reported computer name; no raw identity output
-    // or machine/user profile lookup. Distinct run jobs and hashes required.
-    let machine = required_env("COMPUTERNAME");
-    assert!(!machine.is_empty() && machine.len() <= 64 && machine.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    (head, run, attempt, sha256_hex(machine.to_ascii_uppercase().as_bytes()))
+    // Hostname-only gate was blocked on the earlier branch. This explicitly
+    // versioned gate receives independent boot and UUID hashes from the local
+    // documented CIM probe, plus platform runner registration from runner.name.
+    // The workflow must probe twice for stability and cross-check registrations
+    // against platform run-job metadata. No raw machine identifier is carried.
+    let witness = HostedBootWitness {
+        registration: required_env("FADDA_LOCAL_RUNNER_REGISTRATION").parse::<u64>().unwrap(),
+        boot_sha: required_env("FADDA_LOCAL_BOOT_SHA"),
+        uuid_sha: required_env("FADDA_LOCAL_UUID_SHA"),
+    };
+    assert!(witness.registration > 0 && is_hex_digest(&witness.boot_sha, 64) && is_hex_digest(&witness.uuid_sha, 64));
+    (head, run, attempt, witness)
 }
 
 fn two_job_carrier(
@@ -458,9 +510,9 @@ fn compile_two_job_synthetic_app(build: &Path, canonical_build: &Path) -> Vec<u8
 
 #[test]
 #[ignore = "requires independent GitHub-hosted Windows producer job"]
-fn windows_hosted_two_job_portable_app_producer() {
+fn windows_hosted_boot_witness_portable_app_producer() {
     let (root, canonical_root) = owned_hosted_root(TWO_JOB_REF);
-    let (head, run, attempt, machine_sha) = hosted_job_identity("producer");
+    let (head, run, attempt, witness) = hosted_job_identity("producer");
     let (build, canonical_build) = fresh_child(&root, &canonical_root, "build");
     let (sender, canonical_sender) = fresh_child(&root, &canonical_root, "sender");
     let (carrier, canonical_carrier) = two_job_carrier(&root, &canonical_root, &run, &attempt, true);
@@ -494,12 +546,13 @@ fn windows_hosted_two_job_portable_app_producer() {
 
     let manifest = format!(
         concat!(
-            "schema=fadda-synthetic-portable-app-v1\nhead={head}\nrun={run}\nattempt={attempt}\n",
-            "producer_machine_sha256={machine_sha}\narchive_sha256={archive_sha}\narchive_bytes={}\n",
+            "schema=fadda-synthetic-portable-app-boot-witness-v1\nhead={head}\nrun={run}\nattempt={attempt}\n",
+            "producer_registration={registration}\nproducer_boot_sha256={boot_sha}\nproducer_uuid_sha256={uuid_sha}\narchive_sha256={archive_sha}\narchive_bytes={}\n",
             "exe_sha256={exe_sha}\nexe_bytes={}\nsettings_sha256={setting_sha}\nsettings_bytes={}\nlogical_bytes={logical_bytes}\n"
         ),
         archive_bytes.len(), exe_before.len(), setting_before.len(),
-        head = head, run = run, attempt = attempt, machine_sha = machine_sha,
+        head = head, run = run, attempt = attempt, registration = witness.registration,
+        boot_sha = witness.boot_sha, uuid_sha = witness.uuid_sha,
         archive_sha = archive_sha, exe_sha = exe_sha, setting_sha = setting_sha,
         logical_bytes = logical_bytes,
     );
@@ -517,15 +570,15 @@ fn windows_hosted_two_job_portable_app_producer() {
     assert_eq!(fs::metadata(&sender_exe).unwrap().modified().unwrap(), exe_modified);
     assert_eq!(fs::metadata(&sender_setting).unwrap().modified().unwrap(), setting_modified);
 
-    println!("PORTABLE_TWO_JOB_PRODUCER_PASS machine_sha256={machine_sha} archive_sha256={archive_sha} archive_bytes={} manifest_sha256={manifest_sha} exe_sha256={exe_sha} settings_sha256={setting_sha} source_unchanged=true synthetic_only=true", archive_bytes.len());
+    println!("PORTABLE_BOOT_WITNESS_PRODUCER_PASS registration={} boot_sha256={} uuid_sha256={} archive_sha256={archive_sha} archive_bytes={} manifest_sha256={manifest_sha} exe_sha256={exe_sha} settings_sha256={setting_sha} source_unchanged=true synthetic_only=true", witness.registration, witness.boot_sha, witness.uuid_sha, archive_bytes.len());
 }
 
 struct ProducerExpectations {
     head: String,
     run: String,
     attempt: String,
-    producer_machine_sha: String,
-    receiver_machine_sha: String,
+    producer_witness: HostedBootWitness,
+    receiver_witness: HostedBootWitness,
     archive_sha: String,
     archive_bytes: u64,
     manifest_sha: String,
@@ -533,37 +586,44 @@ struct ProducerExpectations {
 }
 
 fn producer_expectations() -> ProducerExpectations {
-    let (head, run, attempt, receiver_machine_sha) = hosted_job_identity("consumer");
+    let (head, run, attempt, receiver_witness) = hosted_job_identity("consumer");
     assert_eq!(required_env("FADDA_PRODUCER_HEAD"), head);
     assert_eq!(required_env("FADDA_PRODUCER_RUN"), run);
     assert_eq!(required_env("FADDA_PRODUCER_ATTEMPT"), attempt);
-    let producer_machine_sha = required_env("FADDA_PRODUCER_MACHINE_SHA");
+    let producer_witness = HostedBootWitness {
+        registration: required_env("FADDA_PRODUCER_REGISTRATION").parse::<u64>().unwrap(),
+        boot_sha: required_env("FADDA_PRODUCER_BOOT_SHA"),
+        uuid_sha: required_env("FADDA_PRODUCER_UUID_SHA"),
+    };
     let archive_sha = required_env("FADDA_PRODUCER_ARCHIVE_SHA");
     let manifest_sha = required_env("FADDA_PRODUCER_MANIFEST_SHA");
-    for digest in [&producer_machine_sha, &archive_sha, &manifest_sha] {
+    for digest in [&archive_sha, &manifest_sha] {
         assert!(is_hex_digest(digest, 64));
     }
-    assert_ne!(receiver_machine_sha, producer_machine_sha, "distinct hosted VM identity required");
+    assert!(distinct_boot_witnesses(&producer_witness, &receiver_witness),
+        "distinct platform registration AND independent boot AND UUID evidence required");
     let artifact_id = required_env("FADDA_PRODUCER_ARTIFACT");
     assert!(artifact_id.parse::<u64>().is_ok_and(|n| n > 0));
     let archive_bytes = required_env("FADDA_PRODUCER_ARCHIVE_BYTES").parse::<u64>().unwrap();
     assert!(archive_bytes > 0 && archive_bytes <= APP_ARCHIVE_LIMIT);
     ProducerExpectations {
-        head, run, attempt, producer_machine_sha, receiver_machine_sha,
+        head, run, attempt, producer_witness, receiver_witness,
         archive_sha, archive_bytes, manifest_sha, artifact_id,
     }
 }
 
 #[test]
 #[ignore = "requires independent GitHub-hosted Windows consumer job before download"]
-fn windows_hosted_two_job_portable_app_prepare_consumer() {
+fn windows_hosted_boot_witness_portable_app_prepare_consumer() {
     let (root, canonical_root) = owned_hosted_root(TWO_JOB_REF);
     let expected = producer_expectations();
     let (carrier, _) = two_job_carrier(&root, &canonical_root, &expected.run, &expected.attempt, true);
     assert_entries(&carrier, &[]);
     println!(
-        "PORTABLE_TWO_JOB_CONSUMER_CARRIER_READY machine_sha256={} producer_machine_sha256={} distinct_runner=true",
-        expected.receiver_machine_sha, expected.producer_machine_sha
+        "PORTABLE_BOOT_WITNESS_CONSUMER_CARRIER_READY receiver_registration={} producer_registration={} receiver_boot_sha256={} producer_boot_sha256={} receiver_uuid_sha256={} producer_uuid_sha256={} distinct_evidence=true",
+        expected.receiver_witness.registration, expected.producer_witness.registration,
+        expected.receiver_witness.boot_sha, expected.producer_witness.boot_sha,
+        expected.receiver_witness.uuid_sha, expected.producer_witness.uuid_sha
     );
 }
 
@@ -577,9 +637,9 @@ fn parse_two_job_manifest(bytes: &[u8]) -> std::collections::BTreeMap<&str, &str
         assert!(fields.insert(key, value).is_none());
     }
     let keys = [
-        "schema", "head", "run", "attempt", "producer_machine_sha256", "archive_sha256",
-        "archive_bytes", "exe_sha256", "exe_bytes", "settings_sha256", "settings_bytes",
-        "logical_bytes",
+        "schema", "head", "run", "attempt", "producer_registration",
+        "producer_boot_sha256", "producer_uuid_sha256", "archive_sha256", "archive_bytes",
+        "exe_sha256", "exe_bytes", "settings_sha256", "settings_bytes", "logical_bytes",
     ];
     assert_eq!(fields.len(), keys.len());
     assert!(keys.iter().all(|key| fields.contains_key(key)));
@@ -588,7 +648,7 @@ fn parse_two_job_manifest(bytes: &[u8]) -> std::collections::BTreeMap<&str, &str
 
 #[test]
 #[ignore = "requires independent GitHub-hosted Windows consumer and exact same-run producer artifact"]
-fn windows_hosted_two_job_portable_app_consumer_launch() {
+fn windows_hosted_boot_witness_portable_app_consumer_launch() {
     let (root, canonical_root) = owned_hosted_root(TWO_JOB_REF);
     let expected = producer_expectations();
     let (carrier, canonical_carrier) = two_job_carrier(&root, &canonical_root, &expected.run, &expected.attempt, false);
@@ -598,11 +658,13 @@ fn windows_hosted_two_job_portable_app_consumer_launch() {
     // producer job outputs, not from the downloaded manifest itself.
     assert_eq!(sha256_hex(&manifest_bytes), expected.manifest_sha);
     let fields = parse_two_job_manifest(&manifest_bytes);
-    assert_eq!(fields["schema"], "fadda-synthetic-portable-app-v1");
+    assert_eq!(fields["schema"], "fadda-synthetic-portable-app-boot-witness-v1");
     assert_eq!(fields["head"], expected.head);
     assert_eq!(fields["run"], expected.run);
     assert_eq!(fields["attempt"], expected.attempt);
-    assert_eq!(fields["producer_machine_sha256"], expected.producer_machine_sha);
+    assert_eq!(fields["producer_registration"].parse::<u64>().unwrap(), expected.producer_witness.registration);
+    assert_eq!(fields["producer_boot_sha256"], expected.producer_witness.boot_sha);
+    assert_eq!(fields["producer_uuid_sha256"], expected.producer_witness.uuid_sha);
     assert_eq!(fields["archive_sha256"], expected.archive_sha);
     assert_eq!(fields["archive_bytes"].parse::<u64>().unwrap(), expected.archive_bytes);
     assert!(is_hex_digest(fields["exe_sha256"], 64) && is_hex_digest(fields["settings_sha256"], 64));
@@ -654,5 +716,9 @@ fn windows_hosted_two_job_portable_app_consumer_launch() {
     assert_eq!(read_bounded_regular(&archive, &canonical_carrier, APP_ARCHIVE_LIMIT), archive_before);
     assert_eq!(read_bounded_regular(&carrier.join(TWO_JOB_MANIFEST), &canonical_carrier, TWO_JOB_MANIFEST_LIMIT), manifest_bytes);
     assert_entries(&carrier, &[TWO_JOB_ARCHIVE, TWO_JOB_MANIFEST]);
-    println!("PORTABLE_TWO_JOB_CONSUMER_PASS artifact_id={} machine_sha256={} producer_machine_sha256={} distinct_runner=true archive_sha256={} files=2 logical_bytes={logical_bytes} exe_sha256={} settings_sha256={} receiver_empty_before=true receiver_digest_match=true receiver_launch=true expected_setting=uppercase_true synthetic_only=true app_installation=not_performed activation=not_verified", expected.artifact_id, expected.receiver_machine_sha, expected.producer_machine_sha, expected.archive_sha, fields["exe_sha256"], fields["settings_sha256"]);
+    println!("PORTABLE_BOOT_WITNESS_CONSUMER_PASS artifact_id={} receiver_registration={} producer_registration={} receiver_boot_sha256={} producer_boot_sha256={} receiver_uuid_sha256={} producer_uuid_sha256={} distinct_evidence=true archive_sha256={} files=2 logical_bytes={logical_bytes} exe_sha256={} settings_sha256={} receiver_empty_before=true receiver_digest_match=true receiver_launch=true expected_setting=uppercase_true synthetic_only=true app_installation=not_performed activation=not_verified",
+        expected.artifact_id, expected.receiver_witness.registration, expected.producer_witness.registration,
+        expected.receiver_witness.boot_sha, expected.producer_witness.boot_sha,
+        expected.receiver_witness.uuid_sha, expected.producer_witness.uuid_sha,
+        expected.archive_sha, fields["exe_sha256"], fields["settings_sha256"]);
 }
