@@ -1,0 +1,43 @@
+name: Owned binary link metadata diagnosis only
+on:
+  push:
+    branches: [dot/fadda-owned-binary-link-diagnostic-20261225]
+permissions:
+  contents: read
+jobs:
+  inspect-build-metadata:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact integrated checkout and two diagnostic-only files
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted x64 Windows required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6c4ccc9ab42fda1df45318bcf605897c03e6c1d3') {throw 'Wrong checkout'}
+          $allow=@('.github/workflows/owned-binary-link-diagnostic.yml','windows-fadda/scripts/owned_binary_link_diagnostic.ps1')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allow.Count) {throw 'Unexpected diff'}
+          foreach ($item in $changed) {if ($item -cnotin $allow) {throw 'Product source changed'}}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Fresh locked integrated x64 build, do not launch
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          if (Test-Path -LiteralPath 'target') {throw 'Fresh target required'}
+          $discard=@(cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir target -p fadda --bin fadda 2>&1)
+          if ($LASTEXITCODE -ne 0) {throw 'Exact build unavailable'}
+          Write-Output 'EXACT_INTEGRATED_RELEASE_BUILD_PASS'
+      - name: Read metadata flags only
+        run: |
+          & pwsh -NoProfile -File scripts/owned_binary_link_diagnostic.ps1
+          if ($LASTEXITCODE -ne 0) {throw 'Diagnostic remains unqualified'}
