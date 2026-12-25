@@ -1,4 +1,4 @@
-name: Deep PNG structural preflight red
+name: Exact bounded Deep PNG structural gate
 on:
   push:
     branches: [dot/fadda-deep-png-structure-review-20261225]
@@ -18,42 +18,35 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify exact source and test-only scope
+      - name: Verify exact parent and PNG-only source scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'e5d20793fd7eb7d6e6327ef2f799133c230440fd') {throw 'Wrong exact parent'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '87a5baca30b63c374ec2c8fd83ee22e25ff253ec') {throw 'Wrong exact parent'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','.github/workflows/fadda-deep-png-structure-pure.yml')
           $changed=@(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne '.github/workflows/fadda-deep-png-structure-pure.yml') {throw 'Unexpected scope'}
-          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '0be205855541b5d61aaca59f30efac3a34b44be8') {throw 'Pure red source changed'}
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected scope'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/signatures.rs).Trim() -cne '44b332ceaaecd1341bfe46de1f1c6f2df63e3697') {throw 'Signature table changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs).Trim() -cne 'de4b4b284f52395872313fbeafedd0e9f1219917') {throw 'FAT changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs).Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') {throw 'MFT mapper changed'}
+          if ((git rev-parse HEAD:windows-fadda/Cargo.lock).Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') {throw 'Dependency lock changed'}
       - name: Stable Rust x64 MSVC
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Exact pure red tests demonstrate actual boundary faults
-        run: |
-          $cases=@(
-            @{name='tests::deep_png_exact_boundaries_and_digests_for_five_valid_cases';marker='PNG_POSITIVE_BOUNDARY'},
-            @{name='tests::deep_png_refuses_sixteen_bad_or_incomplete_cluster_cases';marker='PNG_NEGATIVE_BOUNDARY'},
-            @{name='tests::deep_png_actual_pure_scan_preserves_free_boundary_and_omits_structurally_invalid';marker='PNG_SCAN_BOUNDARY'}
-          )
-          foreach ($case in $cases) {
-            $out=cargo test --locked -p fadda-undelete --lib $case.name -- --exact 2>&1
-            $code=$LASTEXITCODE
-            $out | ForEach-Object {Write-Output $_}
-            $text=$out -join [Environment]::NewLine
-            if ($code -eq 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or $text -notmatch $case.marker) {throw "Expected concrete red not established: $($case.name)"}
-            Write-Output "NAMED_EXPECTED_RED $($case.name)"
-          }
-          exit 0
-      - name: Exact pure control tests
+          components: clippy, rustfmt
+      - name: Nine exact pure synthetic parser and mapping tests
         run: |
           $names=@(
+            'tests::deep_png_exact_boundaries_and_digests_for_five_valid_cases',
+            'tests::deep_png_refuses_sixteen_bad_or_incomplete_cluster_cases',
             'tests::deep_png_prior_owned_valid_1820_byte_fixture_remains_exact',
             'tests::deep_png_structural_boundary_is_not_a_decoded_image_or_original_proof',
+            'tests::deep_png_actual_pure_scan_preserves_free_boundary_and_omits_structurally_invalid',
             'tests::deep_scan_carves_signatures_from_unallocated_clusters_only',
             'tests::deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset',
-            'signatures::tests::extended_signatures_count_and_zip_ooxml_refinement'
+            'signatures::tests::extended_signatures_count_and_zip_ooxml_refinement',
+            'tests::deep_png_palette_and_ihdr_structural_controls'
           )
           foreach ($name in $names) {
             $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
@@ -63,3 +56,20 @@ jobs:
             if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Exact pure test failed: $name"}
             Write-Output "NAMED_TEST_PASS $name"
           }
+          exit 0
+      - name: Compile-only Clippy library and test targets
+        run: cargo clippy --locked -p fadda-undelete --all-targets -- -D warnings
+      - name: Check committed formatting (diagnostic only on failure)
+        run: |
+          cargo fmt -p fadda-undelete -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt -p fadda-undelete
+            if ($LASTEXITCODE -ne 0) {throw 'Formatter unavailable'}
+            $paths=@(git diff --name-only)
+            if ($paths.Count -ne 1 -or $paths[0] -cne 'windows-fadda/crates/fadda-undelete/src/lib.rs') {throw 'Unexpected formatter scope'}
+            Write-Output 'EXACT_PNG_FMT_DIFF_START'
+            git diff -- 'crates/fadda-undelete/src/lib.rs'
+            Write-Output 'EXACT_PNG_FMT_DIFF_END'
+            exit 1
+          }
+          exit 0

@@ -802,6 +802,132 @@ struct SignatureMatch {
     estimated_size: u64,
 }
 
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1A\n";
+
+fn png_chunk_crc(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+/// Return the structural endpoint of a PNG within the current bounded cluster.
+/// Chunk framing, CRCs and critical-chunk order are checked, not the compressed
+/// image stream or provenance. This does not establish successful image decoding.
+fn png_container_boundary(cluster: &[u8], max_cap: u64) -> Option<u64> {
+    let cap = cluster
+        .len()
+        .min(usize::try_from(max_cap).unwrap_or(usize::MAX));
+    let bytes = &cluster[..cap];
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return None;
+    }
+
+    let mut cursor = PNG_SIGNATURE.len();
+    let mut header = None;
+    let mut saw_palette = false;
+    let mut saw_idat = false;
+    let mut nonempty_idat = false;
+    let mut ended_idat = false;
+    loop {
+        let initial = bytes.get(cursor..cursor.checked_add(8)?)?;
+        let length = u32::from_be_bytes(initial[..4].try_into().ok()?);
+        if length > 0x7fff_ffff {
+            return None;
+        }
+        let length = usize::try_from(length).ok()?;
+        let end = cursor.checked_add(12)?.checked_add(length)?;
+        let chunk = bytes.get(cursor..end)?;
+        let kind = &chunk[4..8];
+        let data = &chunk[8..chunk.len() - 4];
+        let expected_crc = u32::from_be_bytes(chunk[chunk.len() - 4..].try_into().ok()?);
+        if !kind.iter().all(u8::is_ascii_alphabetic)
+            || kind[2].is_ascii_lowercase()
+            || png_chunk_crc(&chunk[4..chunk.len() - 4]) != expected_crc
+            || (header.is_none() && kind != b"IHDR")
+        {
+            return None;
+        }
+
+        match kind {
+            b"IHDR" => {
+                if header.is_some() || cursor != PNG_SIGNATURE.len() || length != 13 {
+                    return None;
+                }
+                let width = u32::from_be_bytes(data[..4].try_into().ok()?);
+                let height = u32::from_be_bytes(data[4..8].try_into().ok()?);
+                let depth = data[8];
+                let color = data[9];
+                let legal_depth = match color {
+                    0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
+                    2 | 4 | 6 => matches!(depth, 8 | 16),
+                    3 => matches!(depth, 1 | 2 | 4 | 8),
+                    _ => false,
+                };
+                if width == 0
+                    || width > 0x7fff_ffff
+                    || height == 0
+                    || height > 0x7fff_ffff
+                    || !legal_depth
+                    || data[10] != 0
+                    || data[11] != 0
+                    || !matches!(data[12], 0 | 1)
+                {
+                    return None;
+                }
+                header = Some((color, depth));
+            }
+            b"PLTE" => {
+                let (color, depth) = header?;
+                if saw_palette
+                    || saw_idat
+                    || matches!(color, 0 | 4)
+                    || length == 0
+                    || length > 768
+                    || !length.is_multiple_of(3)
+                    || (color == 3 && length / 3 > (1usize << depth))
+                {
+                    return None;
+                }
+                saw_palette = true;
+            }
+            b"IDAT" => {
+                let (color, _) = header?;
+                if ended_idat || (color == 3 && !saw_palette) {
+                    return None;
+                }
+                saw_idat = true;
+                nonempty_idat |= length != 0;
+            }
+            b"IEND" => {
+                let (color, _) = header?;
+                return if length == 0
+                    && saw_idat
+                    && nonempty_idat
+                    && (color != 3 || saw_palette)
+                {
+                    u64::try_from(end).ok()
+                } else {
+                    None
+                };
+            }
+            _ => {
+                // Unknown critical chunk types are not structurally qualified.
+                // Ancillary chunks are bounded and CRC-checked but not decoded.
+                if kind[0].is_ascii_uppercase() {
+                    return None;
+                }
+                ended_idat |= saw_idat;
+            }
+        }
+        cursor = end;
+    }
+}
+
 fn detect_cluster_signature(cluster: &[u8], max_cap: u64) -> Option<SignatureMatch> {
     if cluster.len() < 16 {
         return None;
@@ -816,14 +942,12 @@ fn detect_cluster_signature(cluster: &[u8], max_cap: u64) -> Option<SignatureMat
             estimated_size: end.min(max_cap),
         });
     }
-    // PNG: 89 50 4E 47 0D 0A 1A 0A ... IEND + 4-byte CRC
-    if cluster.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-        let end = find_subslice(cluster, b"IEND")
-            .map(|i| (i + 8) as u64)
-            .unwrap_or(cluster.len() as u64);
-        return Some(SignatureMatch {
+    // PNG candidates require a bounded, structurally complete chunk stream.
+    // A malformed PNG must not fall through to the generic signature table.
+    if cluster.starts_with(PNG_SIGNATURE) {
+        return png_container_boundary(cluster, max_cap).map(|estimated_size| SignatureMatch {
             ext: "png",
-            estimated_size: end.min(max_cap),
+            estimated_size,
         });
     }
     // PDF: %PDF- ... %%EOF
@@ -3378,5 +3502,70 @@ mod tests {
         assert!(!reads.iter().any(|&(off, _)| off == (25 * TEST_CLUSTER) as u64));
         assert_eq!(reads.iter().filter(|&&(off, len)| off == (42 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER).count(), 1);
         assert_eq!(reads.iter().filter(|&&(off, len)| off == (43 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER).count(), 1);
+    }
+
+    #[test]
+    fn deep_png_palette_and_ihdr_structural_controls() {
+        // Independently generated indexed PNG: 1×1, depth 1, two RGB palette
+        // entries; stored-zlib filtered row [0, 0x80] selects palette index 1.
+        let good = png_test_bytes(concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000006504c5445ff000000ff00d2",
+                    "87ef710000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
+                ));
+        assert_eq!(sha256_hex(&good), "d3ea7bc307dccf19a8662ea0a5bb6b21f466f2c9413ea1c9f360d23cf2f4503a");
+        let matched = detect_cluster_signature(&good, good.len() as u64).unwrap();
+        assert_eq!(matched.estimated_size, 88);
+        let negatives = [
+            ("indexed-no-palette", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca0000000d494441547801010200fdff",
+                    "008000820081c36e25e00000000049454e44ae426082",
+                )),
+            ("indexed-late-palette", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca0000000d494441547801010200fdff",
+                    "008000820081c36e25e000000006504c5445ff000000ff00d287ef710000000049454e44ae426082",
+                )),
+            ("indexed-duplicate-palette", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000006504c5445ff000000ff00d2",
+                    "87ef7100000006504c5445ff000000ff00d287ef710000000d494441547801010200fdff008000820081c36e25e00000",
+                    "000049454e44ae426082",
+                )),
+            ("indexed-palette-exceeds-bit-depth", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000009504c5445ff000000ff0000",
+                    "00ff2d4acd8a0000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
+                )),
+            ("palette-forbidden-grayscale", concat!(
+                    "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b5500000006504c5445ff000000ff00d2",
+                    "87ef710000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
+                )),
+            ("illegal-rgb-depth", concat!(
+                    "89504e470d0a1a0a0000000d49484452000000010000000104020000005587bedf0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("unknown-compression", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001080201000091b539e90000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("unknown-filter", concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000100896c629f0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("invalid-interlace", concat!(
+                    "89504e470d0a1a0a0000000d49484452000000010000000108020000027e7932f20000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("reserved-chunk-type-bit", concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de00000001746578540135ba270d0000",
+                    "000f494441547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+        ];
+        for (label, hex) in negatives {
+            let bytes = png_test_cluster(hex, TEST_CLUSTER, 0x8d);
+            assert!(
+                detect_cluster_signature(&bytes, TEST_CLUSTER as u64).is_none(),
+                "{label}"
+            );
+        }
+        assert!(detect_cluster_signature(&good, 0).is_none());
+        assert!(detect_cluster_signature(&good, 7).is_none());
     }
 }
