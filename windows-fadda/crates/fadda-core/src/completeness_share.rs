@@ -65,10 +65,7 @@ fn sampling_token(value: &str) -> &'static str {
 /// This is not a general JSON validator, authentication of the input, or
 /// proof that the measured counts are accurate. Aggregate values can still
 /// be sensitive. A caller must preview the projection before any sharing.
-pub fn project_canonical_completeness(
-    role: CompletenessReportRole,
-    raw: Option<&[u8]>,
-) -> String {
+pub fn project_canonical_completeness(role: CompletenessReportRole, raw: Option<&[u8]>) -> String {
     let Some(raw) = raw.filter(|bytes| bytes.len() <= MAX_CANONICAL_REPORT_BYTES) else {
         return unavailable(role);
     };
@@ -123,8 +120,7 @@ mod tests {
             filesystem_type: "exFAT".into(),
             target_root: "X:\\ACCOUNT_SENTINEL\\PROJECT_SENTINEL\\عربي😀".into(),
             mft_fallback_reason: Some(
-                "ERROR_SENTINEL STORAGE_SENTINEL \"indexed_files\": 999\\\n\r\t\u{0001}😀"
-                    .into(),
+                "ERROR_SENTINEL STORAGE_SENTINEL \"indexed_files\": 999\\\n\r\t\u{0001}😀".into(),
             ),
             timestamp_unix: 987654321,
             index_schema_version: 3,
@@ -317,7 +313,10 @@ mod tests {
             assert!(output.contains(&format!("\"filesystem\":{expected},")));
         }
         for (input, expected) in [
-            ("FSCTL_GET_NTFS_VOLUME_DATA", "\"FSCTL_GET_NTFS_VOLUME_DATA\""),
+            (
+                "FSCTL_GET_NTFS_VOLUME_DATA",
+                "\"FSCTL_GET_NTFS_VOLUME_DATA\"",
+            ),
             ("GetDiskFreeSpaceExW", "\"GetDiskFreeSpaceExW\""),
             ("unavailable", "\"unavailable\""),
             ("UNAVAILABLE", "null"),
@@ -342,14 +341,27 @@ mod tests {
         let cases = [
             (
                 "nested prefix",
-                canonical.replacen("{\n", "{\n  \"EXTRA_SENTINEL\":{\"indexed_files\":999},\n", 1),
+                canonical.replacen(
+                    "{\n",
+                    "{\n  \"EXTRA_SENTINEL\":{\"indexed_files\":999},\n",
+                    1,
+                ),
             ),
-            ("duplicate", canonical.replace(files, &format!("{files}{files}"))),
-            ("decimal prefix", canonical.replace(files, "  \"indexed_files\": 6.5,\n")),
+            (
+                "duplicate",
+                canonical.replace(files, &format!("{files}{files}")),
+            ),
+            (
+                "decimal prefix",
+                canonical.replace(files, "  \"indexed_files\": 6.5,\n"),
+            ),
             ("missing count", canonical.replace(files, "")),
             ("missing logical bytes", canonical.replace(bytes, "")),
             ("missing legacy base", canonical.replace(base, "")),
-            ("unknown key", canonical.replacen("{\n", "{\n  \"EXTRA_SENTINEL\":0,\n", 1)),
+            (
+                "unknown key",
+                canonical.replacen("{\n", "{\n  \"EXTRA_SENTINEL\":0,\n", 1),
+            ),
             (
                 "null prefix",
                 canonical.replace(
@@ -357,7 +369,10 @@ mod tests {
                     "\"walk_directory_iteration_errors\": nulljunk",
                 ),
             ),
-            ("nonstandard escape", canonical.replace("ERROR_SENTINEL", "\\qERROR_SENTINEL")),
+            (
+                "nonstandard escape",
+                canonical.replace("ERROR_SENTINEL", "\\qERROR_SENTINEL"),
+            ),
             ("trailing bytes", format!("{canonical}EXTRA_SENTINEL")),
             ("truncation", canonical.trim_end_matches("}\n").to_owned()),
             ("CRLF", canonical.replace('\n', "\r\n")),
@@ -373,7 +388,10 @@ mod tests {
             ),
             (
                 "boolean prefix",
-                canonical.replace("\"volume_baseline_moved\": true", "\"volume_baseline_moved\": truejunk"),
+                canonical.replace(
+                    "\"volume_baseline_moved\": true",
+                    "\"volume_baseline_moved\": truejunk",
+                ),
             ),
             (
                 "integer overflow",
@@ -381,10 +399,19 @@ mod tests {
             ),
             (
                 "narrow integer overflow",
-                canonical.replace("\"index_schema_version\": 3", "\"index_schema_version\": 4294967299"),
+                canonical.replace(
+                    "\"index_schema_version\": 3",
+                    "\"index_schema_version\": 4294967299",
+                ),
             ),
-            ("leading zero", canonical.replace(files, "  \"indexed_files\": 06,\n")),
-            ("noncanonical escape", canonical.replace("عربي", "\\u0639ربي")),
+            (
+                "leading zero",
+                canonical.replace(files, "  \"indexed_files\": 06,\n"),
+            ),
+            (
+                "noncanonical escape",
+                canonical.replace("عربي", "\\u0639ربي"),
+            ),
             (
                 "wrong computed sum",
                 canonical.replace(
@@ -392,7 +419,10 @@ mod tests {
                     "\"accounted_bytes\": 0",
                 ),
             ),
-            ("missing metadata field", canonical.replace("    \"mft_bytes\": 27,\n", "")),
+            (
+                "missing metadata field",
+                canonical.replace("    \"mft_bytes\": 27,\n", ""),
+            ),
             (
                 "reordered keys",
                 canonical.replace(&format!("{files}{bytes}"), &format!("{bytes}{files}")),
@@ -401,7 +431,10 @@ mod tests {
         for (case, mutated) in cases {
             assert_ne!(mutated, canonical, "fixture unchanged: {case}");
             assert_eq!(
-                project_canonical_completeness(CompletenessReportRole::LastScan, Some(mutated.as_bytes())),
+                project_canonical_completeness(
+                    CompletenessReportRole::LastScan,
+                    Some(mutated.as_bytes())
+                ),
                 canonical_unavailable,
                 "not rejected: {case}"
             );
@@ -417,7 +450,10 @@ mod tests {
         );
         assert_eq!(project_canonical_completeness(role, None), generic);
         assert_eq!(project_canonical_completeness(role, Some(b"")), generic);
-        assert_eq!(project_canonical_completeness(role, Some(&[0xff, 0xfe])), generic);
+        assert_eq!(
+            project_canonical_completeness(role, Some(&[0xff, 0xfe])),
+            generic
+        );
 
         let mut report = fixture();
         report.target_root.clear();
@@ -432,6 +468,9 @@ mod tests {
         report.target_root.push('x');
         let over_limit = report.to_json();
         assert_eq!(over_limit.len(), MAX_CANONICAL_REPORT_BYTES + 1);
-        assert_eq!(project_canonical_completeness(role, Some(over_limit.as_bytes())), generic);
+        assert_eq!(
+            project_canonical_completeness(role, Some(over_limit.as_bytes())),
+            generic
+        );
     }
 }
