@@ -1945,3 +1945,180 @@ fn measured_sidebar_scope_failure_and_stale_snapshot_withhold_only_existing_rail
     }
     println!("MEASURED_SHARED_RAIL_FAILURE_AND_STALE_HOLD_PASS");
 }
+
+
+fn home_fixture_goals(expanded: bool) -> Vec<(UiAction,&'static str,&'static str)> {
+    use crate::state::HomeGoal::*;
+    let mut goals=vec![
+        (UiAction::OpenHomeGoal(Clean),"فضّي مساحة","ترشيحات للقرص اللي تختاره."),
+        (UiAction::OpenHomeGoal(InspectDrives),"استعرض الأقراص","حصر الأسماء عبر أقراص NTFS الثابتة."),
+        (UiAction::OpenHomeGoal(RecoverDeleted),"دوّر على ملفات اتحذفت","فحص للمحذوف في ويندوز حتى لو برّه فضّي."),
+        (UiAction::OpenHomeGoal(ArchiveFiles),"اعمل نسخة أو استعد منها","أرشيف محلي لملفاتك، مش للبرامج."),
+        (UiAction::OpenHomeGoal(MoveApps),"انقل برنامج لقرص تاني","برامج ينفع تتنقل جوّه نفس الجهاز."),
+        (UiAction::ToggleHomeTasks,"مهام تانية","الملفات المتكررة، حالة الأقراص، والإعدادات."),
+    ];
+    if expanded {
+        goals.extend([
+            (UiAction::OpenHomeGoal(BrowseIndexedFiles),"افتح شجرة الملفات","شوف أحجام الملفات المفهرسة."),
+            (UiAction::OpenHomeGoal(VerifyDuplicates),"تحقّق من الملفات المتكررة","قارن ملفات تختارها بنفسك."),
+            (UiAction::OpenHomeGoal(MoveFolders),"انقل مجلد شخصي","زي مجلد التنزيلات أو المستندات."),
+            (UiAction::OpenHomeGoal(InspectDiskHealth),"راجع صحة الأقراص","افتح معلومات حالة الأقراص."),
+            (UiAction::OpenHomeGoal(ProtectFiles),"افتح أدوات الحماية","خيارات خزنة الملفات وصورة القرص."),
+            (UiAction::OpenHomeGoal(CopyFromOfflineDisk),"انسخ ملفات من قرص موصّل","راجع ملفات الجهاز التاني."),
+            (UiAction::OpenHomeGoal(ProductKeys),"افتح صفحة مفاتيح المنتجات","راجع أسماء المنتجات. إظهار أو تصدير المفاتيح غير متاح في عرض النص المكبّر."),
+            (UiAction::OpenHomeGoal(Settings),"افتح الإعدادات","اضبط المظهر وخيارات فضّي."),
+        ]);
+    }
+    goals
+}
+
+#[test]
+fn measured_home_primary_and_optional_rows_are_navigation_only_and_fully_reachable() {
+    use crate::state::ThemeMode;
+    let (_com,mut native,wic)=headless();
+    for (width,height,theme) in [(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)] {
+        for expanded in [false,true] {
+            let mut state=AppState::new("synthetic".into(),false,false,false);
+            state.tab=ActiveTab::Home;
+            state.home_more=expanded;
+            state.theme=theme;
+            state.global_banner=Some(StatusBanner{tone:StatusTone::Info,text:"رسالة حالة صناعية لم تُنفّذ أي مهمة.".into()});
+            let goals=home_fixture_goals(expanded);
+            assert_default_scene_exact(&mut native,&state,width,height);
+            let order=goals.iter().map(|g|g.0.clone()).collect::<Vec<_>>();
+            for percent in [150.0,225.0] {
+                let scale=TextScale::from_percent(percent).unwrap();
+                state.set_current_scroll(0.0);
+                let initial=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None);
+                let max=initial.scene.max_scroll;
+                let rail_max=initial.scene.sidebar.as_ref().unwrap().max_scroll;
+                let rail_offset=rail_max.min(73.0);
+                let mut offset=0.0;
+                let mut seen=Vec::<(UiAction,f32)>::new();
+                let mut seen_page=[false;5];
+                let page_text=["اختار مهمة","افتح صفحة المهمة من غير ما تبدأها.","المساحة والتنظيف","استعادة ونقل الملفات","رسالة حالة صناعية لم تُنفّذ أي مهمة."];
+                loop {
+                    state.set_current_scroll(offset);
+                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_offset,None);
+                    let scene=&frame.scene;
+                    render_prepared_app_scene(&mut native,&wic,scene,&frame.runs).unwrap();
+                    let cmds=transfer_content_commands(scene);
+                    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})));
+                    assert_eq!(scene.content_viewport.right(),scene.sidebar.as_ref().unwrap().viewport.x);
+                    assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset,rail_offset);
+                    assert_eq!(scene.scroll_offset,offset);
+                    assert_eq!(content_keyboard_order(scene),order);
+                    for cmd in cmds {
+                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd {
+                            let run=matching_run(&frame.runs,text,*rect,*style).expect("exact complete Home text");
+                            assert!(run.utf16_count==text.encode_utf16().count() && style.rtl && style.full_wrap && run.line_count>0);
+                            if scene.content_viewport.intersect(*rect)==Some(*rect) {
+                                for (i,wanted) in page_text.iter().enumerate() { if text==wanted {seen_page[i]=true;} }
+                            }
+                        }
+                    }
+                    let hits=scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()).collect::<Vec<_>>();
+                    for (i,hit) in hits.iter().enumerate() {
+                        assert_eq!(scene.content_viewport.intersect(hit.rect),Some(hit.rect));
+                        assert!(hits.iter().skip(i+1).all(|other|other.rect.intersect(hit.rect).is_none()));
+                        let (_,title,detail)=goals.iter().find(|(a,_,_)|*a==hit.action).expect("only intended Home navigation controls");
+                        let rect_for=|want:&str|cmds.iter().find_map(|cmd|match cmd{
+                            DrawCmd::MeasuredTransferText{text,rect,style,..}
+                                if text==want && style.rtl && hit.rect.intersect(*rect)==Some(*rect)=>Some(*rect),
+                            _=>None,
+                        }).expect("full corresponding checked row readout");
+                        let title_rect=rect_for(title);
+                        let detail_rect=rect_for(detail);
+                        assert!(title_rect.bottom()<=detail_rect.y);
+                        if hit.action==UiAction::ToggleHomeTasks {
+                            let _=rect_for(if expanded {"المهام الإضافية مفتوحة"}else{"المهام الإضافية مخفية"});
+                        } else {
+                            assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::Icon{rect,..}
+                                if hit.rect.intersect(*rect)==Some(*rect)&&rect.x>=title_rect.right())));
+                            assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::Icon{kind:IconKind::ChevronLeft,rect,..}
+                                if hit.rect.intersect(*rect)==Some(*rect)&&rect.right()<=title_rect.x)));
+                        }
+                        assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
+                        assert_eq!(scene.keyboard_target(&hit.action).unwrap().rect,hit.rect);
+                        assert_eq!(scene.keyboard_activation(&hit.action,false),Some(hit.action.clone()));
+                        assert_eq!(scene.keyboard_activation(&hit.action,true),None);
+                        if !seen.iter().any(|(act,_)|*act==hit.action) {seen.push((hit.action.clone(),hit.rect.y+offset));}
+                    }
+                    if offset==max{break;}
+                    offset=(offset+height*0.35).min(max);
+                }
+                seen.sort_by(|(_,a),(_,b)|a.total_cmp(b));
+                assert_eq!(seen.into_iter().map(|(a,_)|a).collect::<Vec<_>>(),order);
+                assert!(seen_page.into_iter().all(|v|v));
+                // A separate reveal uses each complete keyboard row's measured rect.
+                for action in &order {
+                    state.set_current_scroll(0.0);
+                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_offset,None);
+                    let scroll=frame.scene.reveal_keyboard_target(action).unwrap();
+                    state.set_current_scroll(scroll);
+                    let revealed=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_offset,None);
+                    assert_eq!(revealed.scene.keyboard_activation(action,false),Some(action.clone()));
+                    assert!(revealed.scene.hits.iter().any(|h|h.action==*action));
+                    assert_eq!(revealed.scene.sidebar.as_ref().unwrap().scroll_offset,rail_offset);
+                    assert!(revealed.scene.keyboard_focus_overlay(action,theme).is_some());
+                }
+                println!("MEASURED_HOME_CONTENT_PASS width={width} percent={percent} expanded={expanded} navigation_targets={} content_max={max}",order.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_home_stale_or_uncertain_readouts_withhold_implicated_rows_and_hidden_goals() {
+    use crate::state::HomeGoal;
+    let (_com,mut native,wic)=headless();
+    let mut state=AppState::new("synthetic".into(),false,false,false);
+    state.tab=ActiveTab::Home;
+    state.home_more=true;
+    state.global_banner=Some(StatusBanner{tone:StatusTone::Warning,text:"رسالة حالة صناعية كاملة.".into()});
+    let scale=TextScale::from_percent(225.0).unwrap();
+    for rejected in [Some(TransferTextRole::HomePageTitle),Some(TransferTextRole::HomeScopeNotice),
+        Some(TransferTextRole::HomeStatusNotice),Some(TransferTextRole::HomeGroupHeading),
+        Some(TransferTextRole::HomeTaskTitle),Some(TransferTextRole::HomeTaskDetail),
+        Some(TransferTextRole::HomeDisclosureTitle),Some(TransferTextRole::HomeDisclosureDetail),
+        Some(TransferTextRole::HomeDisclosureState),None]{
+        let stale=rejected.is_none();
+        let mut offset=0.0;
+        let mut reason_seen=false;
+        loop {
+            state.set_current_scroll(offset);
+            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,rejected);
+            let scene=&frame.scene;
+            render_prepared_app_scene(&mut native,&wic,scene,&frame.runs).unwrap();
+            let cmds=transfer_content_commands(scene);
+            reason_seen |= cmds.iter().any(|cmd|match cmd{
+                DrawCmd::Text{text,rect,..}=>text.contains("الاختيار غير متاح") && scene.content_viewport.intersect(*rect).is_some(),
+                DrawCmd::MeasuredTransferText{text,rect,..}=>stale && text.contains("اختيارات المهمة متوقفة")&&scene.content_viewport.intersect(*rect).is_some(),
+                _=>false,
+            });
+            let order=content_keyboard_order(scene);
+            let allowed=match rejected {
+                Some(TransferTextRole::HomeGroupHeading)=>home_fixture_goals(true).into_iter().skip(5).map(|g|g.0).collect::<Vec<_>>(),
+                Some(TransferTextRole::HomeTaskTitle|TransferTextRole::HomeTaskDetail)=>vec![UiAction::ToggleHomeTasks],
+                Some(TransferTextRole::HomeDisclosureTitle|TransferTextRole::HomeDisclosureDetail|TransferTextRole::HomeDisclosureState)=>home_fixture_goals(false).into_iter().take(5).map(|g|g.0).collect::<Vec<_>>(),
+                _=>Vec::new(),
+            };
+            assert_eq!(order,allowed,"uncertain scoped readouts must retire pointer AND keyboard: {rejected:?}");
+            for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
+                assert!(allowed.contains(&hit.action));
+            }
+            if offset==scene.max_scroll {break;}
+            offset=(offset+150.0).min(scene.max_scroll);
+        }
+        assert!(reason_seen);
+    }
+    state.home_more=false;
+    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
+    assert!(frame.scene.scroll_offset<=frame.scene.max_scroll);
+    for goal in [HomeGoal::BrowseIndexedFiles,HomeGoal::ProductKeys,HomeGoal::Settings]{
+        let act=UiAction::OpenHomeGoal(goal);
+        assert!(frame.scene.keyboard_target(&act).is_none()&&frame.scene.keyboard_activation(&act,false).is_none());
+        assert!(frame.scene.hits.iter().all(|h|h.action!=act));
+    }
+    println!("MEASURED_HOME_UNCERTAIN_STALE_AND_COLLAPSED_HOLD_PASS");
+}

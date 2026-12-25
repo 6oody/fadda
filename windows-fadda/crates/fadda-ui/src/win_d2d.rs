@@ -1303,7 +1303,9 @@ impl WindowHost {
         let was_scaled = self.scaled_scene_active();
         let is_measured_safety = (self.scaled_transfer_active()
             && is_transfer_safety_action(&action))
-            || (was_scaled && matches!(action, UiAction::ElevateAdmin | UiAction::ToggleTheme));
+            || (was_scaled && matches!(action, UiAction::ElevateAdmin | UiAction::ToggleTheme))
+            || (was_scaled && self.state.tab==ActiveTab::Home
+                && matches!(action,UiAction::OpenHomeGoal(_) | UiAction::ToggleHomeTasks));
         if is_measured_safety
             && !self
                 .interactive_scene()
@@ -3397,6 +3399,160 @@ mod tests {
             .iter()
             .all(|hit| stale.content_viewport.intersect(hit.rect).is_none()));
         println!("TRANSFER_INFORMATIONAL_HOLD_AND_STALE_FRAME_PASS");
+    }
+
+    #[test]
+    fn enlarged_home_host_keyboard_reflows_all_goals_with_no_worker_dispatch() {
+        use crate::state::{HomeGoal as G,AppSubTab as A,CleanerSubTab as C,TransferSubTab as T,UndeleteSubTab as U};
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        #[derive(Debug,Clone,Copy,PartialEq,Eq)]
+        enum Destination{Cleaner(C),Overview,Undelete(U),Transfer(T),Move(A),Settings}
+        let cards=[
+            (G::Clean,Destination::Cleaner(C::Safe)),
+            (G::InspectDrives,Destination::Overview),
+            (G::RecoverDeleted,Destination::Undelete(U::Recovery)),
+            (G::ArchiveFiles,Destination::Transfer(T::BackupRestore)),
+            (G::MoveApps,Destination::Move(A::Move)),
+            (G::BrowseIndexedFiles,Destination::Cleaner(C::Tree)),
+            (G::VerifyDuplicates,Destination::Cleaner(C::Duplicates)),
+            (G::MoveFolders,Destination::Move(A::PersonalFolders)),
+            (G::InspectDiskHealth,Destination::Undelete(U::DiskHealth)),
+            (G::ProtectFiles,Destination::Undelete(U::Protection)),
+            (G::CopyFromOfflineDisk,Destination::Transfer(T::DataRescue)),
+            (G::ProductKeys,Destination::Transfer(T::ProductKeys)),
+            (G::Settings,Destination::Settings),
+        ];
+        let mut order=cards.iter().map(|(goal,_)|UiAction::OpenHomeGoal(*goal)).collect::<Vec<_>>();
+        order.insert(5,UiAction::ToggleHomeTasks);
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        for percent in [150.0,225.0] {
+            let (cmd_tx,cmd_rx)=mpsc::channel();
+            let (_evt_tx,evt_rx)=mpsc::channel();
+            let mut host=synthetic_host(AppState::new("synthetic".into(),false,false,false),cmd_tx,evt_rx);
+            host.width_dip=640.0;host.height_dip=460.0;
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(TextScale::from_percent(percent).unwrap())}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().keyboard_target(&UiAction::OpenHomeGoal(G::Settings)).is_none());
+            // Hidden and not yet scrolled navigation identities cannot be
+            // dispatched through a stale direct action path.
+            host.handle_action(UiAction::OpenHomeGoal(G::Settings));
+            assert_eq!(host.state.tab,ActiveTab::Home);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            for action in &order {
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus.as_ref(),Some(action));
+                // The keyboard reveal may update content geometry; before
+                // republishing, it must not reuse any old action coordinates.
+                if host.interactive_scene().is_none(){
+                    let previous=host.state.tab;
+                    host.activate_cleaner_keyboard_focus(false);
+                    assert_eq!(host.state.tab,previous);
+                }
+                assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                let scene=host.interactive_scene().unwrap();
+                assert_eq!(scene.keyboard_activation(action,false),Some(action.clone()));
+                assert_eq!(scene.keyboard_activation(action,true),None);
+                assert!(scene.keyboard_focus_overlay(action,host.state.theme).is_some());
+                let content_scroll=host.state.current_scroll();
+                host.scroll_sidebar_by(41.0);
+                assert_eq!(host.state.current_scroll(),content_scroll);
+                assert_eq!(host.keyboard_focus.as_ref(),Some(action));
+                assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                if *action==UiAction::ToggleHomeTasks {
+                    host.activate_cleaner_keyboard_focus(true);
+                    assert!(!host.state.home_more);
+                    host.activate_cleaner_keyboard_focus(false);
+                    assert!(host.state.home_more);
+                    assert_eq!(host.keyboard_focus.as_ref(),Some(action));
+                    assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                }
+            }
+            for action in order.iter().rev().skip(1) {
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.keyboard_focus.as_ref(),Some(action));
+                assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                assert_eq!(host.interactive_scene().unwrap().keyboard_activation(action,false),Some(action.clone()));
+                if *action==UiAction::ToggleHomeTasks {
+                    host.activate_cleaner_keyboard_focus(false);
+                    assert!(!host.state.home_more);
+                    assert_eq!(host.keyboard_focus.as_ref(),Some(action));
+                    assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                    assert!(host.interactive_scene().unwrap().keyboard_target(&UiAction::OpenHomeGoal(G::Settings)).is_none());
+                }
+            }
+            // Test each original destination using a measured current row and
+            // physical-action-equivalent focus path; never enqueue actual work.
+            for (goal,wanted) in cards {
+                let action=UiAction::OpenHomeGoal(goal);
+                host.state.tab=ActiveTab::Home;
+                host.state.home_more=true;
+                host.state.set_current_scroll(0.0);
+                host.retire_geometry(true,true);
+                assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                let scene=host.interactive_scene().unwrap().clone();
+                host.focus_cleaner_target(&scene,&action);
+                assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+                assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&action,false),Some(action.clone()));
+                host.activate_cleaner_keyboard_focus(true);
+                assert_eq!(host.state.tab,ActiveTab::Home);
+                host.activate_cleaner_keyboard_focus(false);
+                let dest=match host.state.tab{
+                    ActiveTab::Cleaner=>Destination::Cleaner(host.state.cleaner_subtab),
+                    ActiveTab::Overview=>Destination::Overview,
+                    ActiveTab::Undelete=>Destination::Undelete(host.state.undelete_subtab),
+                    ActiveTab::Transfer=>Destination::Transfer(host.state.transfer_subtab),
+                    ActiveTab::AppMove=>Destination::Move(host.state.app_subtab),
+                    ActiveTab::Settings=>Destination::Settings,
+                    ActiveTab::Home=>panic!("Home route did not navigate {goal:?}"),
+                };
+                assert_eq!(dest,wanted);
+                assert!(host.keyboard_focus.is_none());
+                assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)),"{goal:?} enqueued unintended work");
+            }
+            println!("ENLARGED_HOME_NAVIGATION_NO_WORK_PASS percent={percent} routes=13");
+        }
+    }
+
+    #[test]
+    fn enlarged_home_host_stale_and_failed_draw_do_not_dispatch_goals_or_disclosure() {
+        use super::text_size_snapshot::ProbeFailure;
+        use crate::state::HomeGoal;
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        let (cmd_tx,cmd_rx)=mpsc::channel();
+        let (_evt_tx,evt_rx)=mpsc::channel();
+        let mut host=synthetic_host(AppState::new("synthetic".into(),false,false,false),cmd_tx,evt_rx);
+        host.width_dip=640.0;host.height_dip=460.0;
+        let goal=UiAction::OpenHomeGoal(HomeGoal::Clean);
+        let scale=TextScale::from_percent(225.0).unwrap();
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        let frame_epoch=host.scene_epoch;
+        let old=host.prepare_scene_frame();
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
+        assert!(!host.publish_scene_frame(frame_epoch,old.scene,true));
+        assert!(host.interactive_scene().is_none());
+        host.handle_action(goal.clone());host.handle_action(UiAction::ToggleHomeTasks);
+        assert_eq!(host.state.tab,ActiveTab::Home);assert!(!host.state.home_more);
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().keyboard_target(&goal).is_none());
+        host.handle_action(goal.clone());host.handle_action(UiAction::ToggleHomeTasks);
+        assert_eq!(host.state.tab,ActiveTab::Home);assert!(!host.state.home_more);
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+        host.handle_action(goal.clone());host.handle_action(UiAction::ToggleHomeTasks);
+        assert_eq!(host.state.tab,ActiveTab::Home);assert!(!host.state.home_more);
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+        host.handle_action(goal);host.handle_action(UiAction::ToggleHomeTasks);
+        assert_eq!(host.state.tab,ActiveTab::Home);assert!(!host.state.home_more);
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        println!("ENLARGED_HOME_STALE_AND_FAILED_DRAW_HOLD_PASS");
     }
 
     #[test]

@@ -691,6 +691,7 @@ struct Builder<'a> {
     duplicate_entry: Option<Rect>,
     transfer_measure: Option<TransferMeasure<'a>>,
     transfer_scope_ok: bool,
+    home_scope_ok: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -708,6 +709,7 @@ impl<'a> Builder<'a> {
             duplicate_entry: None,
             transfer_measure: None,
             transfer_scope_ok: true,
+            home_scope_ok: true,
         }
     }
 
@@ -1280,6 +1282,10 @@ fn build_scene_at_scroll<'a>(
             );
             y = next;
             b.transfer_scope_ok &= ok;
+        } else if b.transfer_measure.is_some() && state.tab == ActiveTab::Home {
+            let (next, ok)=build_measured_home_status(&mut b,col_x,y,col_w,gb);
+            y=next;
+            b.home_scope_ok &= ok;
         } else {
             b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
             y += 54.0;
@@ -2238,6 +2244,9 @@ const HOME_MORE: [HomeRow; 8] = [
 ];
 
 fn build_home_tab(b: &mut Builder<'_>, show_more: bool, x: f32, y: f32, w: f32) -> f32 {
+    if b.transfer_measure.is_some() {
+        return build_measured_home_tab(b,show_more,x,y,w);
+    }
     let p = b.p;
     b.text(
         "اختار مهمة",
@@ -2323,6 +2332,151 @@ fn build_home_tab(b: &mut Builder<'_>, show_more: bool, x: f32, y: f32, w: f32) 
     } else {
         disclosure.bottom()
     }
+}
+
+/// Home content uses the prior measured native layout bridge but has its
+/// own roles: opening a Home goal remains navigation-only, never a worker action.
+fn home_measure(b: &mut Builder<'_>, role: TransferTextRole, text: &str, width: f32)
+    -> Option<(TransferTextStyle,f32)> {
+    let ctx=b.transfer_measure.as_mut()?;
+    let scale=ctx.scale;
+    measure_text(SafetyText{role,text},scale,width,0.0,0.0,
+        &mut |request|(ctx.measure)(request)).ok().map(|placed|(placed.style,placed.rect.h))
+}
+
+fn home_measured_run(b: &mut Builder<'_>, text: &str, rect: Rect, style: TransferTextStyle, color: Color) {
+    b.cmds.push(DrawCmd::MeasuredTransferText{text:text.to_owned(),rect,style,color});
+}
+
+fn home_unavailable(b: &mut Builder<'_>, x:f32,y:f32,w:f32) -> f32 {
+    let p=b.p;
+    let rect=Rect::new(x,y,w,60.0);
+    b.card(rect);
+    b.text("تعذّر عرض تفاصيل المهمة. الاختيار غير متاح.",
+        Rect::new(x+12.0,y+8.0,w-24.0,44.0),13.0,TextWeight::SemiBold,
+        p.warning_fg,true,TextAlign::Right,VAlign::Top,true);
+    rect.bottom()+8.0
+}
+
+fn build_measured_home_status(b:&mut Builder<'_>, x:f32,y:f32,w:f32, status:&StatusBanner)
+    -> (f32,bool) {
+    let Some((style,height))=home_measure(b,TransferTextRole::HomeStatusNotice,&status.text,w-28.0)
+    else { return (home_unavailable(b,x,y,w),false); };
+    let rect=Rect::new(x,y,w,height+12.0);
+    let (bg,fg)=b.p.tone_colors(status.tone);
+    b.fill_rounded(rect,10.0,bg);
+    b.stroke_rounded(rect,10.0,1.0,Color{a:0.35,..fg});
+    home_measured_run(b,&status.text,Rect::new(x+14.0,y+6.0,w-28.0,height),style,fg);
+    (rect.bottom()+12.0,true)
+}
+
+fn home_heading(b:&mut Builder<'_>, x:f32,y:f32,w:f32, role:TransferTextRole,
+    text:&str,color:Color) -> (f32,bool) {
+    let Some((style,height))=home_measure(b,role,text,w-16.0)
+    else { return (home_unavailable(b,x,y,w),false); };
+    home_measured_run(b,text,Rect::new(x+8.0,y,w-16.0,height),style,color);
+    (y+height+8.0,true)
+}
+
+fn home_action_hit(b:&mut Builder<'_>, rect:Rect, action:UiAction, enabled:bool) {
+    if !enabled {return;}
+    // Retain exact existing Home keyboard order, including off-screen rows;
+    // only the fully revealed row may be clicked or activated.
+    if scoped_keyboard_action(&action) {
+        b.keyboard_targets.push(HitRegion{rect,action:action.clone()});
+    }
+    let fully_visible=b.clip_rect.is_none_or(|clip|
+        rect.x>=clip.x && rect.y>=clip.y && rect.right()<=clip.right() && rect.bottom()<=clip.bottom());
+    if fully_visible { b.push_pointer_hit(rect,action); }
+}
+
+fn build_measured_home_row(b:&mut Builder<'_>,x:f32,y:f32,w:f32,item:HomeRow,enabled:bool) -> f32 {
+    use TransferTextRole::*;
+    let p=b.p;
+    let action=UiAction::OpenHomeGoal(item.goal);
+    // Enlarged Product Keys route explicitly withholds reveal/export; don't
+    // advertise those as available from this measured Home row.
+    let detail=if item.goal==HomeGoal::ProductKeys {
+        "راجع أسماء المنتجات. إظهار أو تصدير المفاتيح غير متاح في عرض النص المكبّر."
+    } else {item.detail};
+    let label_w=w-75.0;
+    let (Some((title_style,title_h)),Some((detail_style,detail_h)))=(
+        home_measure(b,HomeTaskTitle,item.title,label_w),
+        home_measure(b,HomeTaskDetail,detail,label_w),
+    ) else {return home_unavailable(b,x,y,w);};
+    let height=(title_h+detail_h+18.0).max(58.0);
+    let row=Rect::new(x,y,w,height);
+    b.card(row);
+    if enabled && (b.is_hovered(&action)||b.is_pressed(&action)) {
+        b.fill_rounded(row,10.0,p.ghost_hover);
+    }
+    let label_x=x+32.0;
+    home_measured_run(b,item.title,Rect::new(label_x,y+8.0,label_w,title_h),title_style,if enabled {p.ink}else{p.muted});
+    home_measured_run(b,detail,Rect::new(label_x,y+10.0+title_h,label_w,detail_h),detail_style,p.muted);
+    b.cmds.push(DrawCmd::Icon{kind:item.icon,rect:Rect::new(row.right()-32.0,y+(height-19.0)/2.0,19.0,19.0),color:p.muted});
+    b.cmds.push(DrawCmd::Icon{kind:IconKind::ChevronLeft,rect:Rect::new(x+12.0,y+(height-12.0)/2.0,12.0,12.0),color:p.muted});
+    home_action_hit(b,row,action,enabled);
+    row.bottom()+6.0
+}
+
+fn build_measured_home_disclosure(b:&mut Builder<'_>,x:f32,y:f32,w:f32,show_more:bool,enabled:bool)
+    -> (f32,bool) {
+    use TransferTextRole::*;
+    let p=b.p;
+    let action=UiAction::ToggleHomeTasks;
+    let title="مهام تانية";
+    let detail="الملفات المتكررة، حالة الأقراص، والإعدادات.";
+    let state_text=if show_more {"المهام الإضافية مفتوحة"}else{"المهام الإضافية مخفية"};
+    let width=w-50.0;
+    let (Some((title_style,title_h)),Some((detail_style,detail_h)),Some((state_style,state_h)))=(
+        home_measure(b,HomeDisclosureTitle,title,width),
+        home_measure(b,HomeDisclosureDetail,detail,width),
+        home_measure(b,HomeDisclosureState,state_text,width),
+    ) else{return (home_unavailable(b,x,y,w),false);};
+    let height=title_h+detail_h+state_h+20.0;
+    let row=Rect::new(x,y,w,height);
+    b.card(row);
+    if enabled && (b.is_hovered(&action)||b.is_pressed(&action)) {
+        b.fill_rounded(row,10.0,p.ghost_hover);
+    }
+    let tx=x+36.0;
+    home_measured_run(b,title,Rect::new(tx,y+8.0,width,title_h),title_style,if enabled {p.ink}else{p.muted});
+    home_measured_run(b,detail,Rect::new(tx,y+10.0+title_h,width,detail_h),detail_style,p.muted);
+    home_measured_run(b,state_text,Rect::new(tx,y+12.0+title_h+detail_h,width,state_h),state_style,p.muted);
+    b.cmds.push(DrawCmd::Icon{kind:if show_more {IconKind::ChevronDown}else{IconKind::ChevronLeft},
+        rect:Rect::new(x+13.0,y+(height-13.0)/2.0,13.0,13.0),color:p.muted});
+    home_action_hit(b,row,action,enabled);
+    (row.bottom()+8.0,true)
+}
+
+fn build_measured_home_tab(b:&mut Builder<'_>,show_more:bool,x:f32,mut y:f32,w:f32)->f32 {
+    use TransferTextRole::*;
+    let p=b.p;
+    let (next,title_ok)=home_heading(b,x,y,w,HomePageTitle,"اختار مهمة",p.ink);
+    y=next;
+    let (next,scope_ok)=home_heading(b,x,y,w,HomeScopeNotice,"افتح صفحة المهمة من غير ما تبدأها.",p.muted);
+    y=next+4.0;
+    let fresh=b.transfer_measure.as_ref().is_some_and(|ctx|ctx.allow_safety_actions);
+    let enabled=b.home_scope_ok && title_ok && scope_ok && fresh;
+    if !fresh {
+        let status=StatusBanner{tone:StatusTone::Warning,text:"حجم النص غير مؤكّد. اختيارات المهمة متوقفة مؤقتًا.".into()};
+        y=build_measured_home_status(b,x,y,w,&status).0;
+    }
+    for (heading,rows) in [
+        ("المساحة والتنظيف",HOME_SPACE.as_slice()),
+        ("استعادة ونقل الملفات",HOME_FILES.as_slice()),
+    ] {
+        let (next,ok)=home_heading(b,x,y,w,HomeGroupHeading,heading,p.accent);
+        y=next;
+        for &item in rows {y=build_measured_home_row(b,x,y,w,item,enabled&&ok);}
+        y+=6.0;
+    }
+    let (next,disclosure_ok)=build_measured_home_disclosure(b,x,y,w,show_more,enabled);
+    y=next;
+    if show_more {
+        for item in HOME_MORE {y=build_measured_home_row(b,x,y,w,item,enabled&&disclosure_ok);}
+    }
+    y
 }
 
 fn build_home_group(b: &mut Builder<'_>, x: f32, y: f32, w: f32, rows: &[HomeRow]) -> f32 {
