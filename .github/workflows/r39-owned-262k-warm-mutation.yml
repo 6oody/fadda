@@ -1,0 +1,132 @@
+name: Reviewed owned 262k changed-file warm versus fresh
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-262k-warm-mutation-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed-warm-mutation:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact prior owned checkout and reviewed scoped script
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-262k-warm-mutation-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed hosted warm mutation context refused'
+          }
+          $head=(& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not event-bound' }
+          $parent=(& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne 'ebd364e65f472c93a04dd765e51837e79b943e33') {
+            throw 'Reviewed prior 262k parent changed'
+          }
+          $expected=@(
+            '.github/workflows/r39-owned-262k-warm-mutation.yml',
+            'windows-fadda/scripts/bench_r39_owned_warm_mutation.ps1',
+            'windows-fadda/crates/fadda-cli/Cargo.toml',
+            'windows-fadda/crates/fadda-cli/src/main.rs',
+            'windows-fadda/crates/fadda-cli/src/ci_usn_mutation_proof.rs'
+          )
+          $changed=@(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed|Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unreviewed changes beyond scoped warm mutation experiment'
+          }
+          $pins=[ordered]@{
+            'HEAD:windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'HEAD:windows-fadda/scripts/bench_windows_ci.ps1'='c95bfe6914479ea76c7024f4e585ea251fffeb24'
+            'HEAD:windows-fadda/scripts/assert_r39_owned_perf_scope.ps1'='5e8ae9dbc8633585927eb734f93ead13ecce89c2'
+            'HEAD:windows-fadda/crates/fadda-usn/src/lib.rs'='50d4e1c3a293a5d9f15f8fc07b62506146a0aeb3'
+            'HEAD^:windows-fadda/crates/fadda-cli/src/main.rs'='a8a18c49d1bc273b792d895711360495aa7b49ae'
+            'HEAD^:windows-fadda/crates/fadda-cli/Cargo.toml'='c244a12c66af0f79993faed30e7dba15f73da777'
+          }
+          foreach ($target in $pins.Keys) {
+            $hash=(& git rev-parse $target | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $hash -cne $pins[$target]) { throw 'Reviewed prior scope or guard pin changed' }
+          }
+          $prior=Get-Content -LiteralPath './scripts/bench_windows_ci.ps1' -Raw
+          $review=Get-Content -LiteralPath './scripts/bench_r39_owned_warm_mutation.ps1' -Raw
+          $start='function Get-VerifiedFixtureVolume'
+          $end='    Get-VerifiedFixtureVolume $imagePath $label'
+          $i=$prior.IndexOf($start,[StringComparison]::Ordinal)
+          $j=$prior.IndexOf($end,$i,[StringComparison]::Ordinal)
+          if (-not $review.Contains($prior.Substring($i,$j+$end.Length-$i),[StringComparison]::Ordinal)) {
+            throw 'Exact prior provisioner changed'
+          }
+          if ([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('abc'))) -cne
+              'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+            throw 'Manifest hash capability unavailable'
+          }
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath './scripts/bench_r39_owned_warm_mutation.ps1').Path,
+              [ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) {
+            $errors|ForEach-Object { Write-Output $_.Message }
+            throw 'Reviewed warm mutation script parse failed'
+          }
+          $identity=@(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $identity|Write-Output
+          if ($identity -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13') {
+            throw 'Exact owned identity gate did not pass; no fixture provisioned'
+          }
+
+      - name: Pure named projection and journal fallback gates
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
+          foreach ($test in @(
+              'ci_usn_mutation_proof::tests::exact_projection_and_separate_candidate_gap',
+              'ci_usn_mutation_proof::tests::missing_or_duplicate_scope_and_bad_aggregate_refuse',
+              'ci_usn_mutation_proof::tests::no_opt_in_preserves_legacy_json_bytes')) {
+            $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda --features ci-usn-mutation-proof --bin fadda $test -- --exact --nocapture --test-threads=1 | Out-String)
+            $exit=$LASTEXITCODE
+            $out|Write-Output
+            if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+              throw 'Pure scoped projection test failed; no fixture provisioned'
+            }
+          }
+          $test='tests::journal_wrap_and_id_change_trigger_fallback'
+          $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-usn --lib $test -- --exact --nocapture --test-threads=1 | Out-String)
+          $exit=$LASTEXITCODE
+          $out|Write-Output
+          if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+              -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+            throw 'Pure cursor rejection test failed; no fixture provisioned'
+          }
+          Write-Output 'R39_PURE_WARM_MUTATION_NAMED_COUNT=4'
+
+      - name: Verify default build and build exact opted-in feature
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo check --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Default no-feature build check failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda --features ci-usn-mutation-proof
+          if ($LASTEXITCODE -ne 0) { throw 'Explicit feature build failed; no fixture provisioned' }
+
+      - name: Verify real owned changed-file warm scope against fresh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:RUSTUP_TOOLCHAIN='1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_r39_owned_warm_mutation.ps1' -RunnerEnvironment '${{ runner.environment }}' | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_OWNED_WARM_MUTATION_EVIDENCE_VALID') {
+            throw 'Reviewed owned changed-file evidence unqualified'
+          }
