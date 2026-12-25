@@ -1,0 +1,65 @@
+name: High-level recovery admission proof
+on:
+  push:
+    branches: [dot/fadda-library-admission-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-admission:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact parent and narrow admission diff
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '177952035cfa48006b8d3833aa7a2904d45655aa') {throw 'Exact consumer parent required'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','.github/workflows/library-admission-review.yml','docs/wayfinder/library-admission-review.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source scope'}}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs).Trim() -cne '8977233db6d845ee94151dd1fd1e4d133b23b4fb') {throw 'FAT source changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-cli/src/main.rs).Trim() -cne '1204091acc71ce8fe337f9a7b41791864d39c518') {throw 'CLI source changed'}
+          Write-Output "BASELINE_SHA=177952035cfa48006b8d3833aa7a2904d45655aa"
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy,rustfmt
+      - name: Require exact inert admission tests only
+        run: |
+          function Invoke-Exact($package,$target,$name) {
+            Write-Output "NAMED_TEST_BEGIN $package $name"
+            $argsList=@('test','--locked','-p',$package)+$target+@($name,'--','--exact')
+            $out=cargo @argsList 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join "`n"
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Exact nonzero inert test failed: $name"}
+            Write-Output "NAMED_TEST_PASS $package $name"
+          }
+          Invoke-Exact 'fadda-undelete' @('--lib') 'tests::high_level_admission_denies_before_reader_or_resident_dispatch'
+          Invoke-Exact 'fadda-undelete' @('--lib') 'tests::high_level_admission_passes_eligible_inputs_once_to_model_only'
+          Invoke-Exact 'fadda-undelete' @('--lib') 'tests::recovery_refuses_same_drive_destination'
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::cli_reviewed_lookup_refuses_unavailable_data_before_wrapper'
+      - name: Lint library and caller only
+        run: cargo clippy --locked -p fadda-undelete -p fadda --all-targets -- -D warnings
+      - name: Verify committed formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) {throw 'Formatter failed'}
+            Write-Output "FMT_DIFF_BEGIN"
+            git diff --no-ext-diff --color=never
+            Write-Output "FMT_DIFF_END"
+            throw 'Formatting needed'
+          }

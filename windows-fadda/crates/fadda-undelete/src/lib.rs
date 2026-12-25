@@ -1524,37 +1524,60 @@ pub fn scan_drive_deep(
     }
 }
 
+// High-level admission covers both resident and reader-backed dispatch. Keep the
+// existing destination rule first, and refuse known unavailable entries without
+// entering either dispatch path. The callback receives exactly the checked inputs.
+fn with_recovery_admission<T>(
+    entry: &DeletedFileEntry,
+    dest_dir: &Path,
+    admitted: impl FnOnce(&DeletedFileEntry, &Path) -> Result<T, String>,
+) -> Result<T, String> {
+    validate_recovery_destination(&entry.source_drive, dest_dir)?;
+    if entry.recoverability == Recoverability::Unrecoverable {
+        return Err(format!(
+            "الملف «{}» غير قابل للاستعادة من نتيجة الفحص الحالية؛ لم نحفظ نسخة",
+            entry.name
+        ));
+    }
+    if matches!(&entry.payload, PayloadLocation::Missing) {
+        return Err("لا توجد بيانات قابلة للقراءة لهذا الملف".into());
+    }
+    admitted(entry, dest_dir)
+}
+
 /// High-level helper: recover an entry from a live drive to a different destination drive.
+/// Refuses known unavailable entries before reader or resident-output dispatch.
 pub fn recover_entry_from_drive(
     entry: &DeletedFileEntry,
     dest_dir: &Path,
 ) -> Result<RecoveryOutcome, String> {
-    validate_recovery_destination(&entry.source_drive, dest_dir)?;
-    // Resident / FAT32 / exFAT payloads already carry their bytes directly in memory
-    if let PayloadLocation::Resident(bytes) = &entry.payload {
-        if u64::try_from(bytes.len()).ok() != Some(entry.size_bytes) {
-            return Err("بيانات الملف غير مكتملة؛ لم يُحفظ أي ملف".into());
+    with_recovery_admission(entry, dest_dir, |entry, dest_dir| {
+        // Resident / FAT32 / exFAT payloads already carry their bytes directly in memory
+        if let PayloadLocation::Resident(bytes) = &entry.payload {
+            if u64::try_from(bytes.len()).ok() != Some(entry.size_bytes) {
+                return Err("بيانات الملف غير مكتملة؛ لم يُحفظ أي ملف".into());
+            }
+            let out_path = write_recovery_output(dest_dir, &entry.name, bytes)?;
+            return Ok(RecoveryOutcome {
+                entry_id: entry.id.clone(),
+                output_path: out_path.clone(),
+                bytes_written: bytes.len() as u64,
+                sha256: sha256_hex(bytes),
+                recoverability: entry.recoverability,
+                message_ar: format!("تمت استعادة الملف بنجاح إلى {}", out_path.display()),
+            });
         }
-        let out_path = write_recovery_output(dest_dir, &entry.name, bytes)?;
-        return Ok(RecoveryOutcome {
-            entry_id: entry.id.clone(),
-            output_path: out_path.clone(),
-            bytes_written: bytes.len() as u64,
-            sha256: sha256_hex(bytes),
-            recoverability: entry.recoverability,
-            message_ar: format!("تمت استعادة الملف بنجاح إلى {}", out_path.display()),
-        });
-    }
-    #[cfg(windows)]
-    {
-        let reader = WindowsRawVolumeReader::open_readonly(&entry.source_drive)?;
-        recover_entry_to_dir(&reader, entry, dest_dir)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (entry, dest_dir);
-        Err("استعادة الملفات الخام من NTFS تعمل على نظام Windows (مع صلاحيات المسؤول).".into())
-    }
+        #[cfg(windows)]
+        {
+            let reader = WindowsRawVolumeReader::open_readonly(&entry.source_drive)?;
+            recover_entry_to_dir(&reader, entry, dest_dir)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (entry, dest_dir);
+            Err("استعادة الملفات الخام من NTFS تعمل على نظام Windows (مع صلاحيات المسؤول).".into())
+        }
+    })
 }
 
 #[cfg(test)]
@@ -2644,6 +2667,132 @@ mod tests {
             );
             assert!(f.name.starts_with("carved_cluster_"));
         }
+    }
+
+    fn synthetic_admission_entry(recoverability: Recoverability, payload: PayloadLocation) -> DeletedFileEntry {
+        DeletedFileEntry {
+            id: "synthetic-admission".into(),
+            source_drive: "X".into(),
+            mft_record: None,
+            name: "synthetic-admission.bin".into(),
+            original_path: None,
+            extension: "bin".into(),
+            category: "Other".into(),
+            size_bytes: 12,
+            modified_unix_secs: 0,
+            scan_source: ScanSource::QuickMft,
+            recoverability,
+            total_clusters: 1,
+            overwritten_clusters: 0,
+            note_ar: "Synthetic metadata only".into(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn high_level_admission_denies_before_reader_or_resident_dispatch() {
+        use std::cell::Cell;
+
+        let dest = Path::new(r"G:\Synthetic");
+        let denied_status = format!(
+            "الملف «{}» غير قابل للاستعادة من نتيجة الفحص الحالية؛ لم نحفظ نسخة",
+            "synthetic-admission.bin"
+        );
+        let no_payload = "لا توجد بيانات قابلة للقراءة لهذا الملف";
+        let cases = [
+            (Recoverability::Unrecoverable, PayloadLocation::Missing, denied_status.as_str()),
+            (Recoverability::Unrecoverable, PayloadLocation::Resident(vec![b'A'; 12]), denied_status.as_str()),
+            (Recoverability::Unrecoverable, PayloadLocation::DataRuns(vec![(3, 1)]), denied_status.as_str()),
+            (Recoverability::Unrecoverable, PayloadLocation::CarvedSpan { cluster_offset: 3, byte_length: 12 }, denied_status.as_str()),
+            (Recoverability::Recoverable, PayloadLocation::Missing, no_payload),
+            (Recoverability::PartiallyOverwritten, PayloadLocation::Missing, no_payload),
+        ];
+        for (recoverability, payload, expected) in cases {
+            let entry = synthetic_admission_entry(recoverability, payload);
+            let open_attempts = Cell::new(0usize);
+            let resident_dispatches = Cell::new(0usize);
+            let error = with_recovery_admission(&entry, dest, |candidate, _| {
+                // Inert counters only. No actual reader, writer or live wrapper.
+                if matches!(&candidate.payload, PayloadLocation::Resident(_)) {
+                    resident_dispatches.set(resident_dispatches.get() + 1);
+                } else {
+                    open_attempts.set(open_attempts.get() + 1);
+                }
+                Ok(())
+            }).expect_err("known unavailable data cannot enter dispatch");
+            assert_eq!(error, expected);
+            assert_eq!((open_attempts.get(), resident_dispatches.get()), (0, 0));
+        }
+
+        // Reuse the exact current destination validator and preserve its priority,
+        // even when an entry is independently unavailable.
+        let same_drive = Path::new(r"x:\Synthetic");
+        for (status, payload) in [
+            (Recoverability::Recoverable, PayloadLocation::Resident(vec![b'B'; 12])),
+            (Recoverability::Recoverable, PayloadLocation::DataRuns(vec![(3, 1)])),
+            (Recoverability::Unrecoverable, PayloadLocation::Missing),
+        ] {
+            let entry = synthetic_admission_entry(status, payload);
+            let expected = validate_recovery_destination(&entry.source_drive, same_drive).unwrap_err();
+            let dispatches = Cell::new(0usize);
+            let error = with_recovery_admission(&entry, same_drive, |_, _| {
+                dispatches.set(dispatches.get() + 1);
+                Ok(())
+            }).unwrap_err();
+            assert_eq!(error, expected);
+            assert_eq!(dispatches.get(), 0);
+        }
+
+        let mut invalid_source = synthetic_admission_entry(Recoverability::Recoverable, PayloadLocation::Resident(vec![b'C'; 12]));
+        invalid_source.source_drive.clear();
+        let expected = validate_recovery_destination(&invalid_source.source_drive, dest).unwrap_err();
+        let dispatches = Cell::new(0usize);
+        let error = with_recovery_admission(&invalid_source, dest, |_, _| {
+            dispatches.set(dispatches.get() + 1);
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(dispatches.get(), 0);
+    }
+
+    #[test]
+    fn high_level_admission_passes_eligible_inputs_once_to_model_only() {
+        use std::cell::Cell;
+
+        let dest = Path::new(r"G:\Synthetic");
+        for status in [Recoverability::Recoverable, Recoverability::PartiallyOverwritten] {
+            for payload in [
+                PayloadLocation::Resident(vec![b'A'; 12]),
+                PayloadLocation::DataRuns(vec![(3, 1)]),
+                PayloadLocation::CarvedSpan { cluster_offset: 3, byte_length: 12 },
+            ] {
+                let entry = synthetic_admission_entry(status, payload);
+                let open_attempts = Cell::new(0usize);
+                let resident_dispatches = Cell::new(0usize);
+                let resident = matches!(&entry.payload, PayloadLocation::Resident(_));
+                let result = with_recovery_admission(&entry, dest, |candidate, checked_dest| {
+                    assert!(std::ptr::eq(candidate, &entry));
+                    assert_eq!(checked_dest, dest);
+                    if resident {
+                        resident_dispatches.set(resident_dispatches.get() + 1);
+                    } else {
+                        open_attempts.set(open_attempts.get() + 1);
+                    }
+                    Ok("model only")
+                }).unwrap();
+                assert_eq!(result, "model only");
+                assert_eq!((open_attempts.get(), resident_dispatches.get()),
+                    if resident { (0, 1) } else { (1, 0) });
+            }
+        }
+        let entry = synthetic_admission_entry(Recoverability::Recoverable, PayloadLocation::DataRuns(vec![(3, 1)]));
+        let attempts = Cell::new(0usize);
+        let error = with_recovery_admission(&entry, dest, |_, _| {
+            attempts.set(attempts.get() + 1);
+            Err::<(), String>("synthetic dispatch error".into())
+        }).unwrap_err();
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(error, "synthetic dispatch error");
     }
 
     #[test]
