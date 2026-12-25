@@ -6389,7 +6389,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let arect = Rect::new(ctrl_rect.x + pad, cy, ctrl_rect.w - pad * 2.0, 38.0);
         b.fill_rounded(arect, 8.0, p.warning_bg);
         b.text(
-            "فحص الملفات المحذوفة يحتاج صلاحية المسؤول لقراءة سجل NTFS مباشرة",
+            "فحص الملفات المحذوفة يحتاج صلاحية المسؤول.",
             Rect::new(
                 arect.x + 132.0,
                 arect.y,
@@ -13125,6 +13125,61 @@ mod tests {
             &st,
             &UiAction::RescueOfflineProfile(0)
         ));
+    }
+
+    #[test]
+    fn recovery_admin_warning_does_not_assume_ntfs() {
+        const WARNING: &str = "فحص الملفات المحذوفة يحتاج صلاحية المسؤول.";
+        for elevated in [false, true] {
+            let mut st = AppState::new(r"G:\FaddaData".into(), false, false, elevated);
+            st.drives = [
+                ("C", "NTFS"),
+                ("D", "FAT32"),
+                ("E", "exFAT"),
+                ("F", "Unknown"),
+            ]
+            .into_iter()
+            .map(|(letter, filesystem)| fadda_core::drives::NativeDriveInfo {
+                letter: letter.into(),
+                label: "Fixture".into(),
+                filesystem: filesystem.into(),
+                drive_type: "Fixed".into(),
+                total_bytes: 0,
+                used_bytes: 0,
+                free_bytes: 0,
+                is_system_drive: letter == "C",
+            })
+            .collect();
+            assert!(st.open_home_goal(HomeGoal::RecoverDeleted));
+            for letter in ["C", "D", "E", "F"] {
+                st.undelete_source_drive = letter.into();
+                assert!(st.undelete_activity.is_none());
+                let scene = build_scene(&st, 1060.0, 920.0, None, None);
+                let has_text = |label: &str| {
+                    scene
+                        .cmds
+                        .iter()
+                        .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == label))
+                };
+                assert_eq!(has_text(WARNING), !elevated);
+                assert!(!scene.cmds.iter().any(|cmd| matches!(
+                    cmd,
+                    DrawCmd::Text { text, .. } if text.contains("لقراءة سجل NTFS مباشرة")
+                )));
+                assert!(has_text("١. افحص القرص للقراءة فقط"));
+                assert_eq!(
+                    scene
+                        .hits
+                        .iter()
+                        .any(|hit| hit.action == UiAction::ElevateAdmin),
+                    !elevated
+                );
+                assert!(!scene
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::RunUndeleteRecover));
+            }
+        }
     }
 
     #[test]
