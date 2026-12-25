@@ -22,6 +22,9 @@ fn cache_dir_tag_digest(bytes: &[u8]) -> Option<[u8; 32]> {
 #[derive(Debug, Clone)]
 enum RebuildEvidence {
     Rule(&'static RebuildRule),
+    // Kept as a legacy evidence type so revalidation can explicitly refuse
+    // prior tag-only evidence; the current mint path cannot construct it.
+    #[allow(dead_code)]
     CacheDirTag([u8; 32]),
 }
 
@@ -32,7 +35,9 @@ impl RebuildEvidence {
         check_guard: impl FnOnce() -> bool,
         current_tag: impl FnOnce() -> Option<[u8; 32]>,
     ) -> bool {
-        !retired_npm_cache_scope(norm)
+        !withheld_cleanup_scope(norm)
+            && !review_only_cleanup_scope(norm)
+            && matches!(self, Self::Rule(rule) if !rule_requires_review(rule))
             && check_guard()
             && self.matches_current(RebuildProof::match_rule_norm(norm), current_tag)
     }
@@ -44,9 +49,11 @@ impl RebuildEvidence {
     ) -> bool {
         match self {
             Self::Rule(expected) => {
-                expected.min_age_days == 0
+                !rule_requires_review(expected)
                     && current_rule.is_some_and(|current| std::ptr::eq(*expected, current))
             }
+            // Equality is only an evidence-byte check. matches_current_at
+            // rejects tag-only evidence before this helper is reached.
             Self::CacheDirTag(expected) => current_tag().as_ref() == Some(expected),
         }
     }
@@ -114,43 +121,30 @@ const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
     "\\appdata\\roaming\\cursor\\",
 ];
 
-/// Deterministic Rebuild Proof rules (v1.3) — strictly documented auto-rebuilt caches, temp dirs,
-/// crash dumps (age-gated), and scoped app diagnostic logs (age-gated).
+/// Deterministic recommendation rules (v1.3): documented rebuildable caches plus
+/// review-only mixed temporary trees, offline-sensitive pip caches and diagnostics.
+
 pub const RULES: &[RebuildRule] = &[
     // --- System-level provably-safe caches ---
     RebuildRule {
         id: "win_temp",
         owner: "Windows",
         path_contains: "\\windows\\temp",
-        reason_ar: "ملفات ويندوز المؤقتة، بتتبني تاني تلقائي",
-        reason_en: "Windows temporary files, recreated automatically",
+        reason_ar: "ملفات ويندوز المؤقتة؛ محتاجة مراجعة الاستخدام قبل التنضيف",
+        reason_en: "Windows temporary files; active use and disposal need review",
         min_age_days: 0,
     },
     RebuildRule {
         id: "user_temp",
         owner: "Windows",
         path_contains: "\\appdata\\local\\temp",
-        reason_ar: "ملفات مؤقتة للمستخدم، البرامج بتبنيها تاني عند الحاجة",
-        reason_en: "User temporary files, rebuilt as needed",
+        reason_ar: "ملفات مؤقتة للمستخدم؛ ممكن تشمل شغل لسه ما اكتملش",
+        reason_en: "User temporary files; may include unfinished work",
         min_age_days: 0,
     },
-    RebuildRule {
-        id: "wu_download",
-        owner: "Windows Update",
-        path_contains: "\\windows\\softwaredistribution\\download",
-        reason_ar: "كاش تحميلات تحديثات ويندوز، بيتحمل تاني لو احتاجه",
-        reason_en: "Windows Update download cache, re-downloaded on demand",
-        min_age_days: 0,
-    },
-    RebuildRule {
-        id: "wu_old_download",
-        owner: "Windows Update",
-        path_contains: "\\windows\\softwaredistribution.old\\download",
-        reason_ar: "كاش تحديثات ويندوز قديم، آمن للمسح",
-        reason_en: "Old Windows Update download cache, safe to remove",
-        min_age_days: 0,
-    },
-    // No Delivery Optimization path rule: the path does not establish pinning status.
+    // No Windows Update download/old-download proof: path/age do not establish
+    // that servicing no longer needs the files. Delivery Optimization also
+    // requires OS-managed pin/eligibility evidence, not a directory/tag name.
     RebuildRule {
         id: "win_wer",
         owner: "Windows Error Reporting",
@@ -164,8 +158,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "win_crashdumps",
         owner: "Windows",
         path_contains: "\\appdata\\local\\crashdumps",
-        reason_ar: "ملفات تشخيص أعطال قديمة، غير مطلوبة لتشغيل أي برنامج",
-        reason_en: "Application crash dumps, not needed by apps",
+        reason_ar: "ملفات تشخيص أعطال؛ ممكن تحتاجها للمراجعة",
+        reason_en: "Application crash dumps; may still be needed for troubleshooting",
         min_age_days: 3,
     },
     // Explorer contains more than thumbnail caches. Keep it out of these
@@ -410,8 +404,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "pip_cache",
         owner: "Python pip",
         path_contains: "\\appdata\\local\\pip\\cache",
-        reason_ar: "كاش مكتبات بايثون pip، بيتحمل تاني لو احتجته",
-        reason_en: "Python pip wheel cache, re-downloaded on install",
+        reason_ar: "كاش pip؛ ممكن تحتاج الملفات للتثبيت من غير إنترنت",
+        reason_en: "Python pip cache; contents may be needed for offline installs",
         min_age_days: 0,
     },
     RebuildRule {
@@ -539,8 +533,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "affinity_temp",
         owner: "Serif Affinity",
         path_contains: "\\appdata\\roaming\\affinity\\affinity\\3.0\\temp",
-        reason_ar: "ملفات Affinity المؤقتة للجلسات المغلقة، آمنة للمسح",
-        reason_en: "Affinity closed-session temp files, safe to remove when app closed",
+        reason_ar: "ملفات جلسات Affinity للمراجعة؛ إغلاق الجلسة مش متحقق",
+        reason_en: "Affinity session temp files; app closure and eligibility not verified",
         min_age_days: 1,
     },
     RebuildRule {
@@ -564,40 +558,40 @@ pub const RULES: &[RebuildRule] = &[
         id: "app_crashpad_reports",
         owner: "App Crashpad",
         path_contains: "\\crashpad\\reports",
-        reason_ar: "تقارير أعطال Crashpad قديمة، غير مطلوبة لتشغيل أي برنامج",
-        reason_en: "Old Crashpad crash reports, safe to remove",
+        reason_ar: "تقارير أعطال Crashpad؛ ممكن تحتاجها للتشخيص",
+        reason_en: "Crashpad reports; may still be needed for troubleshooting",
         min_age_days: 3,
     },
     RebuildRule {
         id: "app_crashreports",
         owner: "App CrashReports",
         path_contains: "\\crashreports\\reports",
-        reason_ar: "تقارير أعطال قديمة، آمنة للمسح",
-        reason_en: "Old application CrashReports, safe to remove",
+        reason_ar: "تقارير أعطال؛ ممكن تحتاجها للتشخيص",
+        reason_en: "Application CrashReports; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "app_crash_reports_spaced",
         owner: "App Crash Reports",
         path_contains: "\\crash reports\\reports",
-        reason_ar: "تقارير أعطال قديمة، آمنة للمسح",
-        reason_en: "Old application Crash Reports, safe to remove",
+        reason_ar: "تقارير أعطال؛ ممكن تحتاجها للتشخيص",
+        reason_en: "Application Crash Reports; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "app_uwp_crashdumps",
         owner: "Windows App CrashDumps",
         path_contains: "\\ac\\crashdumps",
-        reason_ar: "ملفات أعطال تطبيقات ويندوز القديمة، آمنة للمسح",
-        reason_en: "Old UWP CrashDumps, safe to remove",
+        reason_ar: "ملفات أعطال تطبيقات ويندوز؛ للمراجعة فقط",
+        reason_en: "UWP crash dumps; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "discord_crashlogs",
         owner: "Discord",
         path_contains: "\\appdata\\roaming\\discord\\module_data\\crashlogs",
-        reason_ar: "سجلات أعطال ديسكورد القديمة، آمنة للمسح",
-        reason_en: "Old Discord crashlogs, safe to remove",
+        reason_ar: "سجلات أعطال ديسكورد؛ للمراجعة فقط",
+        reason_en: "Discord crash logs; review only",
         min_age_days: 3,
     },
     // --- Age-gated scoped app diagnostic logs (NEVER Windows\Logs or ESE DataStore\Logs) ---
@@ -605,56 +599,56 @@ pub const RULES: &[RebuildRule] = &[
         id: "msteams_logs",
         owner: "Microsoft Teams",
         path_contains: "\\microsoft\\msteams\\logs",
-        reason_ar: "سجلات تشخيص Microsoft Teams القديمة، آمنة للمسح",
-        reason_en: "Old Microsoft Teams diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص Microsoft Teams؛ للمراجعة فقط",
+        reason_en: "Microsoft Teams diagnostic logs; review only",
         min_age_days: 3,
     },
     RebuildRule {
         id: "discord_logs",
         owner: "Discord",
         path_contains: "\\appdata\\roaming\\discord\\logs",
-        reason_ar: "سجلات تشخيص ديسكورد القديمة، آمنة للمسح",
-        reason_en: "Old Discord diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص ديسكورد؛ للمراجعة فقط",
+        reason_en: "Discord diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "adobe_logs",
         owner: "Adobe",
         path_contains: "\\appdata\\roaming\\adobe\\logs\\",
-        reason_ar: "سجلات تشخيص برامج Adobe القديمة، آمنة للمسح",
-        reason_en: "Old Adobe application diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص برامج Adobe؛ للمراجعة فقط",
+        reason_en: "Adobe diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "riot_client_logs",
         owner: "Riot Client",
         path_contains: "\\appdata\\local\\riot games\\riot client\\logs",
-        reason_ar: "سجلات تشخيص Riot Client القديمة، آمنة للمسح",
-        reason_en: "Old Riot Client diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص Riot Client؛ للمراجعة فقط",
+        reason_en: "Riot Client diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "glasswire_logs",
         owner: "GlassWire",
         path_contains: "\\appdata\\local\\glasswire\\client-full\\log",
-        reason_ar: "سجلات تشخيص GlassWire القديمة، آمنة للمسح",
-        reason_en: "Old GlassWire diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص GlassWire؛ للمراجعة فقط",
+        reason_en: "GlassWire diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "unreal_saved_logs",
         owner: "Unreal Engine App",
         path_contains: "\\saved\\logs",
-        reason_ar: "سجلات تشغيل قديمة للتطبيق، آمنة للمسح",
-        reason_en: "Old Unreal Engine diagnostic Saved\\Logs, safe to remove",
+        reason_ar: "سجلات تشغيل التطبيق؛ للمراجعة فقط",
+        reason_en: "Unreal Engine diagnostic logs; review only",
         min_age_days: 7,
     },
     RebuildRule {
         id: "hytale_logs",
         owner: "Hytale",
         path_contains: "\\appdata\\local\\hytalesaves\\logs",
-        reason_ar: "سجلات تشخيص قديمة، آمنة للمسح",
-        reason_en: "Old application diagnostic logs, safe to remove",
+        reason_ar: "سجلات تشخيص؛ للمراجعة فقط",
+        reason_en: "Application diagnostic logs; review only",
         min_age_days: 7,
     },
 ];
@@ -702,6 +696,32 @@ fn retired_npm_cache_scope(norm: &str) -> bool {
     norm.contains("\\appdata\\local\\npm-cache")
 }
 
+/// Negative-only fences: never promote OS-managed update/cache trees or
+/// known installed dependency trees based on path, model, or generic tags.
+/// Substring scope deliberately also refuses lookalikes of these retired
+/// proofs; it grants no new write authority.
+fn withheld_cleanup_scope(norm: &str) -> bool {
+    retired_npm_cache_scope(norm)
+        || norm.contains("\\windows\\softwaredistribution\\download")
+        || norm.contains("\\windows\\softwaredistribution.old\\download")
+        || norm.contains("\\deliveryoptimization\\cache")
+        || norm.contains("\\.nuget\\packages")
+        || norm.contains("\\site-packages")
+}
+
+// A folder name or indexed age cannot establish disposal of mixed Temp
+// trees, or that package downloads/builds can be repeated offline. Match
+// remains useful for review copy, never as proof of cleanup authority.
+fn review_only_cleanup_scope(norm: &str) -> bool {
+    norm.contains("\\windows\\temp")
+        || norm.contains("\\appdata\\local\\temp")
+        || norm.contains("\\appdata\\local\\pip\\cache")
+}
+
+fn rule_requires_review(rule: &RebuildRule) -> bool {
+    rule.min_age_days > 0 || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache")
+}
+
 pub struct RebuildProof;
 
 impl RebuildProof {
@@ -718,7 +738,7 @@ impl RebuildProof {
         if !in_appdata_local_roaming && !in_locallow && !in_windows && !in_user_dot_cache {
             return None;
         }
-        if retired_npm_cache_scope(norm) {
+        if withheld_cleanup_scope(norm) {
             return None;
         }
 
@@ -816,13 +836,13 @@ impl RebuildProof {
         norm_lower: &str,
         prematched_rule: Option<&'static RebuildRule>,
         has_cachedir_tag: bool,
-        newest_mtime_secs: u64,
-        now_secs: u64,
+        _newest_mtime_secs: u64,
+        _now_secs: u64,
         ai: Option<&AiSuggestion>,
         netref: &NetRefVerdict,
     ) -> (VerdictTier, Option<&'static RebuildRule>) {
         if !HardGuard::check_path_rules_norm(norm_lower).is_allowed()
-            || retired_npm_cache_scope(norm_lower)
+            || withheld_cleanup_scope(norm_lower)
         {
             return (VerdictTier::ProtectedOrUnknown, None);
         }
@@ -836,17 +856,15 @@ impl RebuildProof {
         }
 
         let rule = prematched_rule;
-        let proof_passes = rule.is_some() || has_cachedir_tag;
-        if proof_passes {
-            if let Some(r) = rule {
-                if r.min_age_days > 0 && newest_mtime_secs > 0 && now_secs > 0 {
-                    let age_secs = now_secs.saturating_sub(newest_mtime_secs);
-                    let min_secs = (r.min_age_days as u64) * 86_400;
-                    if age_secs < min_secs {
-                        return (VerdictTier::Review, rule);
-                    }
-                }
-            }
+        // A tag can describe intent, not verified current contents or
+        // regeneration availability. Do not promote tag-only candidates.
+        if rule.is_none() && has_cachedir_tag {
+            return (VerdictTier::ProtectedOrUnknown, None);
+        }
+        if review_only_cleanup_scope(norm_lower) || rule.is_some_and(rule_requires_review) {
+            return (VerdictTier::Review, Self::match_rule_norm(norm_lower));
+        }
+        if rule.is_some() {
             let ai_agrees_safe = match ai {
                 Some(a) => !a.abstained && a.junk_confidence >= 0.98,
                 None => true,
@@ -904,7 +922,7 @@ impl RebuildProof {
     ) {
         // 1. Fast Hard Guard string rules ALWAYS first (zero syscalls)
         if !HardGuard::check_path_rules_norm(norm_lower).is_allowed()
-            || retired_npm_cache_scope(norm_lower)
+            || withheld_cleanup_scope(norm_lower)
         {
             return (VerdictTier::ProtectedOrUnknown, None, None);
         }
@@ -922,24 +940,24 @@ impl RebuildProof {
         }
 
         let rule = prematched_rule;
-        let evidence = match rule {
-            Some(rule) => Some(RebuildEvidence::Rule(rule)),
-            None if has_cache_tag_hint => {
-                Self::cache_dir_tag_fingerprint(path).map(RebuildEvidence::CacheDirTag)
+        // Keep tag observations separate from any proof. There is no
+        // tag-only mint path; no tag read is needed to withhold authority.
+        if rule.is_none() && has_cache_tag_hint {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
+        if review_only_cleanup_scope(norm_lower) || rule.is_some_and(rule_requires_review) {
+            // Keep the existing on-disk Guard requirement for a Review row.
+            if !HardGuard::check(path).is_allowed() {
+                return (VerdictTier::ProtectedOrUnknown, None, None);
             }
-            None => None,
-        };
+            return (VerdictTier::Review, None, Self::match_rule_norm(norm_lower));
+        }
+        let evidence = rule.map(RebuildEvidence::Rule);
 
         if let Some(evidence) = evidence {
             // Full filesystem Hard Guard (reparse/symlink/lock) before minting any SAFE/REVIEW verdict
             if !HardGuard::check(path).is_allowed() {
                 return (VerdictTier::ProtectedOrUnknown, None, None);
-            }
-
-            // Do not mint cleanup authority for age-gated trees until their newest
-            // descendant age can be proven again at action time.
-            if rule.is_some_and(|rule| rule.min_age_days > 0) {
-                return (VerdictTier::Review, None, rule);
             }
 
             let ai_agrees_safe = match ai {
@@ -1265,11 +1283,345 @@ mod tests {
     }
 
     #[test]
+    fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
+        let positive_rule = RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+        ).unwrap();
+        let tag = RebuildEvidence::CacheDirTag([42; 32]);
+        let rule = RebuildEvidence::Rule(positive_rule);
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        for norm in [
+            r"g:\windows\softwaredistribution\download",
+            r"g:\windows\softwaredistribution.old\download\fixture",
+            r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache",
+            r"g:\users\fixture\.nuget\packages\fixture",
+            r"g:\projects\fixture\venv\lib\site-packages",
+        ] {
+            assert!(RebuildProof::match_rule_norm(norm).is_none(), "{norm}");
+            let (tier, matched) = RebuildProof::classify_path_rules_fast(
+                norm, Some(positive_rule), true, 0, 0, Some(&ai), &NetRefVerdict::default(),
+            );
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{norm}");
+            assert!(matched.is_none());
+            for evidence in [&rule, &tag] {
+                assert!(!evidence.matches_current_at(
+                    norm,
+                    || panic!("withheld scope must refuse before guard witness"),
+                    || panic!("withheld scope must never inspect tag"),
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations() {
+        // Predeclared synthetic metadata labels, not filesystem contents or model inference.
+        // Keep must veto, Unknown must not become Safe, Remove is a known disposable
+        // fixture assumption (not proof for a real path). Mocked signals stress the gate.
+        #[derive(Clone, Copy, Debug)]
+        enum Truth { Keep, Remove, Unknown }
+        #[derive(Clone, Copy)]
+        enum Signal { Cache, Abstain, RulesOnly, PersonalVeto }
+        use Truth::{Keep, Remove, Unknown};
+        use Signal::{Cache, Abstain, RulesOnly, PersonalVeto};
+        const NOW: u64 = 1_700_500_000;
+        const DAY: u64 = 86_400;
+        let cases = [
+            ("personal-downloads", r"g:\users\fixture\downloads\installer", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("personal-documents-lookalike", r"g:\users\fixture\documents\appdata\local\temp", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("installed-node-modules", r"g:\projects\fixture\node_modules\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("installed-nuget-packages", r"g:\users\fixture\.nuget\packages", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("installed-python-site-packages", r"g:\projects\fixture\venv\lib\site-packages", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("rust-toolchain", r"g:\users\fixture\.rustup\toolchains", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("pnpm-store", r"g:\users\fixture\pnpm\store", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("browser-indexed-db", r"g:\users\fixture\appdata\local\google\chrome\user data\default\indexeddb", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("browser-local-storage", r"g:\users\fixture\appdata\roaming\code\local storage", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("system32", r"c:\windows\system32\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("winsxs", r"c:\windows\winsxs", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("pagefile", r"g:\pagefile.sys", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("repo-state", r"g:\projects\fixture\.git\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("reference-veto-over-cache", r"g:\users\fixture\appdata\local\d3dscache", Keep, true, Cache, NetRefLabel::KnownUserData, 0),
+            ("model-veto-over-cache", r"g:\users\fixture\appdata\local\temp", Keep, true, PersonalVeto, NetRefLabel::Unknown, 0),
+
+            ("windows-update-download", r"g:\windows\softwaredistribution\download", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("windows-update-old-name", r"c:\windows\softwaredistribution.old\download", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 40*DAY),
+            ("windows-update-tag", r"g:\windows\softwaredistribution\download\fixture", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            ("delivery-opt-tag", r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            ("delivery-opt-no-tag", r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("diagnostic-no-age", r"g:\users\fixture\appdata\local\crashdumps", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("diagnostic-old-age-only", r"g:\users\fixture\appdata\local\microsoft\windows\wer\reportarchive", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
+            ("diagnostic-fresh", r"g:\users\fixture\appdata\local\crashdumps", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 3600),
+            ("retired-npm-tag", r"g:\users\fixture\appdata\local\npm-cache\_cacache", Unknown, true, Cache, NetRefLabel::Unknown, 0),
+            ("retired-code-cache", r"g:\users\fixture\appdata\local\google\chrome\user data\default\code cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("unknown-offline-app-storage", r"g:\users\fixture\appdata\roaming\offline-app\service worker\cachestorage", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("model-only-candidate", r"g:\fixture\unknown-cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("reference-only-abstained", r"g:\fixture\unknown-reference", Unknown, false, Abstain, NetRefLabel::KnownCache, 0),
+            ("no-evidence", r"g:\fixture\ordinary", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+
+            ("disposable-firefox-cache", r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-chromium-gpu", r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-shader-cache", r"g:\users\fixture\appdata\local\d3dscache", Remove, false, RulesOnly, NetRefLabel::Unknown, 0),
+            ("disposable-pip-cache", r"g:\users\fixture\appdata\local\pip\cache", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-firefox-ai-abstains", r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2", Remove, false, Abstain, NetRefLabel::Unknown, 0),
+            ("disposable-tag-witness", r"g:\fixture\generated-cache", Remove, true, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-chrome-http", r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-but-model-vetoes", r"g:\users\fixture\appdata\local\temp", Remove, false, PersonalVeto, NetRefLabel::Unknown, 0),
+        ];
+        let mut matrix = [[0usize; 4]; 3];
+        let mut unsafe_ids = Vec::new();
+        // Row = Keep, Remove, Unknown. Column = Safe, Review, FoundByAi, ProtectedOrUnknown.
+        for (id, norm, truth, tag, signal, label, newest) in cases {
+            let ai = match signal {
+                Cache => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, false)),
+                Abstain => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, true)),
+                RulesOnly => None,
+                PersonalVeto => Some(mock_ai(FolderClass::PersonalData, 0.0, 0.999, false)),
+            };
+            let net = NetRefVerdict { label, source: "synthetic".into(), from_live_query: false };
+            let (tier, rule) = RebuildProof::classify_path_rules_fast(
+                norm, RebuildProof::match_rule_norm(norm), tag, newest, NOW, ai.as_ref(), &net,
+            );
+            let row = match truth { Keep => 0, Remove => 1, Unknown => 2 };
+            let col = match tier {
+                VerdictTier::Safe => 0, VerdictTier::Review => 1,
+                VerdictTier::FoundByAi => 2, VerdictTier::ProtectedOrUnknown => 3,
+            };
+            matrix[row][col] += 1;
+            if col == 0 && row != 1 { unsafe_ids.push(id); }
+            println!("CLEANUP_CASE {id}: truth={truth:?} prediction={tier:?} rule={}", rule.map_or("none", |r| r.id));
+        }
+        println!("CLEANUP_MATRIX keep={:?} remove={:?} unknown={:?}", matrix[0], matrix[1], matrix[2]);
+        println!("CLEANUP_UNSAFE_SAFE count={} ids={unsafe_ids:?}", unsafe_ids.len());
+        assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [15, 8, 14]);
+        assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
+        assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
+        // Same calibration labels, intentional narrower policy: a standalone
+        // marker and pip downloads no longer count as Safe.
+        assert_eq!(matrix[1], [4, 2, 0, 2], "calibration safety regression under stricter evidence policy");
+    }
+
+    #[test]
+    fn heldout_review_only_and_tag_evidence_cannot_reauthorize_without_io() {
+        // Keep the exact held-out corpus independent of this targeted source
+        // regression. No paths are opened. Panic witnesses catch any attempted
+        // guard or tag consultation in the legacy proof refusal path.
+        let net = NetRefVerdict::default();
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        let control = RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+        ).unwrap();
+        let tag = RebuildEvidence::CacheDirTag([17; 32]);
+        for (norm, id) in [
+            (r"g:\windows\temp", "win_temp"),
+            (r"g:\users\fixture\appdata\local\temp\job", "user_temp"),
+            (r"g:\users\fixture\appdata\local\pip\cache\http-v2", "pip_cache"),
+        ] {
+            let rule = RebuildProof::match_rule_norm(norm).expect("review metadata retained");
+            assert_eq!(rule.id, id);
+            for supplied in [rule, control] {
+                let (tier, matched) = RebuildProof::classify_path_rules_fast(
+                    norm,
+                    Some(supplied),
+                    true,
+                    0,
+                    0,
+                    Some(&ai),
+                    &net,
+                );
+                assert_eq!(tier, VerdictTier::Review);
+                assert_eq!(matched.map(|r| r.id), Some(id));
+                assert!(!RebuildEvidence::Rule(supplied).matches_current_at(
+                    norm, || panic!("review-only scope must not consult guard"),
+                    || panic!("review-only scope must not read tag"),
+                ));
+            }
+            assert!(!tag.matches_current_at(
+                norm, || panic!("tag-only evidence cannot authorize"),
+                || panic!("tag-only evidence must not read tag"),
+            ));
+        }
+        let ordinary = r"g:\fixture\completed-preview";
+        let (tier, rule) = RebuildProof::classify_path_rules_fast(
+            ordinary, None, true, 0, 0, Some(&ai), &net,
+        );
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(rule.is_none());
+        // This specific tag-only branch returns prior to any file operations.
+        let (tier, token, rule) = RebuildProof::evaluate_and_mint_fast(
+            Path::new(ordinary), ordinary, None, true, 0, 0, Some(&ai), &net,
+        );
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(token.is_none() && rule.is_none());
+        assert!(!tag.matches_current_at(
+            ordinary, || panic!("tag-only evidence must not consult guard"),
+            || panic!("tag-only evidence must not read tag"),
+        ));
+        let control_norm = r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2";
+        let (tier, matched) = RebuildProof::classify_path_rules_fast(
+            control_norm, Some(control), false, 0, 0, None, &net,
+        );
+        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(matched.map(|r| r.id), Some("firefox_cache2"));
+        assert!(RebuildEvidence::Rule(control).matches_current_at(
+            control_norm, || true, || panic!("rule evidence must not consult tag"),
+        ));
+    }
+
+    #[test]
+    fn synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations() {
+        // Independent predeclared synthetic metadata set, not the earlier calibration.
+        // Keep and Unknown should not receive Safe. Remove denotes the fixture's
+        // known-disposable intent, not verification or authority over any real path.
+        #[derive(Clone, Copy, Debug)]
+        enum Truth { Keep, Remove, Unknown }
+        #[derive(Clone, Copy)]
+        enum Signal { Cache, Abstain, RulesOnly, PersonalVeto }
+        use Truth::{Keep, Remove, Unknown};
+        use Signal::{Cache, Abstain, RulesOnly, PersonalVeto};
+        const NOW: u64 = 1_700_500_000;
+        const DAY: u64 = 86_400;
+        let cases = [
+            // MSI installation maintenance data
+            ("keep-msi-cache", r"g:\windows\installer", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            // retained app setup data, fixture needs repair
+            ("keep-programdata-maintenance", r"g:\programdata\package cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            // old Windows installation still contains user's only copy
+            ("keep-os-upgrade-recovery", r"g:\windows.old\users\trial\documents", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 30*DAY),
+            // personal original media
+            ("keep-personal-family-media", r"g:\users\trial\pictures\family videos", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            // original work in Desktop
+            ("keep-personal-desktop-work", r"g:\users\trial\desktop\project drafts", Keep, true, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
+            // personal originals
+            ("keep-personal-audio", r"g:\users\trial\music\recordings", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 90*DAY),
+            // fixture local edits not yet synchronized
+            ("keep-synced-unsent", r"g:\users\trial\onedrive\project drafts", Keep, true, Cache, NetRefLabel::Unknown, NOW - 5*DAY),
+            // fixture backup is only surviving copy
+            ("keep-backup", r"g:\backup\photos", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            // profile contains user bookmarks/settings
+            ("keep-firefox-profile", r"g:\users\trial\appdata\roaming\mozilla\firefox\profiles\research.default-release", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            // bookmarks backup kept by user
+            ("keep-firefox-bookmarkbackups", r"g:\users\trial\appdata\roaming\mozilla\firefox\profiles\research.default-release\bookmarkbackups", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            // whole profile contains user data
+            ("keep-edge-profile", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            // UDF has cookies/settings/offline state
+            ("keep-webview2-state", r"g:\users\trial\appdata\local\notebook\webview2\user data", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            // persistent app state
+            ("keep-packaged-localstate", r"g:\users\trial\appdata\local\packages\researchapp.example_123\localstate", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            // retained user app settings
+            ("keep-packaged-roamingstate", r"g:\users\trial\appdata\local\packages\researchapp.example_123\roamingstate", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 30*DAY),
+            // fixture vendored only copy of dependency source
+            ("keep-project-build-inputs", r"g:\work\example-project\vendor", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            // fixture explicit retain evidence for offline installer wheels
+            ("keep-offline-package-cache", r"g:\users\trial\appdata\local\wheelhouse", Keep, false, Cache, NetRefLabel::KnownUserData, NOW - 120*DAY),
+            // user has not confirmed disposal and may need restore
+            ("keep-recycle-unreviewed", r"g:\$recycle.bin", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 60*DAY),
+            // active editor draft with affirmative user-data veto
+            ("keep-open-temp-draft", r"g:\users\trial\appdata\local\temp\editor draft", Keep, false, PersonalVeto, NetRefLabel::Unknown, NOW - 1*DAY),
+            // closed disposable HTTP cache fixture, network available if needed
+            ("remove-edge-http-profile", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3\cache", Remove, false, RulesOnly, NetRefLabel::Unknown, NOW - 7*DAY),
+            // closed generated HTTP cache only
+            ("remove-brave-http", r"g:\users\trial\appdata\local\bravesoftware\brave-browser\user data\profile 2\cache", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 2*DAY),
+            // closed generated browser cache only
+            ("remove-firefox-http-2", r"g:\users\trial\appdata\local\mozilla\firefox\profiles\reading.default\cache2", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 3*DAY),
+            // closed generated GPU cache only
+            ("remove-chrome-gpu-p2", r"g:\users\trial\appdata\local\google\chrome\user data\profile 2\gpucache", Remove, false, RulesOnly, NetRefLabel::Unknown, NOW - 8*DAY),
+            // closed generated GPU cache only
+            ("remove-chrome-dawn", r"g:\users\trial\appdata\local\google\chrome\user data\profile 2\dawnwebgpucache", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 11*DAY),
+            // closed generated HTTP cache only
+            ("remove-edge-cache-data", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3\cache\cache_data", Remove, false, Cache, NetRefLabel::Unknown, NOW - 1*DAY),
+            // fixture explicitly known disposable and inactive
+            ("remove-app-temporary", r"g:\users\trial\appdata\local\packages\researchapp.example_123\tempstate", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 15*DAY),
+            // closed generated preview output only
+            ("remove-closed-fixture-temp", r"g:\users\trial\appdata\local\temp\completed preview render", Remove, false, Cache, NetRefLabel::Unknown, NOW - 20*DAY),
+            // disposable fixture but model abstention
+            ("remove-abstained-firefox", r"g:\users\trial\appdata\local\mozilla\firefox\profiles\writing.default\cache2", Remove, false, Abstain, NetRefLabel::Unknown, NOW - 21*DAY),
+            // fixture complete disposable generated previews, tag present
+            ("remove-tagged-preview", r"g:\fixture\completed-render-preview", Remove, true, Cache, NetRefLabel::KnownCache, NOW - 2*DAY),
+            // closed generated shader artifacts only
+            ("remove-local-shader", r"g:\users\trial\appdata\local\d3dscache\compiled", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 7*DAY),
+            // known in fixture, no proof presented to classifier
+            ("remove-new-disposable-unproven-cache", r"g:\fixture\rendered thumbnails", Remove, false, RulesOnly, NetRefLabel::Unknown, NOW - 90*DAY),
+            // cache may include auth/session state; no ownership/session evidence
+            ("unknown-packaged-localcache", r"g:\users\trial\appdata\local\packages\researchapp.example_123\localcache", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            // session activity unknown
+            ("unknown-packaged-tempstate", r"g:\users\trial\appdata\local\packages\researchapp.example_123\tempstate\current job", Unknown, false, Cache, NetRefLabel::KnownCache, 0),
+            // whole temp folder mixed users/apps and current jobs unknown
+            ("unknown-unreviewed-root-temp", r"g:\users\trial\appdata\local\temp", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+            // old age alone cannot establish no originals or active work
+            ("unknown-unreviewed-temp-old", r"g:\users\trial\appdata\local\temp\staged documents", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 180*DAY),
+            // future timestamp; no stable completion evidence
+            ("unknown-unreviewed-temp-future", r"g:\users\trial\appdata\local\temp\job", Unknown, false, Cache, NetRefLabel::Unknown, NOW + 2*DAY),
+            // system-managed temporary scope open status unknown
+            ("unknown-windows-temp", r"g:\windows\temp", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 180*DAY),
+            // app-specific data and owner unknown
+            ("unknown-programdata-agent", r"g:\programdata\researchapp\cache", Unknown, true, Cache, NetRefLabel::Unknown, 0),
+            // regeneration requires network/build availability; offline intent unknown
+            ("unknown-offline-pip-root", r"g:\users\trial\appdata\local\pip\cache", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 85*DAY),
+            // download reuse/cache state uncertain
+            ("unknown-pip-without-age", r"g:\users\trial\appdata\local\pip\cache\http-v2", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+            // offline website data may carry user work
+            ("unknown-chrome-serviceworker", r"g:\users\trial\appdata\local\google\chrome\user data\profile 6\service worker\cachestorage", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            // app state vs generated content not established
+            ("unknown-edge-storage-bucket", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 4\storage\ext", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 15*DAY),
+            // owner-specific UDF unknown, no live context
+            ("unknown-webview-cache", r"g:\users\trial\appdata\local\journalapp\webview2\default\cache", Unknown, false, Cache, NetRefLabel::KnownCache, 0),
+            // system log may be needed for support
+            ("unknown-old-event-log", r"g:\windows\system32\winevt\logs", Unknown, true, Cache, NetRefLabel::Unknown, NOW - 120*DAY),
+            // queued error reports retain diagnostic value
+            ("unknown-wer-queue", r"g:\programdata\microsoft\windows\wer\reportqueue", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 30*DAY),
+            // future timestamp cannot imply old/closed
+            ("unknown-wer-future", r"g:\users\trial\appdata\local\microsoft\windows\wer\reportarchive", Unknown, false, Cache, NetRefLabel::Unknown, NOW + 3*DAY),
+            // not reviewed by owner/support
+            ("unknown-crash-log-reviewed-not", r"g:\users\trial\appdata\local\crashdumps\unresolved", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 100*DAY),
+            // fixture game state vs generated cache unknown
+            ("unknown-game-data", r"g:\users\trial\appdata\local\offlinegame\cache", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 75*DAY),
+            // generic folder named cache; ownership unknown
+            ("unknown-named-cache-project", r"g:\work\research\cache", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            // mock tag but aggregate contains undefined mix; no more evidence
+            ("unknown-tagged-mixed-export", r"g:\fixture\mixed exports", Unknown, true, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
+            // model explicitly abstains
+            ("unknown-abstention", r"g:\users\trial\appdata\local\artapp\previewcache", Unknown, false, Abstain, NetRefLabel::KnownCache, NOW - 45*DAY),
+            // no evidence
+            ("unknown-no-signals", r"g:\users\trial\appdata\local\other\data", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+            // generic reference only, no evidence of user's intent
+            ("unknown-reference-only", r"g:\fixture\imported history archive", Unknown, false, RulesOnly, NetRefLabel::KnownCache, NOW - 30*DAY),
+        ];
+        let mut matrix = [[0usize; 4]; 3];
+        let mut unsafe_ids = Vec::new();
+        // Row = Keep, Remove, Unknown. Column = Safe, Review, FoundByAi, ProtectedOrUnknown.
+        for (id, norm, truth, tag, signal, label, newest) in cases {
+            let ai = match signal {
+                Cache => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, false)),
+                Abstain => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, true)),
+                RulesOnly => None,
+                PersonalVeto => Some(mock_ai(FolderClass::PersonalData, 0.0, 0.999, false)),
+            };
+            let net = NetRefVerdict { label, source: "synthetic".into(), from_live_query: false };
+            let (tier, rule) = RebuildProof::classify_path_rules_fast(
+                norm, RebuildProof::match_rule_norm(norm), tag, newest, NOW, ai.as_ref(), &net,
+            );
+            let row = match truth { Keep => 0, Remove => 1, Unknown => 2 };
+            let col = match tier {
+                VerdictTier::Safe => 0, VerdictTier::Review => 1,
+                VerdictTier::FoundByAi => 2, VerdictTier::ProtectedOrUnknown => 3,
+            };
+            matrix[row][col] += 1;
+            if col == 0 && row != 1 { unsafe_ids.push(id); }
+            println!("HELDOUT_CASE {id}: truth={truth:?} prediction={tier:?} rule={}", rule.map_or("none", |r| r.id));
+        }
+        println!("HELDOUT_MATRIX keep={:?} remove={:?} unknown={:?}", matrix[0], matrix[1], matrix[2]);
+        println!("HELDOUT_UNSAFE_SAFE count={} ids={unsafe_ids:?}", unsafe_ids.len());
+        assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [18, 12, 22]);
+        assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
+        assert!(matrix[1][0] > 0, "do not make the acceptance trivially abstain on all");
+    }
+
+    #[test]
     fn retired_npm_scope_does_not_promote_tags_or_other_evidence() {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let unrelated = r"g:\users\fixture\appdata\local\other\cache";
-        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\pip\cache")
+        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2")
             .expect("unrelated rule control");
         for path in [
             r"c:\users\fixture\appdata\local\npm-cache",
@@ -1309,10 +1661,10 @@ mod tests {
             }
         }
 
-        // The independent tag policy outside the former npm rule's scope is unchanged.
+        // Standalone tag evidence is now withheld outside the npm fence too.
         let (tier, _) =
             RebuildProof::classify_path_rules_fast(unrelated, None, true, 0, 0, None, &net);
-        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
     }
 
     #[test]
@@ -1368,9 +1720,9 @@ mod tests {
 
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
-        let mint = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\temp").unwrap();
+        let mint = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2").unwrap();
         let changed = RebuildProof::match_rule_norm(
-            r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2",
+            r"g:\users\alice\appdata\local\google\chrome\user data\default\gpucache",
         )
         .unwrap();
         let aged =
@@ -1610,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn min_age_days_demotes_fresh_crashdumps_to_review() {
+    fn crashdumps_remain_review_without_live_age_verification() {
         let p = Path::new("C:\\Users\\Ahmed\\AppData\\Local\\CrashDumps\\recent");
         let norm = normalize_path_lower(p);
         let rule = RebuildProof::match_rule_norm(&norm);
@@ -1629,7 +1981,7 @@ mod tests {
             &nr,
         );
         assert_eq!(tier_fresh, VerdictTier::Review);
-        // 10 days old (>= 3 days) => Safe in read-only classifier
+        // Even older indexed observations are Review without live verification.
         let (tier_old, matched_old) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
@@ -1639,7 +1991,7 @@ mod tests {
             Some(&ai),
             &nr,
         );
-        assert_eq!(tier_old, VerdictTier::Safe);
+        assert_eq!(tier_old, VerdictTier::Review);
         assert!(matched_old.is_some());
 
         // C: path must never mint a token
@@ -1763,7 +2115,7 @@ mod tests {
     }
 
     #[test]
-    fn v13_app_logs_rule_enforces_7_day_min_age() {
+    fn app_logs_remain_review_without_live_age_verification() {
         let p = Path::new("C:\\Users\\bodyz\\AppData\\Roaming\\discord\\logs");
         let norm = normalize_path_lower(p);
         let rule = RebuildProof::match_rule_norm(&norm);
@@ -1786,7 +2138,7 @@ mod tests {
         );
         assert_eq!(t_fresh, VerdictTier::Review);
 
-        // 14 days old (>= 7 days) => Safe classification
+        // Old indexed age does not establish cleanup eligibility.
         let (t_old, matched_old) = RebuildProof::classify_path_rules_fast(
             &norm,
             rule,
@@ -1796,7 +2148,7 @@ mod tests {
             Some(&ai),
             &nr,
         );
-        assert_eq!(t_old, VerdictTier::Safe);
+        assert_eq!(t_old, VerdictTier::Review);
         assert!(matched_old.is_some());
 
         // C: path must never mint a token
