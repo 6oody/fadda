@@ -90,7 +90,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HCURSOR, HMENU,
     IDC_ARROW, IDC_HAND, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNORMAL,
-    WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR,
     WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
@@ -979,6 +980,21 @@ impl ReviewTiming {
     }
 }
 
+// Scroll extents are inert numeric continuation data, never pointer authority.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PointerScrollContinuation {
+    Wheel { max_scroll: f32 },
+    Drag { max_scroll: f32, travel: f32 },
+}
+
+impl PointerScrollContinuation {
+    fn max_scroll(self) -> f32 {
+        match self {
+            Self::Wheel { max_scroll } | Self::Drag { max_scroll, .. } => max_scroll,
+        }
+    }
+}
+
 struct WindowHost {
     hwnd: HWND,
     dpi: u32,
@@ -1003,6 +1019,7 @@ struct WindowHost {
     invalidation_requests: std::cell::Cell<usize>,
     tracking_mouse: bool,
     dragging_scrollbar: bool,
+    scroll_continuation: Option<PointerScrollContinuation>,
     drag_start_y: f32,
     drag_start_scroll: f32,
     timer_running: bool,
@@ -1083,22 +1100,76 @@ impl WindowHost {
         }
     }
 
-    // Retire pointer geometry and any press/drag latched against it. Logical
-    // keyboard focus remains governed by the current scene and existing policy.
-    fn retire_pointer_scene(&mut self) {
+    // A scrolling gesture can retain numerical extent, never an old hit map.
+    fn retire_pointer_hits(&mut self) {
         self.last_scene = None;
         self.pressed = None;
         self.hovered = None;
+    }
+
+    // A state, size, or paint change also invalidates the gesture extent.
+    // Logical keyboard focus remains under its existing policy.
+    fn retire_pointer_scene(&mut self) {
+        self.retire_pointer_hits();
         self.dragging_scrollbar = false;
+        self.scroll_continuation = None;
         // The existing button-up path releases native capture. No retired
         // pointer latch can dispatch while that release is pending.
     }
 
     fn publish_pointer_scene(&mut self, drawn: Option<Scene>) {
         if let Some(scene) = drawn {
+            if self.dragging_scrollbar {
+                if let Some(sb) = &scene.scrollbar {
+                    self.scroll_continuation = Some(PointerScrollContinuation::Drag {
+                        max_scroll: sb.max_scroll,
+                        travel: (sb.track.h - sb.thumb.h).max(1.0),
+                    });
+                    self.retire_pointer_hits();
+                    return;
+                }
+                // The newly painted page no longer has a scrollbar.
+                self.retire_pointer_scene();
+            }
+            self.scroll_continuation = None;
             self.last_scene = Some(scene);
         } else {
             self.retire_pointer_scene();
+        }
+    }
+
+    fn begin_scrollbar_drag(&mut self, y: f32, max_scroll: f32, travel: f32) {
+        self.retire_pointer_scene();
+        self.dragging_scrollbar = true;
+        self.drag_start_y = y;
+        self.drag_start_scroll = self.state.current_scroll();
+        self.scroll_continuation = Some(PointerScrollContinuation::Drag { max_scroll, travel });
+    }
+
+    fn drag_scrollbar_to(&mut self, y: f32) {
+        if let Some(PointerScrollContinuation::Drag { max_scroll, travel }) =
+            self.scroll_continuation
+        {
+            let dy = y - self.drag_start_y;
+            let next = (self.drag_start_scroll + (dy / travel) * max_scroll)
+                .clamp(0.0, max_scroll);
+            self.state.set_current_scroll(next);
+            self.retire_pointer_hits();
+            self.invalidate();
+        }
+    }
+
+    fn finish_scrollbar_drag(&mut self) {
+        self.retire_pointer_scene();
+        // Drag paint deliberately withheld hits. A final paint must publish
+        // the current frame even if the last drag move was already drawn.
+        self.invalidate();
+    }
+
+    fn pointer_capture_lost(&mut self) {
+        if self.dragging_scrollbar || self.pressed.is_some() {
+            self.retire_pointer_scene();
+            self.invalidate();
         }
     }
 
@@ -1397,6 +1468,7 @@ impl WindowHost {
     }
 
     fn handle_action(&mut self, action: UiAction) {
+        self.retire_pointer_scene();
         match action {
             UiAction::OpenHomeGoal(goal) => {
                 // Unlike SwitchTab, opening a Home goal cannot send work.
@@ -2028,6 +2100,8 @@ impl WindowHost {
                 });
             }
         }
+        // Modal actions can pump paint messages before returning their result.
+        self.retire_pointer_scene();
         self.sync_busy_timer();
         self.invalidate();
     }
@@ -2178,6 +2252,9 @@ impl WindowHost {
         let Some(next) = scene.reveal_keyboard_target(action) else {
             return;
         };
+        if next != self.state.current_scroll() {
+            self.retire_pointer_scene();
+        }
         self.keyboard_focus = Some(action.clone());
         self.state.set_current_scroll(next);
         self.invalidate();
@@ -2206,6 +2283,7 @@ impl WindowHost {
                 if let UiAction::SetTransferSubTab(sub) = action {
                     // The allowlisted archive/receive selectors only change the view.
                     // Bypass the pointer handler's implicit hub load; no Start action.
+                    self.retire_pointer_scene();
                     self.state.set_navigation_view(self.state.tab, sub);
                     self.state.set_current_scroll(0.0);
                     self.keyboard_focus = None;
@@ -2222,12 +2300,21 @@ impl WindowHost {
     }
 
     fn scroll_by(&mut self, delta_dip: f32) {
-        let Some(max_scroll) = self.last_scene.as_ref().map(|s| s.max_scroll) else {
+        let Some(max_scroll) = self
+            .last_scene
+            .as_ref()
+            .map(|s| s.max_scroll)
+            .or_else(|| self.scroll_continuation.map(PointerScrollContinuation::max_scroll))
+        else {
             return;
         };
         let next = (self.state.current_scroll() + delta_dip).clamp(0.0, max_scroll);
         if (next - self.state.current_scroll()).abs() > 0.1 {
             self.state.set_current_scroll(next);
+            self.retire_pointer_hits();
+            if !self.dragging_scrollbar {
+                self.scroll_continuation = Some(PointerScrollContinuation::Wheel { max_scroll });
+            }
             self.invalidate();
         }
     }
@@ -2355,14 +2442,7 @@ unsafe extern "system" fn wnd_proc(
             let y = host.px_to_dip(hiword_i16(lparam));
 
             if host.dragging_scrollbar {
-                if let Some(ref sb) = host.last_scene.as_ref().and_then(|s| s.scrollbar.clone()) {
-                    let travel = (sb.track.h - sb.thumb.h).max(1.0);
-                    let dy = y - host.drag_start_y;
-                    let next = (host.drag_start_scroll + (dy / travel) * sb.max_scroll)
-                        .clamp(0.0, sb.max_scroll);
-                    host.state.set_current_scroll(next);
-                    host.invalidate();
-                }
+                host.drag_scrollbar_to(y);
                 return LRESULT(0);
             }
 
@@ -2410,9 +2490,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(ref sb) = host.last_scene.as_ref().and_then(|s| s.scrollbar.clone()) {
                 let hit_bar = Rect::new(sb.track.x - 4.0, sb.track.y, sb.track.w + 8.0, sb.track.h);
                 if hit_bar.contains(x, y) {
-                    host.dragging_scrollbar = true;
-                    host.drag_start_y = y;
-                    host.drag_start_scroll = host.state.current_scroll();
+                    host.begin_scrollbar_drag(y, sb.max_scroll, (sb.track.h - sb.thumb.h).max(1.0));
                     SetCapture(hwnd);
                     return LRESULT(0);
                 }
@@ -2431,7 +2509,7 @@ unsafe extern "system" fn wnd_proc(
             let x = host.px_to_dip(loword_i16(lparam));
             let y = host.px_to_dip(hiword_i16(lparam));
             if host.dragging_scrollbar {
-                host.dragging_scrollbar = false;
+                host.finish_scrollbar_drag();
                 let _ = ReleaseCapture();
                 return LRESULT(0);
             }
@@ -2443,6 +2521,12 @@ unsafe extern "system" fn wnd_proc(
             } else if had_press {
                 host.invalidate();
             }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            // Our ordinary release takes/finishes the latch before the native
+            // ReleaseCapture call. Only an unfinished gesture is retired here.
+            host.pointer_capture_lost();
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -2493,7 +2577,9 @@ unsafe extern "system" fn wnd_proc(
                 } else if host.state.pending_clean.is_some() {
                     host.handle_action(UiAction::CancelConfirmClean);
                 }
-                host.state.pending_move_idx = None;
+                if host.state.pending_move_idx.take().is_some() {
+                    host.retire_pointer_scene();
+                }
                 host.invalidate();
             } else if vk == VK_DOWN.0 {
                 host.scroll_by(48.0);
@@ -2675,6 +2761,7 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         invalidation_requests: std::cell::Cell::new(0),
         tracking_mouse: false,
         dragging_scrollbar: false,
+        scroll_continuation: None,
         drag_start_y: 0.0,
         drag_start_scroll: 0.0,
         timer_running: false,
@@ -3278,6 +3365,7 @@ mod tests {
             invalidation_requests: std::cell::Cell::new(0),
             tracking_mouse: false,
             dragging_scrollbar: false,
+            scroll_continuation: None,
             drag_start_y: 0.0,
             drag_start_scroll: 0.0,
             timer_running: false,
@@ -3858,6 +3946,381 @@ mod tests {
         assert_eq!(host.last_scene.as_ref().unwrap().scroll_offset, clamped);
         // Headless scene preparation only; no paint, actual display or input.
         assert!(host.render_target.is_none());
+    }
+
+    #[test]
+    fn native_pointer_sync_home_navigation_and_focus_scroll_retire_only_old_geometry() {
+        use crate::state::{archive_test_drive, HomeGoal, UndeleteSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.apply_drives(vec![archive_test_drive("C")], false);
+        state.home_more = true;
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let scene = host.cleaner_keyboard_scene();
+        let mut actions = Vec::new();
+        while let Some(target) = scene.next_keyboard_target(actions.last(), false) {
+            if actions.contains(&target.action) {
+                break;
+            }
+            actions.push(target.action.clone());
+            assert!(actions.len() < 64);
+        }
+        let same = actions
+            .iter()
+            .find(|action| {
+                scene.reveal_keyboard_target(action) == Some(host.state.current_scroll())
+                    && scene.hits.iter().any(|hit| hit.action == **action)
+            })
+            .expect("visible same-scroll Home focus")
+            .clone();
+        let far = actions
+            .iter()
+            .find(|action| {
+                scene
+                    .reveal_keyboard_target(action)
+                    .is_some_and(|offset| offset > host.state.current_scroll())
+            })
+            .expect("offscreen optional Home focus")
+            .clone();
+        let (old_x, old_y) = stale_pointer_fixture_hit(&mut host, &same);
+        host.pressed = Some(same.clone());
+        host.hovered = Some(same.clone());
+        host.focus_cleaner_target(&scene, &same);
+        assert_eq!(host.keyboard_focus, Some(same.clone()));
+        assert!(host.last_scene.is_some());
+        assert_eq!(host.pressed, Some(same.clone()));
+        let next = scene.reveal_keyboard_target(&far).unwrap();
+        host.focus_cleaner_target(&scene, &far);
+        assert_eq!(host.state.current_scroll(), next);
+        assert_eq!(host.keyboard_focus, Some(far));
+        assert!(host.last_scene.is_none());
+        assert!(host.pressed.is_none() && host.hovered.is_none());
+        assert!(host.scroll_continuation.is_none());
+        assert_eq!(
+            host.matching_pointer_release(Some(same), old_x, old_y),
+            None
+        );
+
+        // Existing safe Home entry is navigation only, never a scan or action.
+        let action = UiAction::OpenHomeGoal(HomeGoal::RecoverDeleted);
+        let scene = host.cleaner_keyboard_scene();
+        host.state
+            .set_current_scroll(scene.reveal_keyboard_target(&action).unwrap());
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        host.pressed = Some(action.clone());
+        host.handle_action(action.clone());
+        assert_eq!(host.state.tab, ActiveTab::Undelete);
+        assert_eq!(host.state.undelete_subtab, UndeleteSubTab::Recovery);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(action), x, y), None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_sync_mock_modal_republication_is_retired_after_action() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_dest_dir = r"H:\Previous".into();
+        let ids = state.selected_undelete_ids.clone();
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let picker = UiAction::PickUndeleteFolder;
+        let scene = host.cleaner_keyboard_scene();
+        host.focus_cleaner_target(&scene, &picker);
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &picker);
+        host.pressed = Some(picker.clone());
+        host.mock_undelete_picker = Some(|host| {
+            // Inert mock of an intermediate paint during an existing dialog
+            // callback. No actual picker, window render, or OS reentry here.
+            assert!(host.last_scene.is_none() && host.pressed.is_none());
+            let intermediate = host.prepare_paint_scene();
+            host.publish_pointer_scene(Some(intermediate));
+            assert!(host.last_scene.is_some());
+            Ok(None)
+        });
+        host.handle_action(picker.clone());
+        assert_eq!(host.state.undelete_dest_dir, r"H:\Previous");
+        assert_eq!(host.state.selected_undelete_ids, ids);
+        assert_eq!(host.state.undelete_picker_notice, None);
+        assert_eq!(host.keyboard_focus, Some(picker.clone()));
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(picker), x, y), None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_sync_transfer_keyboard_bypass_retires_old_view() {
+        use crate::state::{archive_test_drive, TransferSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let refresh = UiAction::RefreshTransferHub;
+        let archive = UiAction::SetTransferSubTab(TransferSubTab::BackupRestore);
+        let receive = UiAction::SetTransferSubTab(TransferSubTab::LanTransfer);
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &refresh);
+        host.pressed = Some(refresh.clone());
+        host.keyboard_focus = Some(receive.clone());
+        host.activate_cleaner_keyboard_focus(true);
+        assert!(host.last_scene.is_some());
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::BackupRestore);
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::LanTransfer);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert!(host.keyboard_focus.is_none());
+        assert!(!host.state.transfer_loaded && !host.state.transfer_busy);
+        assert_eq!(host.matching_pointer_release(Some(refresh), x, y), None);
+
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &receive);
+        host.pressed = Some(receive.clone());
+        host.keyboard_focus = Some(archive);
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.transfer_subtab, TransferSubTab::BackupRestore);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert!(host.keyboard_focus.is_none());
+        assert!(!host.state.transfer_loaded && !host.state.transfer_busy);
+        assert_eq!(host.matching_pointer_release(Some(receive), x, y), None);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_sync_scroll_burst_keeps_only_inert_extent_until_paint() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = Box::new(synthetic_host(
+            stale_pointer_selected_cleaner_state(),
+            cmd_tx,
+            evt_rx,
+        ));
+        host.width_dip = 820.0;
+        host.height_dip = 460.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let action = UiAction::RunAnalyze;
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        let max_scroll = host.last_scene.as_ref().unwrap().max_scroll;
+        assert!(max_scroll > 48.0);
+        host.pressed = Some(action.clone());
+        host.hovered = Some(action.clone());
+        let mut expected = host.state.current_scroll();
+        for delta in [48.0_f32, 48.0, 2048.0, -48.0] {
+            let next = (expected + delta).clamp(0.0, max_scroll);
+            let changed = (next - expected).abs() > 0.1;
+            let before = host.invalidation_requests.get();
+            host.scroll_by(delta);
+            if changed {
+                expected = next;
+            }
+            assert_eq!(host.state.current_scroll(), expected);
+            assert_eq!(host.invalidation_requests.get(), before + usize::from(changed));
+            assert!(host.last_scene.is_none() && host.pressed.is_none());
+            assert!(host.hovered.is_none());
+            assert_eq!(
+                host.scroll_continuation,
+                Some(PointerScrollContinuation::Wheel { max_scroll })
+            );
+            assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        }
+        let current = host.prepare_paint_scene();
+        assert_eq!(current.scroll_offset, expected);
+        host.publish_pointer_scene(Some(current));
+        assert_eq!(host.last_scene.as_ref().unwrap().scroll_offset, expected);
+        assert!(host.scroll_continuation.is_none());
+
+        // A new wheel burst has an extent. Unrelated resize cancels that
+        // extent; Phase A's no-frame/no-context early return still holds.
+        host.scroll_by(-48.0);
+        assert!(host.scroll_continuation.is_some());
+        host.on_resize(820, 560);
+        let old = host.state.current_scroll();
+        let before = host.invalidation_requests.get();
+        host.scroll_by(48.0);
+        assert_eq!(host.state.current_scroll(), old);
+        assert_eq!(host.invalidation_requests.get(), before);
+        assert!(host.last_scene.is_none() && host.scroll_continuation.is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_sync_drag_metrics_and_capture_loss_never_publish_hits_mid_drag() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = Box::new(synthetic_host(
+            stale_pointer_selected_cleaner_state(),
+            cmd_tx,
+            evt_rx,
+        ));
+        host.width_dip = 820.0;
+        host.height_dip = 460.0;
+        let (window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let action = UiAction::RunAnalyze;
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        let sb = host.last_scene.as_ref().unwrap().scrollbar.clone().unwrap();
+        let start_y = sb.thumb.y + sb.thumb.h * 0.5;
+        let start_scroll = host.state.current_scroll();
+        let travel = (sb.track.h - sb.thumb.h).max(1.0);
+        host.pressed = Some(action.clone());
+        host.hovered = Some(action.clone());
+        // Pure gesture transition: no SetCapture call in this test.
+        host.begin_scrollbar_drag(start_y, sb.max_scroll, travel);
+        assert!(host.dragging_scrollbar && host.last_scene.is_none());
+        assert!(host.pressed.is_none() && host.hovered.is_none());
+        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        let y1 = start_y + travel * 0.25;
+        host.drag_scrollbar_to(y1);
+        let expected = (start_scroll + ((y1 - start_y) / travel) * sb.max_scroll)
+            .clamp(0.0, sb.max_scroll);
+        assert_eq!(host.state.current_scroll(), expected);
+        assert!(host.last_scene.is_none());
+
+        // Actual scene geometry, injected successful draw. Its scroll
+        // dimensions are inert continuation, not published pointer authority.
+        let drawn = host.prepare_paint_scene();
+        let latest = drawn.scrollbar.clone().unwrap();
+        let latest_travel = (latest.track.h - latest.thumb.h).max(1.0);
+        host.publish_pointer_scene(Some(drawn));
+        assert!(host.last_scene.is_none() && host.dragging_scrollbar);
+        assert_eq!(
+            host.scroll_continuation,
+            Some(PointerScrollContinuation::Drag {
+                max_scroll: latest.max_scroll,
+                travel: latest_travel,
+            })
+        );
+        let y2 = start_y + latest_travel * 0.5;
+        host.drag_scrollbar_to(y2);
+        let expected = (start_scroll + ((y2 - start_y) / latest_travel) * latest.max_scroll)
+            .clamp(0.0, latest.max_scroll);
+        assert_eq!(host.state.current_scroll(), expected);
+        let expected_wheel = (expected + 20.0).clamp(0.0, latest.max_scroll);
+        host.scroll_by(20.0);
+        assert_eq!(host.state.current_scroll(), expected_wheel);
+        assert!(host.last_scene.is_none() && host.dragging_scrollbar);
+
+        // Normal release clears the latch BEFORE the existing native release
+        // would send capture-changed. Pure finish and message simulation only.
+        let before = host.invalidation_requests.get();
+        host.finish_scrollbar_drag();
+        assert_eq!(host.invalidation_requests.get(), before + 1);
+        assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
+        assert!(host.last_scene.is_none());
+        let before = host.invalidation_requests.get();
+        assert_eq!(
+            unsafe { wnd_proc(window.0, WM_CAPTURECHANGED, WPARAM(0), LPARAM(0)) }.0,
+            0
+        );
+        assert_eq!(host.invalidation_requests.get(), before);
+        let frame = host.prepare_paint_scene();
+        let sb = frame.scrollbar.clone().unwrap();
+        host.publish_pointer_scene(Some(frame));
+        assert!(host.last_scene.is_some());
+
+        // Unfinished capture loss retires the gesture and requests a frame.
+        host.begin_scrollbar_drag(start_y, sb.max_scroll, (sb.track.h - sb.thumb.h).max(1.0));
+        let before = host.invalidation_requests.get();
+        assert_eq!(
+            unsafe { wnd_proc(window.0, WM_CAPTURECHANGED, WPARAM(0), LPARAM(0)) }.0,
+            0
+        );
+        assert_eq!(host.invalidation_requests.get(), before + 1);
+        assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
+        assert!(host.last_scene.is_none());
+        host.state.set_current_scroll(0.0);
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        host.pressed = Some(action.clone());
+        let before = host.invalidation_requests.get();
+        assert_eq!(
+            unsafe { wnd_proc(window.0, WM_CAPTURECHANGED, WPARAM(0), LPARAM(0)) }.0,
+            0
+        );
+        assert_eq!(host.invalidation_requests.get(), before + 1);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(action), x, y), None);
+
+        // Failed draw and no-scrollbar draw are inert publication outcomes.
+        let frame = host.prepare_paint_scene();
+        let sb = frame.scrollbar.clone().unwrap();
+        host.publish_pointer_scene(Some(frame));
+        host.begin_scrollbar_drag(start_y, sb.max_scroll, (sb.track.h - sb.thumb.h).max(1.0));
+        host.publish_pointer_scene(None);
+        assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
+        assert!(host.last_scene.is_none());
+        let frame = host.prepare_paint_scene();
+        let sb = frame.scrollbar.clone().unwrap();
+        host.publish_pointer_scene(Some(frame));
+        host.begin_scrollbar_drag(start_y, sb.max_scroll, (sb.track.h - sb.thumb.h).max(1.0));
+        // A synthetic larger current viewport provides actual no-scrollbar
+        // geometry to exercise the defensive publication branch, not WM_SIZE.
+        host.height_dip = 5000.0;
+        let no_bar = host.prepare_paint_scene();
+        assert!(no_bar.scrollbar.is_none());
+        host.publish_pointer_scene(Some(no_bar));
+        assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
+        assert!(host.last_scene.is_some());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_pointer_sync_escape_retires_only_when_pending_move_is_removed() {
+        use crate::state::AppSubTab;
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        state.pending_move_idx = Some(0);
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        let (window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let action = UiAction::SwitchTab(ActiveTab::Home);
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
+        host.pressed = Some(action.clone());
+        assert_eq!(
+            unsafe { wnd_proc(window.0, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) }.0,
+            0
+        );
+        assert!(host.state.pending_move_idx.is_none());
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        let (_x, _y) = stale_pointer_fixture_hit(&mut host, &action);
+        let before = host.invalidation_requests.get();
+        assert_eq!(
+            unsafe { wnd_proc(window.0, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) }.0,
+            0
+        );
+        assert!(host.last_scene.is_some());
+        assert_eq!(host.invalidation_requests.get(), before + 1);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]
