@@ -2448,7 +2448,9 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 false,
             );
         }
-        let sub_text = if state.analyzed_items.is_empty() {
+        let sub_text = if !analyze_pending && state.file_candidates_require_full_analysis() {
+            "ترشيحات الملفات مش متاحة".into()
+        } else if state.analyzed_items.is_empty() {
             "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
         } else {
             format!(
@@ -7588,6 +7590,175 @@ mod tests {
         build_cleaner_smart_panel(&mut b, &state, 0.0, 0.0, 352.0);
         assert!(has(&b, "ترشيحات الملفات غير متاحة"));
         assert!(!has(&b, "مفيش ملاحظات في الفحص الحالي"));
+    }
+
+    #[test]
+    fn cleaner_hero_exposes_unknown_candidates_without_moving_actions() {
+        use fadda_core::{
+            drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FileCandidateCoverage,
+            VerdictTier,
+        };
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.drives = vec![NativeDriveInfo {
+            letter: "G".into(),
+            label: "Synthetic".into(),
+            drive_type: "SSD".into(),
+            filesystem: "NTFS".into(),
+            total_bytes: 32_768,
+            used_bytes: 16_384,
+            free_bytes: 16_384,
+            is_system_drive: false,
+        }];
+        state.drives_busy = false;
+        state.drives_loaded = true;
+        state.cleaner_drive = "G".into();
+        state.can_undo = true;
+        let label = "ترشيحات الملفات مش متاحة";
+        let text_rect = |scene: &Scene, value: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == value && *rtl => Some(*rect),
+                _ => None,
+            })
+        };
+        let hit_rect = |scene: &Scene, action: &UiAction| {
+            scene
+                .hits
+                .iter()
+                .find(|hit| &hit.action == action)
+                .map(|hit| hit.rect)
+        };
+
+        for populated in [false, true] {
+            state.analyzed_items.clear();
+            state.selected_safe_paths.clear();
+            if populated {
+                let item = AnalyzedItem {
+                    path: PathBuf::from("synthetic-review-item"),
+                    size_bytes: 8192,
+                    file_count: 1,
+                    tier: VerdictTier::Safe,
+                    rule_id: None,
+                    owner_app: None,
+                    reason_ar: "synthetic review".into(),
+                    reason_en: "synthetic review".into(),
+                    ai: None,
+                    netref: Default::default(),
+                    selected: false,
+                };
+                state.selected_safe_paths.insert(item.path.clone());
+                state.analyzed_items.push(item);
+            }
+            state.completed_clean_scan = Some(1);
+            state.summary = Some(crate::UiSummary::from_items(
+                &state.analyzed_items,
+                11,
+                true,
+                None,
+                None,
+                None,
+            ));
+            let safe_count = state.analyzed_items.len();
+            let safe_tab = format!("{} ({safe_count})", CleanerSubTab::Safe.label_ar());
+            let original_status = if populated {
+                format!(
+                    "{safe_count} عنصر آمن للحجر • الحجم المنطقي: {}",
+                    format_bytes_human(8192)
+                )
+            } else {
+                "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
+            };
+            for width in [640.0, 820.0] {
+                for &tab in &CleanerSubTab::ALL {
+                    state.cleaner_subtab = tab;
+                    state.inventory = Some(DriveInventoryReport {
+                        drive_letter: "G".into(),
+                        file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
+                            retained: 0,
+                        },
+                        ..Default::default()
+                    });
+                    let known = build_scene(&state, width, 720.0, None, None);
+                    let original_rect =
+                        text_rect(&known, &original_status).expect("known hero status");
+                    assert!(text_rect(&known, label).is_none());
+                    state.inventory.as_mut().unwrap().file_candidate_coverage =
+                        FileCandidateCoverage::RequiresFullAnalysis;
+                    let unknown = build_scene(&state, width, 720.0, None, None);
+                    assert_eq!(text_rect(&unknown, label), Some(original_rect));
+                    assert!(original_rect.w >= 300.0 && original_rect.h == 22.0);
+                    assert!(text_rect(&unknown, &original_status).is_none());
+                    for text in ["0.01 ث • تحديث الفحص", safe_tab.as_str()] {
+                        assert!(text_rect(&unknown, text).is_some(), "{text}");
+                    }
+                    for action in [
+                        UiAction::RunAnalyze,
+                        UiAction::RequestConfirmClean,
+                        UiAction::RunUndo,
+                    ]
+                    .into_iter()
+                    .chain(
+                        CleanerSubTab::ALL
+                            .iter()
+                            .copied()
+                            .map(UiAction::SetCleanerSubTab),
+                    ) {
+                        assert_eq!(hit_rect(&known, &action), hit_rect(&unknown, &action));
+                        assert_eq!(
+                            known.keyboard_target(&action).map(|target| target.rect),
+                            unknown.keyboard_target(&action).map(|target| target.rect),
+                        );
+                    }
+                    if tab == CleanerSubTab::Safe {
+                        assert_eq!(known.content_height, unknown.content_height);
+                        assert_eq!(known.max_scroll, unknown.max_scroll);
+                        assert_eq!(
+                            known
+                                .hits
+                                .iter()
+                                .map(|hit| (&hit.action, hit.rect))
+                                .collect::<Vec<_>>(),
+                            unknown
+                                .hits
+                                .iter()
+                                .map(|hit| (&hit.action, hit.rect))
+                                .collect::<Vec<_>>(),
+                        );
+                        let title = format!("العناصر الآمنة ({safe_count})");
+                        assert!(unknown.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. } if text.contains(&title)
+                        )));
+                    }
+                    state.inventory = None;
+                    let absent = build_scene(&state, width, 720.0, None, None);
+                    assert_eq!(text_rect(&absent, &original_status), Some(original_rect));
+                    assert!(text_rect(&absent, label).is_none());
+                }
+            }
+        }
+
+        // A previous Unknown receipt is not a current status while work is pending.
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RequiresFullAnalysis,
+            ..Default::default()
+        });
+        state.cleaner_busy = true;
+        let busy = build_scene(&state, 640.0, 720.0, None, None);
+        assert!(text_rect(&busy, label).is_none());
+        state.cleaner_busy = false;
+        let (tx, inbox) = std::sync::mpsc::channel();
+        state.submit_clean_scan(&tx);
+        assert!(inbox.try_recv().is_ok()); // Inert queue; no worker is connected.
+        assert!(state.pending_clean_scan_drive().is_some());
+        assert!(state.file_candidates_require_full_analysis());
+        let pending = build_scene(&state, 640.0, 720.0, None, None);
+        assert!(text_rect(&pending, label).is_none());
+        assert!(text_rect(&pending, "النتائج الجديدة لسه مش جاهزة.").is_some());
     }
 
     // WCAG relative luminance on opaque sRGB fills. Check contrast against the
