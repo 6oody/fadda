@@ -426,6 +426,9 @@ $issText = Get-Content -LiteralPath $installerTemplate -Raw
 if ([regex]::Matches($issText,'(?m)^\[Icons\]\r?$').Count -ne 1) { throw 'Unexpected installer template anchor.' }
 $qaIss = Join-Path $fixture 'fadda-notice-qa.iss'
 $qaText = $issText.Replace('[Icons]',(($extraFiles -join [Environment]::NewLine) + [Environment]::NewLine + [Environment]::NewLine + '[Icons]'))
+$unsignedAnchor = 'OutputBaseFilename=Fadda-Setup-{#FaddaVersion}-{#FaddaArchitecture}-UNSIGNED'
+if ([regex]::Matches($qaText,[regex]::Escape($unsignedAnchor)).Count -ne 1) { throw 'Unexpected unsigned template anchor.' }
+$qaText = $qaText.Replace($unsignedAnchor,($unsignedAnchor + [Environment]::NewLine + 'SignedUninstaller=no'))
 Set-Content -LiteralPath $qaIss -Value $qaText -Encoding utf8BOM -NoNewline
 if ($manifest.Count -ne 27 -or $extraFiles.Count -ne ($manifest.Count-1) -or
     @(Get-Content -LiteralPath $qaIss | Where-Object { $_.StartsWith('Source: "installer-input\',[StringComparison]::Ordinal) }).Count -ne $extraFiles.Count) {
@@ -474,6 +477,11 @@ if (Test-Path -LiteralPath $iscc -PathType Leaf) {
     if ($trusted) {
         $probeDir = Join-Path $fixture 'compiler-version-probe'
         [void](New-Item -ItemType Directory -Path $probeDir)
+        # Source: Compiler.SetupCompiler.pas creates OutputDir even if Output=no, and clears prior setup names there.
+        # Own an explicit fresh, empty directory. No actual setup may be written; the script must remain unchanged.
+        $probeOut = Join-Path $probeDir 'Output'
+        [void](New-Item -ItemType Directory -Path $probeOut)
+        if (@(Get-ChildItem -LiteralPath $probeOut -Force).Count) { throw 'Fresh probe output is not empty.' }
         $probe = Join-Path $probeDir 'version.iss'
         @'
 [Setup]
@@ -481,10 +489,13 @@ AppName=Fadda compiler version probe
 AppVersion=0.0.1
 DefaultDirName={tmp}\FaddaCompilerProbe
 Output=no
+OutputDir=Output
 Uninstallable=no
+SignedUninstaller=no
 PrivilegesRequired=lowest
 '@ | Set-Content -LiteralPath $probe -Encoding utf8BOM
-        $probeLog = @(& $iscc '/O-' $probe 2>&1 | ForEach-Object { [string]$_ })
+        $probeHash = Hash $probe
+        $probeLog = @(& $iscc '/O-' "/O$probeOut" $probe 2>&1 | ForEach-Object { [string]$_ })
         $probeExit = $LASTEXITCODE
         # Deliberately do not log licensee name or other installed-tool configuration.
         $engineRows = @($probeLog | Where-Object { $_ -match '\ACompiler engine version: Inno Setup (6\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*\z' })
@@ -493,7 +504,15 @@ PrivilegesRequired=lowest
             $compilerVersion = [Version]$Matches[1]
             $installerReceipt.engine_version = $compilerVersion.ToString()
         }
-        if (@(Get-ChildItem -LiteralPath $probeDir -Force -Recurse).Count -ne 1) { throw 'No-output compiler probe created an unexpected file.' }
+        $probeEntries = @(Get-ChildItem -LiteralPath $probeDir -Force -Recurse)
+        if ($probeEntries.Count -ne 2 -or
+            @($probeEntries | Where-Object { $_.FullName -ceq $probe -and -not $_.PSIsContainer }).Count -ne 1 -or
+            @($probeEntries | Where-Object { $_.FullName -ceq $probeOut -and $_.PSIsContainer }).Count -ne 1 -or
+            @($probeEntries | Where-Object { $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) }).Count -or
+            @(Get-ChildItem -LiteralPath $probeOut -Force).Count -or (Hash $probe) -cne $probeHash) {
+            throw 'No-output probe must preserve exact script and empty owned output directory.'
+        }
+        Write-Output 'OWNED_COMPILER_PROBE_EMPTY_OUTPUT_AND_SCRIPT_UNCHANGED'
     }
     if (-not $trusted -or $null -eq $compilerVersion -or $compilerVersion -lt [Version]'6.3') {
         $installerReceipt.status = 'not_built_compiler_trust_or_version_not_verified'
@@ -503,7 +522,7 @@ PrivilegesRequired=lowest
         # Explicitly omit FaddaRelease/signing flags. Never execute the resulting setup.
         $setupLog = @(& $iscc '/DFaddaHostedInternalQA=1' "/DFaddaSourceExe=$(Join-Path $installerInput 'fadda.exe')" "/O$outDir" $qaIss 2>&1 | ForEach-Object { [string]$_ })
         $setupExit = $LASTEXITCODE
-        $setupLog | Where-Object { $_ -notmatch '\ALicensee name:' } | Write-Output
+        $setupLog | Where-Object { $_ -notmatch '(?i)\A\s*Licensee name:' } | Write-Output
         if ($setupExit -ne 0) { throw 'Trusted preinstalled Inno compiler returned failure.' }
         $setups = @(Get-ChildItem -LiteralPath $outDir -File)
         if ($setups.Count -ne 1 -or $setups[0].Name -cne 'Fadda-Setup-2.0.0-x64os-UNSIGNED.exe') { throw 'Unexpected compiled setup files.' }
