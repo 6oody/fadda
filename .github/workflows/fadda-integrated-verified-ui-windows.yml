@@ -55,6 +55,7 @@ jobs:
             $argsList = @('test','--locked','-p',$package) + $target + @($name,'--','--exact')
             if ($name -eq 'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations' -or
                 $name -eq 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations') { $argsList += '--nocapture' }
+            if ($name -like 'lan::tests::sender_confirmation_*') { $argsList += '--nocapture' }
             $out = & cargo @argsList 2>&1
             $code = $LASTEXITCODE
             $out | ForEach-Object { Write-Output $_ }
@@ -73,6 +74,15 @@ jobs:
                   -not $text.Contains('CLEANUP_UNSAFE_SAFE count=0 ids=[]')) {
                 throw 'Fixed 37-case calibration regression matrix changed'
               }
+            }
+            if ($name -eq 'lan::tests::sender_confirmation_accepts_all_eight_fragmentations_after_flush' -and -not $text.Contains('SENDER_CONFIRMATION_FRAGMENTED_CASES=8')) {
+              throw 'LAN synthetic receipt case count mismatch'
+            }
+            if ($name -eq 'lan::tests::sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads' -and -not $text.Contains('SENDER_CONFIRMATION_INTERRUPTED_CASES=24')) {
+              throw 'LAN synthetic receipt case count mismatch'
+            }
+            if ($name -eq 'lan::tests::sender_confirmation_restart_never_reuses_partial_marker' -and -not $text.Contains('SENDER_CONFIRMATION_RESTART_CASES=4')) {
+              throw 'LAN synthetic receipt case count mismatch'
             }
             Write-Output "NAMED_TEST_PASS $package $name"
           }
@@ -141,6 +151,18 @@ jobs:
           Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::synthetic_cleanup_smart_observations_do_not_imply_deletion'
           Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::smart_report_keeps_unproven_folder_suggestions_observation_only'
           Invoke-ExactTest 'fadda-server' @('--lib') 'tests::phase0_evaluate_and_mint_three_arg_three_tuple_compat'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_accepts_all_eight_fragmentations_after_flush'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_refuses_invalid_marker_and_flush_failure'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_restart_never_reuses_partial_marker'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_retries_transient_interruption_and_reads_only_wire_frame'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::opaque_profile_package_preserves_exact_bytes_and_digest'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::profile_candidate_digest_rejects_same_length_change_and_truncation'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::declared_export_still_requires_user_import_without_installation_or_activation_claim'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::synthetic_profile_fixture_is_not_an_import_recommendation'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::rejects_missing_wrong_or_path_like_declared_profile_leaf'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::portable_profile_payload_admission_has_explicit_length_bound'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::opaque_profile_package_debug_does_not_print_payload_or_name'
       - name: Verify the single approved owned hosted Archive publication fixture
         shell: pwsh
         run: |
@@ -215,3 +237,24 @@ jobs:
         run: cargo test --locked -p fadda-server --lib
       - name: Audited index unit subset (skip raw-volume sampling paths)
         run: cargo test --locked -p fadda-index --lib -- --skip tests::fallback_walk_deduplicates_hardlinks_and_skips_symlinks_without_loops --skip smart::tests::walk_scan_builds_wiztree_inventory_and_smart_findings
+      - name: Build exact Windows release binary (no launch, package, or publication)
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          cargo build --locked -p fadda --bin fadda --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $metadata.target_directory) { throw 'Target directory unavailable' }
+          $binary = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc\release\fadda.exe'
+          $info = Get-Item -LiteralPath $binary -ErrorAction Stop
+          if ($info.Length -le 0 -or $info.PSIsContainer) { throw 'Release binary unavailable' }
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "RELEASE_BINARY_SHA256=$digest"
+          Write-Output "RELEASE_BINARY_BYTES=$($info.Length)"
+          Write-Output "RELEASE_BINARY_COMMIT=$env:GITHUB_SHA"
+          Write-Output "RELEASE_BUILD_TARGET=x86_64-pc-windows-msvc"
+          Write-Output "RELEASE_PACKAGING=not_attempted; RELEASE_LAUNCH=not_attempted; RELEASE_PUBLISH=not_attempted"
