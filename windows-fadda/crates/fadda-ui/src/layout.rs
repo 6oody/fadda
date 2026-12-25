@@ -4,6 +4,7 @@
 //! vector icons, and interactive hit-test regions so layout invariants are unit-tested
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
+use crate::archive_source_review::ARCHIVE_SOURCE_LABELS;
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
@@ -353,6 +354,7 @@ pub enum UiAction {
     // Transfer & Backup Suite (PCTrans Pro)
     SetTransferSubTab(TransferSubTab),
     RefreshTransferHub,
+    ReviewArchiveSourcePaths,
     ConfirmArchiveTarget(String),
     CreatePersonalBackup(String),
     RestoreBackup(PathBuf, String),
@@ -673,6 +675,9 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
                 sub @ (TransferSubTab::BackupRestore | TransferSubTab::LanTransfer),
             ),
         ) => state.transfer_subtab != *sub,
+        (ActiveTab::Transfer, UiAction::ReviewArchiveSourcePaths) => {
+            state.can_request_archive_source_paths()
+        }
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
             state.transfer_subtab == TransferSubTab::BackupRestore
                 && state.can_refresh_transfer_hub()
@@ -714,6 +719,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
                 TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
             )
             | UiAction::RefreshTransferHub
+            | UiAction::ReviewArchiveSourcePaths
     )
 }
 
@@ -4982,6 +4988,101 @@ fn build_personal_folders_panel(
 const ARCHIVE_V1_FOLDER_REVIEW_NOTE: &str = "المجلدات الفاضية مش بتتحفظ.";
 const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.";
 
+const ARCHIVE_SOURCE_PREVIEW_LIMIT: &str =
+    "المراجعة بتعرض مسارات ويندوز المسجلة فقط، مش قائمة الملفات اللي هتدخل النسخة ولا موافقة على النسخ.";
+
+fn build_archive_source_review(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let note = Rect::new(x, y, w, 62.0);
+    b.card(note);
+    b.text(
+        ARCHIVE_SOURCE_PREVIEW_LIMIT,
+        Rect::new(x + 12.0, y + 7.0, w - 24.0, 48.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    y += note.h + 6.0;
+    if let Some(rows) = state.archive_source_path_rows() {
+        for (label, observation) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows) {
+            let path = observation.display_path().map(path_display);
+            let path_h = path.as_ref().map_or(0.0, |display| {
+                let chars_per_line = (((w - 24.0) / 16.0) as usize).max(1);
+                let lines = display.encode_utf16().count().div_ceil(chars_per_line) + 1;
+                (lines as f32 * 17.0).max(22.0)
+            });
+            let card = Rect::new(x, y, w, 48.0 + path_h);
+            b.card(card);
+            b.text(
+                label,
+                Rect::new(x + 12.0, y + 4.0, w - 24.0, 19.0),
+                13.0,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                observation.status_ar(),
+                Rect::new(x + 12.0, y + 24.0, w - 24.0, 20.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
+            );
+            if let Some(display) = path {
+                b.text(
+                    display,
+                    Rect::new(x + 12.0, y + 44.0, w - 24.0, path_h),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Top,
+                    true,
+                );
+            }
+            y += card.h + 6.0;
+        }
+    } else {
+        let card = Rect::new(x, y, w, 42.0);
+        b.card(card);
+        b.text(
+            if state.archive_source_review_pending() {
+                "جار تحديد المسارات..."
+            } else {
+                "مراجعة المسارات غير متاحة."
+            },
+            Rect::new(x + 12.0, y + 4.0, w - 24.0, 34.0),
+            12.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        y += card.h + 6.0;
+    }
+    y + 6.0
+}
+
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -5229,7 +5330,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
                 "اعمل نسخة من ملفاتك",
-                right_line(10.0, 24.0),
+                Rect::new(hero.x + 126.0, hero.y + 10.0, hero.w - 142.0, 24.0),
                 16.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -5237,6 +5338,16 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 TextAlign::Right,
                 VAlign::Center,
                 false,
+            );
+            b.button(
+                Rect::new(hero.x + 16.0, hero.y + 7.0, 100.0, 30.0),
+                "راجع المصادر",
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                state.can_request_archive_source_paths(),
+                UiAction::ReviewArchiveSourcePaths,
             );
             b.text(
                 "بيجمع الملفات اللي يقدر يقراها تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
@@ -5328,7 +5439,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
             } else {
                 (
-                    "اعتمد النطاق والقرص",
+                    "اعتمد قرص الحفظ",
                     UiAction::ConfirmArchiveTarget(candidate.unwrap_or_default().to_owned()),
                 )
             };
@@ -5349,6 +5460,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 create_action,
             );
             y += hero.h + 12.0;
+            if state.archive_source_review_started() {
+                y = build_archive_source_review(b, state, x, y, w);
+            }
 
             let count = state.backups.len();
             let row_h = 74.0;
@@ -10193,6 +10307,70 @@ mod tests {
     }
 
     #[test]
+    fn archive_source_path_review_displays_only_observed_paths_and_limitations() {
+        use crate::state::{ArchiveSourcePathIssue, ArchiveSourcePathObservation, WorkerCmd, WorkerEvent};
+        use std::sync::mpsc;
+
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(vec![crate::state::archive_test_drive("C"), crate::state::archive_test_drive("G")], false);
+        let (tx, rx) = mpsc::channel();
+        let build = |state: &AppState| build_scene(state, 820.0, 600.0, None, None);
+        let text = |scene: &Scene, expected: &str, direction: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl, .. } if text == expected && *rtl == direction => Some(*rect),
+                _ => None,
+            })
+        };
+        const FIRST: &str = r"D:\Synthetic\مستندات";
+        const THIRD: &str = r"E:\Synthetic\صور";
+        let review = UiAction::ReviewArchiveSourcePaths;
+        let initial = build(&state);
+        assert!(initial.keyboard_target(&review).is_some());
+        assert!(initial.hits.iter().any(|hit| hit.action == review));
+        assert!(text(&initial, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
+
+        state.request_archive_source_paths(&tx);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
+            panic!("expected only preview request");
+        };
+        let pending = build(&state);
+        assert!(text(&pending, "جار تحديد المسارات...", true).is_some());
+        assert!(!pending.hits.iter().any(|hit| hit.action == review));
+        assert!(pending.keyboard_target(&review).is_none());
+
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id,
+            rows: [
+                ArchiveSourcePathObservation::ResolvedPathOnly(FIRST.into()),
+                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+                ArchiveSourcePathObservation::ResolvedPathOnly(THIRD.into()),
+            ],
+        });
+        let received = build(&state);
+        let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
+        let first_label = text(&received, ARCHIVE_SOURCE_LABELS[0], true).unwrap();
+        let first = text(&received, FIRST, false).unwrap();
+        let second_label = text(&received, ARCHIVE_SOURCE_LABELS[1], true).unwrap();
+        let unresolved = text(&received, "تعذّر تحديد المسار.", true).unwrap();
+        let third_label = text(&received, ARCHIVE_SOURCE_LABELS[2], true).unwrap();
+        let third = text(&received, THIRD, false).unwrap();
+        assert!(disclaimer.bottom() <= first_label.y);
+        assert!(first_label.bottom() <= first.y && first.bottom() <= second_label.y);
+        assert!(second_label.bottom() <= unresolved.y && unresolved.bottom() <= third_label.y);
+        assert!(third_label.bottom() <= third.y);
+        assert!(text(&received, "المسار معروف فقط؛ الملفات ما اتحصرتش.", true).is_some());
+        assert!(received.hits.iter().any(|hit| hit.action == UiAction::ConfirmArchiveTarget("G".into())));
+        assert!(!received.hits.iter().any(|hit| matches!(hit.action, UiAction::CreatePersonalBackup(_))));
+        state.confirm_archive_destination("G");
+        let confirmed = build(&state);
+        assert!(confirmed.hits.iter().any(|hit| hit.action == UiAction::CreatePersonalBackup("G".into())));
+        assert!(confirmed.keyboard_target(&UiAction::CreatePersonalBackup("G".into())).is_none());
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
+        assert!(text(&build(&state), FIRST, false).is_none());
+    }
+
+    #[test]
     fn compact_archive_explains_file_fidelity_before_create() {
         const NOTE: &str =
             "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.";
@@ -10262,7 +10440,7 @@ mod tests {
         let unreviewed = build(&state);
         test_scope(&unreviewed, &UiAction::ConfirmArchiveTarget("G".into()));
         assert!(unreviewed.cmds.iter().any(|cmd| matches!(
-            cmd, DrawCmd::Text { text, .. } if text == "اعتمد النطاق والقرص"
+            cmd, DrawCmd::Text { text, .. } if text == "اعتمد قرص الحفظ"
         )));
         assert!(!unreviewed
             .hits
