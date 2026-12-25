@@ -21,6 +21,8 @@ pub mod backup;
 pub mod folders;
 pub mod keys;
 pub mod lan;
+#[cfg(test)]
+mod offline_envelope_review_model;
 pub mod profile_handoff;
 pub mod rescue;
 pub mod usage;

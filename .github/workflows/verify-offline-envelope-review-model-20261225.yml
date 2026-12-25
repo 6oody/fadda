@@ -1,0 +1,144 @@
+name: Verify private synthetic offline envelope review model
+
+on:
+  push:
+    branches:
+      - dot/fadda-offline-envelope-model-20261225
+    paths:
+      - .github/workflows/verify-offline-envelope-review-model-20261225.yml
+      - windows-fadda/crates/fadda-mover/src/offline_envelope_review_model.rs
+      - windows-fadda/crates/fadda-mover/src/lib.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require exact isolated fixture path and unchanged product baseline
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '79c9b8cb8052f92af7e89e0ca425502af4f3f771'
+          $head = & git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'BLOCKED: checkout head mismatch' }
+          & git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'BLOCKED: fixture base mismatch' }
+          $expected = @('.github/workflows/verify-offline-envelope-review-model-20261225.yml','windows-fadda/crates/fadda-mover/src/lib.rs','windows-fadda/crates/fadda-mover/src/offline_envelope_review_model.rs') | Sort-Object
+          $actual = @(& git diff --name-only $base HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 3 -or @(Compare-Object $expected $actual).Count -ne 0) {
+            throw 'BLOCKED: exact three fixture paths required'
+          }
+          $unchanged = @{
+            'windows-fadda/crates/fadda-mover/src/backup.rs' = '53c994b26055d09aa967fe724395546b8e5b767f'
+            'windows-fadda/crates/fadda-mover/src/profile_handoff.rs' = '610023288632b8335d425f4fbde7cc8859f1878d'
+            'windows-fadda/crates/fadda-mover/src/profile_handoff/sidecar.rs' = '4f98a9d812067cca5bd7a205a35ae9a8061ef0b9'
+            'windows-fadda/crates/fadda-mover/src/winget_review.rs' = '1399c641d55c3d3cba966a17d50c1f8c1fea1ae1'
+            'windows-fadda/crates/fadda-mover/Cargo.toml' = 'e1b1bf3275316c6f9c760b465ff92f4fe23c428e'
+            'windows-fadda/Cargo.lock' = 'f3fb8c045820e8485ea12449016668944ee365ef'
+          }
+          foreach ($pair in $unchanged.GetEnumerator()) {
+            $blob = & git rev-parse ("HEAD:" + $pair.Key)
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $pair.Value) { throw 'BLOCKED: product or lock source mismatch' }
+          }
+          Write-Host 'OFFLINE_ENVELOPE_SOURCE_SCOPE_PASS three_paths=true archive_profile_winget_source_unchanged=true lock_unchanged=true'
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_OFFLINE_ENVELOPE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_OFFLINE_ENVELOPE_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-offline-envelope-model-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_OFFLINE_ENVELOPE_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_OFFLINE_ENVELOPE_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'OFFLINE_ENVELOPE_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full mover crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_OFFLINE_ENVELOPE_CARGO clippy --offline --locked -p fadda-mover --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full mover Clippy failed' }
+          Write-Host 'OFFLINE_ENVELOPE_MOVER_CLIPPY_PASS'
+      - name: Compile full mover unit harness (no runtime app)
+        run: |
+          & $env:FADDA_OFFLINE_ENVELOPE_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure mover model harness compile failed' }
+      - name: Require each exact synthetic offline envelope model test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'offline_envelope_review_model::explicit_current_source_and_distinct_symbolic_target_roles',
+            'offline_envelope_review_model::selected_classes_exact_no_implicit_skip_duplicate_or_foreign_slot',
+            'offline_envelope_review_model::artifact_role_bounds_checked_size_and_same_digest_separate_slots',
+            'offline_envelope_review_model::canonical_model_binding_changes_for_exact_content_revision_warning_and_selection',
+            'offline_envelope_review_model::archive_stamp_match_is_container_only_not_full_folder_or_restore',
+            'offline_envelope_review_model::unknown_zero_and_inconsistent_archive_declarations_distinguished',
+            'offline_envelope_review_model::real_profile_codec_binds_exact_opaque_payload_and_sidecar_pair',
+            'offline_envelope_review_model::profile_changed_same_length_swapped_role_or_manifest_rejected',
+            'offline_envelope_review_model::real_winget_parser_preserves_declarations_redacted_and_incomplete',
+            'offline_envelope_review_model::winget_input_fingerprint_is_not_carried_installer_or_encoded_plan',
+            'offline_envelope_review_model::current_target_offline_declaration_binds_whole_review_context',
+            'offline_envelope_review_model::selected_prepared_row_and_class_phase_required_for_request',
+            'offline_envelope_review_model::private_reply_mints_current_typed_result_and_consumes_once',
+            'offline_envelope_review_model::source_target_key_generation_serial_or_phase_mismatch_refused',
+            'offline_envelope_review_model::clear_leave_replacement_and_new_review_retire_stale_replies',
+            'offline_envelope_review_model::target_conflict_compatibility_and_capacity_declarations_not_authority',
+            'offline_envelope_review_model::partial_archive_typed_prefix_with_current_leaf_and_later_scope',
+            'offline_envelope_review_model::legacy_unknown_zero_record_and_inconsistent_receipt_distinguished',
+            'offline_envelope_review_model::checked_epoch_serial_exhaustion_has_no_reuse_or_new_action',
+            'offline_envelope_review_model::all_artifacts_matching_does_not_imply_any_transfer_install_or_import'
+          )
+          if ($names.Count -ne 20 -or @($names | Sort-Object -Unique).Count -ne 20) { throw 'Exact model gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_OFFLINE_ENVELOPE_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact private offline-envelope model test failed' }
+            Write-Host "OFFLINE_ENVELOPE_NAMED_PASS=$name"
+          }
+          Write-Host 'OFFLINE_ENVELOPE_ALL_20_PASS synthetic_review_only=true no_archive_io_or_real_transport=true no_install=true'
+      - name: Require mover Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_OFFLINE_ENVELOPE_CARGO fmt -p fadda-mover -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Mover Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'OFFLINE_ENVELOPE_FORMAT_CHECK_PASS scope=fadda-mover'
