@@ -19,7 +19,7 @@ function OrdinaryDirectory([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
     $d=Get-Item -LiteralPath $Path -Force
     while ($null -ne $d) {
-        if (-not $d.PSIsContainer -or $d.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { return $false }
+        if ($d -isnot [IO.DirectoryInfo] -or $d.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { return $false }
         $d=$d.Parent
     }
     return $true
@@ -317,14 +317,14 @@ function Read-Licenses([string]$Archive,[string]$ArchiveRoot,[string[]]$Names,[s
     foreach ($name in $Names) { $found[$name] }
 }
 
-    foreach($registryInput in $obs.inputs){
-        $p=$registryInput.pin;$rootName=$p.name+'-'+$p.version
+    foreach($input in $obs.inputs){
+        $p=$input.pin;$rootName=$p.name+'-'+$p.version
         $archivePaths=@(Get-ChildItem -LiteralPath $cache -Directory|ForEach-Object {if(-not (OrdinaryDirectory $_.FullName)){throw 'Registry cache contains an unsafe directory.'};Join-Path $_.FullName ($rootName+'.crate')}|Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
         if($archivePaths.Count -ne 1 -or -not (PlainFile $archivePaths[0]) -or (Hash $archivePaths[0]) -cne $p.archive_sha256){throw ('Locked registry archive differs: '+$p.name)}
         $dest=Join-Path (Join-Path $payload 'licenses') $rootName
         [void](New-Item -ItemType Directory -Path $dest)
         $texts=@(Read-Licenses $archivePaths[0] $rootName ([string[]]@($p.notice_files|ForEach-Object {$_.name})) $dest)
-        $sourceDir=Split-Path -Parent $registryInput.manifest_path
+        $sourceDir=Split-Path -Parent $input.manifest_path
         if(-not(OrdinaryDirectory $sourceDir)){throw 'Unpacked registry source directory not ordinary.'}
         foreach($t in $texts){
             $actual=@($p.notice_files|Where-Object {$_.name -ceq $t.name})
@@ -334,7 +334,7 @@ function Read-Licenses([string]$Archive,[string]$ArchiveRoot,[string[]]$Names,[s
         }
         if((Hash $archivePaths[0]) -cne $p.archive_sha256){throw 'Locked archive changed during extraction.'}
         $registry.Add([ordered]@{package_id=$p.package_id;name=$p.name;version=$p.version;role=$p.role;source=$p.source;archive_sha256=$p.archive_sha256;
-            license_expression=$p.license_expression;observed_features=$registryInput.observed_features;notice_files=$texts})
+            license_expression=$p.license_expression;observed_features=$input.observed_features;notice_files=$texts})
     }
     AssertRegistryEqual ($registry.ToArray())
     Copy-Item -LiteralPath $obs.native_path -Destination (Join-Path $payload 'fadda.exe')
