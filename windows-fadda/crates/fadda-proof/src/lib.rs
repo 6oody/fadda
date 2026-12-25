@@ -726,7 +726,10 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
-        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2")
+        || matches!(
+            rule.id,
+            "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2"
+        )
 }
 
 pub struct RebuildProof;
@@ -2567,10 +2570,8 @@ mod tests {
 
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
-        let mint = RebuildProof::match_rule_norm(
-            r"g:\users\alice\appdata\local\d3dscache",
-        )
-        .unwrap();
+        let mint =
+            RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\d3dscache").unwrap();
         let changed = RebuildProof::match_rule_norm(
             r"g:\users\alice\appdata\local\google\chrome\user data\default\gpucache",
         )
