@@ -4574,8 +4574,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let card = Rect::new(x, y, w, if reread_note { 76.0 } else { 54.0 });
         b.card(card);
         for (idx, (label, value)) in [
-            ("ملفات اتكتبت قبل التوقف", prefix.files_written.to_string()),
-            ("حجمها المنطقي", format!("{} B", prefix.logical_bytes)),
+            ("ملفات اكتمل طلب كتابتها", prefix.files_written.to_string()),
+            ("حجمها المنطقي فقط", format!("{} B", prefix.logical_bytes)),
         ]
         .into_iter()
         .enumerate()
@@ -4606,7 +4606,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         }
         if reread_note {
             b.text(
-                "الناتج ما اتقراش تاني.",
+                "الناتج ما اتقراش؛ مش مؤكّد إنه ثبت على القرص.",
                 Rect::new(x + 12.0, y + 51.0, w - 24.0, 19.0),
                 11.5,
                 TextWeight::Regular,
@@ -8509,9 +8509,9 @@ mod tests {
         const UNKNOWN: &str = "الاستعادة وقفت: ملف موجود ما اتبدّلش.\nممكن تلاقي ملفات اتحفظت قبله.";
         let synthetic_path = format!("Selected/{}fixture.txt", "Sample folder/".repeat(20));
         let exact_detail = format!("توقفت الاستعادة: المسار {synthetic_path} موجود بالفعل.");
-        const FILES: &str = "ملفات اتكتبت قبل التوقف";
-        const BYTES: &str = "حجمها المنطقي";
-        const UNREAD: &str = "الناتج ما اتقراش تاني.";
+        const FILES: &str = "ملفات اكتمل طلب كتابتها";
+        const BYTES: &str = "حجمها المنطقي فقط";
+        const UNREAD: &str = "الناتج ما اتقراش؛ مش مؤكّد إنه ثبت على القرص.";
         let mut state = AppState::new(String::new(), false, false, false);
         state.tab = ActiveTab::Transfer;
         let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
@@ -8533,7 +8533,7 @@ mod tests {
                 cmd, DrawCmd::Text { text, .. } if text.contains(&synthetic_path)
             )));
         };
-        for (files_written, logical_bytes) in [(0, 0), (2, 0), (2, 37)] {
+        for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 0), (2, 37)] {
             state.apply_event_with_archive_prefix(
                 event(),
                 Some(ArchiveRestoreWritePrefix {

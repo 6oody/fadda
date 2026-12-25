@@ -26,8 +26,9 @@ pub mod usage;
 pub use backup::{
     backups_dir, create_backup_archive, inspect_backup_archive, list_backups,
     restore_backup_archive, restore_backup_archive_reported,
-    restore_backup_archive_with_write_prefix, ArchiveRestoreError, ArchiveRestoreWriteFailure,
-    ArchiveRestoreWritePrefix, BackupArchiveSummary, BackupOutcome,
+    restore_backup_archive_with_write_prefix, ArchiveRestoreError, ArchiveRestoreStopEvidence,
+    ArchiveRestoreStopPhase, ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
+    BackupArchiveSummary, BackupOutcome,
 };
 pub use folders::{discover_personal_folders, move_personal_folder, PersonalFolderInfo};
 pub use keys::{

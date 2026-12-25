@@ -1048,6 +1048,7 @@ impl WindowHost {
             let DesktopWorkerMessage {
                 event: ev,
                 archive_written_prefix,
+                archive_stop_evidence,
             } = match self.evt_rx.try_recv() {
                 Ok(event) => event,
                 Err(err) => break err,
@@ -1071,7 +1072,7 @@ impl WindowHost {
                 self.keyboard_focus = None;
             }
             self.state
-                .apply_event_with_archive_prefix(ev, archive_written_prefix);
+                .apply_event_with_archive_evidence(ev, archive_written_prefix, archive_stop_evidence);
             if overview {
                 if following_advisory
                     && !self.state.profile_advisory.busy()
@@ -2851,6 +2852,7 @@ mod tests {
             .send(DesktopWorkerMessage {
                 event: WorkerEvent::Drives(vec![c, h]),
                 archive_written_prefix: None,
+                archive_stop_evidence: None,
             })
             .unwrap();
         host.poll_worker();
@@ -2864,6 +2866,7 @@ mod tests {
                     keys: vec![],
                 },
                 archive_written_prefix: None,
+                archive_stop_evidence: None,
             })
             .unwrap();
         host.poll_worker();
@@ -4668,6 +4671,46 @@ mod tests {
             .iter()
             .any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
         assert_ordered_text_fits(&scene, "Archive drive approval", &[(CTA, true)], false);
+    }
+
+    #[test]
+    fn compact_archive_stop_copy_fits_native_text_metrics() {
+        use fadda_mover::{ArchiveRestoreError, ArchiveRestoreWritePrefix};
+
+        const FILES: &str = "ملفات اكتمل طلب كتابتها";
+        const BYTES: &str = "حجمها المنطقي فقط";
+        const UNREAD: &str = "الناتج ما اتقراش؛ مش مؤكّد إنه ثبت على القرص.";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_event_with_archive_prefix(
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::DestinationOccupied("synthetic occupied leaf".into()),
+                backups: vec![],
+            },
+            Some(ArchiveRestoreWritePrefix {
+                files_written: 1,
+                logical_bytes: 0,
+            }),
+        );
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        assert_ordered_text_fits(
+            &scene, "Archive counted prefix",
+            &[(FILES, true), (BYTES, true), (UNREAD, true)], false,
+        );
+
+        // Verify each exact phase string using the same status-banner geometry.
+        // Generic errors here intentionally have no counted evidence.
+        for phase_copy in [
+            "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه.",
+            "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ.",
+        ] {
+            state.apply_event(WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other(phase_copy.into()),
+                backups: vec![],
+            });
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            assert_ordered_text_fits(&scene, "Archive stop status", &[(phase_copy, true)], true);
+        }
     }
 
     #[test]

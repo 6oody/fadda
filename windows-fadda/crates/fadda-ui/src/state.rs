@@ -15,7 +15,8 @@ use fadda_core::{
     TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
-    AppUsageStatus, ArchiveRestoreError, ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
+    AppUsageStatus, ArchiveRestoreError, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
+    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
     BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey, LanTransferSummary,
     MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
@@ -750,7 +751,7 @@ pub fn spawn_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, false, |event, _| event)
+    spawn_worker_with(backend, notify_ui, false, |event, _, _| event)
 }
 
 // Counted restore details stay coupled to their exact event without changing
@@ -759,6 +760,7 @@ where
 pub(crate) struct DesktopWorkerMessage {
     pub(crate) event: WorkerEvent,
     pub(crate) archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+    pub(crate) archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
 }
 
 #[cfg(windows)]
@@ -769,10 +771,11 @@ pub(crate) fn spawn_desktop_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, true, |event, archive_written_prefix| {
+    spawn_worker_with(backend, notify_ui, true, |event, archive_written_prefix, archive_stop_evidence| {
         DesktopWorkerMessage {
             event,
             archive_written_prefix,
+            archive_stop_evidence,
         }
     })
 }
@@ -786,7 +789,7 @@ fn spawn_worker_with<F, T, Pack>(
 where
     F: Fn() + Send + 'static,
     T: Send + 'static,
-    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>) -> T + Send + 'static,
+    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>, Option<ArchiveRestoreStopEvidence>) -> T + Send + 'static,
 {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
     let (evt_tx, evt_rx) = mpsc::channel::<T>();
@@ -795,6 +798,7 @@ where
         let mut last_scan: Option<(u64, String)> = None;
         while let Ok(cmd) = cmd_rx.recv() {
             let mut archive_written_prefix = None;
+            let mut archive_stop_evidence = None;
             let evt = match cmd {
                 WorkerCmd::Init => {
                     let drives = backend.list_drives();
@@ -810,7 +814,7 @@ where
                 WorkerCmd::RunFastOverview(job) => {
                     fast_overview::run(job, |event| {
                         if evt_tx
-                            .send(pack(WorkerEvent::FastOverview(event), None))
+                            .send(pack(WorkerEvent::FastOverview(event), None, None))
                             .is_ok()
                         {
                             notify_ui();
@@ -1044,8 +1048,9 @@ where
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
                         Err(failure) => {
-                            let (error, prefix) = failure.into_parts();
+                            let (error, prefix, stop_evidence) = failure.into_native_parts();
                             archive_written_prefix = prefix;
+                            archive_stop_evidence = stop_evidence;
                             WorkerEvent::BackupRestoreFailed { error, backups }
                         }
                     })
@@ -1086,7 +1091,7 @@ where
                 )),
             };
             if let Some(ev) = evt {
-                let _ = evt_tx.send(pack(ev, archive_written_prefix));
+                let _ = evt_tx.send(pack(ev, archive_written_prefix, archive_stop_evidence));
                 notify_ui();
             }
         }
@@ -1133,6 +1138,27 @@ enum ArchiveOutcome {
         // Retain the exact backend diagnostic without putting the path in the banner.
         _detail_ar: String,
     },
+}
+
+fn counted_archive_other_stop(
+    phase: ArchiveRestoreStopPhase,
+    prefix: ArchiveRestoreWritePrefix,
+    detail_ar: String,
+) -> ArchiveOutcome {
+    let stop_text = match phase {
+        ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf =>
+            "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه.",
+        ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened =>
+            "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ.",
+    };
+    ArchiveOutcome::RestoreStopped {
+        status: StatusBanner {
+            tone: StatusTone::Warning,
+            text: stop_text.into(),
+        },
+        written_prefix: Some(prefix),
+        _detail_ar: detail_ar,
+    }
 }
 
 /// Complete UI state rendered by the Direct2D layout engine.
@@ -1855,6 +1881,15 @@ impl AppState {
         ev: WorkerEvent,
         archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
     ) {
+        self.apply_event_with_archive_evidence(ev, archive_written_prefix, None);
+    }
+
+    pub(crate) fn apply_event_with_archive_evidence(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+    ) {
         match ev {
             WorkerEvent::ProfileAdvisory(completion) => {
                 self.profile_advisory.finish(completion);
@@ -2223,10 +2258,20 @@ impl AppState {
                             _detail_ar: detail_ar,
                         }
                     }
-                    ArchiveRestoreError::Other(text) => ArchiveOutcome::Banner(StatusBanner {
-                        tone: StatusTone::Error,
-                        text,
-                    }),
+                    ArchiveRestoreError::Other(text) => {
+                        if let Some(evidence) = archive_stop_evidence.filter(|_| archive_written_prefix.is_none()) {
+                            counted_archive_other_stop(
+                                evidence.phase(),
+                                evidence.completed_prefix(),
+                                text,
+                            )
+                        } else {
+                            ArchiveOutcome::Banner(StatusBanner {
+                                tone: StatusTone::Error,
+                                text,
+                            })
+                        }
+                    }
                 });
             }
             WorkerEvent::LanReceiveDone(res) => {
@@ -3048,6 +3093,42 @@ mod tests {
                 error: ArchiveRestoreError::Other(message), ..
             } if message == LEGACY_ERR
         ));
+    }
+
+    #[test]
+    fn counted_archive_other_stop_projection_preserves_prior_count() {
+        for (phase, expected_text) in [
+            (
+                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+                "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه.",
+            ),
+            (
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+                "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ.",
+            ),
+        ] {
+            for (files_written, logical_bytes) in [(0, 0), (1, 0), (1, 7)] {
+                let prefix = ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                };
+                // Exercise only the projection used after admission of typed evidence.
+                let outcome = counted_archive_other_stop(phase, prefix, "synthetic error".into());
+                match outcome {
+                    ArchiveOutcome::RestoreStopped {
+                        status,
+                        written_prefix,
+                        _detail_ar,
+                    } => {
+                        assert_eq!(status.tone, StatusTone::Warning);
+                        assert_eq!(status.text, expected_text);
+                        assert_eq!(written_prefix, Some(prefix));
+                        assert_eq!(_detail_ar, "synthetic error");
+                    }
+                    _ => panic!("counted prior writes must not become a success receipt"),
+                }
+            }
+        }
     }
 
     #[test]
