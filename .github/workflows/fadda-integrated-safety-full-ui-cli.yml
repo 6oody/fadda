@@ -1,0 +1,35 @@
+name: Full audited UI and CLI default unit regression on verified safety candidate
+on:
+  push:
+    branches: [dot/fadda-integrated-safety-full-ui-cli-20261225]
+permissions:
+  contents: read
+jobs:
+  full-ui-cli:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify hosted runner and evidence-only parent
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '59e0641654eb80b4fc74bee3076a61c8b710bdf4') { throw 'Unexpected product parent' }
+          $changed = @(git diff --name-only HEAD^ HEAD)
+          if ($changed.Count -ne 1 -or $changed[0] -cne '.github/workflows/fadda-integrated-safety-full-ui-cli.yml') { throw 'Evidence-only workflow expected' }
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned official Rust toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Full audited UI library suite (default, no ignored)
+        run: cargo test --locked -p fadda-ui --lib
+      - name: Full audited CLI binary unit suite (default, no ignored)
+        run: cargo test --locked -p fadda --bin fadda
