@@ -25,6 +25,10 @@ mod grshader_review_regression;
 #[cfg(test)]
 mod cargo_cache_review_regression;
 #[cfg(test)]
+mod lexical_heldout;
+#[cfg(test)]
+mod third_evidence_frozen;
+#[cfg(test)]
 mod gpucache_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;

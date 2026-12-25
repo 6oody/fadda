@@ -1,0 +1,71 @@
+name: Exact stage10 independently frozen cleanup safety acceptance (isolated QA; red retained)
+on:
+  push:
+    branches: [dot/fadda-integrated-stage10-frozen-qa-20261225]
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+jobs:
+  frozen-corpora:
+    if: github.ref == 'refs/heads/dot/fadda-integrated-stage10-frozen-qa-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          if ((git rev-parse HEAD^).Trim() -cne '1a6cdd17368227d9809c1e04f82bc03087b2897f') { throw 'Unexpected source parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
+          $expectedPaths = @('.github/workflows/fadda-integrated-stage10-frozen-qa.yml', 'windows-fadda/crates/fadda-proof/src/lexical_heldout.rs', 'windows-fadda/crates/fadda-proof/src/lib.rs', 'windows-fadda/crates/fadda-proof/src/third_evidence_frozen.rs') | Sort-Object
+          if (($paths -join "`n") -cne ($expectedPaths -join "`n")) { throw 'Evidence-only path set mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '209b6e64a69febc563322d4512e24706011de347') { throw 'Exact frozen source blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lexical_heldout.rs').Trim() -cne '0be0184529f5d1a9d8f62b15be93b55d323e90cc') { throw 'Exact frozen source blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/third_evidence_frozen.rs').Trim() -cne 'f5ae3e91f6c22528a54039e92f6540ae4e5fe46d') { throw 'Exact frozen source blob mismatch' }
+          Write-Output 'PREDECLARED_COMBINED_SCOPE_EXPECTED_45_FALSE_SAFE=3; EXPECTED_36_FALSE_SAFE=0; RELEASE_GATE_HOLD_UNTIL_ZERO'
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Run all predeclared named pure tests and preserve failures
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failed = [System.Collections.Generic.List[string]]::new()
+          function Invoke-ExactTest([string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-proof --lib $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            $one = $log -match '(?m)^running 1 test\s*$'
+            $ok = $log -match ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')
+            $red = $log -match ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. FAILED\s*$')
+            if ($code -eq 0 -and $one -and $ok) {
+              Write-Output "Verified exact test passed: $Name"
+            } elseif ($code -ne 0 -and $one -and $red) {
+              Write-Output "Verified exact test acceptance red: $Name"
+              $failed.Add($Name)
+            } else {
+              Write-Output "Named test did not produce verifiable acceptance output: $Name code=$code"
+              $failed.Add("UNVERIFIED $Name")
+            }
+          }
+          Invoke-ExactTest 'third_evidence_frozen::synthetic_cleanup_third_evidence_corpus_has_no_unsafe_safe'
+          Invoke-ExactTest 'lexical_heldout::fourth_predeclared_lexical_groundtruth'
+          if ($failed.Count -ne 0) { throw ("Preserved red or unverified named tests: " + ($failed -join ", ")) }
