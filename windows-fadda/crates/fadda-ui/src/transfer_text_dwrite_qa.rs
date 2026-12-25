@@ -1241,19 +1241,26 @@ fn actual_restore_receipts_preserve_actual_destination_unread_caveat_and_stop_pr
     println!("ACTUAL_RESTORE_RECEIPT_AND_TYPED_STOP_PREFIX_PASS");
 }
 
-
 // Whole Transfer content between its viewport push/pop; the shared RTL rail
 // precedes this clip and remains a separate app-wide accessibility scope.
 fn transfer_content_commands(scene: &Scene) -> &[DrawCmd] {
-    let start = scene.cmds.iter().position(|cmd| matches!(cmd, DrawCmd::PushClip(rect)
-        if *rect == scene.content_viewport)).expect("Transfer content viewport");
+    let start = scene
+        .cmds
+        .iter()
+        .position(|cmd| {
+            matches!(cmd, DrawCmd::PushClip(rect)
+        if *rect == scene.content_viewport)
+        })
+        .expect("Transfer content viewport");
     let mut depth = 1usize;
-    for (i, cmd) in scene.cmds.iter().enumerate().skip(start+1) {
+    for (i, cmd) in scene.cmds.iter().enumerate().skip(start + 1) {
         match cmd {
-            DrawCmd::PushClip(_) => depth +=1,
+            DrawCmd::PushClip(_) => depth += 1,
             DrawCmd::PopClip => {
-                depth -=1;
-                if depth==0 { return &scene.cmds[start+1..i]; }
+                depth -= 1;
+                if depth == 0 {
+                    return &scene.cmds[start + 1..i];
+                }
             }
             _ => {}
         }
@@ -1262,111 +1269,213 @@ fn transfer_content_commands(scene: &Scene) -> &[DrawCmd] {
 }
 
 fn check_whole_transfer_route(
-    native:&mut D2dResources, wic:&IWICImagingFactory, state:&mut AppState,
-    width:f32, height:f32, percent:f32, expected:&[UiAction], forbidden_text:&[&str],
-    expected_text:&[&str],
+    native: &mut D2dResources,
+    wic: &IWICImagingFactory,
+    state: &mut AppState,
+    width: f32,
+    height: f32,
+    percent: f32,
+    expected: &[UiAction],
+    forbidden_text: &[&str],
+    expected_text: &[&str],
 ) {
     state.set_current_scroll(0.0);
-    let (initial,_) = prepared_app_scene(native,state,width,height,percent,None);
-    let max=initial.max_scroll;
-    let mut offset=0.0;
-    let mut seen=Vec::new();
-    let mut text_seen=vec![false;expected_text.len()];
+    let (initial, _) = prepared_app_scene(native, state, width, height, percent, None);
+    let max = initial.max_scroll;
+    let mut offset = 0.0;
+    let mut seen = Vec::new();
+    let mut text_seen = vec![false; expected_text.len()];
     loop {
         state.set_current_scroll(offset);
-        let (scene,runs)=prepared_app_scene(native,state,width,height,percent,None);
-        render_prepared_app_scene(native,wic,&scene,&runs).unwrap();
-        let content=transfer_content_commands(&scene);
+        let (scene, runs) = prepared_app_scene(native, state, width, height, percent, None);
+        render_prepared_app_scene(native, wic, &scene, &runs).unwrap();
+        let content = transfer_content_commands(&scene);
         // A successful full-coverage content route cannot contain ordinary
         // fixed-font text. Failures have an explicit disabled fallback and
         // are tested separately.
-        assert!(content.iter().all(|cmd| !matches!(cmd,DrawCmd::Text{..})),
-            "unmeasured content text {:?} {percent}% {width}",state.transfer_subtab);
-        for (i,wanted) in expected_text.iter().enumerate() {
-            if content.iter().any(|cmd| matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}
-                if text.as_str() == *wanted && scene.content_viewport.intersect(*rect).is_some())) {
-                text_seen[i]=true;
+        assert!(
+            content
+                .iter()
+                .all(|cmd| !matches!(cmd, DrawCmd::Text { .. })),
+            "unmeasured content text {:?} {percent}% {width}",
+            state.transfer_subtab
+        );
+        for (i, wanted) in expected_text.iter().enumerate() {
+            if content.iter().any(|cmd| {
+                matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}
+                if text.as_str() == *wanted && scene.content_viewport.intersect(*rect).is_some())
+            }) {
+                text_seen[i] = true;
             }
         }
         for cmd in content {
-            if let DrawCmd::MeasuredTransferText {text,rect,style,..}=cmd {
+            if let DrawCmd::MeasuredTransferText {
+                text, rect, style, ..
+            } = cmd
+            {
                 assert!(forbidden_text.iter().all(|secret| !text.contains(*secret)));
-                if style.align!=TextAlign::Center {
-                    if let Some(visible)=scene.content_viewport.intersect(*rect) {
-                        assert_eq!(scene.hit_test(visible.x+visible.w/2.0,visible.y+visible.h/2.0),None);
+                if style.align != TextAlign::Center {
+                    if let Some(visible) = scene.content_viewport.intersect(*rect) {
+                        assert_eq!(
+                            scene
+                                .hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0),
+                            None
+                        );
                     }
                 }
             }
         }
-        for hit in scene.hits.iter().filter(|h| scene.content_viewport.intersect(h.rect).is_some()) {
-            assert!(expected.contains(&hit.action),"unexpected content action {:?}",hit.action);
-            assert_eq!(scene.content_viewport.intersect(hit.rect),Some(hit.rect));
-            assert!(content.iter().any(|cmd| matches!(cmd,DrawCmd::MeasuredTransferText{rect,style,..}
-                if style.align==TextAlign::Center && hit.rect.intersect(*rect)==Some(*rect))),
-                "content hit lacks measured action label");
-            assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
-            if !seen.contains(&hit.action) { seen.push(hit.action.clone()); }
-        }
-        for act in expected {
-            let permitted=crate::layout::first_screen_read_only_key(state,act);
-            assert_eq!(scene.keyboard_target(act).is_some(),permitted,"keyboard eligibility changed for {act:?}");
-            if !permitted {
-                assert!(scene.keyboard_activation(act,false).is_none());
+        for hit in scene
+            .hits
+            .iter()
+            .filter(|h| scene.content_viewport.intersect(h.rect).is_some())
+        {
+            assert!(
+                expected.contains(&hit.action),
+                "unexpected content action {:?}",
+                hit.action
+            );
+            assert_eq!(scene.content_viewport.intersect(hit.rect), Some(hit.rect));
+            assert!(
+                content.iter().any(
+                    |cmd| matches!(cmd,DrawCmd::MeasuredTransferText{rect,style,..}
+                if style.align==TextAlign::Center && hit.rect.intersect(*rect)==Some(*rect))
+                ),
+                "content hit lacks measured action label"
+            );
+            assert_eq!(
+                scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+                Some(&hit.action)
+            );
+            if !seen.contains(&hit.action) {
+                seen.push(hit.action.clone());
             }
         }
-        if offset==max { break; }
-        offset=(offset+height*0.4).min(max);
+        for act in expected {
+            let permitted = crate::layout::first_screen_read_only_key(state, act);
+            assert_eq!(
+                scene.keyboard_target(act).is_some(),
+                permitted,
+                "keyboard eligibility changed for {act:?}"
+            );
+            if !permitted {
+                assert!(scene.keyboard_activation(act, false).is_none());
+            }
+        }
+        if offset == max {
+            break;
+        }
+        offset = (offset + height * 0.4).min(max);
     }
-    assert!(expected.iter().all(|action|seen.contains(action)),"eligible measured content actions must be reachable");
-    assert!(text_seen.into_iter().all(|value|value),"required readout not reachable");
-    println!("TRANSFER_CONTENT_MEASURED_PASS {:?} width={} percent={} actions={} scroll_max={}",state.transfer_subtab,width,percent,seen.len(),max);
+    assert!(
+        expected.iter().all(|action| seen.contains(action)),
+        "eligible measured content actions must be reachable"
+    );
+    assert!(
+        text_seen.into_iter().all(|value| value),
+        "required readout not reachable"
+    );
+    println!(
+        "TRANSFER_CONTENT_MEASURED_PASS {:?} width={} percent={} actions={} scroll_max={}",
+        state.transfer_subtab,
+        width,
+        percent,
+        seen.len(),
+        max
+    );
 }
 
 #[test]
 fn entire_transfer_content_measured_at_150_225_except_explicit_sensitive_hold() {
     use crate::state::{archive_test_drive, TransferSubTab, LAN_RECEIVE_PAUSED_AR};
-    let (_com, mut native,wic)=headless();
-    let (mut archive, first,second)=synthetic_restore_state();
+    let (_com, mut native, wic) = headless();
+    let (mut archive, first, second) = synthetic_restore_state();
     archive.confirm_archive_destination("H");
-    archive.global_banner=Some(StatusBanner{tone:StatusTone::Info,text:"تنبيه اختبار صناعي".into()});
-    let mut rescue=AppState::new(r"G:\Fixture".into(),false,false,false);
-    rescue.tab=ActiveTab::Transfer;
-    rescue.transfer_subtab=TransferSubTab::DataRescue;
-    rescue.transfer_loaded=true;
-    rescue.apply_drives(vec![archive_test_drive("E"),archive_test_drive("F"),archive_test_drive("G")],false);
-    rescue.rescue_source_drive="E".into();
-    let source=PathBuf::from(r"E:\Users\أحمد\Documents\ملفات صناعية");
-    rescue.offline_profiles.push(fadda_mover::OfflineProfileEntry{
-        id:"synthetic".into(),drive_letter:"E".into(),username:"أحمد".into(),
-        folder_label_ar:"أحمد / المستندات".into(),source_path:source,
-        size_bytes:17,file_count:1,
+    archive.global_banner = Some(StatusBanner {
+        tone: StatusTone::Info,
+        text: "تنبيه اختبار صناعي".into(),
     });
-    let actual=PathBuf::from(r"G:\FaddaRescue\أحمد\مجلد النسخة الأخيرة الطويل");
-    rescue.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome{
-        copied_files:1,copied_bytes:17,dest_path:actual.clone(),message_ar:"synthetic".into(),
+    let mut rescue = AppState::new(r"G:\Fixture".into(), false, false, false);
+    rescue.tab = ActiveTab::Transfer;
+    rescue.transfer_subtab = TransferSubTab::DataRescue;
+    rescue.transfer_loaded = true;
+    rescue.apply_drives(
+        vec![
+            archive_test_drive("E"),
+            archive_test_drive("F"),
+            archive_test_drive("G"),
+        ],
+        false,
+    );
+    rescue.rescue_source_drive = "E".into();
+    let source = PathBuf::from(r"E:\Users\أحمد\Documents\ملفات صناعية");
+    rescue
+        .offline_profiles
+        .push(fadda_mover::OfflineProfileEntry {
+            id: "synthetic".into(),
+            drive_letter: "E".into(),
+            username: "أحمد".into(),
+            folder_label_ar: "أحمد / المستندات".into(),
+            source_path: source,
+            size_bytes: 17,
+            file_count: 1,
+        });
+    let actual = PathBuf::from(r"G:\FaddaRescue\أحمد\مجلد النسخة الأخيرة الطويل");
+    rescue.apply_event(WorkerEvent::RescueDone(Ok(fadda_mover::RescueOutcome {
+        copied_files: 1,
+        copied_bytes: 17,
+        dest_path: actual.clone(),
+        message_ar: "synthetic".into(),
     })));
-    let mut lan=AppState::new("synthetic".into(),false,false,false);
-    lan.tab=ActiveTab::Transfer;lan.transfer_subtab=TransferSubTab::LanTransfer;lan.transfer_loaded=true;
-    lan.apply_event(WorkerEvent::LanReceiveDone(Err("حالة استقبال صناعية".into())));
-    let mut keys=AppState::new("synthetic".into(),false,false,false);
-    keys.tab=ActiveTab::Transfer;keys.transfer_subtab=TransferSubTab::ProductKeys;keys.transfer_loaded=true;
-    keys.apply_event(WorkerEvent::ProductKeysLoaded(vec![fadda_mover::DiscoveredProductKey{
-        id:"synthetic-key".into(),product_name:"Synthetic Product".into(),source_ar:"مصدر صناعي".into(),
-        key_value:"SYNTHETIC_FULL_SECRET_NOT_A_REAL_KEY".into(),masked_key:"SYNTHETIC_MASKED_KEY_SENTINEL".into(),
-    }]));
+    let mut lan = AppState::new("synthetic".into(), false, false, false);
+    lan.tab = ActiveTab::Transfer;
+    lan.transfer_subtab = TransferSubTab::LanTransfer;
+    lan.transfer_loaded = true;
+    lan.apply_event(WorkerEvent::LanReceiveDone(Err(
+        "حالة استقبال صناعية".into()
+    )));
+    let mut keys = AppState::new("synthetic".into(), false, false, false);
+    keys.tab = ActiveTab::Transfer;
+    keys.transfer_subtab = TransferSubTab::ProductKeys;
+    keys.transfer_loaded = true;
+    keys.apply_event(WorkerEvent::ProductKeysLoaded(vec![
+        fadda_mover::DiscoveredProductKey {
+            id: "synthetic-key".into(),
+            product_name: "Synthetic Product".into(),
+            source_ar: "مصدر صناعي".into(),
+            key_value: "SYNTHETIC_FULL_SECRET_NOT_A_REAL_KEY".into(),
+            masked_key: "SYNTHETIC_MASKED_KEY_SENTINEL".into(),
+        },
+    ]));
     keys.revealed_key_ids.insert("synthetic-key".into());
-    let mut archive_actions=vec![UiAction::RefreshTransferHub,UiAction::CreatePersonalBackup("H".into()),
-        UiAction::RestoreBackup(first,"H".into()),UiAction::RestoreBackup(second,"H".into())];
-    let mut rescue_actions=vec![UiAction::RefreshTransferHub,UiAction::ScanOfflineDrive,UiAction::RescueOfflineProfile(0),
-        UiAction::SelectRescueSourceDrive("E".into()),UiAction::SelectRescueSourceDrive("F".into()),UiAction::SelectRescueSourceDrive("G".into())];
-    let mut lan_actions=vec![UiAction::RefreshTransferHub];
-    let mut key_actions=vec![UiAction::RefreshTransferHub];
-    for action in TransferSubTab::ALL.into_iter().map(UiAction::SetTransferSubTab) {
-        archive_actions.push(action.clone());rescue_actions.push(action.clone());lan_actions.push(action.clone());key_actions.push(action);
+    let mut archive_actions = vec![
+        UiAction::RefreshTransferHub,
+        UiAction::CreatePersonalBackup("H".into()),
+        UiAction::RestoreBackup(first, "H".into()),
+        UiAction::RestoreBackup(second, "H".into()),
+    ];
+    let mut rescue_actions = vec![
+        UiAction::RefreshTransferHub,
+        UiAction::ScanOfflineDrive,
+        UiAction::RescueOfflineProfile(0),
+        UiAction::SelectRescueSourceDrive("E".into()),
+        UiAction::SelectRescueSourceDrive("F".into()),
+        UiAction::SelectRescueSourceDrive("G".into()),
+    ];
+    let mut lan_actions = vec![UiAction::RefreshTransferHub];
+    let mut key_actions = vec![UiAction::RefreshTransferHub];
+    for action in TransferSubTab::ALL
+        .into_iter()
+        .map(UiAction::SetTransferSubTab)
+    {
+        archive_actions.push(action.clone());
+        rescue_actions.push(action.clone());
+        lan_actions.push(action.clone());
+        key_actions.push(action);
     }
-    let actual_text=actual.to_string_lossy();
-    for (w,h) in [(820.0,560.0),(640.0,460.0)] {
-        for percent in [150.0,225.0] {
+    let actual_text = actual.to_string_lossy();
+    for (w, h) in [(820.0, 560.0), (640.0, 460.0)] {
+        for percent in [150.0, 225.0] {
             for (state,actions,forbidden,expected) in [
                 (&mut archive,archive_actions.as_slice(),&[][..],&["تنبيه اختبار صناعي","مش لنقل ويندوز أو البرامج أو الإعدادات.","مجلد قائمة النسخ"][..]),
                 (&mut rescue,rescue_actions.as_slice(),&[][..],&["اختار قرص موصّل وافحصه","مجلد النسخة الأخيرة:",actual_text.as_ref(),"مسار الحفظ المقصود:"][..]),
@@ -1387,63 +1496,136 @@ fn entire_transfer_content_measured_at_150_225_except_explicit_sensitive_hold() 
 #[test]
 fn transfer_scope_failure_withholds_writes_and_scan_without_silent_fallback() {
     use crate::state::{archive_test_drive, TransferSubTab};
-    let (_com,mut native,wic)=headless();
-    let (mut archive,_,_)=synthetic_restore_state();
+    let (_com, mut native, wic) = headless();
+    let (mut archive, _, _) = synthetic_restore_state();
     archive.confirm_archive_destination("H");
-    archive.global_banner=Some(StatusBanner{tone:StatusTone::Warning,text:"تنبيه صناعي".into()});
-    for role in [TransferTextRole::TransferScopeNotice,TransferTextRole::TransferStatusNotice] {
+    archive.global_banner = Some(StatusBanner {
+        tone: StatusTone::Warning,
+        text: "تنبيه صناعي".into(),
+    });
+    for role in [
+        TransferTextRole::TransferScopeNotice,
+        TransferTextRole::TransferStatusNotice,
+    ] {
         archive.set_current_scroll(0.0);
-        let (top,_)=prepared_app_scene(&mut native,&archive,640.0,460.0,225.0,Some(role));
-        let mut offset=0.0;
+        let (top, _) = prepared_app_scene(&mut native, &archive, 640.0, 460.0, 225.0, Some(role));
+        let mut offset = 0.0;
         loop {
             archive.set_current_scroll(offset);
-            let (scene,runs)=prepared_app_scene(&mut native,&archive,640.0,460.0,225.0,Some(role));
-            assert!(scene.hits.iter().all(|hit| !is_transfer_safety_action(&hit.action)));
-            render_prepared_app_scene(&mut native,&wic,&scene,&runs).unwrap();
-            assert!(transfer_content_commands(&scene).iter().any(|cmd| matches!(cmd,DrawCmd::Text{text,..}
+            let (scene, runs) =
+                prepared_app_scene(&mut native, &archive, 640.0, 460.0, 225.0, Some(role));
+            assert!(scene
+                .hits
+                .iter()
+                .all(|hit| !is_transfer_safety_action(&hit.action)));
+            render_prepared_app_scene(&mut native, &wic, &scene, &runs).unwrap();
+            assert!(transfer_content_commands(&scene)
+                .iter()
+                .any(|cmd| matches!(cmd,DrawCmd::Text{text,..}
                 if text.contains("تعذّر عرض"))));
-            if offset==top.max_scroll{break}
-            offset=(offset+184.0).min(top.max_scroll);
+            if offset == top.max_scroll {
+                break;
+            }
+            offset = (offset + 184.0).min(top.max_scroll);
         }
     }
-    let mut rescue=AppState::new("synthetic".into(),false,false,false);
-    rescue.tab=ActiveTab::Transfer;rescue.transfer_subtab=TransferSubTab::DataRescue;rescue.transfer_loaded=true;
-    rescue.rescue_source_drive="E".into();
-    rescue.apply_drives(vec![archive_test_drive("E"),archive_test_drive("G")],false);
-    rescue.offline_profiles.push(fadda_mover::OfflineProfileEntry{
-        id:"synthetic".into(),drive_letter:"E".into(),username:"أحمد".into(),folder_label_ar:"ملفات".into(),
-        source_path:PathBuf::from(r"E:\Users\أحمد\Documents"),size_bytes:1,file_count:1,
-    });
-    let (top,_)=prepared_app_scene(&mut native,&rescue,640.0,460.0,225.0,Some(TransferTextRole::RescueScanSource));
-    let mut offset=0.0;
+    let mut rescue = AppState::new("synthetic".into(), false, false, false);
+    rescue.tab = ActiveTab::Transfer;
+    rescue.transfer_subtab = TransferSubTab::DataRescue;
+    rescue.transfer_loaded = true;
+    rescue.rescue_source_drive = "E".into();
+    rescue.apply_drives(
+        vec![archive_test_drive("E"), archive_test_drive("G")],
+        false,
+    );
+    rescue
+        .offline_profiles
+        .push(fadda_mover::OfflineProfileEntry {
+            id: "synthetic".into(),
+            drive_letter: "E".into(),
+            username: "أحمد".into(),
+            folder_label_ar: "ملفات".into(),
+            source_path: PathBuf::from(r"E:\Users\أحمد\Documents"),
+            size_bytes: 1,
+            file_count: 1,
+        });
+    let (top, _) = prepared_app_scene(
+        &mut native,
+        &rescue,
+        640.0,
+        460.0,
+        225.0,
+        Some(TransferTextRole::RescueScanSource),
+    );
+    let mut offset = 0.0;
     loop {
         rescue.set_current_scroll(offset);
-        let (scene,runs)=prepared_app_scene(&mut native,&rescue,640.0,460.0,225.0,Some(TransferTextRole::RescueScanSource));
-        assert!(scene.hits.iter().all(|hit| !matches!(hit.action,UiAction::ScanOfflineDrive|UiAction::RescueOfflineProfile(_))));
-        render_prepared_app_scene(&mut native,&wic,&scene,&runs).unwrap();
-        if offset==top.max_scroll {break}
-        offset=(offset+184.0).min(top.max_scroll);
+        let (scene, runs) = prepared_app_scene(
+            &mut native,
+            &rescue,
+            640.0,
+            460.0,
+            225.0,
+            Some(TransferTextRole::RescueScanSource),
+        );
+        assert!(scene.hits.iter().all(|hit| !matches!(
+            hit.action,
+            UiAction::ScanOfflineDrive | UiAction::RescueOfflineProfile(_)
+        )));
+        render_prepared_app_scene(&mut native, &wic, &scene, &runs).unwrap();
+        if offset == top.max_scroll {
+            break;
+        }
+        offset = (offset + 184.0).min(top.max_scroll);
     }
     println!("TRANSFER_SCOPE_OR_SCAN_MEASURE_FAILURE_WITHHELD");
 }
 
-
 #[test]
 fn empty_rescue_and_key_routes_keep_measured_guidance_without_unearned_actions() {
     use crate::state::TransferSubTab;
-    let (_com,mut native,wic)=headless();
-    let mut rescue=AppState::new("synthetic".into(),false,false,false);
-    rescue.tab=ActiveTab::Transfer;rescue.transfer_subtab=TransferSubTab::DataRescue;
-    rescue.transfer_loaded=true;rescue.rescue_source_drive="E".into();
-    rescue.apply_drives(vec![],false);
-    let mut keys=AppState::new("synthetic".into(),false,false,false);
-    keys.tab=ActiveTab::Transfer;keys.transfer_subtab=TransferSubTab::ProductKeys;keys.transfer_loaded=true;
-    let mut expected=vec![UiAction::RefreshTransferHub];
-    expected.extend(TransferSubTab::ALL.into_iter().map(UiAction::SetTransferSubTab));
-    for percent in [150.0,225.0] {
-        check_whole_transfer_route(&mut native,&wic,&mut rescue,640.0,460.0,percent,&expected,&[],
-            &["اختار قرص مصدر موجود قبل الفحص.","وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»"]);
-        check_whole_transfer_route(&mut native,&wic,&mut keys,640.0,460.0,percent,&expected,&[],
-            &["لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام"]);
+    let (_com, mut native, wic) = headless();
+    let mut rescue = AppState::new("synthetic".into(), false, false, false);
+    rescue.tab = ActiveTab::Transfer;
+    rescue.transfer_subtab = TransferSubTab::DataRescue;
+    rescue.transfer_loaded = true;
+    rescue.rescue_source_drive = "E".into();
+    rescue.apply_drives(vec![], false);
+    let mut keys = AppState::new("synthetic".into(), false, false, false);
+    keys.tab = ActiveTab::Transfer;
+    keys.transfer_subtab = TransferSubTab::ProductKeys;
+    keys.transfer_loaded = true;
+    let mut expected = vec![UiAction::RefreshTransferHub];
+    expected.extend(
+        TransferSubTab::ALL
+            .into_iter()
+            .map(UiAction::SetTransferSubTab),
+    );
+    for percent in [150.0, 225.0] {
+        check_whole_transfer_route(
+            &mut native,
+            &wic,
+            &mut rescue,
+            640.0,
+            460.0,
+            percent,
+            &expected,
+            &[],
+            &[
+                "اختار قرص مصدر موجود قبل الفحص.",
+                "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
+            ],
+        );
+        check_whole_transfer_route(
+            &mut native,
+            &wic,
+            &mut keys,
+            640.0,
+            460.0,
+            percent,
+            &expected,
+            &[],
+            &["لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام"],
+        );
     }
 }

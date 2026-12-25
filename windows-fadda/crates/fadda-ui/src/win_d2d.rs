@@ -3215,55 +3215,87 @@ mod tests {
 
     #[test]
     fn enlarged_informational_transfer_routes_keep_secret_and_receiver_actions_held() {
+        use super::text_size_snapshot::ProbeFailure;
         use crate::state::TransferSubTab;
         use crate::transfer_text_flow::TextScale;
-        use super::text_size_snapshot::ProbeFailure;
-        use std::sync::mpsc::{self,TryRecvError};
+        use std::sync::mpsc::{self, TryRecvError};
 
-        let _com=init_com();
-        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
-        let (cmd_tx,cmd_rx)=mpsc::channel();
-        let (_evt_tx,evt_rx)=mpsc::channel();
-        let mut state=AppState::new("synthetic".into(),false,false,false);
-        state.tab=ActiveTab::Transfer;
-        state.transfer_subtab=TransferSubTab::ProductKeys;
-        state.transfer_loaded=true;
-        state.apply_event(WorkerEvent::ProductKeysLoaded(vec![fadda_mover::DiscoveredProductKey{
-            id:"synthetic".into(),product_name:"Synthetic product".into(),source_ar:"مصدر صناعي".into(),
-            key_value:"SYNTHETIC_FULL_SECRET".into(),masked_key:"SYNTHETIC_MASKED_SENTINEL".into(),
-        }]));
+        let _com = init_com();
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::ProductKeys;
+        state.transfer_loaded = true;
+        state.apply_event(WorkerEvent::ProductKeysLoaded(vec![
+            fadda_mover::DiscoveredProductKey {
+                id: "synthetic".into(),
+                product_name: "Synthetic product".into(),
+                source_ar: "مصدر صناعي".into(),
+                key_value: "SYNTHETIC_FULL_SECRET".into(),
+                masked_key: "SYNTHETIC_MASKED_SENTINEL".into(),
+            },
+        ]));
         state.revealed_key_ids.insert("synthetic".into());
-        let mut host=synthetic_host(state,cmd_tx,evt_rx);
-        host.width_dip=640.0;host.height_dip=460.0;
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(TextScale::from_percent(225.0).unwrap())}));
-        assert!(host.scaled_transfer_active());
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap();
-        assert!(scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("قيم المفاتيح مخفية"))));
-        assert!(scene.cmds.iter().all(|cmd|match cmd{
-            DrawCmd::Text{text,..}|DrawCmd::MeasuredTransferText{text,..}=>!text.contains("SYNTHETIC_FULL_SECRET")&&!text.contains("SYNTHETIC_MASKED_SENTINEL"),
-            _=>true,
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 1,
+            result: Ok(TextScale::from_percent(225.0).unwrap())
         }));
-        assert!(scene.hits.iter().all(|hit|!matches!(hit.action,UiAction::ExportProductKeys|UiAction::ToggleRevealKey(_))));
+        assert!(host.scaled_transfer_active());
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap();
+        assert!(scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("قيم المفاتيح مخفية"))));
+        assert!(scene.cmds.iter().all(|cmd| match cmd {
+            DrawCmd::Text { text, .. } | DrawCmd::MeasuredTransferText { text, .. } =>
+                !text.contains("SYNTHETIC_FULL_SECRET")
+                    && !text.contains("SYNTHETIC_MASKED_SENTINEL"),
+            _ => true,
+        }));
+        assert!(scene.hits.iter().all(|hit| !matches!(
+            hit.action,
+            UiAction::ExportProductKeys | UiAction::ToggleRevealKey(_)
+        )));
         host.handle_action(UiAction::ExportProductKeys);
         host.handle_action(UiAction::ToggleRevealKey("synthetic".into()));
         assert!(host.state.revealed_key_ids.contains("synthetic"));
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         // Same existing navigation action, not a Start Receive action.
         host.handle_action(UiAction::SetTransferSubTab(TransferSubTab::LanTransfer));
         assert!(host.interactive_scene().is_none());
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert!(host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(host
+            .interactive_scene()
+            .unwrap()
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd,DrawCmd::MeasuredTransferText{text,..}
             if text==crate::state::LAN_RECEIVE_PAUSED_AR)));
-        assert!(host.interactive_scene().unwrap().hits.iter().all(|h|h.action!=UiAction::StartLanReceive));
+        assert!(host
+            .interactive_scene()
+            .unwrap()
+            .hits
+            .iter()
+            .all(|h| h.action != UiAction::StartLanReceive));
         host.handle_action(UiAction::StartLanReceive);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
-        assert!(host.interactive_scene().is_none()&&host.keyboard_scene_for_input().is_none());
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let stale=host.interactive_scene().unwrap();
-        assert!(stale.hits.iter().all(|hit|stale.content_viewport.intersect(hit.rect).is_none()));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!paint_snapshot_headless(&mut host, &wic, true, false));
+        assert!(host.interactive_scene().is_none() && host.keyboard_scene_for_input().is_none());
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 2,
+            result: Err(ProbeFailure::Read)
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let stale = host.interactive_scene().unwrap();
+        assert!(stale
+            .hits
+            .iter()
+            .all(|hit| stale.content_viewport.intersect(hit.rect).is_none()));
         println!("TRANSFER_INFORMATIONAL_HOLD_AND_STALE_FRAME_PASS");
     }
 

@@ -884,19 +884,27 @@ impl<'a> Builder<'a> {
             return (y, false);
         };
         let stale_rows;
-        let scope_blocked = !self.transfer_scope_ok && action.is_some_and(|action| matches!(
-            action.action,
-            UiAction::ConfirmArchiveTarget(_) | UiAction::CreatePersonalBackup(_)
-            | UiAction::RestoreBackup(_, _) | UiAction::RescueOfflineProfile(_)
-        ));
+        let scope_blocked = !self.transfer_scope_ok
+            && action.is_some_and(|action| {
+                matches!(
+                    action.action,
+                    UiAction::ConfirmArchiveTarget(_)
+                        | UiAction::CreatePersonalBackup(_)
+                        | UiAction::RestoreBackup(_, _)
+                        | UiAction::RescueOfflineProfile(_)
+                )
+            });
         let (rows, action) = if (ctx.allow_safety_actions && !scope_blocked) || action.is_none() {
             (rows, action)
         } else {
             let mut with_notice = rows.to_vec();
             with_notice.push(SafetyText {
                 role: TransferTextRole::Body,
-                text: if scope_blocked { "تعذّر عرض معلومات لازمة للعملية. العملية غير متاحة." }
-                    else { "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا." },
+                text: if scope_blocked {
+                    "تعذّر عرض معلومات لازمة للعملية. العملية غير متاحة."
+                } else {
+                    "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا."
+                },
             });
             stale_rows = with_notice;
             (
@@ -983,7 +991,8 @@ impl<'a> Builder<'a> {
                 // same first-screen allowlist as the default Scene. Full
                 // rectangle supports scroll-to-focus; no new write key path.
                 self.keyboard_targets.push(HitRegion {
-                    rect, action: placed.identity.clone(),
+                    rect,
+                    action: placed.identity.clone(),
                 });
             }
             if enabled && fully_visible {
@@ -1200,9 +1209,15 @@ fn build_scene_at_scroll<'a>(
 
     if let Some(ref gb) = state.global_banner {
         if b.transfer_measure.is_some() && state.tab == ActiveTab::Transfer {
-            let (next, ok) = b.transfer_readout_card(col_x, y, col_w, &[SafetyText {
-                role: TransferTextRole::TransferStatusNotice, text: &gb.text,
-            }]);
+            let (next, ok) = b.transfer_readout_card(
+                col_x,
+                y,
+                col_w,
+                &[SafetyText {
+                    role: TransferTextRole::TransferStatusNotice,
+                    text: &gb.text,
+                }],
+            );
             y = next;
             b.transfer_scope_ok &= ok;
         } else {
@@ -4862,16 +4877,31 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         use TransferTextRole::*;
         let refresh = UiAction::RefreshTransferHub;
         let rows = [
-            SafetyText { role: PageTitle, text: "نسخ الملفات واستعادتها" },
-            SafetyText { role: TransferScopeNotice, text: "مش لنقل ويندوز أو البرامج أو الإعدادات." },
+            SafetyText {
+                role: PageTitle,
+                text: "نسخ الملفات واستعادتها",
+            },
+            SafetyText {
+                role: TransferScopeNotice,
+                text: "مش لنقل ويندوز أو البرامج أو الإعدادات.",
+            },
         ];
-        let (next, ok) = b.transfer_measured_card(x, y, w, &rows, Some(SafetyAction {
-            label: if state.transfer_subtab == TransferSubTab::BackupRestore {
-                "تحديث الأقراص"
-            } else { "تحديث القائمة" },
-            action: &refresh,
-            enabled: state.can_refresh_transfer_hub(),
-        }), p.accent);
+        let (next, ok) = b.transfer_measured_card(
+            x,
+            y,
+            w,
+            &rows,
+            Some(SafetyAction {
+                label: if state.transfer_subtab == TransferSubTab::BackupRestore {
+                    "تحديث الأقراص"
+                } else {
+                    "تحديث القائمة"
+                },
+                action: &refresh,
+                enabled: state.can_refresh_transfer_hub(),
+            }),
+            p.accent,
+        );
         y = next;
         b.transfer_scope_ok &= ok;
 
@@ -4879,12 +4909,27 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         // 225%; the active marker is itself a text readout, not color only.
         for sub in TransferSubTab::ALL {
             let active = state.transfer_subtab == sub;
-            let rows = [SafetyText { role: TransferNavMarker,
-                text: if active { "التبويب المفتوح حاليًا" } else { "انتقل للتبويب" } }];
+            let rows = [SafetyText {
+                role: TransferNavMarker,
+                text: if active {
+                    "التبويب المفتوح حاليًا"
+                } else {
+                    "انتقل للتبويب"
+                },
+            }];
             let identity = UiAction::SetTransferSubTab(sub);
-            y = b.transfer_safety_card(x, y, w, &rows, SafetyAction {
-                label: sub.label_ar(), action: &identity, enabled: true,
-            }, if active { p.accent } else { p.accent_fill });
+            y = b.transfer_safety_card(
+                x,
+                y,
+                w,
+                &rows,
+                SafetyAction {
+                    label: sub.label_ar(),
+                    action: &identity,
+                    enabled: true,
+                },
+                if active { p.accent } else { p.accent_fill },
+            );
         }
     } else {
         y = build_page_header(
@@ -4904,7 +4949,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 UiAction::RefreshTransferHub,
             )),
         );
-    
+
         // 4 sub-tabs
         let subbar = Rect::new(x, y, w, 46.0);
         b.card(subbar);
@@ -4951,9 +4996,15 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             (y, restore_readout_ok) = build_measured_archive_readouts(b, state, x, y, w);
             b.transfer_scope_ok &= restore_readout_ok;
         } else if let Some(status) = state.displayed_transfer_status() {
-            let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText {
-                role: TransferTextRole::TransferStatusNotice, text: &status.text,
-            }]);
+            let (next, ok) = b.transfer_readout_card(
+                x,
+                y,
+                w,
+                &[SafetyText {
+                    role: TransferTextRole::TransferStatusNotice,
+                    text: &status.text,
+                }],
+            );
             y = next;
             b.transfer_scope_ok &= ok;
         }
@@ -5533,10 +5584,21 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         TransferSubTab::LanTransfer => {
             if b.transfer_measure.is_some() {
                 use TransferTextRole::*;
-                let (next, ok) = b.transfer_readout_card(x,y,w,&[
-                    SafetyText { role: TransferStatusNotice, text: LAN_RECEIVE_PAUSED_AR },
-                    SafetyText { role: Body, text: "تقدر تعمل نسخة من ملفاتك أو تستعيدها من تبويب النسخ والاستعادة." },
-                ]);
+                let (next, ok) = b.transfer_readout_card(
+                    x,
+                    y,
+                    w,
+                    &[
+                        SafetyText {
+                            role: TransferStatusNotice,
+                            text: LAN_RECEIVE_PAUSED_AR,
+                        },
+                        SafetyText {
+                            role: Body,
+                            text: "تقدر تعمل نسخة من ملفاتك أو تستعيدها من تبويب النسخ والاستعادة.",
+                        },
+                    ],
+                );
                 y = next;
                 b.transfer_scope_ok &= ok;
             } else {
@@ -5572,8 +5634,14 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 if let Some(target) = state.displayed_rescue_destination() {
                     let display = path_display(&target.to_string_lossy());
                     let rows = [
-                        SafetyText { role: TransferTextRole::RescuePathLabel, text: "مجلد النسخة الأخيرة:" },
-                        SafetyText { role: TransferTextRole::RescueTargetPath, text: &display },
+                        SafetyText {
+                            role: TransferTextRole::RescuePathLabel,
+                            text: "مجلد النسخة الأخيرة:",
+                        },
+                        SafetyText {
+                            role: TransferTextRole::RescueTargetPath,
+                            text: &display,
+                        },
                     ];
                     let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
                     y = next;
@@ -5612,8 +5680,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let source_is_destination = state.rescue_source_drive.eq_ignore_ascii_case("G");
             if b.transfer_measure.is_some() {
                 use TransferTextRole::*;
-                let source_listed = state.drives.iter().any(|drive| drive.letter.eq_ignore_ascii_case(&state.rescue_source_drive));
-                let source_text = format!("{}:",state.rescue_source_drive);
+                let source_listed = state.drives.iter().any(|drive| {
+                    drive
+                        .letter
+                        .eq_ignore_ascii_case(&state.rescue_source_drive)
+                });
+                let source_text = format!("{}:", state.rescue_source_drive);
                 let destination_message = if !destination_visible {
                     "قرص الحفظ G: غير متاح."
                 } else if source_is_destination {
@@ -5622,40 +5694,110 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     "الحفظ في مجلد جديد:"
                 };
                 let rows = [
-                    SafetyText { role: CardTitle, text: "اختار قرص موصّل وافحصه" },
-                    SafetyText { role: RescueSourceChoice, text: "القرص المختار للفحص" },
-                    SafetyText { role: if source_listed { RescueScanSource } else { Body },
-                        text: if source_listed { &source_text } else { "اختار قرص مصدر موجود قبل الفحص." } },
-                    SafetyText { role: RescueDestinationWarning, text: destination_message },
-                    SafetyText { role: RescueDestinationRoot, text: fadda_mover::RESCUE_DESTINATION_ROOT },
+                    SafetyText {
+                        role: CardTitle,
+                        text: "اختار قرص موصّل وافحصه",
+                    },
+                    SafetyText {
+                        role: RescueSourceChoice,
+                        text: "القرص المختار للفحص",
+                    },
+                    SafetyText {
+                        role: if source_listed {
+                            RescueScanSource
+                        } else {
+                            Body
+                        },
+                        text: if source_listed {
+                            &source_text
+                        } else {
+                            "اختار قرص مصدر موجود قبل الفحص."
+                        },
+                    },
+                    SafetyText {
+                        role: RescueDestinationWarning,
+                        text: destination_message,
+                    },
+                    SafetyText {
+                        role: RescueDestinationRoot,
+                        text: fadda_mover::RESCUE_DESTINATION_ROOT,
+                    },
                 ];
                 let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
                 y = next;
                 b.transfer_scope_ok &= ok;
                 for drive in &state.drives {
-                    let active = state.rescue_source_drive.eq_ignore_ascii_case(&drive.letter);
+                    let active = state
+                        .rescue_source_drive
+                        .eq_ignore_ascii_case(&drive.letter);
                     let identity = UiAction::SelectRescueSourceDrive(drive.letter.clone());
-                    let label = format!("{}:",drive.letter);
-                    let rows = [SafetyText { role: RescueSourceChoice, text:
-                        if active { "القرص المختار حاليًا" } else { "اختار قرص المصدر" } }];
-                    y = b.transfer_safety_card(x,y,w,&rows,SafetyAction{
-                        label:&label,action:&identity,enabled:!state.transfer_busy,
-                    },if active {p.accent}else{p.accent_fill});
+                    let label = format!("{}:", drive.letter);
+                    let rows = [SafetyText {
+                        role: RescueSourceChoice,
+                        text: if active {
+                            "القرص المختار حاليًا"
+                        } else {
+                            "اختار قرص المصدر"
+                        },
+                    }];
+                    y = b.transfer_safety_card(
+                        x,
+                        y,
+                        w,
+                        &rows,
+                        SafetyAction {
+                            label: &label,
+                            action: &identity,
+                            enabled: !state.transfer_busy,
+                        },
+                        if active { p.accent } else { p.accent_fill },
+                    );
                 }
                 let identity = UiAction::ScanOfflineDrive;
                 // Re-show exact source and destination readouts adjacent to
                 // Scan, rather than relying on a scrolled-away readout.
                 let rows = [
-                    SafetyText { role: RescueSourceChoice, text: "القرص المختار للفحص" },
-                    SafetyText { role: if source_listed { RescueScanSource } else { Body },
-                        text: if source_listed { &source_text } else { "اختار قرص مصدر موجود قبل الفحص." } },
-                    SafetyText { role: RescueDestinationWarning, text: destination_message },
-                    SafetyText { role: RescueDestinationRoot, text: fadda_mover::RESCUE_DESTINATION_ROOT },
+                    SafetyText {
+                        role: RescueSourceChoice,
+                        text: "القرص المختار للفحص",
+                    },
+                    SafetyText {
+                        role: if source_listed {
+                            RescueScanSource
+                        } else {
+                            Body
+                        },
+                        text: if source_listed {
+                            &source_text
+                        } else {
+                            "اختار قرص مصدر موجود قبل الفحص."
+                        },
+                    },
+                    SafetyText {
+                        role: RescueDestinationWarning,
+                        text: destination_message,
+                    },
+                    SafetyText {
+                        role: RescueDestinationRoot,
+                        text: fadda_mover::RESCUE_DESTINATION_ROOT,
+                    },
                 ];
-                y = b.transfer_safety_card(x,y,w,&rows,SafetyAction{
-                    label:if state.transfer_busy {"العملية جارية…"}else{"فحص القرص"},
-                    action:&identity, enabled:!state.transfer_busy && source_listed && ok,
-                },p.accent);
+                y = b.transfer_safety_card(
+                    x,
+                    y,
+                    w,
+                    &rows,
+                    SafetyAction {
+                        label: if state.transfer_busy {
+                            "العملية جارية…"
+                        } else {
+                            "فحص القرص"
+                        },
+                        action: &identity,
+                        enabled: !state.transfer_busy && source_listed && ok,
+                    },
+                    p.accent,
+                );
             } else {
                 let scan_rect = Rect::new(x + 14.0, y + 14.0, 136.0, 36.0);
                 let chip_w = 46.0;
@@ -5664,7 +5806,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 let chip_right = x + w - 16.0;
                 let drive_count = state.drives.len();
                 // Keep the one-row arrangement only when every source target clears Scan.
-                let inline_sources = chip_right - drive_count as f32 * chip_pitch >= scan_rect.right();
+                let inline_sources =
+                    chip_right - drive_count as f32 * chip_pitch >= scan_rect.right();
                 let (columns, source_y, extra_height) = if inline_sources {
                     (drive_count.max(1), 32.0, 0.0)
                 } else {
@@ -5770,10 +5913,16 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 })
                 .collect();
             if b.transfer_measure.is_some() && count == 0 {
-                let (next, _) = b.transfer_readout_card(x,y,w,&[SafetyText {
-                    role: TransferTextRole::Body,
-                    text: "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
-                }]);
+                let (next, _) = b.transfer_readout_card(
+                    x,
+                    y,
+                    w,
+                    &[SafetyText {
+                        role: TransferTextRole::Body,
+                        text:
+                            "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
+                    }],
+                );
                 y = next;
             } else if b.transfer_measure.is_some() {
                 use TransferTextRole::*;
@@ -5952,20 +6101,35 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 ]);
                 y = next;
                 if state.product_keys.is_empty() {
-                    let (next, _) = b.transfer_readout_card(x,y,w,&[SafetyText {
-                        role: Body, text: "لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام",
-                    }]);
+                    let (next, _) = b.transfer_readout_card(
+                        x,
+                        y,
+                        w,
+                        &[SafetyText {
+                            role: Body,
+                            text: "لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام",
+                        }],
+                    );
                     y = next;
                 } else {
                     for key in &state.product_keys {
                         // In the enlarged pilot do not pass any key value,
                         // masked key, or reveal action to the measured renderer.
                         let rows = [
-                            SafetyText { role: ProductName, text: &key.product_name },
-                            SafetyText { role: Body, text: &key.source_ar },
-                            SafetyText { role: TransferStatusNotice, text: "قيمة المفتاح مخفية." },
+                            SafetyText {
+                                role: ProductName,
+                                text: &key.product_name,
+                            },
+                            SafetyText {
+                                role: Body,
+                                text: &key.source_ar,
+                            },
+                            SafetyText {
+                                role: TransferStatusNotice,
+                                text: "قيمة المفتاح مخفية.",
+                            },
                         ];
-                        let (next, _) = b.transfer_readout_card(x,y,w,&rows);
+                        let (next, _) = b.transfer_readout_card(x, y, w, &rows);
                         y = next;
                     }
                 }
@@ -5994,7 +6158,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     UiAction::ExportProductKeys,
                 );
                 y += 74.0;
-    
+
                 let count = state.product_keys.len();
                 let row_h = 62.0;
                 let card = Rect::new(

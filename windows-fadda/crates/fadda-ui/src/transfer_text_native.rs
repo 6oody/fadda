@@ -110,7 +110,10 @@ pub(super) fn prepare_native_run(
             Ok(run) => {
                 #[cfg(test)]
                 if pad > PADDING_OPTIONS[0] {
-                    println!("NATIVE_ADAPTIVE_PADDING_PASS role={:?} pad={pad}", request.role);
+                    println!(
+                        "NATIVE_ADAPTIVE_PADDING_PASS role={:?} pad={pad}",
+                        request.role
+                    );
                 }
                 return Ok(run);
             }
