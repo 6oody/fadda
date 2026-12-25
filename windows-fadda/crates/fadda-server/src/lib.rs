@@ -701,7 +701,7 @@ fn handle_analyze(body: &str, state: &Arc<Mutex<AppState>>) -> String {
                     size_bytes: agg.subtree_bytes,
                     file_count: agg.subtree_files as u64,
                     reason_ar: rule.reason_ar.into(),
-                    rebuilds_auto: true,
+                    rebuilds_auto: tier_str == "SAFE",
                     rule_id: rule.id.into(),
                     confidence: ai.junk_confidence as f64,
                     is_deleted: false,
@@ -1682,7 +1682,7 @@ mod tests {
         let ai = build_rule_ai_suggestion(rule);
         let net = build_local_rule_netref();
         let (class_tier, class_matched) = RebuildProof::classify_path_rules(path, Some(&ai), &net);
-        assert_eq!(class_tier, VerdictTier::Safe);
+        assert_eq!(class_tier, VerdictTier::Review);
         assert!(class_matched.is_some());
 
         let (tier, tok_opt, matched) = RebuildProof::evaluate_and_mint(path, Some(&ai), &net);

@@ -22,6 +22,9 @@ fn cache_dir_tag_digest(bytes: &[u8]) -> Option<[u8; 32]> {
 #[derive(Debug, Clone)]
 enum RebuildEvidence {
     Rule(&'static RebuildRule),
+    // Kept as a legacy evidence type so revalidation can explicitly refuse
+    // prior tag-only evidence; the current mint path cannot construct it.
+    #[allow(dead_code)]
     CacheDirTag([u8; 32]),
 }
 
@@ -33,6 +36,8 @@ impl RebuildEvidence {
         current_tag: impl FnOnce() -> Option<[u8; 32]>,
     ) -> bool {
         !withheld_cleanup_scope(norm)
+            && !review_only_cleanup_scope(norm)
+            && matches!(self, Self::Rule(rule) if !rule_requires_review(rule))
             && check_guard()
             && self.matches_current(RebuildProof::match_rule_norm(norm), current_tag)
     }
@@ -44,9 +49,11 @@ impl RebuildEvidence {
     ) -> bool {
         match self {
             Self::Rule(expected) => {
-                expected.min_age_days == 0
+                !rule_requires_review(expected)
                     && current_rule.is_some_and(|current| std::ptr::eq(*expected, current))
             }
+            // Equality is only an evidence-byte check. matches_current_at
+            // rejects tag-only evidence before this helper is reached.
             Self::CacheDirTag(expected) => current_tag().as_ref() == Some(expected),
         }
     }
@@ -114,24 +121,25 @@ const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
     "\\appdata\\roaming\\cursor\\",
 ];
 
-/// Deterministic Rebuild Proof rules (v1.3) — strictly documented auto-rebuilt caches, temp dirs,
-/// crash dumps (age-gated), and scoped app diagnostic logs (age-gated).
+/// Deterministic recommendation rules (v1.3): documented rebuildable caches plus
+/// review-only mixed temporary trees, offline-sensitive pip caches and diagnostics.
+
 pub const RULES: &[RebuildRule] = &[
     // --- System-level provably-safe caches ---
     RebuildRule {
         id: "win_temp",
         owner: "Windows",
         path_contains: "\\windows\\temp",
-        reason_ar: "ملفات ويندوز المؤقتة، بتتبني تاني تلقائي",
-        reason_en: "Windows temporary files, recreated automatically",
+        reason_ar: "ملفات ويندوز المؤقتة؛ محتاجة مراجعة الاستخدام قبل التنضيف",
+        reason_en: "Windows temporary files; active use and disposal need review",
         min_age_days: 0,
     },
     RebuildRule {
         id: "user_temp",
         owner: "Windows",
         path_contains: "\\appdata\\local\\temp",
-        reason_ar: "ملفات مؤقتة للمستخدم، البرامج بتبنيها تاني عند الحاجة",
-        reason_en: "User temporary files, rebuilt as needed",
+        reason_ar: "ملفات مؤقتة للمستخدم؛ ممكن تشمل شغل لسه ما اكتملش",
+        reason_en: "User temporary files; may include unfinished work",
         min_age_days: 0,
     },
     // No Windows Update download/old-download proof: path/age do not establish
@@ -396,8 +404,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "pip_cache",
         owner: "Python pip",
         path_contains: "\\appdata\\local\\pip\\cache",
-        reason_ar: "كاش مكتبات بايثون pip، بيتحمل تاني لو احتجته",
-        reason_en: "Python pip wheel cache, re-downloaded on install",
+        reason_ar: "كاش pip؛ ممكن تحتاج الملفات للتثبيت من غير إنترنت",
+        reason_en: "Python pip cache; contents may be needed for offline installs",
         min_age_days: 0,
     },
     RebuildRule {
@@ -701,6 +709,19 @@ fn withheld_cleanup_scope(norm: &str) -> bool {
         || norm.contains("\\site-packages")
 }
 
+// A folder name or indexed age cannot establish disposal of mixed Temp
+// trees, or that package downloads/builds can be repeated offline. Match
+// remains useful for review copy, never as proof of cleanup authority.
+fn review_only_cleanup_scope(norm: &str) -> bool {
+    norm.contains("\\windows\\temp")
+        || norm.contains("\\appdata\\local\\temp")
+        || norm.contains("\\appdata\\local\\pip\\cache")
+}
+
+fn rule_requires_review(rule: &RebuildRule) -> bool {
+    rule.min_age_days > 0 || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache")
+}
+
 pub struct RebuildProof;
 
 impl RebuildProof {
@@ -835,14 +856,15 @@ impl RebuildProof {
         }
 
         let rule = prematched_rule;
-        let proof_passes = rule.is_some() || has_cachedir_tag;
-        if proof_passes {
-            // Indexed age is not live proof that an entire tree is still
-            // eligible. Keep the pure classification consistent with the
-            // action-time proof lane: age-gated findings are review only.
-            if rule.is_some_and(|r| r.min_age_days > 0) {
-                return (VerdictTier::Review, rule);
-            }
+        // A tag can describe intent, not verified current contents or
+        // regeneration availability. Do not promote tag-only candidates.
+        if rule.is_none() && has_cachedir_tag {
+            return (VerdictTier::ProtectedOrUnknown, None);
+        }
+        if review_only_cleanup_scope(norm_lower) || rule.is_some_and(rule_requires_review) {
+            return (VerdictTier::Review, Self::match_rule_norm(norm_lower));
+        }
+        if rule.is_some() {
             let ai_agrees_safe = match ai {
                 Some(a) => !a.abstained && a.junk_confidence >= 0.98,
                 None => true,
@@ -918,24 +940,24 @@ impl RebuildProof {
         }
 
         let rule = prematched_rule;
-        let evidence = match rule {
-            Some(rule) => Some(RebuildEvidence::Rule(rule)),
-            None if has_cache_tag_hint => {
-                Self::cache_dir_tag_fingerprint(path).map(RebuildEvidence::CacheDirTag)
+        // Keep tag observations separate from any proof. There is no
+        // tag-only mint path; no tag read is needed to withhold authority.
+        if rule.is_none() && has_cache_tag_hint {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
+        if review_only_cleanup_scope(norm_lower) || rule.is_some_and(rule_requires_review) {
+            // Keep the existing on-disk Guard requirement for a Review row.
+            if !HardGuard::check(path).is_allowed() {
+                return (VerdictTier::ProtectedOrUnknown, None, None);
             }
-            None => None,
-        };
+            return (VerdictTier::Review, None, Self::match_rule_norm(norm_lower));
+        }
+        let evidence = rule.map(RebuildEvidence::Rule);
 
         if let Some(evidence) = evidence {
             // Full filesystem Hard Guard (reparse/symlink/lock) before minting any SAFE/REVIEW verdict
             if !HardGuard::check(path).is_allowed() {
                 return (VerdictTier::ProtectedOrUnknown, None, None);
-            }
-
-            // Do not mint cleanup authority for age-gated trees until their newest
-            // descendant age can be proven again at action time.
-            if rule.is_some_and(|rule| rule.min_age_days > 0) {
-                return (VerdictTier::Review, None, rule);
             }
 
             let ai_agrees_safe = match ai {
@@ -1263,7 +1285,7 @@ mod tests {
     #[test]
     fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
         let positive_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\pip\cache",
+            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
         ).unwrap();
         let tag = RebuildEvidence::CacheDirTag([42; 32]);
         let rule = RebuildEvidence::Rule(positive_rule);
@@ -1373,7 +1395,76 @@ mod tests {
         assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [15, 8, 14]);
         assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
         assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
-        assert_eq!(matrix[1], [6, 1, 0, 1], "do not make the acceptance trivially abstain on all");
+        // Same calibration labels, intentional narrower policy: a standalone
+        // marker and pip downloads no longer count as Safe.
+        assert_eq!(matrix[1], [4, 2, 0, 2], "calibration safety regression under stricter evidence policy");
+    }
+
+    #[test]
+    fn heldout_review_only_and_tag_evidence_cannot_reauthorize_without_io() {
+        // Keep the exact held-out corpus independent of this targeted source
+        // regression. No paths are opened. Panic witnesses catch any attempted
+        // guard or tag consultation in the legacy proof refusal path.
+        let net = NetRefVerdict::default();
+        let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
+        let control = RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+        ).unwrap();
+        let tag = RebuildEvidence::CacheDirTag([17; 32]);
+        for (norm, id) in [
+            (r"g:\windows\temp", "win_temp"),
+            (r"g:\users\fixture\appdata\local\temp\job", "user_temp"),
+            (r"g:\users\fixture\appdata\local\pip\cache\http-v2", "pip_cache"),
+        ] {
+            let rule = RebuildProof::match_rule_norm(norm).expect("review metadata retained");
+            assert_eq!(rule.id, id);
+            for supplied in [rule, control] {
+                let (tier, matched) = RebuildProof::classify_path_rules_fast(
+                    norm,
+                    Some(supplied),
+                    true,
+                    0,
+                    0,
+                    Some(&ai),
+                    &net,
+                );
+                assert_eq!(tier, VerdictTier::Review);
+                assert_eq!(matched.map(|r| r.id), Some(id));
+                assert!(!RebuildEvidence::Rule(supplied).matches_current_at(
+                    norm, || panic!("review-only scope must not consult guard"),
+                    || panic!("review-only scope must not read tag"),
+                ));
+            }
+            assert!(!tag.matches_current_at(
+                norm, || panic!("tag-only evidence cannot authorize"),
+                || panic!("tag-only evidence must not read tag"),
+            ));
+        }
+        let ordinary = r"g:\fixture\completed-preview";
+        let (tier, rule) = RebuildProof::classify_path_rules_fast(
+            ordinary, None, true, 0, 0, Some(&ai), &net,
+        );
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(rule.is_none());
+        // This specific tag-only branch returns prior to any file operations.
+        let (tier, token, rule) = RebuildProof::evaluate_and_mint_fast(
+            Path::new(ordinary), ordinary, None, true, 0, 0, Some(&ai), &net,
+        );
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
+        assert!(token.is_none() && rule.is_none());
+        assert!(!tag.matches_current_at(
+            ordinary, || panic!("tag-only evidence must not consult guard"),
+            || panic!("tag-only evidence must not read tag"),
+        ));
+        let control_norm = r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2";
+        let (tier, matched) = RebuildProof::classify_path_rules_fast(
+            control_norm, Some(control), false, 0, 0, None, &net,
+        );
+        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(matched.map(|r| r.id), Some("firefox_cache2"));
+        assert!(RebuildEvidence::Rule(control).matches_current_at(
+            control_norm, || true, || panic!("rule evidence must not consult tag"),
+        ));
     }
 
     #[test]
@@ -1530,7 +1621,7 @@ mod tests {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let unrelated = r"g:\users\fixture\appdata\local\other\cache";
-        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\pip\cache")
+        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2")
             .expect("unrelated rule control");
         for path in [
             r"c:\users\fixture\appdata\local\npm-cache",
@@ -1570,10 +1661,10 @@ mod tests {
             }
         }
 
-        // The independent tag policy outside the former npm rule's scope is unchanged.
+        // Standalone tag evidence is now withheld outside the npm fence too.
         let (tier, _) =
             RebuildProof::classify_path_rules_fast(unrelated, None, true, 0, 0, None, &net);
-        assert_eq!(tier, VerdictTier::Safe);
+        assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
     }
 
     #[test]
@@ -1629,9 +1720,9 @@ mod tests {
 
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
-        let mint = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\temp").unwrap();
+        let mint = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2").unwrap();
         let changed = RebuildProof::match_rule_norm(
-            r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2",
+            r"g:\users\alice\appdata\local\google\chrome\user data\default\gpucache",
         )
         .unwrap();
         let aged =
