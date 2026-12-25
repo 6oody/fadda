@@ -20,7 +20,8 @@ mod windows {
     use super::DuplicateReview;
     use fadda_core::storage::write_guard::handle_file_id;
     use fadda_core::{
-        DuplicateGroup, FxHashMap, FxHashSet, IndexedFileEntry, SmartFileCategory, DUPLICATE_MAX_FILE_BYTES,
+        DuplicateGroup, FxHashMap, FxHashSet, IndexedFileEntry, SmartFileCategory,
+        DUPLICATE_MAX_FILE_BYTES,
     };
     use fadda_index::smart::{
         is_duplicate_verification_protected, verify_open_duplicate_candidates,
@@ -146,7 +147,10 @@ mod windows {
         // Preserve the original short-circuit: duplicate paths must not
         // consume a new physical identity.
         if path_seen || !physical_ids.insert(id) {
-            return Err(Error::new(ErrorKind::InvalidInput, "same file or hard-link alias"));
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "same file or hard-link alias",
+            ));
         }
         Ok(())
     }
@@ -281,20 +285,27 @@ mod windows {
     mod tests {
         use super::*;
 
-
         #[test]
         fn synthetic_identity_admission_and_review_projection_do_not_count_aliases_as_copies() {
             let mut seen = FxHashSet::default();
             let mut argument_numbers = FxHashMap::default();
             let mut admitted = Vec::new();
             let mut rejected = Vec::new();
-            for (i, identity) in [
-                (7, 0, 41), (7, 0, 41), (7, 0, 42), (7, 0, 43), (8, 0, 41),
-            ].into_iter().enumerate() {
+            for (i, identity) in [(7, 0, 41), (7, 0, 41), (7, 0, 42), (7, 0, 43), (8, 0, 41)]
+                .into_iter()
+                .enumerate()
+            {
                 let ordinal = i + 1;
                 let path = PathBuf::from(format!("fixture-{ordinal}.bin"));
-                match admit_distinct_identity(argument_numbers.contains_key(&path), &mut seen, identity) {
-                    Ok(()) => { argument_numbers.insert(path.clone(), ordinal); admitted.push(ordinal); }
+                match admit_distinct_identity(
+                    argument_numbers.contains_key(&path),
+                    &mut seen,
+                    identity,
+                ) {
+                    Ok(()) => {
+                        argument_numbers.insert(path.clone(), ordinal);
+                        admitted.push(ordinal);
+                    }
                     Err(error) => {
                         assert_eq!(error.kind(), ErrorKind::InvalidInput);
                         assert_eq!(error.to_string(), "same file or hard-link alias");
@@ -320,12 +331,26 @@ mod windows {
             // projection exposes per-file logical bytes, not legacy path-sum
             // or physical/reclaimable bytes.
             let len = 1024 * 1024;
-            let groups = project_match_groups(vec![DuplicateGroup {
-                sha256_hex: fadda_core::sha256_hex(&vec![0x5au8; len as usize]),
-                file_size: len, wasted_bytes: len * 2,
-                paths: vec![PathBuf::from("fixture-5.bin"), PathBuf::from("fixture-1.bin"), PathBuf::from("fixture-3.bin")],
-            }], &argument_numbers);
-            assert_eq!(groups, vec![MatchGroup { input_numbers: vec![1, 3, 5], logical_bytes_per_file: len }]);
+            let groups = project_match_groups(
+                vec![DuplicateGroup {
+                    sha256_hex: fadda_core::sha256_hex(&vec![0x5au8; len as usize]),
+                    file_size: len,
+                    wasted_bytes: len * 2,
+                    paths: vec![
+                        PathBuf::from("fixture-5.bin"),
+                        PathBuf::from("fixture-1.bin"),
+                        PathBuf::from("fixture-3.bin"),
+                    ],
+                }],
+                &argument_numbers,
+            );
+            assert_eq!(
+                groups,
+                vec![MatchGroup {
+                    input_numbers: vec![1, 3, 5],
+                    logical_bytes_per_file: len
+                }]
+            );
             println!("DUPLICATE_PURE_ADMISSION selected=5 admitted=4 same_identity_alias=1 alias_only_accepted=1 distinct_volume_tuple_admitted=true same_path_short_circuit=true group_ordinals=[1,3,5] logical_bytes_per_file={len} reclaimable_space_measured=false");
         }
 

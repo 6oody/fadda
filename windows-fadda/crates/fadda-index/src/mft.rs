@@ -648,11 +648,7 @@ fn resolve_directory_paths(
     let mut chain: Vec<u64> = Vec::with_capacity(32);
 
     for &start_idx in &all_dir_indices {
-        if dirs
-            .get(&start_idx)
-            .map(|n| n.is_reparse)
-            .unwrap_or(false)
-        {
+        if dirs.get(&start_idx).map(|n| n.is_reparse).unwrap_or(false) {
             reparse_junctions_skipped = reparse_junctions_skipped.saturating_add(1);
             resolved.insert(start_idx, None);
             continue;
@@ -1823,11 +1819,7 @@ mod tests {
         let mut chain: Vec<u64> = Vec::with_capacity(32);
 
         for &start_idx in &all_dir_indices {
-            if dirs
-                .get(&start_idx)
-                .map(|n| n.is_reparse)
-                .unwrap_or(false)
-            {
+            if dirs.get(&start_idx).map(|n| n.is_reparse).unwrap_or(false) {
                 reparse_junctions_skipped = reparse_junctions_skipped.saturating_add(1);
                 resolved.insert(start_idx, None);
                 continue;
@@ -2012,10 +2004,8 @@ mod tests {
                 Some(&Some(synthetic.join(format!("group-{group:04}"))))
             );
         }
-        type Resolve = fn(
-            &Path,
-            &FxHashMap<u64, MftDirNode>,
-        ) -> (FxHashMap<u64, Option<PathBuf>>, u64);
+        type Resolve =
+            fn(&Path, &FxHashMap<u64, MftDirNode>) -> (FxHashMap<u64, Option<PathBuf>>, u64);
         let sample = |resolve: Resolve| -> u128 {
             let started = Instant::now();
             let result = black_box(resolve(black_box(root), black_box(&dirs)));

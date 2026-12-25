@@ -21,25 +21,25 @@ jobs:
       - name: Verify exact hosted snapshot and product source pins
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '59e0641654eb80b4fc74bee3076a61c8b710bdf4') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '94f1c630c478f414f461c63fbc806068184647ee') { throw 'Unexpected snapshot or parent' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs').Trim() -cne '2e6d0f1209e646c9a54fea3e65cc0153fdad3574') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/mft_stream.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs').Trim() -cne '403606db208c2340a39bc0513d336f6cc8ca1768') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'e37abf373c58e633ff28a06941f30f5e54532397') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/analyze_all_local.rs').Trim() -cne '8aff45cba8066fd9dfe47d721722e8ac420614a6') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/analyze_all_local.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '53c994b26055d09aa967fe724395546b8e5b767f') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/backup.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '4a1544f473f775566c2d7681be92cad1ead08540') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2779ed10d6a9174f047200e87be8b25d1a68dd56') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/layout.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '29c4fd2289e0f5388898124d7ce1c91eec0d4795') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs').Trim() -cne '8977233db6d845ee94151dd1fd1e4d133b23b4fb') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/fat.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/completeness_share.rs').Trim() -cne 'cb8a25d5a6ac598ff018a0e5d6f19a1179afbb10') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/completeness_share.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne '78e78867216970ea59ae61dc958d5de803c842ea') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/completeness_share.rs').Trim() -cne '4404bef153c802281ed2beadd9c7e3969cbac4d5') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/completeness_share.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e25ae97c78bce71a2dfd2043e86246378a7385b2') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '924a1830d8775b693dc7febbbf328e30b34cad55') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/state.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/verify_duplicates.rs').Trim() -cne '233fafcc06837f5bfbf0a4a25d431e7eb840cb7f') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/verify_duplicates.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '6c117f1e7046e4948c3fa503164c5765a832e368') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/smart.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne 'fb80d817de7c728e495139a7726dcff161782601') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/mft.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '447b3fafce46ed1fcc38912655e8a6153b1632fe') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/verify_duplicates.rs').Trim() -cne '8e122d056c848caf52ec46b62e6daeac761478ce') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/verify_duplicates.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'af790777564f8637819ef2a152d19cbb5322154a') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne 'b9f388e75abfce727bc6753228b0638b6bcf4649') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/mft.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '876ecc5173f35acfd51fff3c24eb0804c5d5cd26') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/types.rs' }
           $paths = @(git diff --name-only HEAD^ HEAD)
-          if ($paths.Count -ne 10) { throw 'Unexpected integration file count' }
+          if ($paths.Count -ne 8) { throw 'Unexpected integration file count' }
           Write-Output 'VERIFIED_PRODUCT_BLOBS=16'
       - name: Use official locked Rust toolchain
         run: |

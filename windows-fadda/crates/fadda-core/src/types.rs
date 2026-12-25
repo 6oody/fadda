@@ -847,7 +847,8 @@ impl ScanCompletenessReport {
             let count = errors.map_or_else(|| "unknown".into(), |n| n.to_string());
             let metadata_count = metadata.map_or_else(|| "unknown".into(), |n| n.to_string());
             let coverage = if self.permission_denied_dirs != 0
-                || errors.unwrap_or(0) != 0 || metadata.unwrap_or(0) != 0
+                || errors.unwrap_or(0) != 0
+                || metadata.unwrap_or(0) != 0
             {
                 "; walk coverage is partial"
             } else if errors.is_none() || metadata.is_none() {
@@ -1468,7 +1469,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn walk_entry_metadata_receipt_distinguishes_known_zero_partial_and_legacy_unknown() {
         let clean = ScanCompletenessReport {
@@ -1491,8 +1491,12 @@ mod tests {
         assert!(decoded.arabic_status_line().contains("0 ملف"));
         assert!(decoded.arabic_status_line().contains("التخصيص غير مقاس"));
         assert!(!decoded.arabic_status_line().contains("فحص جزئي"));
-        assert!(!decoded.arabic_status_line().contains("تغطية الفحص غير معروفة"));
-        assert!(decoded.format_cli_report().contains("Walk entry metadata errors: 0"));
+        assert!(!decoded
+            .arabic_status_line()
+            .contains("تغطية الفحص غير معروفة"));
+        assert!(decoded
+            .format_cli_report()
+            .contains("Walk entry metadata errors: 0"));
 
         for replacement in [
             "",
@@ -1508,13 +1512,17 @@ mod tests {
             assert_eq!(report.walk_directory_iteration_errors, Some(0));
             assert_eq!(report.walk_entry_metadata_errors, None);
             assert_eq!(report.indexed_files, clean.indexed_files);
-            assert!(report.arabic_status_line().contains("تغطية الفحص غير معروفة"));
+            assert!(report
+                .arabic_status_line()
+                .contains("تغطية الفحص غير معروفة"));
             assert!(!report.arabic_status_line().contains('%'));
             let cli = report.format_cli_report();
             assert!(cli.contains("walk coverage is unknown"));
             assert!(cli.contains("Walk entry metadata errors: unknown"));
             assert!(!cli.contains('%'));
-            assert!(report.to_json().contains("\"walk_entry_metadata_errors\": null"));
+            assert!(report
+                .to_json()
+                .contains("\"walk_entry_metadata_errors\": null"));
         }
 
         let partial = ScanCompletenessReport {
@@ -1553,16 +1561,30 @@ mod tests {
             ..partial.clone()
         };
         assert!(known_partial.arabic_status_line().starts_with("فحص جزئي"));
-        assert!(known_partial.format_cli_report().contains("Walk directory iteration errors: unknown; walk coverage is partial"));
+        assert!(known_partial
+            .format_cli_report()
+            .contains("Walk directory iteration errors: unknown; walk coverage is partial"));
 
         for mode in [ScanMode::MftDirect, ScanMode::UsnIncremental] {
-            let nonwalk = ScanCompletenessReport { scan_mode: mode, ..partial.clone() };
-            assert!(nonwalk.to_json().contains("\"walk_entry_metadata_errors\": null"));
-            let mislabeled = nonwalk.to_json().replace("\"walk_entry_metadata_errors\": null", "\"walk_entry_metadata_errors\": 3");
+            let nonwalk = ScanCompletenessReport {
+                scan_mode: mode,
+                ..partial.clone()
+            };
+            assert!(nonwalk
+                .to_json()
+                .contains("\"walk_entry_metadata_errors\": null"));
+            let mislabeled = nonwalk.to_json().replace(
+                "\"walk_entry_metadata_errors\": null",
+                "\"walk_entry_metadata_errors\": 3",
+            );
             let parsed = ScanCompletenessReport::from_json(&mislabeled).unwrap();
             assert_eq!(parsed.walk_entry_metadata_errors, None);
-            assert!(!parsed.format_cli_report().contains("Walk entry metadata errors:"));
-            assert!(!parsed.arabic_status_line().contains("أخطاء قراءة خصائص المدخلات"));
+            assert!(!parsed
+                .format_cli_report()
+                .contains("Walk entry metadata errors:"));
+            assert!(!parsed
+                .arabic_status_line()
+                .contains("أخطاء قراءة خصائص المدخلات"));
         }
         println!("WALK_METADATA_JSON measured_zero=true legacy_unknown_variants=7 metadata_only_partial=true combined_error_counts_distinct=true partial_overrides_unknown=true non_walk_null=2 logical_metrics_unchanged=true");
     }

@@ -796,7 +796,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn pure_duplicate_digest_grouping_keeps_main_stream_and_logical_bytes_distinct() {
         let len = MIN_TRACKED_FILE_BYTES;
@@ -818,9 +817,14 @@ mod tests {
             ("fixture-3.bin", "independent", 200, 12),
             ("fixture-4.bin", "different-middle", 300, 13),
             ("fixture-5.bin", "other-volume", 400, 14),
-        ].map(|(path, name, mtime_secs, parent_frn)| IndexedFileEntry {
-            path: PathBuf::from(path), name: name.into(), size_bytes: len,
-            mtime_secs, parent_frn, category: SmartFileCategory::DuplicateCopy,
+        ]
+        .map(|(path, name, mtime_secs, parent_frn)| IndexedFileEntry {
+            path: PathBuf::from(path),
+            name: name.into(),
+            size_bytes: len,
+            mtime_secs,
+            parent_frn,
+            category: SmartFileCategory::DuplicateCopy,
         });
         assert_ne!(entries[0].mtime_secs, entries[1].mtime_secs);
         assert_ne!(entries[0].name, entries[1].name);
@@ -828,24 +832,38 @@ mod tests {
         let edge_attempts = std::cell::Cell::new(0);
         let full_attempts = std::cell::Cell::new(0);
         let (groups, coverage) = verify_duplicates_by_digest(
-            &entries, 40, len * 4,
+            &entries,
+            40,
+            len * 4,
             |path, size| {
                 assert_eq!(size, len);
                 edge_attempts.set(edge_attempts.get() + 1);
-                Ok(edge(if path == Path::new("fixture-4.bin") { &b_bytes } else { &a_bytes }))
+                Ok(edge(if path == Path::new("fixture-4.bin") {
+                    &b_bytes
+                } else {
+                    &a_bytes
+                }))
             },
             |path, size| {
                 assert_eq!(size, len);
                 full_attempts.set(full_attempts.get() + 1);
-                Ok(sha256_hex(if path == Path::new("fixture-4.bin") { &b_bytes } else { &a_bytes }))
+                Ok(sha256_hex(if path == Path::new("fixture-4.bin") {
+                    &b_bytes
+                } else {
+                    &a_bytes
+                }))
             },
         );
         assert_eq!((edge_attempts.get(), full_attempts.get()), (4, 4));
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].paths, vec![
-            PathBuf::from("fixture-1.bin"), PathBuf::from("fixture-3.bin"),
-            PathBuf::from("fixture-5.bin"),
-        ]);
+        assert_eq!(
+            groups[0].paths,
+            vec![
+                PathBuf::from("fixture-1.bin"),
+                PathBuf::from("fixture-3.bin"),
+                PathBuf::from("fixture-5.bin"),
+            ]
+        );
         assert_eq!(groups[0].sha256_hex, sha256_hex(&a_bytes));
         assert_eq!(groups[0].file_size, len);
         // Legacy counter is extra logical matching PATH bytes only.
@@ -857,8 +875,11 @@ mod tests {
         let mut alias = entries[0].clone();
         alias.path = PathBuf::from("fixture-2-alias.bin");
         let (unqualified, _) = verify_duplicates_by_digest(
-            &[entries[0].clone(), alias], 40, len * 2,
-            |_, _| Ok(edge(&a_bytes)), |_, _| Ok(sha256_hex(&a_bytes)),
+            &[entries[0].clone(), alias],
+            40,
+            len * 2,
+            |_, _| Ok(edge(&a_bytes)),
+            |_, _| Ok(sha256_hex(&a_bytes)),
         );
         assert_eq!(unqualified.len(), 1);
         assert_eq!(unqualified[0].wasted_bytes, len);

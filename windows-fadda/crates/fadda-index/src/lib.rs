@@ -1288,7 +1288,10 @@ fn observed_walk_entry<T>(entry: io::Result<T>, stats: &mut Option<&mut WalkStat
 // Metadata lookup failures are distinct from errors yielded by the directory
 // iterator and from a directory failing to open. Acceptance is unchanged.
 #[inline]
-fn observed_walk_metadata<T>(result: io::Result<T>, stats: &mut Option<&mut WalkStats>) -> Option<T> {
+fn observed_walk_metadata<T>(
+    result: io::Result<T>,
+    stats: &mut Option<&mut WalkStats>,
+) -> Option<T> {
     match result {
         Ok(entry) => Some(entry),
         Err(_) => {
@@ -1786,19 +1789,32 @@ mod tests {
     use super::*;
     use fadda_core::{AiSuggestion, FolderClass};
 
-
     #[test]
     fn frozen_walk_metadata_failure_is_not_successful_empty_root() {
         let empty = WalkStats::default();
         let mut unavailable = WalkStats::default();
         let mut success_control = WalkStats::default();
-        assert_eq!(observed_walk_metadata(Ok(42u64), &mut Some(&mut success_control)), Some(42));
-        assert_eq!(observed_walk_metadata::<u64>(
-            Err(io::ErrorKind::PermissionDenied.into()), &mut Some(&mut unavailable)), None);
+        assert_eq!(
+            observed_walk_metadata(Ok(42u64), &mut Some(&mut success_control)),
+            Some(42)
+        );
+        assert_eq!(
+            observed_walk_metadata::<u64>(
+                Err(io::ErrorKind::PermissionDenied.into()),
+                &mut Some(&mut unavailable)
+            ),
+            None
+        );
 
         let make = |stats: &WalkStats| {
-            let mut rep = walk_observed_report(stats, "exFAT".into(), "synthetic-root".into(),
-                None, INDEX_SCHEMA_VERSION, 1);
+            let mut rep = walk_observed_report(
+                stats,
+                "exFAT".into(),
+                "synthetic-root".into(),
+                None,
+                INDEX_SCHEMA_VERSION,
+                1,
+            );
             rep.record_volume_baselines(8192, 4096, 4096, 4096, 4096);
             rep
         };
@@ -1816,16 +1832,27 @@ mod tests {
         let failure = ScanCompletenessReport::from_json(&failure.to_json()).unwrap();
         let fault_status = failure.arabic_status_line();
         let cli = failure.format_cli_report();
-        let cli_walk: Vec<_> = cli.lines().filter(|line| line.contains("Walk directory iteration errors")
-            || line.contains("Walk entry metadata errors") || line.contains("Allocation basis")).collect();
-        println!("WALK_METADATA_FROZEN clean={clean_status:?} fault={fault_status:?} cli={cli_walk:?}");
+        let cli_walk: Vec<_> = cli
+            .lines()
+            .filter(|line| {
+                line.contains("Walk directory iteration errors")
+                    || line.contains("Walk entry metadata errors")
+                    || line.contains("Allocation basis")
+            })
+            .collect();
+        println!(
+            "WALK_METADATA_FROZEN clean={clean_status:?} fault={fault_status:?} cli={cli_walk:?}"
+        );
         println!("WALK_METADATA_ACCEPTANCE empty_partial={} fault_partial={} cli_partial={} fault_ratio={}",
             clean_status.starts_with("فحص جزئي"), fault_status.starts_with("فحص جزئي"),
             cli.contains("walk coverage is partial"), fault_status.contains('%'));
         assert!(!clean_status.starts_with("فحص جزئي"));
         assert!(clean_status.contains("0 ملف"));
         assert!(clean_status.contains("التخصيص غير مقاس"));
-        assert!(fault_status.starts_with("فحص جزئي"), "entry metadata failure not accounted");
+        assert!(
+            fault_status.starts_with("فحص جزئي"),
+            "entry metadata failure not accounted"
+        );
         assert!(fault_status.contains("ملفات مرصودة: 0"));
         assert!(fault_status.contains("التخصيص غير مقاس"));
         assert!(!fault_status.contains('%'));
@@ -1833,20 +1860,29 @@ mod tests {
         assert!(cli.contains("Allocation basis: unavailable"));
     }
 
-
     #[test]
     fn walk_metadata_error_counter_is_separate_and_preserves_observed_exclusions() {
         let mut stats = WalkStats::default();
-        let observed = [Ok(5u64), Err(io::ErrorKind::PermissionDenied.into()), Ok(7),
-            Err(io::ErrorKind::NotFound.into())].into_iter()
-            .filter_map(|result| observed_walk_metadata(result, &mut Some(&mut stats)))
-            .collect::<Vec<_>>();
+        let observed = [
+            Ok(5u64),
+            Err(io::ErrorKind::PermissionDenied.into()),
+            Ok(7),
+            Err(io::ErrorKind::NotFound.into()),
+        ]
+        .into_iter()
+        .filter_map(|result| observed_walk_metadata(result, &mut Some(&mut stats)))
+        .collect::<Vec<_>>();
         assert_eq!(observed, [5, 7]);
         assert_eq!(stats.entry_metadata_errors, 2);
         assert_eq!(stats.directory_iteration_errors, 0);
         assert_eq!(stats.permission_denied_dirs, 0);
-        assert_eq!(observed_walk_entry::<u64>(Err(io::ErrorKind::PermissionDenied.into()),
-            &mut Some(&mut stats)), None);
+        assert_eq!(
+            observed_walk_entry::<u64>(
+                Err(io::ErrorKind::PermissionDenied.into()),
+                &mut Some(&mut stats)
+            ),
+            None
+        );
         assert_eq!(stats.directory_iteration_errors, 1);
         assert_eq!(stats.entry_metadata_errors, 2);
         // Synthetic already-observed non-metadata counters; no traversal or actual paths.
@@ -1857,8 +1893,14 @@ mod tests {
         stats.cloud_placeholders_skipped = 2;
         stats.cloud_placeholder_logical_bytes = 128;
         stats.hardlink_extra_names_deduped = 3;
-        let report = walk_observed_report(&stats, "exFAT".into(), "synthetic-root".into(),
-            None, INDEX_SCHEMA_VERSION, 1);
+        let report = walk_observed_report(
+            &stats,
+            "exFAT".into(),
+            "synthetic-root".into(),
+            None,
+            INDEX_SCHEMA_VERSION,
+            1,
+        );
         let report = ScanCompletenessReport::from_json(&report.to_json()).unwrap();
         assert_eq!(report.walk_entry_metadata_errors, Some(2));
         assert_eq!(report.walk_directory_iteration_errors, Some(1));
@@ -1876,15 +1918,25 @@ mod tests {
         assert!(status.contains("أخطاء قراءة خصائص المدخلات: 2"));
         assert!(status.contains("ملفات مرصودة: 2"));
         assert!(!status.contains('%'));
-        assert!(report.format_cli_report().contains("Walk entry metadata errors: 2"));
+        assert!(report
+            .format_cli_report()
+            .contains("Walk entry metadata errors: 2"));
 
         let exclusions_only = WalkStats {
-            reparse_junctions_skipped: 1, cloud_placeholders_skipped: 2,
-            cloud_placeholder_logical_bytes: 128, hardlink_extra_names_deduped: 3,
+            reparse_junctions_skipped: 1,
+            cloud_placeholders_skipped: 2,
+            cloud_placeholder_logical_bytes: 128,
+            hardlink_extra_names_deduped: 3,
             ..Default::default()
         };
-        let report = walk_observed_report(&exclusions_only, "exFAT".into(), "synthetic-root".into(),
-            None, INDEX_SCHEMA_VERSION, 1);
+        let report = walk_observed_report(
+            &exclusions_only,
+            "exFAT".into(),
+            "synthetic-root".into(),
+            None,
+            INDEX_SCHEMA_VERSION,
+            1,
+        );
         assert_eq!(report.walk_entry_metadata_errors, Some(0));
         assert_eq!(report.walk_directory_iteration_errors, Some(0));
         assert_eq!(report.permission_denied_dirs, 0);
@@ -1895,10 +1947,18 @@ mod tests {
         assert!(!report.arabic_status_line().starts_with("فحص جزئي"));
 
         stats.entry_metadata_errors = u64::MAX;
-        assert_eq!(observed_walk_metadata::<u64>(Err(io::ErrorKind::NotFound.into()),
-            &mut Some(&mut stats)), None);
+        assert_eq!(
+            observed_walk_metadata::<u64>(
+                Err(io::ErrorKind::NotFound.into()),
+                &mut Some(&mut stats)
+            ),
+            None
+        );
         assert_eq!(stats.entry_metadata_errors, u64::MAX);
-        assert_eq!(observed_walk_metadata::<u64>(Err(io::ErrorKind::NotFound.into()), &mut None), None);
+        assert_eq!(
+            observed_walk_metadata::<u64>(Err(io::ErrorKind::NotFound.into()), &mut None),
+            None
+        );
         println!("WALK_METADATA_COUNTER metadata_failures=2 iterator_failures=1 open_failures=1 accepted_observations=2 logical_bytes=12 exclusion_alias_counts_preserved=true saturation=true no_stats_path=true");
     }
 

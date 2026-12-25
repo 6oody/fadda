@@ -206,7 +206,10 @@ mod tests {
         let canonical = report.to_json();
         let legacy = canonical.replace("  \"walk_entry_metadata_errors\": 49,\n", "");
         assert_eq!(
-            project_canonical_completeness(CompletenessReportRole::LastScan, Some(legacy.as_bytes())),
+            project_canonical_completeness(
+                CompletenessReportRole::LastScan,
+                Some(legacy.as_bytes())
+            ),
             unavailable(CompletenessReportRole::LastScan)
         );
 
