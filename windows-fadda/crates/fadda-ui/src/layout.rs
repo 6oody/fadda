@@ -3806,15 +3806,10 @@ fn build_cleaner_tree_panel(
         None => "اضغط «فحص الآن» عشان تبني فهرس الملفات".into(),
     };
 
-    let crumb = if state.tree_stack.is_empty() {
-        format!("{}:\\", state.cleaner_drive)
-    } else {
-        let mut s = format!("{}:\\", state.cleaner_drive);
-        for (_, name) in &state.tree_stack {
-            s.push_str(name);
-            s.push('\\');
-        }
-        s
+    let crumb = match state.tree_stack.as_slice() {
+        [] => format!("{}:\\", state.cleaner_drive),
+        [(_, name)] => format!("{}:\\{}\\", state.cleaner_drive, name),
+        _ => format!("{}:\\…\\", state.cleaner_drive),
     };
 
     if !state.tree_stack.is_empty() {
@@ -3858,17 +3853,56 @@ fn build_cleaner_tree_panel(
         VAlign::Center,
         false,
     );
-    b.text(
-        crumb,
-        Rect::new(text_x, detail_y + 22.0, text_w, 18.0),
-        11.0,
-        TextWeight::Regular,
-        p.muted,
-        false,
-        TextAlign::Left,
-        VAlign::Center,
-        false,
-    );
+    let crumb_rect = Rect::new(text_x, detail_y + 22.0, text_w, 18.0);
+    let deep_leaf = state.tree_stack.last().filter(|_| state.tree_stack.len() > 1);
+    if let Some((_, leaf)) = deep_leaf {
+        // Elide ancestors explicitly so the current stored folder name does not
+        // compete with the length or direction of the preceding path.
+        b.text(
+            crumb,
+            Rect::new(crumb_rect.x, crumb_rect.y, 52.0, crumb_rect.h),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        let (label, rtl, ink, align) = if leaf.is_empty() {
+            ("اسم المجلد غير متاح", true, p.muted, TextAlign::Right)
+        } else {
+            (leaf.as_str(), false, p.ink, TextAlign::Left)
+        };
+        b.text(
+            label,
+            Rect::new(
+                crumb_rect.x + 56.0,
+                crumb_rect.y,
+                crumb_rect.w - 56.0,
+                crumb_rect.h,
+            ),
+            11.0,
+            TextWeight::SemiBold,
+            ink,
+            rtl,
+            align,
+            VAlign::Center,
+            false,
+        );
+    } else {
+        b.text(
+            crumb,
+            crumb_rect,
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+    }
     if unknown_files {
         b.text(
             "المجلدات فقط • ترشيحات الملفات تحتاج فحص كامل",
@@ -11733,6 +11767,110 @@ mod tests {
         let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
         build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
         assert!(draws(&b, "المعروض: 0 من 0"));
+    }
+
+    #[test]
+    fn cleaner_tree_nested_location_keeps_exact_leaf_with_abbreviated_ancestor_marker() {
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.cleaner_drive = "G".into();
+        state.tree_nodes.clear();
+        let parent = format!("parent-{}", "x".repeat(80));
+        let second = format!("مشروع-{}", "y".repeat(80));
+        let leaf = "نهائي-2026";
+        let prefix = r"G:\…\";
+        let back = UiAction::TreeGoUp;
+        for (w, detail_y) in [(352.0, 45.0), (532.0, 27.0)] {
+            state.tree_stack = vec![(10, parent.clone()), (11, second.clone()), (12, leaf.into())];
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            let text_rect = |cmds: &[DrawCmd], label: &str, direction| {
+                cmds.iter().find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, rtl, ..
+                    } if text == label && *rtl == direction => Some(*rect),
+                    _ => None,
+                })
+            };
+            let prefix_rect = Rect::new(132.0, detail_y + 22.0, 52.0, 18.0);
+            let leaf_rect = Rect::new(188.0, detail_y + 22.0, w - 202.0, 18.0);
+            assert_eq!(text_rect(&b.cmds, prefix, false), Some(prefix_rect));
+            assert_eq!(text_rect(&b.cmds, leaf, false), Some(leaf_rect));
+            assert!(prefix_rect.right() < leaf_rect.x);
+            assert!(!b.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text.contains(&parent) || text.contains(&second)
+            )));
+            let original_back = Rect::new(12.0, detail_y + 2.0, 110.0, 34.0);
+            assert_eq!(
+                b.hits
+                    .iter()
+                    .find(|hit| hit.action == back)
+                    .map(|hit| hit.rect),
+                Some(original_back)
+            );
+            assert_eq!(b.hits.len(), 1);
+
+            // Pop only the inert presentation stack; no navigation worker runs.
+            state.tree_stack.pop();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(text_rect(&b.cmds, prefix, false), Some(prefix_rect));
+            assert_eq!(text_rect(&b.cmds, &second, false), Some(leaf_rect));
+            assert!(text_rect(&b.cmds, leaf, false).is_none());
+
+            state.tree_stack.last_mut().unwrap().1.clear();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(text_rect(&b.cmds, prefix, false), Some(prefix_rect));
+            assert_eq!(
+                text_rect(&b.cmds, "اسم المجلد غير متاح", true),
+                Some(leaf_rect)
+            );
+            assert!(text_rect(&b.cmds, &second, false).is_none());
+
+            state.tree_stack.pop();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(
+                text_rect(&b.cmds, &format!("G:\\{parent}\\"), false),
+                Some(Rect::new(132.0, detail_y + 22.0, w - 146.0, 18.0))
+            );
+            assert!(text_rect(&b.cmds, prefix, false).is_none());
+            state.tree_stack.clear();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(
+                text_rect(&b.cmds, r"G:\", false),
+                Some(Rect::new(14.0, detail_y + 22.0, w - 28.0, 18.0))
+            );
+            assert!(!b.hits.iter().any(|hit| hit.action == back));
+        }
+
+        // The existing keyboard reveal remains a Back target and exposes the
+        // compact location at the same time in the completed Tree scene.
+        state.tree_stack = vec![(10, parent), (11, second), (12, leaf.into())];
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            state.set_current_scroll(0.0);
+            let initial = build_scene(&state, width, height, None, None);
+            let offset = initial.reveal_keyboard_target(&back).expect("Tree Back");
+            state.set_current_scroll(offset);
+            let scene = build_scene(&state, width, height, None, None);
+            let target = scene.keyboard_target(&back).expect("Tree Back").rect;
+            assert_eq!((target.w, target.h), (110.0, 34.0));
+            assert_eq!(target.intersect(scene.content_viewport), Some(target));
+            assert_eq!(
+                scene.hit_test(target.x + target.w / 2.0, target.y + target.h / 2.0),
+                Some(&back)
+            );
+            assert_eq!(scene.keyboard_activation(&back, false), Some(back.clone()));
+            for label in [prefix, leaf] {
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, rect, .. }
+                        if text == label && scene.content_viewport.intersect(*rect) == Some(*rect)
+                )));
+            }
+        }
     }
 
     #[test]
