@@ -2364,3 +2364,210 @@ fn measured_home_stale_or_uncertain_readouts_withhold_implicated_rows_and_hidden
     }
     println!("MEASURED_HOME_UNCERTAIN_STALE_AND_COLLAPSED_HOLD_PASS");
 }
+
+
+fn synthetic_multi_status_overview(terminal:bool)->AppState {
+    use crate::batch_scan::ScanEpoch;
+    use crate::fast_overview::{OverviewEvent,OverviewUpdate as Update,OverviewEnd,VolumeResult,UnavailableReason};
+    let mut state=AppState::new("synthetic".into(),false,false,false);
+    state.tab=ActiveTab::Overview;
+    state.fast_overview.begin().unwrap();
+    let epoch=ScanEpoch(1);
+    for update in [
+        Update::DiscoveredWithUnclassified{fixed_letters:vec![b'C',b'D',b'E',b'F',b'G'],unclassified_letters:1},
+        Update::Started(b'C'),Update::Named(b'C',"قرص نظام صناعي طويل".into()),
+        Update::VolumeDone(b'C',VolumeResult::Complete{identity_name_rows:1234,elapsed_ms:18}),
+        Update::Started(b'D'),Update::Named(b'D',"قرص بديل لنفس الوحدة".into()),
+        Update::VolumeDone(b'D',VolumeResult::AlreadyReported),
+        Update::Started(b'E'),Update::Named(b'E',"قرص مشروع صناعي".into()),
+        Update::VolumeDone(b'E',VolumeResult::Unavailable{reason:UnavailableReason::Permission,elapsed_ms:46}),
+        Update::Started(b'F'),Update::Named(b'F',"قرص بدون نهاية مؤكدة".into()),
+    ]{assert!(state.fast_overview.apply(OverviewEvent{epoch,update}));}
+    if terminal {
+        state.fast_overview.cancel();
+        assert!(state.fast_overview.apply(OverviewEvent{epoch,update:Update::End(OverviewEnd::Cancelled)}));
+    }
+    state
+}
+
+fn overview_advisory_report()->crate::profile_advisory::AdvisoryReport{
+    use crate::profile_advisory::{AdvisoryReport,ObservationRule,ProfileObservation};
+    AdvisoryReport{
+        elapsed_ms:11,omitted:3,
+        items:vec![
+            ProfileObservation{relative:r"appdata\local\temp\مجلّد صناعي".into(),rule:ObservationRule::UserTemp,files:2,logical_bytes:36_864},
+            ProfileObservation{relative:r"appdata\local\mozilla\firefox\profiles\fixture.default\cache2".into(),rule:ObservationRule::FirefoxCache,files:1,logical_bytes:4096},
+        ],
+    }
+}
+
+#[test]
+fn measured_overview_census_and_profile_logical_results_keep_read_only_scope_and_scroll() {
+    use crate::state::ThemeMode;
+    use crate::profile_advisory::AdvisoryCompletion;
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let mut ready=AppState::new("synthetic".into(),false,false,false);
+    ready.tab=ActiveTab::Overview;
+    let busy=synthetic_multi_status_overview(false);
+    let terminal=synthetic_multi_status_overview(true);
+    let mut selected=terminal.clone();
+    assert!(selected.profile_advisory.select(PathBuf::from(r"X:\Users\حساب صناعي")));
+    let mut report=selected.clone();
+    let job=report.profile_advisory.begin().unwrap();
+    assert!(report.profile_advisory.finish(AdvisoryCompletion{epoch:job.epoch,result:Ok(overview_advisory_report())}));
+    let mut revising=selected.clone();
+    revising.profile_advisory.begin().unwrap();
+    let mut stopping=selected.clone();
+    stopping.profile_advisory.begin().unwrap();
+    stopping.profile_advisory.cancel();
+    let mut failed=selected.clone();
+    let failed_job=failed.profile_advisory.begin().unwrap();
+    assert!(failed.profile_advisory.finish(AdvisoryCompletion{epoch:failed_job.epoch,result:Err(crate::profile_advisory::AdvisoryError::Unsupported)}));
+    let cases=[
+        ("ready",ready,vec![RunFastOverview,PickAdvisoryProfile],vec!["اختار حساب للمراجعة"]),
+        ("census_busy",busy,vec![CancelFastOverview,PickAdvisoryProfile],vec!["أقراص تأكد فحصها: 1","قيد الفحص: 1","في الانتظار: 1","حروف مكررة: 1","حروف لم يتحدد نوعها: 1","1234 سجل اسم وهوية","نفس وحدة تخزين قرص اكتمل عرضه بالفعل","Windows لم يسمح بالقراءة بالحساب الحالي","جارٍ التحقق من سجلات القرص","في الانتظار"]),
+        ("census_terminal",terminal,vec![RunFastOverview,PickAdvisoryProfile],vec!["توقف الفحص. تُعرض النتائج المؤكدة فقط.","توقف قبل اكتمال الفحص","لم يُفحص","1234 سجل اسم وهوية"]),
+        ("selected",selected,vec![RunFastOverview,PickAdvisoryProfile,RunProfileAdvisory],vec![r"X:\Users\حساب صناعي","ابدأ مراجعة الحساب"]),
+        ("profile_busy",revising,vec![CancelProfileAdvisory],vec![r"X:\Users\حساب صناعي","جارٍ رصد خصائص الملفات في المجلّد المختار فقط"]),
+        ("profile_stopping",stopping,vec![],vec!["جارٍ إيقاف مراجعة الحساب"]),
+        ("profile_failed",failed,vec![RunFastOverview,PickAdvisoryProfile,RunProfileAdvisory],vec!["مراجعة الحساب لم تكتمل","ملاحظات الحساب غير متاحة في الوضع ده"]),
+        ("report",report,vec![RunFastOverview,PickAdvisoryProfile,RunProfileAdvisory],vec!["2 ملاحظة للعرض فقط","3 موضع غير مُقيّم","الأحجام منطقية مرصودة","المساحة المخصّصة على القرص غير مقاسة",r"appdata\local\temp\مجلّد صناعي","36.0 KB","4.0 KB","2 ملف • حجم منطقي مرصود:"]),
+    ];
+    for (name,mut state,actions,mut wanted) in cases {
+        wanted.extend(["نظرة على الأقراص","مساران منفصلان • للقراءة فقط","الأحجام والمساحة الفعلية وترشيحات الحذف غير متاحة","من غير قراءة المحتوى أو الحذف"]);
+        for (width,height,theme) in [(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
+            state.theme=theme;
+            state.set_current_scroll(0.0);
+            assert_default_scene_exact(&mut native,&state,width,height);
+            let baseline=build_scene(&state,width,height,None,None);
+            assert_eq!(content_keyboard_order(&baseline),actions);
+            for percent in [150.0,225.0]{
+                let scale=TextScale::from_percent(percent).unwrap();
+                state.set_current_scroll(0.0);
+                let initial=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None);
+                let max=initial.scene.max_scroll;
+                let rail_scroll=initial.scene.sidebar.as_ref().unwrap().max_scroll.min(51.0);
+                let mut offset=0.0;
+                let mut seen=Vec::<UiAction>::new();
+                let mut readouts=vec![false;wanted.len()];
+                loop{
+                    state.set_current_scroll(offset);
+                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_scroll,None);
+                    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+                    let scene=&frame.scene;
+                    let cmds=transfer_content_commands(scene);
+                    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"unmeasured Overview {name} {width} {percent}");
+                    assert_eq!(scene.scroll_offset,offset);
+                    assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset,rail_scroll);
+                    assert_eq!(content_keyboard_order(scene),actions);
+                    assert!(scene.hits.iter().all(|h|!matches!(h.action,ElevateAdmin|RunAnalyze|ConfirmClean|QuarantineSelectedSmart|QuarantineTreePath(_))));
+                    assert!(rail_commands(scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text=="للقراءة فقط • بدون طلب صلاحيات")));
+                    for cmd in cmds{
+                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
+                            let run=matching_run(&frame.runs,text,*rect,*style).expect("exact complete Overview layout");
+                            assert_eq!(run.utf16_count,text.encode_utf16().count());
+                            assert!(style.full_wrap&&run.line_count>0);
+                            let ltr=matches!(run.role,TransferTextRole::OverviewPath|TransferTextRole::OverviewLetter|TransferTextRole::OverviewLogicalValue);
+                            assert_eq!(style.rtl,!ltr);
+                            if scene.content_viewport.intersect(*rect)==Some(*rect){
+                                for(i,want)in wanted.iter().enumerate(){if text.contains(*want){readouts[i]=true;}}
+                                if run.role!=TransferTextRole::OverviewAction{
+                                    assert_eq!(scene.hit_test(rect.x+rect.w/2.0,rect.y+rect.h/2.0),None,"readout must not be actionable");
+                                }
+                            }
+                        }
+                    }
+                    for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
+                        assert!(actions.contains(&hit.action));
+                        assert_eq!(scene.content_viewport.intersect(hit.rect),Some(hit.rect));
+                        assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{rect,style,..}
+                            if style.align==TextAlign::Center && style.rtl && hit.rect.intersect(*rect)==Some(*rect))));
+                        assert_eq!(scene.keyboard_activation(&hit.action,false),Some(hit.action.clone()));
+                        assert_eq!(scene.keyboard_activation(&hit.action,true),None);
+                        assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
+                        if !seen.contains(&hit.action){seen.push(hit.action.clone());}
+                    }
+                    if offset==max{break;}
+                    offset=(offset+height*0.27).min(max);
+                }
+                assert_eq!(seen,actions);
+                assert!(readouts.iter().all(|x|*x),"unreachable {name} {width} {percent} {:?}",wanted.iter().zip(&readouts).filter(|(_,seen)| !**seen).map(|(text,_)|text).collect::<Vec<_>>());
+                // Measured controls and status have an actual shared scroll
+                // seam. If a first-row band is taller than the viewport,
+                // reveal the status summary and keep all rows scrollable.
+                if name=="selected"||name=="report"||name=="profile_busy" {
+                    state.set_current_scroll(0.0);
+                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_scroll,None);
+                    let scroll=frame.scene.reveal_advisory_controls().unwrap();
+                    state.set_current_scroll(scroll);
+                    let chosen=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_scroll,None);
+                    for act in [PickAdvisoryProfile,RunProfileAdvisory,CancelProfileAdvisory]{
+                        if actions.contains(&act){assert_eq!(chosen.scene.keyboard_activation(&act,false),Some(act));}
+                    }
+                    if name!="selected"{
+                        let status_scroll=chosen.scene.reveal_advisory_status().unwrap();
+                        state.set_current_scroll(status_scroll);
+                        let shown=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail_scroll,None);
+                        let needle=if name=="report"{"المساحة المخصّصة على القرص غير مقاسة"}else{"جارٍ رصد خصائص الملفات"};
+                        assert!(transfer_content_commands(&shown.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}if text.contains(needle)&&shown.scene.content_viewport.intersect(*rect)==Some(*rect))));
+                        assert!(shown.scene.follows_advisory_status());
+                    }
+                }
+                println!("MEASURED_OVERVIEW_PASS {name} width={width} percent={percent} actions={} scroll_max={max}",actions.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_overview_uncertain_scope_and_stale_never_expose_unreviewed_actions() {
+    use crate::profile_advisory::AdvisoryCompletion;
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let mut state=synthetic_multi_status_overview(true);
+    assert!(state.profile_advisory.select(PathBuf::from(r"X:\Users\صناعي")));
+    let job=state.profile_advisory.begin().unwrap();
+    assert!(state.profile_advisory.finish(AdvisoryCompletion{epoch:job.epoch,result:Ok(overview_advisory_report())}));
+    let scale=TextScale::from_percent(225.0).unwrap();
+    for (rejected,allowed) in [
+        (Some(TransferTextRole::OverviewScope),vec![]),
+        (Some(TransferTextRole::OverviewAction),vec![]),
+        (Some(TransferTextRole::OverviewStatus),vec![PickAdvisoryProfile,RunProfileAdvisory]),
+        (Some(TransferTextRole::OverviewAdvisoryScope),vec![RunFastOverview]),
+        (Some(TransferTextRole::OverviewPath),vec![RunFastOverview]),
+        (Some(TransferTextRole::OverviewLogicalValue),vec![RunFastOverview,PickAdvisoryProfile,RunProfileAdvisory]),
+        (Some(TransferTextRole::OverviewVolumeStatus),vec![RunFastOverview,PickAdvisoryProfile,RunProfileAdvisory]),
+        (None,vec![]),
+    ]{
+        let stale=rejected.is_none();
+        let mut offset=0.0;
+        let mut reason=false;
+        loop{
+            state.set_current_scroll(offset);
+            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,rejected);
+            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+            let scene=&frame.scene;
+            assert_eq!(content_keyboard_order(scene),allowed,"scope {rejected:?}");
+            for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){assert!(allowed.contains(&hit.action));}
+            reason|=transfer_content_commands(scene).iter().any(|cmd|match cmd{
+                DrawCmd::Text{text,rect,..}=>text.contains("غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
+                DrawCmd::MeasuredTransferText{text,rect,..}=>stale&&text.contains("بدء الفحص والمراجعة غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
+                _=>false,
+            });
+            if stale{assert!(scene.hits.is_empty());}
+            if offset==scene.max_scroll{break;}
+            offset=(offset+120.0).min(scene.max_scroll);
+        }
+        assert!(reason);
+    }
+    // Scope replacement shrinks an old report and clamps measured geometry
+    // in the very next scene, with the new reviewed path only.
+    state.set_current_scroll(99999.0);
+    assert!(state.profile_advisory.select(PathBuf::from(r"Y:\Users\حساب آخر")));
+    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
+    assert_eq!(frame.scene.scroll_offset,frame.scene.max_scroll);
+    assert!(transfer_content_commands(&frame.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text==r"Y:\Users\حساب آخر")));
+    assert!(transfer_content_commands(&frame.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains(r"X:\Users\صناعي"))));
+    println!("MEASURED_OVERVIEW_STALE_SCOPE_AND_REPLACEMENT_PASS");
+}

@@ -1030,8 +1030,11 @@ impl WindowHost {
         self.text_size.enlarged() && self.state.tab == ActiveTab::Transfer
     }
 
+    fn scaled_overview_active(&self)->bool {
+        self.text_size.enlarged()&&self.state.tab==ActiveTab::Overview
+    }
     fn scaled_scene_active(&self) -> bool {
-        self.text_size.enlarged() && matches!(self.state.tab, ActiveTab::Home | ActiveTab::Transfer)
+        self.text_size.enlarged() && matches!(self.state.tab, ActiveTab::Home | ActiveTab::Transfer | ActiveTab::Overview)
     }
 
     fn interactive_scene(&self) -> Option<&Scene> {
@@ -1079,7 +1082,7 @@ impl WindowHost {
         if !self.text_size.apply(receipt) {
             return false;
         }
-        self.retire_geometry(true, self.state.tab != ActiveTab::Home);
+        self.retire_geometry(true, !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview));
         if !self.text_size.enlarged() {
             self.sidebar_scroll = 0.0;
         }
@@ -1188,7 +1191,7 @@ impl WindowHost {
             }
         }
         if self.scaled_scene_active() {
-            self.retire_geometry(true, self.state.tab != ActiveTab::Home);
+            self.retire_geometry(true, !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview));
         }
         self.invalidate();
     }
@@ -1210,7 +1213,9 @@ impl WindowHost {
             let following_advisory = overview
                 && advisory_busy
                 && matches!(ev, WorkerEvent::ProfileAdvisory(_))
-                && self.cleaner_keyboard_scene().follows_advisory_status();
+                && if self.scaled_overview_active() {
+                    self.interactive_scene().is_some_and(Scene::follows_advisory_status)
+                }else{self.cleaner_keyboard_scene().follows_advisory_status()};
             if !overview
                 && matches!(
                     ev,
@@ -1232,7 +1237,7 @@ impl WindowHost {
                         .outcome()
                         .is_some_and(|result| result.as_ref().is_ok_and(|r| !r.items.is_empty()))
                 {
-                    if let Some(scroll) = self.cleaner_keyboard_scene().reveal_advisory_status() {
+                    if let Some(scroll) = self.overview_navigation_scene().reveal_advisory_status() {
                         self.state.set_current_scroll(scroll);
                     }
                 }
@@ -1254,7 +1259,7 @@ impl WindowHost {
                         // Repair the retired keyboard target without reclaiming the
                         // viewport if the user scrolled elsewhere during the review.
                         self.keyboard_focus = self
-                            .cleaner_keyboard_scene()
+                            .overview_navigation_scene()
                             .overview_replacement_focus(&retired);
                     } else {
                         self.restore_overview_focus(&retired);
@@ -1286,7 +1291,7 @@ impl WindowHost {
         }
         if changed {
             if self.scaled_scene_active() {
-                self.retire_geometry(true, self.state.tab != ActiveTab::Home);
+                self.retire_geometry(true, !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview));
             }
             self.sync_busy_timer();
             self.invalidate();
@@ -1309,7 +1314,9 @@ impl WindowHost {
                 && matches!(
                     action,
                     UiAction::OpenHomeGoal(_) | UiAction::ToggleHomeTasks
-                ));
+                ))
+            || (self.scaled_overview_active()
+                && matches!(action,UiAction::RunFastOverview|UiAction::PickAdvisoryProfile|UiAction::RunProfileAdvisory));
         if is_measured_safety
             && !self
                 .interactive_scene()
@@ -1318,7 +1325,7 @@ impl WindowHost {
             return;
         }
         if was_scaled {
-            self.retire_geometry(true, self.state.tab != ActiveTab::Home);
+            self.retire_geometry(true, !matches!(self.state.tab, ActiveTab::Home | ActiveTab::Overview));
         }
         match action {
             UiAction::OpenHomeGoal(goal) => {
@@ -1400,8 +1407,12 @@ impl WindowHost {
                         }
                         // Keep keyboard users on the safe stop control as the page changes state.
                         if self.keyboard_focus.as_ref() == Some(&UiAction::RunFastOverview) {
-                            let scene = self.cleaner_keyboard_scene();
-                            self.focus_cleaner_target(&scene, &UiAction::CancelFastOverview);
+                            let scene = self.overview_navigation_scene();
+                            if self.scaled_overview_active() && scene.keyboard_target(&UiAction::CancelFastOverview).is_none(){
+                                self.keyboard_focus=None;
+                            }else{
+                                self.focus_cleaner_target(&scene, &UiAction::CancelFastOverview);
+                            }
                         }
                     }
                 }
@@ -1421,7 +1432,7 @@ impl WindowHost {
                     if keyboard {
                         self.restore_overview_focus(&UiAction::PickAdvisoryProfile);
                     } else if selected {
-                        let scene = self.cleaner_keyboard_scene();
+                        let scene = self.overview_navigation_scene();
                         if let Some(scroll) = scene.reveal_advisory_controls() {
                             self.state.set_current_scroll(scroll);
                         }
@@ -1439,11 +1450,15 @@ impl WindowHost {
                                 result: Err(AdvisoryError::Unsupported),
                             });
                         }
-                        let scene = self.cleaner_keyboard_scene();
+                        let scene = self.overview_navigation_scene();
                         if started
                             && self.keyboard_focus.as_ref() == Some(&UiAction::RunProfileAdvisory)
                         {
-                            self.focus_cleaner_target(&scene, &UiAction::CancelProfileAdvisory);
+                            if self.scaled_overview_active() && scene.keyboard_target(&UiAction::CancelProfileAdvisory).is_none(){
+                                self.keyboard_focus=None;
+                            }else{
+                                self.focus_cleaner_target(&scene, &UiAction::CancelProfileAdvisory);
+                            }
                         }
                         if let Some(scroll) = scene.reveal_advisory_status() {
                             self.state.set_current_scroll(scroll);
@@ -2015,13 +2030,23 @@ impl WindowHost {
         build_scene(&self.state, self.width_dip, self.height_dip, None, None)
     }
 
+    /// Geometry-only preflight after an Overview state transition. It
+    /// uses actual checked DWrite layouts at enlarged scale; does not
+    /// publish hits or authorize an action before paint succeeds.
+    fn overview_navigation_scene(&mut self)->Scene{
+        if self.scaled_overview_active(){self.prepare_scene_frame().scene}
+        else{self.cleaner_keyboard_scene()}
+    }
+
     fn restore_overview_focus(&mut self, previous: &UiAction) {
         if self.state.tab != ActiveTab::Overview {
             return;
         }
-        let scene = self.cleaner_keyboard_scene();
+        let scene = self.overview_navigation_scene();
         if let Some(action) = scene.overview_replacement_focus(previous) {
             self.focus_cleaner_target(&scene, &action);
+        }else if self.scaled_overview_active(){
+            self.keyboard_focus=None;
         }
     }
 
@@ -2208,7 +2233,7 @@ unsafe extern "system" fn wnd_proc(
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             host.dpi = new_dpi.max(96);
             if host.scaled_scene_active() {
-                host.retire_geometry(true, host.state.tab != ActiveTab::Home);
+                host.retire_geometry(true, !matches!(host.state.tab,ActiveTab::Home|ActiveTab::Overview));
             }
             if let Some(ref rt) = host.render_target {
                 rt.SetDpi(host.dpi as f32, host.dpi as f32);
@@ -3403,6 +3428,149 @@ mod tests {
             .iter()
             .all(|hit| stale.content_viewport.intersect(hit.rect).is_none()));
         println!("TRANSFER_INFORMATIONAL_HOLD_AND_STALE_FRAME_PASS");
+    }
+
+    #[test]
+    fn enlarged_overview_host_navigation_focus_scroll_and_synthetic_completion_remain_read_only() {
+        use crate::batch_scan::ScanEpoch;
+        use crate::fast_overview::{OverviewEvent,OverviewUpdate,OverviewEnd};
+        use crate::profile_advisory::{AdvisoryReport,ProfileObservation,ObservationRule,AdvisoryCompletion};
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        for percent in [150.0,225.0]{
+            let (cmd_tx,cmd_rx)=mpsc::channel();
+            let (evt_tx,evt_rx)=mpsc::channel();
+            let mut state=AppState::new("synthetic".into(),false,false,false);
+            state.tab=ActiveTab::Overview;
+            let mut host=synthetic_host(state,cmd_tx,evt_rx);
+            host.width_dip=640.0;host.height_dip=460.0;
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(TextScale::from_percent(percent).unwrap())}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.scaled_overview_active());
+            // Scroll/focus/Tab/Shift+Tab alone has no authority to start
+            // either independent read-only worker, nor open a real picker.
+            host.move_cleaner_keyboard_focus(true);
+            assert_eq!(host.keyboard_focus,Some(UiAction::PickAdvisoryProfile));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let content_scroll=host.state.current_scroll();
+            host.scroll_sidebar_by(60.0);
+            assert_eq!(host.state.current_scroll(),content_scroll);
+            assert_eq!(host.keyboard_focus,Some(UiAction::PickAdvisoryProfile));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.move_cleaner_keyboard_focus(false);
+            assert_eq!(host.keyboard_focus,Some(UiAction::RunFastOverview));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(!host.state.fast_overview.busy()&&!host.state.profile_advisory.busy());
+            host.activate_cleaner_keyboard_focus(true);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            // Exactly one explicit navigation-equivalent activation creates
+            // an inert command in this synthetic receiver. No worker exists.
+            host.activate_cleaner_keyboard_focus(false);
+            assert!(matches!(cmd_rx.try_recv(),Ok(WorkerCmd::RunFastOverview(_))));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(host.state.fast_overview.busy());
+            assert_eq!(host.keyboard_focus,Some(UiAction::CancelFastOverview));
+            assert!(host.interactive_scene().is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&UiAction::CancelFastOverview,false),Some(UiAction::CancelFastOverview));
+            host.handle_action(UiAction::CancelFastOverview);
+            assert!(host.state.fast_overview.cancelling());
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            evt_tx.send(DesktopWorkerMessage{
+                event:WorkerEvent::FastOverview(OverviewEvent{epoch:ScanEpoch(1),update:OverviewUpdate::End(OverviewEnd::Cancelled)}),
+                archive_written_prefix:None,
+            }).unwrap();
+            host.poll_worker();
+            assert!(!host.state.fast_overview.busy());
+            assert_eq!(host.keyboard_focus,Some(UiAction::RunFastOverview));
+            assert!(host.interactive_scene().is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&UiAction::RunFastOverview,false),Some(UiAction::RunFastOverview));
+
+            // Synthetic reviewed path selection, not a dialog or actual
+            // filesystem observation. Start only via checked explicit focus.
+            assert!(host.state.profile_advisory.select(PathBuf::from(r"X:\Users\حساب صناعي")));
+            host.retire_geometry(true,false);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let scene=host.interactive_scene().unwrap().clone();
+            host.focus_cleaner_target(&scene,&UiAction::RunProfileAdvisory);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert_eq!(host.interactive_scene().unwrap().keyboard_activation(&UiAction::RunProfileAdvisory,false),Some(UiAction::RunProfileAdvisory));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            host.activate_cleaner_keyboard_focus(false);
+            let job=match cmd_rx.try_recv().unwrap(){WorkerCmd::RunProfileAdvisory(job)=>job,_=>panic!("wrong explicit read-only command")};
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert_eq!(host.keyboard_focus,Some(UiAction::CancelProfileAdvisory));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let pending=host.interactive_scene().unwrap();
+            assert!(pending.follows_advisory_status());
+            let report=AdvisoryReport{elapsed_ms:11,omitted:3,items:vec![
+                ProfileObservation{relative:r"appdata\local\temp\مجلّد صناعي".into(),rule:ObservationRule::UserTemp,files:2,logical_bytes:36_864},
+                ProfileObservation{relative:r"appdata\local\mozilla\firefox\profiles\fixture.default\cache2".into(),rule:ObservationRule::FirefoxCache,files:1,logical_bytes:4096},
+            ]};
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::ProfileAdvisory(AdvisoryCompletion{epoch:job.epoch,result:Ok(report)}),archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert_eq!(host.keyboard_focus,Some(UiAction::RunProfileAdvisory));
+            assert!(host.interactive_scene().is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let done=host.interactive_scene().unwrap();
+            assert!(done.follows_advisory_status());
+            assert!(done.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}
+                if text.contains("المساحة المخصّصة على القرص غير مقاسة")&&done.content_viewport.intersect(*rect)==Some(*rect))));
+            assert!(!done.hits.iter().any(|h|matches!(h.action,UiAction::ConfirmClean|UiAction::RunAnalyze|UiAction::ElevateAdmin)));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            println!("ENLARGED_OVERVIEW_HOST_EXPLICIT_ONLY_FOCUS_AND_FOLLOW_PASS percent={percent}");
+        }
+    }
+
+    #[test]
+    fn enlarged_overview_stale_or_failed_frame_refuses_starts_but_safe_stop_remains() {
+        use super::text_size_snapshot::ProbeFailure;
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        let (cmd_tx,cmd_rx)=mpsc::channel();
+        let (_evt_tx,evt_rx)=mpsc::channel();
+        let mut state=AppState::new("synthetic".into(),false,false,false);
+        state.tab=ActiveTab::Overview;
+        let mut host=synthetic_host(state,cmd_tx,evt_rx);
+        host.width_dip=640.0;host.height_dip=460.0;
+        let scale=TextScale::from_percent(225.0).unwrap();
+        let actions=[UiAction::RunFastOverview,UiAction::PickAdvisoryProfile,UiAction::RunProfileAdvisory];
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        let epoch=host.scene_epoch;
+        let old=host.prepare_scene_frame();
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
+        assert!(!host.publish_scene_frame(epoch,old.scene,true));
+        for action in &actions{host.handle_action(action.clone());}
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().hits.is_empty());
+        for action in &actions{host.handle_action(action.clone());}
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+        for action in &actions{host.handle_action(action.clone());}
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+        for action in &actions{host.handle_action(action.clone());}
+        assert!(!host.state.fast_overview.busy()&&!host.state.profile_advisory.busy());
+        assert!(host.state.profile_advisory.profile().is_none());
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        // Escape's existing cancel path must still stop a synthetic in-flight
+        // scan even when no measured control remains actionable. No new work.
+        host.state.fast_overview.begin().unwrap();
+        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Err(ProbeFailure::Read)}));
+        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+        assert!(host.interactive_scene().unwrap().hits.is_empty());
+        host.handle_action(UiAction::CancelFastOverview);
+        assert!(host.state.fast_overview.cancelling());
+        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        println!("ENLARGED_OVERVIEW_STALE_STOP_PRESERVED_PASS");
     }
 
     #[test]
