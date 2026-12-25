@@ -515,7 +515,7 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 }
 
 pub const SAFE_PAGE_SIZE: usize = 40;
-const UNDELETE_VISIBLE_CAP: usize = 250;
+pub(crate) const UNDELETE_VISIBLE_CAP: usize = 250;
 
 /// A frozen, explicit selection from one completed GUI scan.
 #[derive(Debug, Clone, PartialEq, Eq)]

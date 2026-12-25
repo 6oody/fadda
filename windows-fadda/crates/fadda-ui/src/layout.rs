@@ -428,6 +428,7 @@ pub struct Scene {
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    recovery_preview: Option<(String, Rect)>,
     #[cfg(any(windows, test))]
     selected_recovery_source: Option<String>,
 }
@@ -612,6 +613,14 @@ impl Scene {
         Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
     }
 
+    /// Reveal the inline read-only evidence just opened for this exact ID.
+    pub(crate) fn reveal_recovery_preview(&self, id: &str) -> Option<f32> {
+        let (current, rect) = self.recovery_preview.as_ref()?;
+        if current != id { return None; }
+        let top = self.content_viewport.y + 8.0;
+        Some((self.scroll_offset + rect.y - top).clamp(0.0, self.max_scroll))
+    }
+
     /// Keyboard activation requires a current, enabled target fully inside the viewport.
     /// A repeated keydown must never activate a newly focused control.
     pub fn keyboard_activation(&self, focus: &UiAction, repeat: bool) -> Option<UiAction> {
@@ -718,11 +727,13 @@ struct Builder<'a> {
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    recovery_preview: Option<(String, Rect)>,
     transfer_measure: Option<TransferMeasure<'a>>,
     transfer_scope_ok: bool,
     home_scope_ok: bool,
     overview_scope_ok: bool,
     cleaner_scope_ok: bool,
+    recovery_scope_ok: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -739,11 +750,13 @@ impl<'a> Builder<'a> {
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
             duplicate_entry: None,
+            recovery_preview: None,
             transfer_measure: None,
             transfer_scope_ok: true,
             home_scope_ok: true,
             overview_scope_ok: true,
             cleaner_scope_ok: true,
+            recovery_scope_ok: true,
         }
     }
 
@@ -1189,7 +1202,7 @@ pub(crate) fn build_measured_scene_with_sidebar_policy<'a>(
     if scale == TextScale::from_percent(100.0).unwrap()
         || !matches!(
             state.tab,
-            ActiveTab::Transfer | ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+            ActiveTab::Transfer | ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
         )
     {
         return build_scene(state, width, height, hovered, pressed);
@@ -1331,6 +1344,10 @@ fn build_scene_at_scroll<'a>(
             let (next, ok) = cleaner_status_card(&mut b, col_x, y, col_w, gb);
             y = next;
             b.cleaner_scope_ok &= ok;
+        } else if b.transfer_measure.is_some() && state.tab == ActiveTab::Undelete {
+            let (next, ok) = recovery_status_card(&mut b, col_x, y, col_w, gb);
+            y = next;
+            b.recovery_scope_ok &= ok;
         } else {
             b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
             y += 54.0;
@@ -1427,6 +1444,7 @@ fn build_scene_at_scroll<'a>(
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
         duplicate_entry: b.duplicate_entry,
+        recovery_preview: b.recovery_preview,
         #[cfg(any(windows, test))]
         selected_recovery_source: (state.tab == ActiveTab::Undelete
             && state.undelete_subtab == UndeleteSubTab::Recovery)
@@ -1970,6 +1988,8 @@ fn build_measured_sidebar(
             p.muted,
             None,
         )
+    } else if state.tab == ActiveTab::Undelete {
+        ("مراجعة فقط • لا طلب صلاحيات في عرض النص المكبّر", None, p.card_alt, p.muted, None)
     } else if state.is_elevated {
         (
             "وضع المسؤول مفعّل",
@@ -4556,6 +4576,18 @@ fn cleaner_measure(
                 | TransferTextRole::DuplicateGroupTitle
                 | TransferTextRole::DuplicateLogicalBytes
                 | TransferTextRole::DuplicateAction
+                | TransferTextRole::RecoveryPageTitle
+                | TransferTextRole::RecoveryHeading
+                | TransferTextRole::RecoveryScope
+                | TransferTextRole::RecoveryStatus
+                | TransferTextRole::RecoverySourceLetter
+                | TransferTextRole::RecoveryName
+                | TransferTextRole::RecoveryPath
+                | TransferTextRole::RecoveryOrderedPath
+                | TransferTextRole::RecoveryExactBytes
+                | TransferTextRole::RecoveryEvidence
+                | TransferTextRole::RecoverySampleLine
+                | TransferTextRole::RecoveryAction
         ) || b.clip_rect.is_none_or(|clip| placed.rect.h <= clip.h)
     })
     .map(|placed| (placed.style, placed.rect.h))
@@ -9352,7 +9384,285 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
 const CARVED_SAVE_CAUTION_ROW_H: f32 = 40.0;
 
+
+fn recovery_status_card(b:&mut Builder<'_>,x:f32,y:f32,w:f32,status:&StatusBanner)->(f32,bool){
+    let Some((style,height))=cleaner_measure(b,TransferTextRole::RecoveryStatus,&status.text,w-28.0)else{
+        return(cleaner_unavailable(b,x,y,w),false);
+    };
+    let rect=Rect::new(x,y,w,height+12.0);
+    let(bg,fg)=b.p.tone_colors(status.tone);
+    b.fill_rounded(rect,10.0,bg);
+    b.stroke_rounded(rect,10.0,1.0,Color{a:0.35,..fg});
+    cleaner_run(b,&status.text,Rect::new(x+14.0,y+6.0,w-28.0,height),style,fg);
+    (rect.bottom()+12.0,true)
+}
+
+fn recovery_action(b:&mut Builder<'_>,x:f32,y:f32,w:f32,role:TransferTextRole,label:&str,action:UiAction,enabled:bool,accent:bool)->(f32,bool){
+    let p=b.p;
+    let Some((style,height))=cleaner_measure(b,role,label,w-24.0)else{return(cleaner_unavailable(b,x,y,w),false);};
+    let rect=Rect::new(x,y,w,(height+12.0).max(40.0));
+    if b.clip_rect.is_some_and(|clip|rect.h>clip.h||rect.w>clip.w){
+        return(cleaner_unavailable(b,x,y,w),false);
+    }
+    let fill=if !enabled{p.track}else if accent&&(b.is_hovered(&action)||b.is_pressed(&action)){p.accent_fill_hover}
+        else if accent{p.accent_fill}else if b.is_hovered(&action)||b.is_pressed(&action){p.ghost_hover}else{p.ghost_bg};
+    b.fill_rounded(rect,9.0,fill);
+    if !accent{b.stroke_rounded(rect,9.0,1.0,p.border);}
+    cleaner_run(b,label,Rect::new(x+12.0,y+(rect.h-height)/2.0,w-24.0,height),style,
+        if !enabled{p.muted}else if accent{Color::WHITE}else{p.ink});
+    cleaner_action_hit(b,rect,action,enabled);
+    (rect.bottom()+8.0,true)
+}
+
+fn recovery_path_rows(label:&str,raw:&str,p:Palette)->Vec<(TransferTextRole,String,Color)>{
+    use TransferTextRole::*;
+    let mut rows=vec![(RecoveryHeading,label.into(),p.ink),(RecoveryPath,path_display(raw),p.ink)];
+    if let Some(order)=ordered_path_display(raw).filter(|v|v.contains('\n')){
+        rows.push((RecoveryEvidence,"مكونات المسار بالترتيب من الجذر، كل سطر جزء متتابع:".into(),p.muted));
+        rows.push((RecoveryOrderedPath,order,p.muted));
+    }
+    rows
+}
+
+fn recovery_readout(b:&mut Builder<'_>,x:f32,y:f32,w:f32,label:&str,value:&str,path:bool)->f32{
+    let p=b.p;
+    if value.is_empty(){return cleaner_heading(b,x,y,w,TransferTextRole::RecoveryStatus,"التفاصيل غير متاحة.",p.warning_fg).0;}
+    let rows=if path{recovery_path_rows(label,value,p)}else{vec![
+        (TransferTextRole::RecoveryHeading,label.into(),p.ink),
+        (TransferTextRole::RecoveryEvidence,path_display(value),p.ink),
+    ]};
+    cleaner_stacked_card(b,x,y,w,&rows,false).0
+}
+
+fn build_measured_recovery_preview(b:&mut Builder<'_>,entry:&fadda_undelete::DeletedFileEntry,x:f32,mut y:f32,w:f32)->f32{
+    use TransferTextRole::*;
+    use fadda_undelete::PayloadLocation;
+    let p=b.p;
+    let start=y;
+    let (next,title_ok)=cleaner_heading(b,x,y,w,RecoveryHeading,"معاينة دليل الفحص (من النتيجة فقط)",p.ink);y=next;
+    let(next,name_ok)=cleaner_heading(b,x,y,w,RecoveryName,&path_display(&entry.name),p.ink);y=next;
+    if title_ok&&name_ok{
+        b.recovery_preview=Some((entry.id.clone(),Rect::new(x,start,w,y-start)));
+    }
+    y=cleaner_heading(b,x,y,w,RecoveryEvidence,"دليل مخزّن في نتيجة الفحص؛ لا نفتح الملف ولا نقارن بالأصل.",p.muted).0;
+    match &entry.payload{
+        PayloadLocation::Resident(bytes)=>{
+            if bytes.is_empty(){
+                y=cleaner_heading(b,x,y,w,RecoveryEvidence,"مفيش عيّنة بايتات للعرض.",p.muted).0;
+            }else{
+                let(n,ok)=cleaner_heading(b,x,y,w,RecoveryEvidence,
+                    &format!("عيّنة ضمن النتيجة: {} من {} بايت. حد المعاينة 160 بايت.",bytes.len().min(160),bytes.len()),p.muted);
+                y=n;
+                if ok{
+                    // Exact existing byte cap; one measured line at a time.
+                    // No filesystem/reader or new source access.
+                    for line in fadda_undelete::format_hex_preview(bytes,160).lines(){
+                        y=cleaner_heading(b,x,y,w,RecoverySampleLine,line,p.ink).0;
+                    }
+                }
+            }
+        }
+        PayloadLocation::DataRuns(runs)=>{
+            y=cleaner_heading(b,x,y,w,RecoveryEvidence,&format!("امتدادات بيانات مبلّغ عنها: {}. لا توجد هنا عيّنة من محتواها.",runs.len()),p.muted).0;
+        }
+        PayloadLocation::CarvedSpan{byte_length,..}=>{
+            y=cleaner_heading(b,x,y,w,RecoveryEvidence,"دليل توقيع محتمل؛ طول المقطع المقدّر فقط. حجم واسم ومسار الملف الأصلي غير معروفة.",p.muted).0;
+            y=cleaner_heading(b,x,y,w,RecoveryExactBytes,&format!("{byte_length} B"),p.ink).0;
+        }
+        PayloadLocation::Missing=>{
+            y=cleaner_heading(b,x,y,w,RecoveryEvidence,"لا تتوفر بيانات قابلة للمعاينة.",p.muted).0;
+        }
+    }
+    y
+}
+
+fn build_measured_recovery_tab(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+    use TransferTextRole::*;
+    use fadda_undelete::PayloadLocation;
+    let p=b.p;
+    let fresh=b.transfer_measure.as_ref().is_some_and(|ctx|ctx.allow_safety_actions);
+    let (next,title_ok)=cleaner_heading(b,x,y,w,RecoveryPageTitle,"استعادة المحذوف",p.ink);y=next;
+    let(next,scope_ok)=cleaner_heading(b,x,y,w,RecoveryScope,
+        "مراجعة بيانات نتيجة الفحص فقط في عرض النص المكبّر. لا يبدأ فحص ولا حفظ ولا طلب صلاحيات من هنا.",p.muted);y=next;
+    let common=fresh&&title_ok&&scope_ok&&b.recovery_scope_ok;
+    if !fresh{
+        y=cleaner_heading(b,x,y,w,RecoveryStatus,"حجم النص غير مؤكّد. الاختيار والتحكم غير متاحين مؤقتًا.",p.warning_fg).0;
+    }
+    for sub in UndeleteSubTab::ALL{
+        let label=if sub==UndeleteSubTab::Recovery{"استعادة الملفات"}else{sub.label_ar()};
+        let active=state.undelete_subtab==sub;
+        let caption=if active{format!("{label} • التبويب الحالي")}else{label.to_owned()};
+        y=recovery_action(b,x,y,w,RecoveryAction,&caption,UiAction::SetUndeleteSubTab(sub),common,active).0;
+    }
+    if state.undelete_subtab!=UndeleteSubTab::Recovery{
+        return cleaner_heading(b,x,y,w,RecoveryStatus,
+            "مراجعة النص المكبّر لهذا التبويب لسه غير مكتملة. لا يبدأ فحص أو إنشاء نسخة من هنا.",p.warning_fg).0;
+    }
+    let(next,source_ok)=cleaner_heading(b,x,y,w,RecoveryHeading,"١. المصدر ونطاق الفحص",p.ink);y=next;
+    let(next,choice_ok)=cleaner_heading(b,x,y,w,RecoveryScope,
+        "اختيار حرف مصدر مختلف يمسح المراجعة السابقة، وقد يغيّر اقتراح وجهة الحفظ. الحرف وحده مش دليل على هوية القرص.",p.muted);y=next;
+    let selected_label=format!("{}:",state.undelete_source_drive);
+    let(next,selected_ok)=cleaner_heading(b,x,y,w,RecoverySourceLetter,&selected_label,p.ink);y=next;
+    let loaded=state.drives_loaded&&!state.drives_busy;
+    let valid_letter=|letter:&str|letter.len()==1&&letter.as_bytes()[0].is_ascii_alphabetic();
+    let mut seen=std::collections::BTreeSet::new();
+    let selected_listed=state.drives.iter().any(|d|valid_letter(&d.letter)&&d.letter.eq_ignore_ascii_case(&state.undelete_source_drive));
+    let source_message=if !loaded{
+        "قائمة حروف الأقراص الحالية غير مؤكدة. لا تختار من قائمة افتراضية."
+    }else if !selected_listed{
+        "الحرف المحدد غير موجود في آخر قائمة وصلت لنا. مفيش دليل على مصدر متصل."
+    }else{
+        "الحروف من آخر قائمة أقراص وصلت لنا؛ لا تثبت هوية القرص."
+    };
+    let(next,list_ok)=cleaner_heading(b,x,y,w,RecoveryStatus,source_message,p.muted);y=next;
+    for drive in &state.drives{
+        if !valid_letter(&drive.letter)||!seen.insert(drive.letter.to_ascii_uppercase()){continue;}
+        let active=drive.letter.eq_ignore_ascii_case(&state.undelete_source_drive);
+        let marker_ok=if active{let(next,ok)=cleaner_heading(b,x,y,w,RecoveryEvidence,"حرف المصدر المحدد في القائمة",p.ink);y=next;ok}else{true};
+        y=recovery_action(b,x,y,w,RecoverySourceLetter,&format!("{}:",drive.letter),UiAction::SelectUndeleteSource(drive.letter.clone()),
+            common&&source_ok&&choice_ok&&selected_ok&&list_ok&&marker_ok&&loaded&&!state.undelete_busy(),active).0;
+    }
+    y=cleaner_heading(b,x,y,w,RecoveryScope,"فحص سريع: يبحث عن آثار الملفات في سجلات نظام الملفات؛ البيانات قد تكون ناقصة أو غير مؤكدة.",p.ink).0;
+    y=cleaner_heading(b,x,y,w,RecoveryScope,"فحص أعمق: يبحث عن تواقيع ومقاطع محتملة؛ الاسم والمسار الأصلي والحجم الأصلي غير معروفة. استعادة بعد الفورمات غير مدعومة.",p.ink).0;
+    y=cleaner_heading(b,x,y,w,RecoveryStatus,"بدء الفحص السريع والأعمق وقراءة القرص الخام غير متاحين في عرض النص المكبّر.",p.warning_fg).0;
+    if state.undelete_busy(){
+        let (label,frozen)=match state.undelete_activity.as_ref(){
+            Some(UndeleteActivity::Scan{source_drive})=>("طلب فحص القرص للقراءة فقط قيد المعالجة",Some((format!("{source_drive}:"),false))),
+            Some(UndeleteActivity::Save{destination})=>("طلب حفظ الملفات المختارة قيد المعالجة",destination.to_str().map(|s|(s.to_owned(),true))),
+            Some(UndeleteActivity::ByteBackup{source_drive})=>("طلب إنشاء صورة خام قيد المعالجة",Some((format!("{source_drive}:"),false))),
+            Some(UndeleteActivity::DiskHealth)=>("طلب قراءة مؤشرات القرص قيد المعالجة",None),
+            Some(UndeleteActivity::VaultSnapshot)=>("طلب نسخ للخزنة قيد المعالجة",None),
+            _=>("عملية أخرى قيد المعالجة",None),
+        };
+        y=cleaner_heading(b,x,y,w,RecoveryStatus,label,p.ink).0;
+        if let Some((value,path))=frozen{
+            if path { y=recovery_readout(b,x,y,w,"النطاق الثابت للطلب الجاري",&value,true); }
+            else { y=cleaner_heading(b,x,y,w,RecoveryHeading,"النطاق الثابت للطلب الجاري",p.ink).0; y=cleaner_heading(b,x,y,w,RecoverySourceLetter,&value,p.ink).0; }
+        }else if matches!(state.undelete_activity,Some(UndeleteActivity::Save{..})){
+            y=cleaner_heading(b,x,y,w,RecoveryStatus,"تعذّر عرض وجهة الطلب بدقة.",p.warning_fg).0;
+        }
+        return cleaner_heading(b,x,y,w,RecoveryScope,"النتائج السابقة والاختيارات مخفية لحد انتهاء العملية.",p.muted).0;
+    }
+    let mut status_ok=true;
+    if let Some(status)=state.undelete_status.as_ref().filter(|_|state.undelete_report.is_none()||state.scoped_undelete_report().is_some()){
+        let(next,ok)=recovery_status_card(b,x,y,w,status);y=next;status_ok&=ok;
+        if let Some(details)=state.visible_recovery_save_details(){
+            if let Some(error)=&details.first_error{y=recovery_readout(b,x,y,w,"سبب تعذّر الحفظ",error,false);}
+            if let Some(name)=&details.single_saved_name{
+                y=cleaner_heading(b,x,y,w,RecoveryHeading,"اسم النسخة المحفوظة كما سُجّل",p.ink).0;
+                y=cleaner_heading(b,x,y,w,RecoveryName,&path_display(name),p.ink).0;
+            }
+            if let Some(destination)=&details.destination{
+                if let Some(raw)=destination.to_str(){y=recovery_readout(b,x,y,w,"المجلد الذي اخترته للطلب السابق (ليس إثباتًا لمحتوى النسخة)",raw,true);}
+                else{y=cleaner_heading(b,x,y,w,RecoveryStatus,"تعذّر عرض وجهة الطلب السابق بدقة.",p.warning_fg).0;}
+            }
+        }
+    }
+    let(next,results_ok)=cleaner_heading(b,x,y,w,RecoveryHeading,"٢. مراجعة نتائج الفحص",p.ink);y=next;
+    let Some(report)=state.scoped_undelete_report()else{
+        let text=if state.undelete_report.is_some(){"نتيجة متاحة لحرف مصدر مختلف؛ لم تُعرض."}
+            else if state.undelete_status.as_ref().is_some_and(|s|s.tone==StatusTone::Error){"نتائج الفحص مش متاحة للعرض."}
+            else{"لسه مفيش نتيجة فحص لحرف المصدر الحالي."};
+        return cleaner_heading(b,x,y,w,RecoveryStatus,text,p.muted).0;
+    };
+    let (next,method_ok)=cleaner_heading(b,x,y,w,RecoveryScope,
+        match report.scan_source{
+            ScanSource::QuickMft=>"نوع النتيجة: فحص سريع. آثار الاسم والمسار والحجم المبلّغ عنها مش إثباتًا للأصل.",
+            ScanSource::DeepCarve=>"نوع النتيجة: فحص أعمق (مقاطع محتملة). الحجم والاسم والمسار الأصلي غير معروفة.",
+        },p.muted);y=next;
+    let(note,coverage_ok)=cleaner_heading(b,x,y,w,RecoveryEvidence,
+        if report.scope_note_ar.is_empty(){"حدود الفحص غير مسجّلة."}else{&report.scope_note_ar},p.muted);y=note;
+    let(next,counts_ok)=cleaner_heading(b,x,y,w,RecoveryStatus,
+        &format!("وحدات الفحص المبلّغ عنها: {} • محتملة: {} • جزئية أو غير مؤكّدة: {} • غير متاحة: {}. اكتمال الفحص وأصالة المحتوى غير مؤكّدين.",
+            report.records_or_clusters_scanned,report.recoverable_count,report.partial_count,report.unrecoverable_count),p.muted);y=next;
+    let enabled=common&&status_ok&&results_ok&&method_ok&&coverage_ok&&counts_ok;
+    for filter in UndeleteCategoryFilter::ALL{
+        let active=state.undelete_filter==filter;
+        let label=if active{format!("{} • التصنيف الحالي",filter.label_ar())}else{filter.label_ar().to_owned()};
+        y=recovery_action(b,x,y,w,RecoveryAction,&label,UiAction::SetUndeleteFilter(filter),enabled,active).0;
+    }
+    let visible=state.visible_undelete_entries().collect::<Vec<_>>();
+    let selected=visible.iter().filter(|file|state.selected_undelete_ids.contains(&file.id)).count();
+    let cap=crate::state::UNDELETE_VISIBLE_CAP;
+    let (next,count_ok)=cleaner_heading(b,x,y,w,RecoveryStatus,
+        &format!("للمراجعة: {} مرشّح{} • المختار من المعروض: {selected}",visible.len(),if visible.len()==cap{" (حد العرض)"}else{""}),p.ink);y=next;
+    y=cleaner_heading(b,x,y,w,RecoveryScope,"الاختيار للمراجعة فقط. اختيار وجهة الحفظ والحفظ غير متاحين في عرض النص المكبّر؛ لا يُثبت الحرف أن الوجهة على قرص آخر.",p.warning_fg).0;
+    y=recovery_readout(b,x,y,w,"مجلد الحفظ المقترح حاليًا (غير معتمد في هذا العرض)",&state.undelete_dest_dir,true);
+    if let Some(notice)=state.undelete_picker_notice{y=cleaner_heading(b,x,y,w,RecoveryStatus,notice,p.warning_fg).0;}
+    if visible.is_empty(){
+        let message=if state.undelete_filter!=UndeleteCategoryFilter::All&&state.undelete_entries_for_filter(UndeleteCategoryFilter::All).next().is_some(){
+            "مفيش نتائج للتصنيف ده. جرّب «الكل»."
+        }else if !report.files.is_empty()||report.recoverable_count>0||report.partial_count>0||report.unrecoverable_count>0{
+            "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة."
+        }else{"مفيش نتائج معروضة. اكتمال الفحص مش مؤكّد."};
+        return cleaner_heading(b,x,y,w,RecoveryStatus,message,p.muted).0;
+    }
+    let mut ids=visible.iter().map(|file|(file.id.as_str(),0usize)).collect::<std::collections::BTreeMap<_,_>>();
+    for entry in &report.files{
+        if entry.source_drive.eq_ignore_ascii_case(&state.undelete_source_drive){
+            if let Some(count)=ids.get_mut(entry.id.as_str()) { *count=(*count+1).min(2); }
+        }
+    }
+    let mut all_ok=enabled&&count_ok;
+    for file in visible.iter().copied(){
+        if file.scan_source!=report.scan_source{
+            y=cleaner_heading(b,x,y,w,RecoveryStatus,"مرشّح من نوع فحص مختلف؛ لم تُعرض بياناته أو اختيارُه.",p.warning_fg).0;
+            all_ok=false;continue;
+        }
+        let deep=file.scan_source==ScanSource::DeepCarve;
+        let checked=state.selected_undelete_ids.contains(&file.id);
+        let id_ok=!file.id.is_empty()&&ids.get(file.id.as_str())==Some(&1)&&!file.name.trim().is_empty()&&(!deep||file.original_path.is_none());
+        let name=path_display(&file.name);
+        let mut rows=vec![
+            (RecoveryEvidence,if deep{"اسم تحليلي للمقطع؛ الاسم الأصلي غير معروف."}else{"اسم مرصود من آثار الفحص السريع؛ الاسم الأصلي غير مؤكّد."}.into(),p.muted),
+            (RecoveryName,name.clone(),p.ink),
+        ];
+        if !deep{
+            if let Some(path)=file.original_path.as_deref().filter(|v|!v.is_empty()){
+                rows.extend(recovery_path_rows("مسار مرصود أو معاد بناؤه؛ المسار الأصلي غير مؤكّد",path,p));
+            }else{rows.push((RecoveryEvidence,"المسار الأصلي غير معروف.".into(),p.muted));}
+        }else{
+            rows.push((RecoveryEvidence,"المسار الأصلي غير معروف؛ لا نعرض المقطع كملف أصلي.".into(),p.muted));
+        }
+        rows.extend([
+            (RecoveryEvidence,if deep{"طول المقطع المبلّغ عنه (تقديري؛ الحجم الأصلي غير معروف)"}else{"الحجم المنطقي المبلّغ عنه (مش عدد بايتات محفوظة)"}.into(),p.muted),
+            (RecoveryExactBytes,format!("{} B • {}",file.size_bytes,format_bytes_human(file.size_bytes)),p.ink),
+            (RecoveryEvidence,match file.recoverability{
+                Recoverability::Recoverable if deep=>"مقطع غير مؤكّد؛ مش دليل على الملف الأصلي.",
+                Recoverability::Recoverable=>"استرجاع محتمل؛ بلا ضمان لسلامة المحتوى.",
+                Recoverability::PartiallyOverwritten=>"جزئي أو غير مؤكّد؛ لا نثبت مقدار التلف.",
+                Recoverability::Unrecoverable=>"غير متاح للحفظ من نتائج الفحص.",
+            }.into(),p.warning_fg),
+            (RecoveryEvidence,match &file.payload{
+                PayloadLocation::Resident(bytes)if !bytes.is_empty()=>"عيّنة بايتات موجودة ضمن النتيجة، مش إثبات لمحتوى الملف الأصلي.",
+                PayloadLocation::Resident(_)=>"مفيش عيّنة بايتات للعرض.",
+                PayloadLocation::DataRuns(_)=>"معلومات مواقع بيانات فقط، من غير قراءة المحتوى هنا.",
+                PayloadLocation::CarvedSpan{..}=>"معلومات عن مقطع محتمل، مش إثبات لمحتوى الملف الأصلي.",
+                PayloadLocation::Missing=>"لا تتوفر بيانات قابلة للمعاينة.",
+            }.into(),p.muted),
+            (RecoveryEvidence,if file.note_ar.is_empty(){"مفيش تفاصيل إضافية مسجّلة.".into()}else{file.note_ar.clone()},p.muted),
+            (RecoveryStatus,if checked{"مختار للمراجعة فقط"}else{"مش مختار للمراجعة"}.into(),if checked{p.accent_ink}else{p.muted}),
+        ]);
+        if !id_ok{rows.push((RecoveryStatus,"هوية المرشّح أو مساره غير متّسقين. الاختيار والمعاينة غير متاحين.".into(),p.warning_fg));}
+        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,checked);y=next;
+        let usable=enabled&&count_ok&&rect.is_some()&&id_ok;
+        if rect.is_none(){all_ok=false;continue;}
+        let(next,choose_ok)=recovery_action(b,x,y,w,RecoveryAction,&format!("{}: {name}",if checked{"ألغِ اختيار المرشّح"}else{"اختار المرشّح للمراجعة"}),UiAction::ToggleUndeleteSelect(file.id.clone()),usable,checked);y=next;
+        let open=state.undelete_preview_id.as_deref()==Some(file.id.as_str());
+        let(next,preview_ok)=recovery_action(b,x,y,w,RecoveryAction,&format!("{}: {name}",if open{"إغلاق دليل الفحص"}else{"معاينة دليل الفحص"}),UiAction::ToggleUndeletePreview(file.id.clone()),usable,false);y=next;
+        all_ok&=usable&&choose_ok&&preview_ok;
+        if open&&rect.is_some()&&id_ok&&preview_ok{
+            y=build_measured_recovery_preview(b,file,x,y,w);
+        }
+    }
+    y=recovery_action(b,x,y,w,RecoveryAction,
+        if selected==visible.len(){"إلغاء تحديد المعروض"}else{"حدد المعروض للمراجعة"},
+        UiAction::ToggleUndeleteSelectAll,all_ok,false).0;
+    y
+}
+
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    if b.transfer_measure.is_some() { return build_measured_recovery_tab(b, state, x, y, w); }
     let p = b.p;
     y = build_page_header(
         b,

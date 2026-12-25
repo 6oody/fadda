@@ -4499,3 +4499,239 @@ fn measured_duplicates_failed_scope_path_action_and_stale_receipt_withhold_actio
         assert!(fallback, "{role:?} {stale}");
     }
 }
+
+
+pub(super) fn synthetic_recovery_state(deep:bool)->AppState{
+    use crate::state::{archive_test_drive,UndeleteSubTab};
+    use fadda_undelete::{DeletedFileEntry,PayloadLocation,Recoverability,ScanSource,UndeleteScanReport};
+    let mut state=AppState::new("synthetic".into(),false,false,false);
+    state.tab=ActiveTab::Undelete;
+    state.undelete_subtab=UndeleteSubTab::Recovery;
+    state.apply_drives(vec![archive_test_drive("C"),archive_test_drive("D")],true);
+    state.undelete_source_drive="C".into();
+    state.undelete_dest_dir=r"D:\Synthetic\وجهة\مجلد".into();
+    let scan_source=if deep{ScanSource::DeepCarve}else{ScanSource::QuickMft};
+    let entry=|id:&str,name:&str,category:&str,size:u64,path:Option<&str>,payload:PayloadLocation,recoverability|DeletedFileEntry{
+        id:id.into(),source_drive:"C".into(),mft_record:if deep{None}else{Some(48)},
+        name:name.into(),original_path:path.map(str::to_owned),extension:"bin".into(),category:category.into(),size_bytes:size,
+        modified_unix_secs:0,scan_source,recoverability,total_clusters:0,overwritten_clusters:0,
+        note_ar:"دليل صناعي محدود، لا يوجد تحقق من الأصل.".into(),payload
+    };
+    let mut files=if deep{
+        vec![
+            entry("carved","carved_fixture.pdf","document",765432,None,PayloadLocation::CarvedSpan{cluster_offset:20,byte_length:765432},Recoverability::Recoverable),
+            entry("deep-uncertain","carved_uncertain.jpg","image",42,None,PayloadLocation::Missing,Recoverability::PartiallyOverwritten),
+        ]
+    }else{
+        vec![
+            entry("resident","ليلى-مريم.pdf","document",321,Some(r"C:\Synthetic\ليلى\مريم\ملف.pdf"),PayloadLocation::Resident((0..200).map(|i|i as u8).collect()),Recoverability::Recoverable),
+            entry("uncertain","unknown.jpg","image",98765,None,PayloadLocation::Missing,Recoverability::PartiallyOverwritten),
+            entry("runs","مستند.docx","Documents",12345678,Some(r"C:\Synthetic\أحمد\مستند.docx"),PayloadLocation::DataRuns(vec![(20,9)]),Recoverability::Recoverable),
+        ]
+    };
+    let mut foreign=files[0].clone();
+    foreign.id="foreign".into();foreign.name="FOREIGN_SENTINEL.bin".into();foreign.source_drive="D".into();files.push(foreign);
+    let mut excluded=files[0].clone();
+    excluded.id="unrecoverable".into();excluded.name="UNRECOVERABLE_SENTINEL.bin".into();excluded.recoverability=Recoverability::Unrecoverable;files.push(excluded);
+    state.undelete_report=Some(UndeleteScanReport{
+        drive_letter:"C".into(),scan_source,elapsed_ms:12,records_or_clusters_scanned:99,
+        recoverable_count:3,partial_count:1,unrecoverable_count:1,files,
+        scope_note_ar:"نطاق صناعي محدود؛ لم يُقرأ أي قرص في هذا الاختبار.".into(),
+    });
+    state
+}
+
+#[test]
+fn measured_recovery_source_scope_candidates_and_in_memory_preview_are_reachable() {
+    use crate::state::{ThemeMode,UndeleteActivity,UndeleteCategoryFilter,UndeleteSubTab};
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let mut quick=synthetic_recovery_state(false);
+    quick.selected_undelete_ids.insert("resident".into());
+    quick.undelete_preview_id=Some("resident".into());
+    let mut deep=synthetic_recovery_state(true);
+    deep.undelete_preview_id=Some("carved".into());
+    let mut empty=quick.clone();empty.undelete_report=None;empty.selected_undelete_ids.clear();empty.undelete_preview_id=None;
+    let mut pending_scan=quick.clone();pending_scan.undelete_activity=Some(UndeleteActivity::Scan{source_drive:"D".into()});
+    let mut pending_save=quick.clone();pending_save.undelete_activity=Some(UndeleteActivity::Save{destination:PathBuf::from(r"E:\Synthetic\وجهة ثابتة\نسخ")});
+    let mut other=quick.clone();other.undelete_report.as_mut().unwrap().drive_letter="Z".into();
+    let mut filtered=quick.clone();filtered.undelete_filter=UndeleteCategoryFilter::Audio;
+    let mut missing=empty.clone();missing.drives.clear();missing.drives_loaded=false;missing.drives_busy=true;
+    let mut held=quick.clone();held.undelete_subtab=UndeleteSubTab::DiskHealth;
+    for(name,mut state,wanted)in[
+        ("quick",quick,vec!["نوع النتيجة: فحص سريع","للمراجعة: 3 مرشّح","321 B","98765 B","12345678 B","المسار الأصلي غير معروف","جزئي أو غير مؤكّد؛ لا نثبت مقدار التلف","مختار للمراجعة فقط","عيّنة ضمن النتيجة: 160 من 200 بايت","مجلد الحفظ المقترح حاليًا"]),
+        ("deep",deep,vec!["نوع النتيجة: فحص أعمق","للمراجعة: 2 مرشّح","765432 B","42 B","اسم تحليلي للمقطع؛ الاسم الأصلي غير معروف","طول المقطع المبلّغ عنه","دليل توقيع محتمل","المسار الأصلي غير معروف"]),
+        ("empty",empty,vec!["لسه مفيش نتيجة فحص"]),
+        ("pending_scan",pending_scan,vec!["طلب فحص القرص للقراءة فقط قيد المعالجة","النطاق الثابت للطلب الجاري","D:","النتائج السابقة والاختيارات مخفية"]),
+        ("pending_save",pending_save,vec!["طلب حفظ الملفات المختارة قيد المعالجة","النطاق الثابت للطلب الجاري",r"E:\Synthetic\وجهة ثابتة\نسخ","النتائج السابقة والاختيارات مخفية"]),
+        ("mismatched",other,vec!["نتيجة متاحة لحرف مصدر مختلف"]),
+        ("filter_empty",filtered,vec!["للمراجعة: 0 مرشّح","مفيش نتائج للتصنيف ده"]),
+        ("missing_census",missing,vec!["قائمة حروف الأقراص الحالية غير مؤكدة","لا تختار من قائمة افتراضية"]),
+        ("held",held,vec!["مراجعة النص المكبّر لهذا التبويب لسه غير مكتملة"]),
+    ]{
+        let mut allowed=UndeleteSubTab::ALL.iter().copied().map(SetUndeleteSubTab).collect::<Vec<_>>();
+        let recovery=state.undelete_subtab==UndeleteSubTab::Recovery;
+        if recovery&&!state.undelete_busy()&&state.drives_loaded&&!state.drives_busy{
+            allowed.extend([SelectUndeleteSource("C".into()),SelectUndeleteSource("D".into())]);
+        }
+        let current=recovery&&!state.undelete_busy()&&state.scoped_undelete_report().is_some();
+        if current{
+            allowed.extend(UndeleteCategoryFilter::ALL.into_iter().map(SetUndeleteFilter));
+            let files=state.visible_undelete_entries().collect::<Vec<_>>();
+            if !files.is_empty(){allowed.push(ToggleUndeleteSelectAll);}
+            for file in files{
+                allowed.push(ToggleUndeleteSelect(file.id.clone()));
+                allowed.push(ToggleUndeletePreview(file.id.clone()));
+            }
+        }
+        for(width,height,theme)in[(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
+            state.theme=theme;state.set_current_scroll(0.0);
+            assert_default_scene_exact(&mut native,&state,width,height);
+            let baseline=build_scene(&state,width,height,None,None);
+            let keyboard=content_keyboard_order(&baseline).into_iter().filter(|a|allowed.contains(a)).collect::<Vec<_>>();
+            for percent in [150.0,225.0]{
+                let scale=TextScale::from_percent(percent).unwrap();
+                let mut offset=0.0;
+                let mut seen=Vec::new();
+                let mut words=vec![false;wanted.len()];
+                let mut scope=[false;3];
+                let mut rail=None;
+                let expected_hex=if name=="quick"{
+                    Some(fadda_undelete::format_hex_preview(&(0..200).map(|i|i as u8).collect::<Vec<_>>(),160).lines().map(str::to_owned).collect::<Vec<_>>())
+                }else{None};
+                let mut hex_seen=vec![false;expected_hex.as_ref().map_or(0,Vec::len)];
+                let mut ordered=false;
+                loop{
+                    state.set_current_scroll(offset);
+                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,47.0,None);
+                    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+                    let scene=&frame.scene;
+                    assert_eq!(*rail.get_or_insert(scene.sidebar.as_ref().unwrap().scroll_offset),scene.sidebar.as_ref().unwrap().scroll_offset);
+                    assert_eq!(content_keyboard_order(scene),keyboard,"{name} {width} {percent}");
+                    let cmds=transfer_content_commands(scene);
+                    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"unmeasured {name} {width} {percent}");
+                    assert!(!scene.hits.iter().any(|h|matches!(h.action,RunUndeleteQuick|RunUndeleteDeep|RunUndeleteRecover|PickUndeleteFolder|QuickSetUndeleteDestDrive(_)|ElevateAdmin|RefreshDiskHealth|RunVaultSnapshot|RunByteBackup)));
+                    for cmd in cmds{
+                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
+                            let run=matching_run(&frame.runs,text,*rect,*style).expect("complete recovery text");
+                            assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
+                            if matches!(run.role,TransferTextRole::RecoverySourceLetter|TransferTextRole::RecoveryName|TransferTextRole::RecoveryPath|TransferTextRole::RecoveryOrderedPath|TransferTextRole::RecoveryExactBytes|TransferTextRole::RecoverySampleLine){assert!(!style.rtl);}
+                            assert!(!text.contains("FOREIGN_SENTINEL")&&!text.contains("UNRECOVERABLE_SENTINEL"));
+                            if !current{assert!(!text.contains("للمراجعة:")&&!text.contains("321 B")&&!text.contains("765432 B")&&!text.contains("عيّنة ضمن النتيجة:"));}
+                            if cleaner_contains_exact(scene.content_viewport,*rect){
+                                for(i,want)in wanted.iter().enumerate(){words[i]|=text.contains(*want);}
+                                scope[0]|=text.contains("لا يبدأ فحص ولا حفظ");
+                                scope[1]|=text.contains("فحص سريع: يبحث");
+                                scope[2]|=text.contains("استعادة بعد الفورمات غير مدعومة");
+                                if let Some(expected)=&expected_hex{
+                                    for(i,line)in expected.iter().enumerate(){hex_seen[i]|=run.role==TransferTextRole::RecoverySampleLine&&text==line;}
+                                }
+                                if name=="quick"{
+                                    let path=r"C:\Synthetic\ليلى\مريم\ملف.pdf";
+                                    ordered|=run.role==TransferTextRole::RecoveryOrderedPath&&text==&crate::transfer_text_flow::ordered_path_display(path).unwrap();
+                                }
+                            }
+                            if run.role==TransferTextRole::RecoveryOrderedPath{assert!(run.line_count>=text.lines().count() as u32);}
+                        }
+                    }
+                    for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
+                        assert!(allowed.contains(&hit.action),"{name} {:?}",hit.action);
+                        assert!(cleaner_contains_exact(scene.content_viewport,hit.rect));
+                        if !seen.contains(&hit.action){seen.push(hit.action.clone());}
+                    }
+                    if offset==scene.max_scroll{break;}
+                    offset=(offset+100.0).min(scene.max_scroll);
+                }
+                assert!(words.iter().all(|v|*v),"{name} {width} {percent} {words:?}");
+                assert!(scope[0]&&(!recovery||scope[1]&&scope[2]));
+                assert!(hex_seen.iter().all(|v|*v));
+                if name=="quick"{assert!(ordered);}
+                assert!(allowed.iter().all(|a|seen.contains(a)),"{name} {width} {percent} {seen:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_recovery_refuses_failed_identity_scope_stale_and_mismatched_rows() {
+    use crate::state::UndeleteCategoryFilter;
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let scale=TextScale::from_percent(225.0).unwrap();
+    let mut state=synthetic_recovery_state(false);
+    for(role,stale)in[(Some(TransferTextRole::RecoveryScope),false),(Some(TransferTextRole::RecoveryPath),false),(Some(TransferTextRole::RecoveryName),false),(Some(TransferTextRole::RecoveryAction),false),(None,true)]{
+        let mut offset=0.0;
+        let mut fallback=false;
+        loop{
+            state.set_current_scroll(offset);
+            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,role);
+            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+            let scene=&frame.scene;
+            assert!(!scene.hits.iter().any(|h|matches!(&h.action,ToggleUndeleteSelect(id)|ToggleUndeletePreview(id) if id=="resident"||id=="runs")));
+            assert!(!scene.hits.iter().any(|h|h.action==ToggleUndeleteSelectAll));
+            if role!=Some(TransferTextRole::RecoveryPath){assert!(!scene.hits.iter().any(|h|matches!(h.action,ToggleUndeleteSelect(_)|ToggleUndeletePreview(_))));}
+            if stale||role==Some(TransferTextRole::RecoveryScope){assert!(!scene.hits.iter().any(|h|matches!(h.action,SelectUndeleteSource(_)|SetUndeleteFilter(_))));}
+            fallback|=transfer_content_commands(scene).iter().any(|cmd|match cmd{
+                DrawCmd::Text{text,rect,..}|DrawCmd::MeasuredTransferText{text,rect,..}=>text.contains("غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
+                _=>false,
+            });
+            if offset==scene.max_scroll{break;}
+            offset=(offset+120.0).min(scene.max_scroll);
+        }
+        assert!(fallback,"{role:?} {stale}");
+    }
+    let report=state.undelete_report.as_mut().unwrap();
+    report.files.push(report.files[0].clone()); // ambiguous current id
+    report.files[2].scan_source=fadda_undelete::ScanSource::DeepCarve; // mismatched kind
+    state.set_current_scroll(0.0);
+    state.undelete_filter=UndeleteCategoryFilter::All;
+    let mut offset=0.0;
+    let mut ambiguous=false;
+    let mut mismatch=false;
+    loop{
+        state.set_current_scroll(offset);
+        let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
+        render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+        let scene=&frame.scene;
+        assert!(!scene.hits.iter().any(|h|matches!(&h.action,ToggleUndeleteSelect(id)|ToggleUndeletePreview(id) if id=="resident"||id=="runs")));
+        assert!(!scene.hits.iter().any(|h|h.action==ToggleUndeleteSelectAll));
+        for cmd in transfer_content_commands(scene){
+            if let DrawCmd::MeasuredTransferText{text,rect,..}=cmd{
+                if cleaner_contains_exact(scene.content_viewport,*rect){
+                    ambiguous|=text.contains("هوية المرشّح أو مساره غير متّسقين");
+                    mismatch|=text.contains("مرشّح من نوع فحص مختلف");
+                }
+            }
+        }
+        if offset==scene.max_scroll{break;}
+        offset=(offset+120.0).min(scene.max_scroll);
+    }
+    assert!(ambiguous&&mismatch);
+}
+
+#[test]
+fn measured_recovery_cap_is_scope_limited_and_keeps_original_ids() {
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let scale=TextScale::from_percent(150.0).unwrap();
+    let mut state=synthetic_recovery_state(false);
+    let template=state.undelete_report.as_ref().unwrap().files[1].clone();
+    let cap=crate::state::UNDELETE_VISIBLE_CAP;
+    state.undelete_report.as_mut().unwrap().files=(0..=cap).map(|i|fadda_undelete::DeletedFileEntry{
+        id:format!("fixture-{i}"),name:format!("fixture-{i}.jpg"),..template.clone()
+    }).collect();
+    let first=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,820.0,560.0,None,None,Some(scale),false,0.0,None);
+    render_prepared_app_scene(&mut native,&wic,&first.scene,&first.runs).unwrap();
+    let cmds=transfer_content_commands(&first.scene);
+    assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("للمراجعة: 250 مرشّح (حد العرض)"))));
+    assert!(!cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("fixture-250.jpg"))));
+    state.set_current_scroll(first.scene.max_scroll);
+    let final_frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,820.0,560.0,None,None,Some(scale),false,0.0,None);
+    render_prepared_app_scene(&mut native,&wic,&final_frame.scene,&final_frame.runs).unwrap();
+    assert!(final_frame.scene.hits.iter().any(|hit|hit.action==ToggleUndeleteSelectAll));
+    assert!(!final_frame.scene.hits.iter().any(|hit|hit.action==ToggleUndeleteSelect("fixture-250".into())));
+    state.toggle_visible_undelete_entries();
+    assert_eq!(state.selected_undelete_ids.len(),cap);
+    assert!(state.selected_undelete_ids.contains("fixture-249"));
+    assert!(!state.selected_undelete_ids.contains("fixture-250"));
+}

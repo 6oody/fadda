@@ -1038,11 +1038,14 @@ impl WindowHost {
     fn scaled_cleaner_active(&self) -> bool {
         self.text_size.enlarged() && self.state.tab == ActiveTab::Cleaner
     }
+    fn scaled_undelete_active(&self) -> bool {
+        self.text_size.enlarged() && self.state.tab == ActiveTab::Undelete
+    }
     fn scaled_scene_active(&self) -> bool {
         self.text_size.enlarged()
             && matches!(
                 self.state.tab,
-                ActiveTab::Home | ActiveTab::Transfer | ActiveTab::Overview | ActiveTab::Cleaner
+                ActiveTab::Home | ActiveTab::Transfer | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
             )
     }
 
@@ -1096,16 +1099,17 @@ impl WindowHost {
             true,
             !matches!(
                 self.state.tab,
-                ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
             ),
         );
         if !self.text_size.enlarged() {
             self.sidebar_scroll = 0.0;
             if was_enlarged
-                && self.state.tab == ActiveTab::Cleaner
-                && self.state.cleaner_subtab == CleanerSubTab::Duplicates
+                && (self.state.tab == ActiveTab::Undelete
+                    || (self.state.tab == ActiveTab::Cleaner
+                        && self.state.cleaner_subtab == CleanerSubTab::Duplicates))
             {
-                // Reconcile only this explicit measured-to-baseline transition.
+                // Reconcile only these explicit measured-to-baseline transitions.
                 // The ordinary 100% scene stays unchanged; never publish
                 // a first frame at a former enlarged, out-of-range offset.
                 let max_scroll = self.cleaner_keyboard_scene().max_scroll;
@@ -1222,7 +1226,7 @@ impl WindowHost {
                 true,
                 !matches!(
                     self.state.tab,
-                    ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                    ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
                 ),
             );
         }
@@ -1332,7 +1336,7 @@ impl WindowHost {
                     true,
                     !matches!(
                         self.state.tab,
-                        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
                     ),
                 );
             }
@@ -1394,6 +1398,21 @@ impl WindowHost {
                 return;
             }
         }
+        if self.scaled_undelete_active() {
+            // Measured read-only recovery review: no raw scan, folder picker,
+            // elevation, Vault/image, Save, or unrelated worker action.
+            let allowed = match &action {
+                UiAction::SwitchTab(_) | UiAction::ToggleTheme => true,
+                UiAction::SetUndeleteSubTab(_) => self.interactive_scene().is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action)),
+                UiAction::SelectUndeleteSource(_) | UiAction::SetUndeleteFilter(_) | UiAction::ToggleUndeleteSelect(_) | UiAction::ToggleUndeleteSelectAll | UiAction::ToggleUndeletePreview(_) => {
+                    self.state.undelete_subtab == crate::state::UndeleteSubTab::Recovery
+                        && !self.state.undelete_busy()
+                        && self.interactive_scene().is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action))
+                }
+                _ => false,
+            };
+            if !allowed { return; }
+        }
         let is_measured_safety = (self.scaled_transfer_active()
             && is_transfer_safety_action(&action))
             || (was_scaled && matches!(action, UiAction::ElevateAdmin | UiAction::ToggleTheme))
@@ -1422,7 +1441,7 @@ impl WindowHost {
                 true,
                 !matches!(
                     self.state.tab,
-                    ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                    ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
                 ),
             );
         }
@@ -1958,7 +1977,9 @@ impl WindowHost {
             UiAction::SetUndeleteSubTab(sub) => {
                 self.state.undelete_subtab = sub;
                 self.state.set_current_scroll(0.0);
+                if self.scaled_undelete_active() { self.keyboard_focus = None; }
                 if sub == crate::state::UndeleteSubTab::DiskHealth
+                    && !self.scaled_undelete_active()
                     && !self.state.disk_health_loaded
                     && !self.state.undelete_busy()
                 {
@@ -1966,7 +1987,13 @@ impl WindowHost {
                 }
             }
             UiAction::SetUndeleteFilter(f) => self.state.set_undelete_filter(f),
-            UiAction::ToggleUndeletePreview(id) => self.state.toggle_undelete_preview(id),
+            UiAction::ToggleUndeletePreview(id) => {
+                self.state.toggle_undelete_preview(id.clone());
+                if self.scaled_undelete_active() && self.state.undelete_preview_id.as_deref()==Some(id.as_str()) {
+                    let scene=self.prepare_scene_frame().scene;
+                    if let Some(scroll)=scene.reveal_recovery_preview(&id){ self.state.set_current_scroll(scroll); }
+                }
+            }
             UiAction::RefreshDiskHealth => {
                 if !self.state.undelete_busy() {
                     self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
@@ -1995,7 +2022,13 @@ impl WindowHost {
                 }
             }
             UiAction::SelectUndeleteSource(drv) => {
-                self.state.set_undelete_source_drive(drv);
+                self.state.set_undelete_source_drive(drv.clone());
+                let action=UiAction::SelectUndeleteSource(drv);
+                if self.scaled_undelete_active() && self.keyboard_focus.as_ref()==Some(&action){
+                    let scene=self.prepare_scene_frame().scene;
+                    if scene.keyboard_target(&action).is_some(){ self.focus_cleaner_target(&scene,&action); }
+                    else { self.keyboard_focus=None; }
+                }
             }
             UiAction::PickUndeleteFolder => self.pick_undelete_folder(),
             UiAction::QuickSetUndeleteDestDrive(drv) => {
@@ -2398,7 +2431,7 @@ unsafe extern "system" fn wnd_proc(
                     true,
                     !matches!(
                         host.state.tab,
-                        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+                        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner | ActiveTab::Undelete
                     ),
                 );
             }
@@ -3984,6 +4017,171 @@ mod tests {
             }
         }
         println!("ENLARGED_DUPLICATE_EXPLICIT_PICK_VERIFY_REQUEST_LIFECYCLE_SYNTHETIC_PASS");
+    }
+
+
+    #[test]
+    fn enlarged_recovery_host_current_projection_local_actions_and_inert_replies_only() {
+        use super::text_size_snapshot::ProbeFailure;
+        use super::transfer_text_dwrite_qa::synthetic_recovery_state;
+        use crate::state::{UndeleteCategoryFilter,UndeleteSubTab};
+        use crate::transfer_text_flow::TextScale;
+        use std::sync::mpsc::{self,TryRecvError};
+        use UiAction::*;
+        // All actions below use actual measured scene guards and inert
+        // channels. There is no worker, OS folder dialog or raw volume.
+        fn reveal_pointer(host:&mut WindowHost,wic:&IWICImagingFactory,label:&str,action:&UiAction){
+            let scene=host.interactive_scene().unwrap();
+            let rect=scene.cmds.iter().find_map(|cmd|match cmd{
+                DrawCmd::MeasuredTransferText{text,rect,..}if text==label=>Some(*rect),_=>None
+            }).unwrap_or_else(||panic!("missing measured label {label}"));
+            let scroll=(scene.scroll_offset+rect.y-26.0).clamp(0.0,scene.max_scroll);
+            host.state.set_current_scroll(scroll);
+            host.retire_scaled_scroll();
+            assert!(paint_snapshot_headless(host,wic,false,false));
+            assert!(host.interactive_scene().unwrap().hits.iter().any(|hit|&hit.action==action),"unrevealed {action:?}");
+        }
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        for(percent,width,height)in[(150.0,820.0,560.0),(225.0,640.0,460.0)]{
+            let(cmd_tx,cmd_rx)=mpsc::channel();
+            let(evt_tx,evt_rx)=mpsc::channel();
+            let mut state=synthetic_recovery_state(false);
+            let current=state.undelete_report.clone().unwrap();
+            state.undelete_activity=Some(UndeleteActivity::Scan{source_drive:"C".into()});
+            let mut host=synthetic_host(state,cmd_tx,evt_rx);
+            host.width_dip=width;host.height_dip=height;
+            let scale=TextScale::from_percent(percent).unwrap();
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().keyboard_target(&SelectUndeleteSource("C".into())).is_none());
+            assert!(!host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("321 B"))));
+            let mut foreign=current.clone();foreign.drive_letter="D".into();
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::UndeleteScanned(Ok(foreign)),archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert!(!host.state.undelete_busy()&&host.state.undelete_report.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("نتيجة الفحص مش للقرص المختار"))));
+            // Model an already queued baseline operation; do not submit it.
+            host.state.note_undelete_enqueue(UndeleteActivity::Scan{source_drive:"C".into()},true);
+            host.retire_geometry(true,false);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::UndeleteScanned(Ok(current.clone())),archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert!(host.state.scoped_undelete_report().is_some()&&!host.state.undelete_busy());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let choose=ToggleUndeleteSelect("resident".into());
+            let preview=ToggleUndeletePreview("resident".into());
+            reveal_pointer(&mut host,&wic,"اختار المرشّح للمراجعة: ليلى-مريم.pdf",&choose);
+            host.retire_scaled_scroll();
+            host.handle_action(choose.clone());
+            assert!(host.state.selected_undelete_ids.is_empty());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.handle_action(choose.clone());
+            assert_eq!(host.state.selected_undelete_ids.len(),1);
+            assert!(host.state.selected_undelete_ids.contains("resident"));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            reveal_pointer(&mut host,&wic,"معاينة دليل الفحص: ليلى-مريم.pdf",&preview);
+            host.handle_action(preview.clone());
+            assert_eq!(host.state.undelete_preview_id.as_deref(),Some("resident"));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let scene=host.interactive_scene().unwrap();
+            assert!(scene.reveal_recovery_preview("resident").is_some_and(|target|(target-scene.scroll_offset).abs()<0.5));
+            assert!(scene.cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}if text=="معاينة دليل الفحص (من النتيجة فقط)"&&rect.y>=scene.content_viewport.y&&rect.bottom()<=scene.content_viewport.bottom())));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            let filter=SetUndeleteFilter(UndeleteCategoryFilter::Images);
+            reveal_pointer(&mut host,&wic,"صور",&filter);
+            host.handle_action(filter);
+            assert_eq!(host.state.undelete_filter,UndeleteCategoryFilter::Images);
+            assert!(host.state.selected_undelete_ids.is_empty()&&host.state.undelete_preview_id.is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.handle_action(choose.clone()); // hidden current projection cannot be selected
+            assert!(host.state.selected_undelete_ids.is_empty());
+            reveal_pointer(&mut host,&wic,"حدد المعروض للمراجعة",&ToggleUndeleteSelectAll);
+            host.handle_action(ToggleUndeleteSelectAll);
+            assert_eq!(host.state.selected_undelete_ids,["uncertain".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            for action in [RunUndeleteQuick,RunUndeleteDeep,RunUndeleteRecover,QuickSetUndeleteDestDrive("E".into()),RefreshDiskHealth,RunVaultSnapshot,RunByteBackup]{
+                host.handle_action(action);
+            }
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(host.state.undelete_dest_dir.starts_with("D:"));
+            assert!(!host.state.undelete_busy());
+            let source=SelectUndeleteSource("D".into());
+            let scene=host.interactive_scene().unwrap().clone();
+            assert_eq!(scene.next_keyboard_target(Some(&SelectUndeleteSource("C".into())),false).map(|t|t.action.clone()),Some(source.clone()));
+            host.focus_cleaner_target(&scene,&source);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let content_scroll=host.state.current_scroll();
+            host.scroll_sidebar_by(65.0);
+            assert_eq!(host.state.current_scroll(),content_scroll);
+            assert_eq!(host.keyboard_focus,Some(source.clone()));
+            host.handle_action(source.clone());
+            assert_eq!(host.state.undelete_source_drive,"C");
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.activate_cleaner_keyboard_focus(true);
+            assert_eq!(host.state.undelete_source_drive,"C");
+            host.activate_cleaner_keyboard_focus(false);
+            assert_eq!(host.state.undelete_source_drive,"D");
+            assert!(host.state.undelete_report.is_none()&&host.state.selected_undelete_ids.is_empty()&&host.state.undelete_preview_id.is_none());
+            assert_eq!(host.keyboard_focus,Some(source));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let health=SetUndeleteSubTab(UndeleteSubTab::DiskHealth);
+            reveal_pointer(&mut host,&wic,"صحة الأقراص (S.M.A.R.T.)",&health);
+            host.handle_action(health);
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::DiskHealth);
+            assert!(!host.state.undelete_busy());
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let scene=host.interactive_scene().unwrap().clone();
+            let recovery=SetUndeleteSubTab(UndeleteSubTab::Recovery);
+            assert!(scene.keyboard_target(&recovery).is_some());
+            host.focus_cleaner_target(&scene,&recovery);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.activate_cleaner_keyboard_focus(false);
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::Recovery);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let scene=host.interactive_scene().unwrap().clone();
+            let source_c=SelectUndeleteSource("C".into());
+            host.focus_cleaner_target(&scene,&source_c);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+            host.handle_action(source_c.clone());
+            assert_eq!(host.state.undelete_source_drive,"D");
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+            host.handle_action(source_c.clone());
+            assert_eq!(host.state.undelete_source_drive,"D");
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().hits.is_empty());
+            host.handle_action(source_c);
+            assert_eq!(host.state.undelete_source_drive,"D");
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let max=host.interactive_scene().unwrap().max_scroll;
+            host.state.set_current_scroll(max);
+            host.retire_scaled_scroll();
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let baseline_limit=host.cleaner_keyboard_scene().max_scroll;
+            assert!(host.state.current_scroll()>baseline_limit);
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Ok(TextScale::from_percent(100.0).unwrap())}));
+            assert_eq!(host.state.current_scroll(),baseline_limit);
+            assert!(host.interactive_scene().is_none());
+            let baseline=build_scene(&host.state,width,height,None,None);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let rendered=host.last_scene.as_ref().unwrap();
+            assert_eq!(rendered.cmds,baseline.cmds);
+            assert_eq!(rendered.hits.len(),baseline.hits.len());
+            for(actual,expected)in rendered.hits.iter().zip(&baseline.hits){
+                assert_eq!(actual.action,expected.action);
+                assert_eq!(actual.rect,expected.rect);
+            }
+        }
+        println!("ENLARGED_RECOVERY_READONLY_CURRENT_PROJECTION_NO_WORKER_PASS");
     }
 
     fn synthetic_safe_cleaner_host_state(count: usize) -> AppState {
