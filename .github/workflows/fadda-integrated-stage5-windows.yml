@@ -1,0 +1,372 @@
+name: Integrated stage 5 duplicate review intent and bilingual installer source (isolated QA)
+on:
+  push:
+    branches: [dot/fadda-integrated-stage5-20261225]
+permissions:
+  contents: read
+jobs:
+  isolated-safety-regressions:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact hosted snapshot and product source pins
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '95a66661c3ee2b1c9a404a546ba0971785e39ce8') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs').Trim() -cne '98620accc37cb6da524bb0f22824bde1e2b11592') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/mft_stream.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs').Trim() -cne '403606db208c2340a39bc0513d336f6cc8ca1768') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'e37abf373c58e633ff28a06941f30f5e54532397') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/analyze_all_local.rs').Trim() -cne '8aff45cba8066fd9dfe47d721722e8ac420614a6') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/analyze_all_local.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '53c994b26055d09aa967fe724395546b8e5b767f') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/backup.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'c1e16a59b26b76b49e817fa0df5f1f9cfad79ebb') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '30029b82e3de1bcf61c6d8fd00598d5c15c37510') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs').Trim() -cne 'de4b4b284f52395872313fbeafedd0e9f1219917') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/fat.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/completeness_share.rs').Trim() -cne '4404bef153c802281ed2beadd9c7e3969cbac4d5') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/completeness_share.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e25ae97c78bce71a2dfd2043e86246378a7385b2') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '5ce0d1a0accefb2917babdbe1cffdcd0ba5cd571') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/verify_duplicates.rs').Trim() -cne '8e122d056c848caf52ec46b62e6daeac761478ce') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/verify_duplicates.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'af790777564f8637819ef2a152d19cbb5322154a') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne 'b9f388e75abfce727bc6753228b0638b6bcf4649') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/mft.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '876ecc5173f35acfd51fff3c24eb0804c5d5cd26') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/tests/fixtures/name_consumer_fixture.rs').Trim() -cne '536f0f088022b36bd2158a62ee74384d1b07ab0a') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/tests/fixtures/name_consumer_fixture.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/inventory_progress.rs').Trim() -cne '9c5c195ccfc531109f44ad11a5fca75e3e2971d7') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/inventory_progress.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne '49f52c2126cf3d360d1fdd069af19b007798c966') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/main.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/smart_review_display.rs').Trim() -cne 'a7843ffc9f5ee2b190cdc48199eaed708861f4cb') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/smart_review_display.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/profile_handoff.rs').Trim() -cne '610023288632b8335d425f4fbde7cc8859f1878d') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/profile_handoff.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/profile_handoff/sidecar.rs').Trim() -cne '4f98a9d812067cca5bd7a205a35ae9a8061ef0b9') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/profile_handoff/sidecar.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/duplicate_review.rs').Trim() -cne '6252470fc0d96c0f71055f1f241e1d14fc4e000b') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/duplicate_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs').Trim() -cne 'f6a0b48f4e49940784bb51b92395d031033b899e') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/installer/fadda.iss').Trim() -cne 'ecf4a2c70059ffb490699714ea37c46b5e208010') { throw 'Unverified source blob: windows-fadda/installer/fadda.iss' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 7) { throw 'Unexpected integration file count' }
+          Write-Output 'VERIFIED_PRODUCT_BLOBS=26'
+      - name: Use official locked Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Verify integrated formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failed' }
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native workspace compile and lint
+        run: |
+          cargo check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace compile failed' }
+          cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda-undelete -p fadda -p fadda-core -p fadda-index -p fadda-proof -p fadda-server --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Integrated Clippy failed' }
+      - name: Exact previously verified named regressions (no owned/raw/writer fixtures)
+        run: |
+          function Invoke-ExactTest($package, $target, $name) {
+            Write-Output "NAMED_TEST_BEGIN $package $name"
+            $argsList = @('test','--locked','-p',$package) + $target + @($name,'--','--exact')
+            if ($name -eq 'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations' -or
+                $name -eq 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations') { $argsList += '--nocapture' }
+            if ($name -like 'lan::tests::sender_confirmation_*') { $argsList += '--nocapture' }
+            $out = & cargo @argsList 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $text = $out -join "`n"
+            if ($code -ne 0 -or $text -notmatch "running 1 test" -or $text -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") {
+              throw "Exact nonzero test failed: $package $name"
+            }
+            if ($name -eq 'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations') {
+              if (-not $text.Contains('HELDOUT_MATRIX keep=[0, 0, 0, 18] remove=[5, 2, 2, 3] unknown=[0, 10, 6, 6]') -or
+                  -not $text.Contains('HELDOUT_UNSAFE_SAFE count=0 ids=[]')) {
+                throw 'Fixed 52-case calibration regression matrix changed'
+              }
+            }
+            if ($name -eq 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations') {
+              if (-not $text.Contains('CLEANUP_MATRIX keep=[0, 0, 0, 15] remove=[4, 2, 0, 2] unknown=[0, 4, 3, 7]') -or
+                  -not $text.Contains('CLEANUP_UNSAFE_SAFE count=0 ids=[]')) {
+                throw 'Fixed 37-case calibration regression matrix changed'
+              }
+            }
+            if ($name -eq 'lan::tests::sender_confirmation_accepts_all_eight_fragmentations_after_flush' -and -not $text.Contains('SENDER_CONFIRMATION_FRAGMENTED_CASES=8')) {
+              throw 'LAN synthetic receipt case count mismatch'
+            }
+            if ($name -eq 'lan::tests::sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads' -and -not $text.Contains('SENDER_CONFIRMATION_INTERRUPTED_CASES=24')) {
+              throw 'LAN synthetic receipt case count mismatch'
+            }
+            if ($name -eq 'lan::tests::sender_confirmation_restart_never_reuses_partial_marker' -and -not $text.Contains('SENDER_CONFIRMATION_RESTART_CASES=4')) {
+              throw 'LAN synthetic receipt case count mismatch'
+            }
+            Write-Output "NAMED_TEST_PASS $package $name"
+          }
+          $failed = [System.Collections.Generic.List[string]]::new()
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::explicit_archive_refresh_holds_writes_until_inventory_and_list_replies' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::archive_refresh_disconnect_does_not_reenable_a_stale_target' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::indexed_share_display_preserves_unknown_and_exact_endpoints' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::counted_archive_other_stop_projection_preserves_prior_count' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::archive_restore_failure_uses_typed_conflict_not_message_words' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_archive_stop_shows_only_the_completed_write_prefix' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_stop_copy_fits_native_text_metrics' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::undelete_scene_names_the_pending_operation_and_freezes_its_scope' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::rescue_receipt_is_informational_and_partial_write_errors_stay_visible' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::data_rescue_destination_metadata_error_replaces_previous_receipt' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_data_rescue_receipt_and_arabic_destination_fit_separately' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_data_rescue_partial_error_retains_separate_readable_diagnostic' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::first_review_timing_private_trace_boundaries' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::first_review_timing_native_duplicate_association' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::netref_unavailable_settings_scene_preserves_local_control' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::netref_unavailable_stale_action_preserves_saved_flag' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::recovery_preview_reveals_card_restores_latest_row_and_retires_scope' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_preview_labels_scan_evidence_without_expanding_the_sample' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::undelete_discards_a_stale_source_or_mismatched_scan_response' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::home_focus_survives_synthetic_background_completions' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::overview_static_timer_polls_events_without_timer_only_redraws' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_payload_receipt_is_distinct_from_listed_container_bytes_and_headroom' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_create_receipt_keeps_returned_file_separate_from_future_paths' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_publication_failure_receipts_fit_native_text_metrics' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::appmove_fidelity_receipt_is_scoped_to_completed_local_app_operations' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_local_app_fidelity_scope_and_unverified_launch_fit' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::appmove_walks_from_local_destination_to_explicit_app_review' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_archive_zero_records_is_neutral_but_one_empty_file_is_a_restore' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::transfer_keyboard_switches_views_without_loading_or_listening' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::counted_generic_stop_keeps_legacy_conversion_untyped' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_restore_receipt_distinguishes_checked_input_from_unread_output' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_publication_stop_evidence_keeps_attempt_and_residue_distinct' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_handle_publication_accepts_only_ordinary_absolute_target_name' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_capture_length_rejects_grow_and_shrink_with_exact_observations' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::parses_synthetic_fat32_and_exfat_deleted_files' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::ordinary_missing_g_is_only_information_route' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::info_route_never_falls_through_or_rechecks' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::information_only_copy_discloses_disabled_tasks' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_preserves_error_stage_and_exact_existing_message' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_passes_the_resolved_workspace_to_bootstrap_once' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_full_current_writer_roundtrip_all_modes' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_preserves_null_zero_and_exact_u64' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_drops_private_strings_and_extra_metrics' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_rejects_noncanonical_and_legacy_documents' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_missing_utf8_and_size_fail_closed' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::completeness_report_json_roundtrip_and_baseline_drift' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::walk_iteration_error_receipts_distinguish_unknown_zero_and_partial' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::heldout_review_only_and_tag_evidence_cannot_reauthorize_without_io' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::firefox_cache2_v1_proves_only_the_conventional_local_cache_root' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::browser_http_and_gpu_cache_rules_keep_their_existing_ids' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-proof' @('--lib') 'tests::reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::synthetic_cleanup_smart_observations_do_not_imply_deletion' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::smart_report_keeps_unproven_folder_suggestions_observation_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-server' @('--lib') 'tests::phase0_evaluate_and_mint_three_arg_three_tuple_compat' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_accepts_all_eight_fragmentations_after_flush' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_refuses_invalid_marker_and_flush_failure' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_restart_never_reuses_partial_marker' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'lan::tests::sender_confirmation_retries_transient_interruption_and_reads_only_wire_frame' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::opaque_profile_package_preserves_exact_bytes_and_digest' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::profile_candidate_digest_rejects_same_length_change_and_truncation' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::declared_export_still_requires_user_import_without_installation_or_activation_claim' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::synthetic_profile_fixture_is_not_an_import_recommendation' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::rejects_missing_wrong_or_path_like_declared_profile_leaf' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::portable_profile_payload_admission_has_explicit_length_bound' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::tests::opaque_profile_package_debug_does_not_print_payload_or_name' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_resident_unsupported_data_flags_are_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_nonresident_unsupported_data_flags_are_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_nonzero_compression_unit_without_flags_is_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_explicit_sparse_run_without_flag_is_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_unknown_data_form_is_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_unsupported_unnamed_data_cannot_be_overridden_by_later_ordinary' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_ordinary_unnamed_data_and_ignored_named_stream_remain_supported' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_malformed_ordinary_mapping_pairs_are_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_ordinary_fragmented_user_stream_run_order_remains_supported' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_scan_uses_logical_fragmented_mft_stream' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::mft_stream_reads_across_runs_and_backward_lcn_delta' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::mft_mapping_rejects_unqualified_root_without_linear_fallback' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_scan_progress_requires_typed_error_not_identical_message' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_scan_read_failure_in_first_batch_is_incomplete_not_empty_success' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_scan_read_failure_after_complete_batch_counts_exact_prefix' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::quick_scan_completed_without_observations_reports_all_records_examined' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::recovery_output_name_must_be_an_ordinary_windows_leaf' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::unreadable_bitmap_never_labels_nonresident_files_recoverable' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::partially_overwritten_file_is_reported_honestly' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::deep_preview_describes_estimated_fragment_without_claiming_extraction' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::deep_scan_carves_signatures_from_unallocated_clusters_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::recovery_refuses_same_drive_destination' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'signatures::tests::extended_signatures_count_and_zip_ooxml_refinement' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tools::tests::smart_prediction_treats_missing_or_short_reply_as_unavailable' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::predeclared_unclassified_fixed_scope_never_reports_complete' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::known_exclusions_alias_and_partial_walk_receipts_preserve_observed_scope' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::each_inventory_failure_stage_prevents_a_complete_report' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::mixed_receipt_keeps_complete_volume_and_reports_partial_sibling' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::two_scope_receipt_requires_matching_bindings_and_single_terminal' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::receipt_keeps_skips_and_missing_rows_distinct_from_success' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::cancelled_receipt_keeps_worker_failure_interruption_and_waiting_rows' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'analyze_all_local::tests::cancelled_receipt_keeps_completed_counts_and_rejects_late_counts' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_v1_positive_receipts_explicitly_exclude_folder_clone' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_archive_explains_file_fidelity_before_create' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_positive_receipts_repeat_file_only_scope_without_false_clone' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_created_file_only_scope_receipt_fits_native_text' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_restore_actual_destination_and_unread_output_caveat_fit' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'appmove_stream_admission::tests::admission_requires_known_no_named_streams' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_deleted_alias_does_not_claim_original_name_or_lfn' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_unknown_oem_or_forbidden_short_bytes_are_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_residual_name_is_exact_utf16_observation_not_original_path' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_missing_ambiguous_or_invalid_name_stays_review_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_no_surviving_name_bytes_is_only_metadata' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'tests::frozen_walk_metadata_failure_is_not_successful_empty_root' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'tests::walk_metadata_error_counter_is_separate_and_preserves_observed_exclusions' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'tests::walk_iteration_error_preserves_observed_entries_and_not_open_failure_count' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::walk_entry_metadata_receipt_distinguishes_known_zero_partial_and_legacy_unknown' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::logical_size_ratio_does_not_claim_physical_coverage' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::denied_directory_is_not_displayed_as_accessible_empty' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::cli_does_not_reconcile_logical_bytes_as_measured_allocation' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::overview_receipt_does_not_replace_cleaner_coverage_after_drive_fallback' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_surfaces_summary_notices_and_undo_only_when_quarantine_exists' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_observation_only_result_explains_why_there_is_no_quarantine_action' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::recovery_nonselectable_report_count_preserves_action_projection' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::recovery_nonselectable_count_requires_current_idle_report' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_empty_results_explain_why_without_offering_save' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::undelete_recovery_steps_keep_review_and_save_distinct_on_compact_scenes' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_destination_shortcut_has_its_own_ltr_drive_and_no_save_hit' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::pure_duplicate_digest_grouping_keeps_main_stream_and_logical_bytes_distinct' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'verify_duplicates::windows::tests::synthetic_identity_admission_and_review_projection_do_not_count_aliases_as_copies' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::exact_inputs_are_frozen_and_superseded_reports_are_discarded' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::invalidation_clears_pending_and_drops_a_late_result' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'mft::tests::r39_directory_resolution_parent_move_matches_pinned_reference' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'mft::tests::parses_synthetic_mft_tree_and_aggregates_subtrees' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'mft::tests::merges_extension_record_data_before_and_after_base_record' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'mft::tests::indexes_wof_reparse_files_while_skipping_junctions_and_cloud_placeholders' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::quick_cli_residual_names_keep_five_fields_and_separate_notice' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::cli_reviewed_lookup_refuses_unavailable_data_before_wrapper' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::fat_exfat_residual_names_are_notes_not_original_paths_or_metadata_actions' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::recovery_badge_distinguishes_deep_fragment_from_quick_candidate' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::high_level_admission_denies_before_reader_or_resident_dispatch' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'tests::high_level_admission_passes_eligible_inputs_once_to_model_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::selected_inventory_phase_binding_and_acquisition_boundary_are_pure' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'inventory_progress::tests::native_phase_notice_is_one_shot_scope_bound_and_never_counted' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::native_inventory_returned_message_is_current_and_never_a_final_receipt' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'inventory_progress::tests::typed_progress_accepts_only_current_ordered_observations_and_retires' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::inventory_progress_lifecycle_retires_on_terminal_new_failed_enqueue_and_drive_loss' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::inventory_returned_scene_is_read_only_epoch_bound_and_never_invents_zero_or_safe_results' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_root_beyond_read_prefix_is_error_not_panic' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_partial_root_cluster_is_error_not_empty_success' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_root_beyond_read_prefix_is_error_not_panic' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_partial_root_cluster_is_error_not_empty_success' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::fat32_malformed_or_extreme_geometry_refuses_scan' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::exfat_malformed_or_extreme_geometry_refuses_scan' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::complete_first_root_cluster_remains_valid_bounded_observation' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-undelete' @('--lib') 'fat::tests::root_cluster_range_uses_checked_length_end_and_full_slice' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'smart_review_display::tests::smart_review_hints_do_not_infer_retention_age_or_match_from_lexical_inputs' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'smart_review_display::tests::smart_review_size_keeps_recorded_values_distinct_from_unproved_zero_and_saturation' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_zero_move_error_replaces_old_named_results_with_rescan_guidance' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_badge_distinguishes_no_inventory_from_verified_zero' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::smart_diagnostic_reason_does_not_promise_safe_cleanup' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::declared_profile_roundtrip_exact_bytes_and_manual_only' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::synthetic_profile_roundtrip_never_import_or_reinstall' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::unicode_filename_and_opaque_non_utf8_payload_preserved' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::valid_literal_replacement_character_is_not_invalid_utf8' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::sidecar_does_not_embed_opaque_payload_or_plain_filename' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::same_length_payload_change_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::truncated_payload_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::extra_payload_byte_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::encode_rejects_same_length_candidate_change' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::encode_rejects_candidate_length_change' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::recomputed_pair_only_proves_new_bytes_not_authenticity' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::outer_invalid_utf8_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::outer_utf8_bom_non_ascii_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::outer_valid_unicode_not_canonical_ascii_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::sidecar_size_bound_checked_before_utf8' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::all_required_fields_missing_are_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::all_duplicate_known_fields_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::unknown_field_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::noncanonical_field_order_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::missing_terminal_lf_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::blank_line_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::crlf_is_not_canonical_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::extra_equals_and_whitespace_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::future_schema_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::future_version_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::wrong_app_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::executable_type_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::invalid_provenance_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::changed_provenance_cannot_gain_manual_semantics' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::all_manual_and_non_claim_semantics_escalations_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::synthetic_cannot_be_promoted_to_real_import' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::malformed_length_names_and_bounds_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::declared_length_mismatch_before_payload_copy' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::digest_wrong_shape_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::valid_shape_wrong_digest_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::filename_hex_odd_uppercase_and_nonhex_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::filename_decoded_invalid_utf8_rejected' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::filename_hex_bound_without_large_payload' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::decoded_pathlike_or_wrong_type_refused_by_real_profile_contract' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::existing_profile_leaf_length_guard_reused' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::known_digest_vector_and_canonical_length_in_sidecar' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::exact_canonical_v1_fixture_bytes' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-mover' @('--lib') 'profile_handoff::sidecar::tests::public_reexport_pure_borrowed_description_preserves_inputs' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::retention_anchor::tests::report_scoped_anchor_is_explicit_per_group_and_preserves_exact_ordinals' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::retention_anchor::tests::malformed_or_unmeasured_match_reports_never_offer_held_anchor' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::retention_anchor::tests::stale_report_and_input_change_drop_held_anchor_snapshot' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::local_retention_offers_are_current_revision_bound_and_retire_with_real_review_lifecycle' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::local_retention_withholds_invalid_size_and_lossy_path_group_without_changing_report' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::duplicate_local_intent_scene_keys_are_exact_read_only_and_scope_bound' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::duplicate_retention_intent_retires_only_local_plan_on_possible_mutation_receipts' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::native_duplicate_local_retention_text_and_row_reveal_at_default_scale' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::synthetic_duplicate_copy_fits_at_small_client_size' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          try { Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::duplicate_local_intent_partial_identifying_row_has_no_pointer_hit_and_reveals_before_key' } catch { $failed.Add($_.Exception.Message); Write-Output "NAMED_TEST_FAILED $($_.Exception.Message)" }
+          Write-Output 'INTEGRATED_EXPECTED_NAMED_CASES=232'
+          Write-Output "INTEGRATED_FAILED_NAMED_CASES=$($failed.Count)"
+          if ($failed.Count -ne 0) { throw 'One or more named regressions failed; release build withheld' }
+      - name: Build exact Windows release binary (no launch, package, or publication)
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          cargo build --locked -p fadda --bin fadda --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $metadata.target_directory) { throw 'Target directory unavailable' }
+          $binary = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc\release\fadda.exe'
+          $info = Get-Item -LiteralPath $binary -ErrorAction Stop
+          if ($info.Length -le 0 -or $info.PSIsContainer) { throw 'Release binary unavailable' }
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "RELEASE_BINARY_SHA256=$digest"
+          Write-Output "RELEASE_BINARY_BYTES=$($info.Length)"
+          Write-Output "RELEASE_BINARY_COMMIT=$env:GITHUB_SHA"
+          Write-Output "RELEASE_BUILD_TARGET=x86_64-pc-windows-msvc"
+          Write-Output "RELEASE_PACKAGING=not_attempted; RELEASE_LAUNCH=not_attempted; RELEASE_PUBLISH=not_attempted"
