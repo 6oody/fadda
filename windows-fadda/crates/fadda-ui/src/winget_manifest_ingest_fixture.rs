@@ -102,9 +102,8 @@ fn final_guid_name(file: &File) -> Result<String, Refusal> {
     // Default name normalization + volume GUID. Only admitted owned runner
     // directory/leaf handles reach this call, no SMB/network candidate.
     let mut output = [0u16; 1024];
-    let len = unsafe {
-        GetFinalPathNameByHandleW(file_handle(file), &mut output, VOLUME_NAME_GUID)
-    } as usize;
+    let len = unsafe { GetFinalPathNameByHandleW(file_handle(file), &mut output, VOLUME_NAME_GUID) }
+        as usize;
     if len == 0 || len >= output.len() {
         return Err(Refusal::Path);
     }
@@ -163,29 +162,43 @@ fn capture(
     name: &str,
     mut current: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, Refusal> {
-    if !current() { return Err(Refusal::Cancelled); }
+    if !current() {
+        return Err(Refusal::Cancelled);
+    }
     let before = snapshot(file, identity, name)?;
     let mut bytes = Vec::with_capacity(before.length);
     let mut scratch = [0u8; CHUNK];
     while bytes.len() < before.length {
-        if !current() { return Err(Refusal::Cancelled); }
+        if !current() {
+            return Err(Refusal::Cancelled);
+        }
         let want = CHUNK.min(before.length - bytes.len());
         let count = file.read(&mut scratch[..want]).map_err(|_| Refusal::Read)?;
-        if !current() { return Err(Refusal::Cancelled); }
-        if count == 0 || count > want { return Err(Refusal::Changed); }
+        if !current() {
+            return Err(Refusal::Cancelled);
+        }
+        if count == 0 || count > want {
+            return Err(Refusal::Changed);
+        }
         bytes.extend_from_slice(&scratch[..count]);
     }
-    if !current() { return Err(Refusal::Cancelled); }
+    if !current() {
+        return Err(Refusal::Cancelled);
+    }
     // A conforming File::read consumes at most this one extra byte to reject
     // a source which grew. No second content open or read-to-end.
     if file.read(&mut scratch[..1]).map_err(|_| Refusal::Read)? != 0 {
         return Err(Refusal::Changed);
     }
-    if !current() { return Err(Refusal::Cancelled); }
+    if !current() {
+        return Err(Refusal::Cancelled);
+    }
     if !stable(before, snapshot(file, identity, name)?) {
         return Err(Refusal::Changed);
     }
-    if !current() { return Err(Refusal::Cancelled); }
+    if !current() {
+        return Err(Refusal::Cancelled);
+    }
     if bytes.len() != FIXTURE_LEN || sha256_hex(&bytes) != FIXTURE_SHA256 || bytes != FIXTURE {
         return Err(Refusal::Digest);
     }
@@ -200,22 +213,32 @@ fn wide(text: &str) -> Vec<u16> {
 // not a general Windows path parser or future user picker admission.
 fn ordinary_fixture_path(text: &str) -> bool {
     let b = text.as_bytes();
-    if b.len() < 4 || b.len() > 240 || !text.is_ascii()
-        || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\'
+    if b.len() < 4
+        || b.len() > 240
+        || !text.is_ascii()
+        || !b[0].is_ascii_alphabetic()
+        || b[1] != b':'
+        || b[2] != b'\\'
     {
         return false;
     }
     text[3..].split('\\').all(|part| {
-        if part.is_empty() || part == "." || part == ".."
-            || part.ends_with('.') || part.ends_with(' ')
-            || part.bytes().any(|c| c < 32 || c == 127 || b"<>:\"/|?*".contains(&c))
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with('.')
+            || part.ends_with(' ')
+            || part
+                .bytes()
+                .any(|c| c < 32 || c == 127 || b"<>:\"/|?*".contains(&c))
         {
             return false;
         }
         let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
         !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
             && !((stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.len() == 4 && (b'1'..=b'9').contains(&stem.as_bytes()[3]))
+                && stem.len() == 4
+                && (b'1'..=b'9').contains(&stem.as_bytes()[3]))
     })
 }
 
@@ -229,7 +252,10 @@ fn volume_guid(drive_root: &str) -> Result<String, Refusal> {
     let mut output = [0u16; 128];
     unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(input.as_ptr()), &mut output) }
         .map_err(|_| Refusal::Path)?;
-    let len = output.iter().position(|&unit| unit == 0).ok_or(Refusal::Path)?;
+    let len = output
+        .iter()
+        .position(|&unit| unit == 0)
+        .ok_or(Refusal::Path)?;
     let name = String::from_utf16(&output[..len]).map_err(|_| Refusal::Path)?;
     if !name.is_ascii() || !name.starts_with(r"\\?\Volume{") || !name.ends_with("}\\") {
         return Err(Refusal::Path);
@@ -304,16 +330,19 @@ fn owned_hosted_root() -> Result<OwnedRoot, Refusal> {
     }
     let run = std::env::var("GITHUB_RUN_ID").map_err(|_| Refusal::Path)?;
     let attempt = std::env::var("GITHUB_RUN_ATTEMPT").map_err(|_| Refusal::Path)?;
-    if [&run, &attempt].iter().any(|part| part.is_empty()
-        || part.len() > 32 || !part.bytes().all(|b| b.is_ascii_digit()))
+    if [&run, &attempt]
+        .iter()
+        .any(|part| part.is_empty() || part.len() > 32 || !part.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(Refusal::Path);
     }
     let temp = std::env::var("RUNNER_TEMP").map_err(|_| Refusal::Path)?;
     let system = std::env::var("SystemDrive").map_err(|_| Refusal::Path)?;
     let sb = system.as_bytes();
-    if !ordinary_fixture_path(&temp) || sb.len() != 2
-        || !sb[0].is_ascii_alphabetic() || sb[1] != b':'
+    if !ordinary_fixture_path(&temp)
+        || sb.len() != 2
+        || !sb[0].is_ascii_alphabetic()
+        || sb[1] != b':'
         || temp.as_bytes()[0].eq_ignore_ascii_case(&sb[0])
         || temp.as_bytes()[0].eq_ignore_ascii_case(&b'C')
     {
@@ -332,17 +361,29 @@ fn owned_hosted_root() -> Result<OwnedRoot, Refusal> {
     let temp_name = format!("{candidate_guid}{}", &temp[3..]);
     let temp_dir = open_directory(&temp_path)?;
     let temp_identity = verify_directory(&temp_dir, &temp_name)?;
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Refusal::Path)?.as_nanos();
-    let child = format!("fadda-winget-ingest-{run}-{attempt}-{}-{nonce}", std::process::id());
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Refusal::Path)?
+        .as_nanos();
+    let child = format!(
+        "fadda-winget-ingest-{run}-{attempt}-{}-{nonce}",
+        std::process::id()
+    );
     let path = temp_path.join(child);
-    let name = format!("{candidate_guid}{}", &path.to_str().ok_or(Refusal::Path)?[3..]);
+    let name = format!(
+        "{candidate_guid}{}",
+        &path.to_str().ok_or(Refusal::Path)?[3..]
+    );
     if !ordinary_fixture_path(path.to_str().ok_or(Refusal::Path)?) {
         return Err(Refusal::Path);
     }
     // Exclusive new directory. No mkdir-all, no fallback, no cleanup.
     fs::create_dir(&path).map_err(|_| Refusal::Path)?;
     directory_metadata(&path)?;
-    if fs::read_dir(&path).map_err(|_| Refusal::Path)?.next().is_some()
+    if fs::read_dir(&path)
+        .map_err(|_| Refusal::Path)?
+        .next()
+        .is_some()
         || verify_directory(&temp_dir, &temp_name)? != temp_identity
     {
         return Err(Refusal::Path);
@@ -352,7 +393,12 @@ fn owned_hosted_root() -> Result<OwnedRoot, Refusal> {
     if identity.volume != temp_identity.volume || identity == temp_identity {
         return Err(Refusal::Identity);
     }
-    Ok(OwnedRoot { path, name, file, identity })
+    Ok(OwnedRoot {
+        path,
+        name,
+        file,
+        identity,
+    })
 }
 
 // These are lexical strings and value-only snapshot controls. They never
@@ -367,15 +413,24 @@ fn pure_controls_before_root() {
     );
     assert!(ordinary_fixture_path(r"D:\owned\manifest.json"));
     for inert in [
-        "manifest.json", r"D:manifest.json", r"\\server\share\manifest.json",
-        r"\\?\D:\manifest.json", r"D:\owned\..\manifest.json",
-        r"D:\owned\manifest.json:stream", r"D:\owned\\manifest.json",
-        r"D:\owned.\manifest.json", r"D:\owned\CON.json", "D:/owned/manifest.json",
+        "manifest.json",
+        r"D:manifest.json",
+        r"\\server\share\manifest.json",
+        r"\\?\D:\manifest.json",
+        r"D:\owned\..\manifest.json",
+        r"D:\owned\manifest.json:stream",
+        r"D:\owned\\manifest.json",
+        r"D:\owned.\manifest.json",
+        r"D:\owned\CON.json",
+        "D:/owned/manifest.json",
     ] {
         assert!(!ordinary_fixture_path(inert));
     }
     let before = Snapshot {
-        identity: Identity { volume: 11, file: [1; 16] },
+        identity: Identity {
+            volume: 11,
+            file: [1; 16],
+        },
         attrs: 0x20,
         length: FIXTURE_LEN,
         links: 1,
@@ -384,15 +439,63 @@ fn pure_controls_before_root() {
         change: 3,
     };
     assert!(stable(before, before));
-    assert!(!stable(before, Snapshot { identity: Identity { volume: 11, file: [2; 16] }, ..before }));
-    assert!(!stable(before, Snapshot { identity: Identity { volume: 12, file: [1; 16] }, ..before }));
-    assert!(!stable(before, Snapshot { length: FIXTURE_LEN + 1, ..before }));
-    assert!(!stable(before, Snapshot { attrs: FILE_ATTRIBUTE_REPARSE_POINT.0, ..before }));
-    assert!(!stable(before, Snapshot { attrs: FILE_ATTRIBUTE_OFFLINE.0, ..before }));
-    assert!(!stable(before, Snapshot { attrs: FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0, ..before }));
+    assert!(!stable(
+        before,
+        Snapshot {
+            identity: Identity {
+                volume: 11,
+                file: [2; 16]
+            },
+            ..before
+        }
+    ));
+    assert!(!stable(
+        before,
+        Snapshot {
+            identity: Identity {
+                volume: 12,
+                file: [1; 16]
+            },
+            ..before
+        }
+    ));
+    assert!(!stable(
+        before,
+        Snapshot {
+            length: FIXTURE_LEN + 1,
+            ..before
+        }
+    ));
+    assert!(!stable(
+        before,
+        Snapshot {
+            attrs: FILE_ATTRIBUTE_REPARSE_POINT.0,
+            ..before
+        }
+    ));
+    assert!(!stable(
+        before,
+        Snapshot {
+            attrs: FILE_ATTRIBUTE_OFFLINE.0,
+            ..before
+        }
+    ));
+    assert!(!stable(
+        before,
+        Snapshot {
+            attrs: FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0,
+            ..before
+        }
+    ));
     assert!(!stable(before, Snapshot { links: 2, ..before }));
     assert!(!stable(before, Snapshot { write: 4, ..before }));
-    assert!(!stable(before, Snapshot { change: 4, ..before }));
+    assert!(!stable(
+        before,
+        Snapshot {
+            change: 4,
+            ..before
+        }
+    ));
     let mut changed = FIXTURE.to_vec();
     changed[0] = b'[';
     assert_eq!(changed.len(), FIXTURE_LEN);
@@ -406,7 +509,9 @@ fn owned_one_manifest_same_handle_binding() {
     let root = owned_hosted_root().expect("owned non-system ordinary hosted root");
     root.check().expect("same admitted fresh root");
     let leaf = root.path.join("manifest.json");
-    assert!(ordinary_fixture_path(leaf.to_str().expect("known ASCII fixture")));
+    assert!(ordinary_fixture_path(
+        leaf.to_str().expect("known ASCII fixture")
+    ));
     let expected_name = format!("{}\\manifest.json", root.name.trim_end_matches('\\'));
     // Sole explicitly owned fixture write; create new only, no external file.
     let mut created = OpenOptions::new()
@@ -416,18 +521,24 @@ fn owned_one_manifest_same_handle_binding() {
         .share_mode(0)
         .open(&leaf)
         .expect("exclusive new owned manifest");
-    created.write_all(FIXTURE).expect("write fixed synthetic bytes");
+    created
+        .write_all(FIXTURE)
+        .expect("write fixed synthetic bytes");
     created.sync_all().expect("flush fixed synthetic bytes");
     let created_id = id(&created).expect("identity of created fixture");
     assert!(created_id.volume == root.identity.volume);
-    assert!(final_guid_name(&created).expect("same own fixture name").eq_ignore_ascii_case(&expected_name));
+    assert!(final_guid_name(&created)
+        .expect("same own fixture name")
+        .eq_ignore_ascii_case(&expected_name));
     drop(created);
     root.check().expect("same root before read");
 
     let mut state = AppState::new("synthetic-only".into(), false, false, false);
     state.enable_winget_review_fixture();
     state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::WinGetReview);
-    let ticket = state.begin_winget_review_fixture().expect("explicit test-only review");
+    let ticket = state
+        .begin_winget_review_fixture()
+        .expect("explicit test-only review");
     assert!(state.in_winget_review() && state.winget_review.projection().ticket == ticket);
     // The one leaf read. No write/create/truncate, no sharing fallback,
     // no following final reparse point and no second content open.
@@ -439,19 +550,24 @@ fn owned_one_manifest_same_handle_binding() {
         .expect("read-only exclusive exact own manifest");
     let bytes = capture(&mut file, created_id, &expected_name, || {
         state.in_winget_review() && state.winget_review.projection().ticket == ticket
-    }).expect("bounded same-handle exact fixture capture");
+    })
+    .expect("bounded same-handle exact fixture capture");
     root.check().expect("same root after read");
     drop(file);
     assert_eq!(bytes, FIXTURE);
-    let request = state.accept_winget_review_fixture(ticket,bytes,WinGetWarningDeclaration::NotProvided)
+    let request = state
+        .accept_winget_review_fixture(ticket, bytes, WinGetWarningDeclaration::NotProvided)
         .expect("private exact captured bytes admission");
     state.complete_winget_review_fixture(request.parse());
     let projection = state.winget_review.projection();
     assert_eq!(projection.count, Some(1));
-    assert_eq!(projection.rows[0].identifier(),"Example.ManifestFixture");
-    assert_eq!(projection.rows[0].version().1,Some("1.2.3"));
+    assert_eq!(projection.rows[0].identifier(), "Example.ManifestFixture");
+    assert_eq!(projection.rows[0].version().1, Some("1.2.3"));
     assert!(projection.warning.unwrap().contains("غير معروف"));
-    assert!(projection.rows[0].evidence().iter().any(|(_,label)| label.contains("لم يتم تثبيت")));
+    assert!(projection.rows[0]
+        .evidence()
+        .iter()
+        .any(|(_, label)| label.contains("لم يتم تثبيت")));
     // Leave the disposable owned directory and exactly one leaf for the
     // hosted job's normal disposal. No explicit deletion or cleanup.
     println!("OWNED_WINGET_MANIFEST_CAPTURE_PASS one_leaf=true read_only_same_handle=true bytes=286 sha256=5c86690385902f786099bc09be03e1dc5e9940f7c735cafc2dd3b42a9aca7371 explicit_fixture_only=true no_install_or_transfer=true");
