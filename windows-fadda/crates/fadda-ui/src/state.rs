@@ -15,7 +15,8 @@ use fadda_core::{
     TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
-    AppUsageStatus, ArchiveRestoreError, ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
+    AppUsageStatus, ArchiveRestoreError, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
+    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
     BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey, LanTransferSummary,
     MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
@@ -515,7 +516,7 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 }
 
 pub const SAFE_PAGE_SIZE: usize = 40;
-const UNDELETE_VISIBLE_CAP: usize = 250;
+pub(crate) const UNDELETE_VISIBLE_CAP: usize = 250;
 
 /// A frozen, explicit selection from one completed GUI scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -750,7 +751,7 @@ pub fn spawn_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, false, |event, _| event)
+    spawn_worker_with(backend, notify_ui, false, |event, _, _| event)
 }
 
 // Counted restore details stay coupled to their exact event without changing
@@ -759,20 +760,28 @@ where
 pub(crate) struct DesktopWorkerMessage {
     pub(crate) event: WorkerEvent,
     pub(crate) archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+    pub(crate) archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+    pub(crate) analyze_ready_at: Option<std::time::Instant>,
 }
 
 #[cfg(windows)]
 pub(crate) fn spawn_desktop_worker<F>(
     backend: Box<dyn DesktopGuiBackend>,
+    capture_review_timing: bool,
     notify_ui: F,
 ) -> (Sender<WorkerCmd>, Receiver<DesktopWorkerMessage>)
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, true, |event, archive_written_prefix| {
+    spawn_worker_with(backend, notify_ui, true, move |event, archive_written_prefix, archive_stop_evidence| {
+        let analyze_ready_at = (capture_review_timing
+            && matches!(&event, WorkerEvent::Analyzed { .. }))
+            .then(std::time::Instant::now);
         DesktopWorkerMessage {
             event,
             archive_written_prefix,
+            archive_stop_evidence,
+            analyze_ready_at,
         }
     })
 }
@@ -786,7 +795,7 @@ fn spawn_worker_with<F, T, Pack>(
 where
     F: Fn() + Send + 'static,
     T: Send + 'static,
-    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>) -> T + Send + 'static,
+    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>, Option<ArchiveRestoreStopEvidence>) -> T + Send + 'static,
 {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
     let (evt_tx, evt_rx) = mpsc::channel::<T>();
@@ -795,6 +804,7 @@ where
         let mut last_scan: Option<(u64, String)> = None;
         while let Ok(cmd) = cmd_rx.recv() {
             let mut archive_written_prefix = None;
+            let mut archive_stop_evidence = None;
             let evt = match cmd {
                 WorkerCmd::Init => {
                     let drives = backend.list_drives();
@@ -810,7 +820,7 @@ where
                 WorkerCmd::RunFastOverview(job) => {
                     fast_overview::run(job, |event| {
                         if evt_tx
-                            .send(pack(WorkerEvent::FastOverview(event), None))
+                            .send(pack(WorkerEvent::FastOverview(event), None, None))
                             .is_ok()
                         {
                             notify_ui();
@@ -1044,8 +1054,9 @@ where
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
                         Err(failure) => {
-                            let (error, prefix) = failure.into_parts();
+                            let (error, prefix, stop_evidence) = failure.into_native_parts();
                             archive_written_prefix = prefix;
+                            archive_stop_evidence = stop_evidence;
                             WorkerEvent::BackupRestoreFailed { error, backups }
                         }
                     })
@@ -1086,7 +1097,7 @@ where
                 )),
             };
             if let Some(ev) = evt {
-                let _ = evt_tx.send(pack(ev, archive_written_prefix));
+                let _ = evt_tx.send(pack(ev, archive_written_prefix, archive_stop_evidence));
                 notify_ui();
             }
         }
@@ -1111,6 +1122,7 @@ pub(crate) enum UndeleteActivity {
 struct DataRescueNotice {
     status: StatusBanner,
     copied_to: Option<PathBuf>,
+    error_detail: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1133,6 +1145,37 @@ enum ArchiveOutcome {
         // Retain the exact backend diagnostic without putting the path in the banner.
         _detail_ar: String,
     },
+}
+
+fn counted_archive_other_stop(
+    phase: ArchiveRestoreStopPhase,
+    prefix: ArchiveRestoreWritePrefix,
+    detail_ar: String,
+) -> ArchiveOutcome {
+    let stop_text = match phase {
+        ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf =>
+            "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه.",
+        ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened =>
+            "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ.",
+    };
+    ArchiveOutcome::RestoreStopped {
+        status: StatusBanner {
+            tone: StatusTone::Warning,
+            text: stop_text.into(),
+        },
+        written_prefix: Some(prefix),
+        _detail_ar: detail_ar,
+    }
+}
+
+/// Presentation-only state of a hub-list request; never grants write authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+enum ArchiveListRequest {
+    Idle,
+    Pending,
+    EnqueueRejected,
+    ReplyLost,
 }
 
 /// Complete UI state rendered by the Direct2D layout engine.
@@ -1195,6 +1238,9 @@ pub struct AppState {
     archive_confirmed_target: Option<String>,
     archive_refresh_in_flight: bool,
     archive_refresh_notice: Option<StatusBanner>,
+    // A list-bearing reply was received. An empty vector does not prove folder readability.
+    archive_list_received: bool,
+    archive_list_request: ArchiveListRequest,
     transfer_archive_outcome: Option<ArchiveOutcome>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
@@ -1287,6 +1333,8 @@ impl AppState {
             archive_confirmed_target: None,
             archive_refresh_in_flight: false,
             archive_refresh_notice: None,
+            archive_list_received: false,
+            archive_list_request: ArchiveListRequest::Idle,
             transfer_archive_outcome: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
@@ -1469,12 +1517,77 @@ impl AppState {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn note_transfer_hub_send(&mut self, accepted: bool) {
+        self.archive_list_request = if accepted {
+            ArchiveListRequest::Pending
+        } else {
+            ArchiveListRequest::EnqueueRejected
+        };
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn note_transfer_hub_disconnect(&mut self) -> bool {
+        if self.archive_list_request != ArchiveListRequest::Pending {
+            return false;
+        }
+        self.archive_list_request = ArchiveListRequest::ReplyLost;
+        true
+    }
+
+    pub(crate) fn archive_list_guidance(&self) -> &'static str {
+        if self.archive_refresh_pending() {
+            return "جارٍ تحديث الأقراص وقائمة النسخ...";
+        }
+        match self.archive_list_request {
+            ArchiveListRequest::Pending => return "جارٍ تحميل قائمة النسخ...",
+            ArchiveListRequest::EnqueueRejected => return "طلب تحميل قائمة النسخ ما اتبعتش.",
+            ArchiveListRequest::ReplyLost => return "تحميل القائمة ما اكتملش؛ الرد ما وصلش.",
+            ArchiveListRequest::Idle => {}
+        }
+        if self.transfer_busy {
+            return "في انتظار ردّ العملية...";
+        }
+        // transfer_loaded itself is also a receipt of a hub reply (including demo fixtures).
+        let received = self.archive_list_received || self.transfer_loaded;
+        if self.displayed_archive_refresh_notice().is_some() {
+            return match (received, self.can_refresh_transfer_hub()) {
+                (true, true) => "التحديث ما اكتملش. دي آخر بيانات وصلتنا؛ حدّث الأقراص.",
+                (true, false) => "التحديث ما اكتملش. دي آخر بيانات وصلتنا.",
+                (false, true) => "القائمة لسه ما وصلتش. جرّب تحديث الأقراص.",
+                (false, false) => "القائمة لسه ما وصلتش.",
+            };
+        }
+        if !received {
+            return if self.can_refresh_transfer_hub() {
+                "قائمة النسخ لسه ما اتحمّلتش. اضغط تحديث الأقراص."
+            } else {
+                "قائمة النسخ لسه ما اتحمّلتش. بيانات الأقراص مش جاهزة."
+            };
+        }
+        if self.backups.is_empty() {
+            // This describes visible rows only, not an empty/readable directory.
+            "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
+        } else if self.archive_suggested_target().is_none() {
+            if self.can_refresh_transfer_hub() {
+                "مفيش وجهة قابلة للاعتماد دلوقتي. حدّث الأقراص."
+            } else {
+                "مفيش وجهة قابلة للاعتماد دلوقتي."
+            }
+        } else if self.archive_reviewed_target().is_none() {
+            "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
+        } else {
+            "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل."
+        }
+    }
+
+    #[cfg(any(windows, test))]
     fn fail_archive_refresh(&mut self) {
         if std::mem::take(&mut self.archive_refresh_in_flight) {
             self.drives_busy = false;
             self.transfer_busy = false;
         }
         self.archive_confirmed_target = None;
+        self.archive_list_request = ArchiveListRequest::Idle;
         // A list refresh is not an archive write. Keep its failure independent
         // from the last completed Create/Restore result and recorded byte count.
         self.archive_refresh_notice = Some(StatusBanner {
@@ -1499,7 +1612,9 @@ impl AppState {
             self.drives_busy = true;
             self.archive_refresh_in_flight = true;
         }
-        if tx.send(WorkerCmd::LoadTransferHub).is_ok() {
+        let accepted = tx.send(WorkerCmd::LoadTransferHub).is_ok();
+        self.note_transfer_hub_send(accepted);
+        if accepted {
             self.transfer_busy = true;
             if archive {
                 self.archive_refresh_notice = None;
@@ -1626,6 +1741,10 @@ impl AppState {
 
     pub(crate) fn displayed_rescue_destination(&self) -> Option<&Path> {
         self.displayed_data_rescue_notice()?.copied_to.as_deref()
+    }
+
+    pub(crate) fn displayed_rescue_error_detail(&self) -> Option<&str> {
+        self.displayed_data_rescue_notice()?.error_detail.as_deref()
     }
 
     pub fn current_scroll(&self) -> f32 {
@@ -1854,6 +1973,15 @@ impl AppState {
         &mut self,
         ev: WorkerEvent,
         archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+    ) {
+        self.apply_event_with_archive_evidence(ev, archive_written_prefix, None);
+    }
+
+    pub(crate) fn apply_event_with_archive_evidence(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
     ) {
         match ev {
             WorkerEvent::ProfileAdvisory(completion) => {
@@ -2171,11 +2299,18 @@ impl AppState {
                 self.transfer_busy = false;
                 self.archive_refresh_in_flight = false;
                 self.transfer_loaded = true;
+                self.archive_list_received = true;
+                self.archive_list_request = ArchiveListRequest::Idle;
                 self.backups = backups;
                 self.product_keys = keys;
             }
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
+                self.archive_list_received = true;
+                // Only a matching hub reply retires an outstanding hub-list request.
+                if self.archive_list_request != ArchiveListRequest::Pending {
+                    self.archive_list_request = ArchiveListRequest::Idle;
+                }
                 self.backups = backups;
                 self.transfer_archive_logical_bytes =
                     result.as_ref().ok().map(|out| out.total_bytes);
@@ -2195,6 +2330,11 @@ impl AppState {
             }
             WorkerEvent::BackupRestored { outcome, backups } => {
                 self.transfer_busy = false;
+                self.archive_list_received = true;
+                // Only a matching hub reply retires an outstanding hub-list request.
+                if self.archive_list_request != ArchiveListRequest::Pending {
+                    self.archive_list_request = ArchiveListRequest::Idle;
+                }
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = Some(outcome.total_bytes);
                 self.transfer_archive_outcome =
@@ -2206,6 +2346,11 @@ impl AppState {
             }
             WorkerEvent::BackupRestoreFailed { error, backups } => {
                 self.transfer_busy = false;
+                self.archive_list_received = true;
+                // Only a matching hub reply retires an outstanding hub-list request.
+                if self.archive_list_request != ArchiveListRequest::Pending {
+                    self.archive_list_request = ArchiveListRequest::Idle;
+                }
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = None;
                 self.transfer_archive_outcome = Some(match error {
@@ -2223,10 +2368,20 @@ impl AppState {
                             _detail_ar: detail_ar,
                         }
                     }
-                    ArchiveRestoreError::Other(text) => ArchiveOutcome::Banner(StatusBanner {
-                        tone: StatusTone::Error,
-                        text,
-                    }),
+                    ArchiveRestoreError::Other(text) => {
+                        if let Some(evidence) = archive_stop_evidence.filter(|_| archive_written_prefix.is_none()) {
+                            counted_archive_other_stop(
+                                evidence.phase(),
+                                evidence.completed_prefix(),
+                                text,
+                            )
+                        } else {
+                            ArchiveOutcome::Banner(StatusBanner {
+                                tone: StatusTone::Error,
+                                text,
+                            })
+                        }
+                    }
                 });
             }
             WorkerEvent::LanReceiveDone(res) => {
@@ -2267,6 +2422,7 @@ impl AppState {
                 self.data_rescue_notice = Some(DataRescueNotice {
                     status,
                     copied_to: None,
+                    error_detail: None,
                 });
             }
             WorkerEvent::RescueDone(res) => {
@@ -2278,13 +2434,15 @@ impl AppState {
                             text: out.summary_ar(),
                         },
                         copied_to: Some(out.dest_path),
+                        error_detail: None,
                     },
                     Err(e) => DataRescueNotice {
                         status: StatusBanner {
                             tone: StatusTone::Error,
-                            text: e,
+                            text: "عملية النسخ ما اكتملتش.".into(),
                         },
                         copied_to: None,
+                        error_detail: Some(e),
                     },
                 });
             }
@@ -3051,6 +3209,42 @@ mod tests {
     }
 
     #[test]
+    fn counted_archive_other_stop_projection_preserves_prior_count() {
+        for (phase, expected_text) in [
+            (
+                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+                "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه.",
+            ),
+            (
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+                "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ.",
+            ),
+        ] {
+            for (files_written, logical_bytes) in [(0, 0), (1, 0), (1, 7)] {
+                let prefix = ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                };
+                // Exercise only the projection used after admission of typed evidence.
+                let outcome = counted_archive_other_stop(phase, prefix, "synthetic error".into());
+                match outcome {
+                    ArchiveOutcome::RestoreStopped {
+                        status,
+                        written_prefix,
+                        _detail_ar,
+                    } => {
+                        assert_eq!(status.tone, StatusTone::Warning);
+                        assert_eq!(status.text, expected_text);
+                        assert_eq!(written_prefix, Some(prefix));
+                        assert_eq!(_detail_ar, "synthetic error");
+                    }
+                    _ => panic!("counted prior writes must not become a success receipt"),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn archive_restore_failure_uses_typed_conflict_not_message_words() {
         const MESSAGE: &str = "تفاصيل اختبار صناعي";
         let mut state = AppState::new(String::new(), false, false, false);
@@ -3342,7 +3536,8 @@ mod tests {
         state.apply_event(WorkerEvent::RescueDone(Err(partial.clone())));
         let status = state.displayed_transfer_status().unwrap();
         assert_eq!(status.tone, StatusTone::Error);
-        assert_eq!(status.text, partial);
+        assert_eq!(status.text, "عملية النسخ ما اكتملتش.");
+        assert_eq!(state.displayed_rescue_error_detail(), Some(partial.as_str()));
         assert!(state.displayed_rescue_destination().is_none());
     }
 
@@ -4029,7 +4224,8 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text.contains(needle)))
         };
-        assert!(drawn("250 من 253"));
+        assert!(drawn("للمراجعة: 250 (حد العرض)"));
+        assert!(!drawn("250 من 253"));
         assert!(drawn("حفظ (250)"));
         assert!(drawn("document-249"));
         assert!(!drawn("document-250"));

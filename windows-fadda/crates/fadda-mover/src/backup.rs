@@ -78,14 +78,54 @@ pub struct ArchiveRestoreWritePrefix {
     pub logical_bytes: u64,
 }
 
+/// Which current member step stopped, not proof of a durable destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveRestoreStopPhase {
+    ChecksumMismatchBeforeLeaf,
+    WriteFailedAfterLeafOpened,
+}
+
+/// Counted prior writes minted only inside this restore implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveRestoreStopEvidence {
+    phase: ArchiveRestoreStopPhase,
+    completed: ArchiveRestoreWritePrefix,
+}
+
+impl ArchiveRestoreStopEvidence {
+    pub fn phase(self) -> ArchiveRestoreStopPhase { self.phase }
+    pub fn completed_prefix(self) -> ArchiveRestoreWritePrefix { self.completed }
+}
+
 /// Additive detail for a native restore receipt. A legacy error has no counted evidence.
 #[derive(Debug)]
 pub struct ArchiveRestoreWriteFailure {
     error: ArchiveRestoreError,
     written_before_stop: Option<ArchiveRestoreWritePrefix>,
+    stop_evidence: Option<ArchiveRestoreStopEvidence>,
 }
 
 impl ArchiveRestoreWriteFailure {
+    fn other_with_stop_evidence(
+        message: String,
+        phase: ArchiveRestoreStopPhase,
+        completed: ArchiveRestoreWritePrefix,
+    ) -> Self {
+        Self {
+            error: ArchiveRestoreError::Other(message),
+            written_before_stop: None,
+            stop_evidence: Some(ArchiveRestoreStopEvidence { phase, completed }),
+        }
+    }
+
+    pub fn into_native_parts(self) -> (
+        ArchiveRestoreError,
+        Option<ArchiveRestoreWritePrefix>,
+        Option<ArchiveRestoreStopEvidence>,
+    ) {
+        (self.error, self.written_before_stop, self.stop_evidence)
+    }
+
     pub fn into_parts(self) -> (ArchiveRestoreError, Option<ArchiveRestoreWritePrefix>) {
         (self.error, self.written_before_stop)
     }
@@ -100,6 +140,7 @@ impl From<ArchiveRestoreError> for ArchiveRestoreWriteFailure {
         Self {
             error,
             written_before_stop: None,
+            stop_evidence: None,
         }
     }
 }
@@ -369,6 +410,8 @@ pub fn restore_backup_archive_with_write_prefix(
 
     let mut total_bytes = 0u64;
     for files_written in 0..entry_count {
+        // Prior iterations reached write_all(Ok), not destination readback.
+        let completed = ArchiveRestoreWritePrefix { files_written, logical_bytes: total_bytes };
         let rel_len = read_u32(&mut r)? as usize;
         if rel_len == 0 || rel_len > 4096 {
             return Err("مسار غير صالح داخل النسخة".into());
@@ -391,7 +434,11 @@ pub fn restore_backup_archive_with_write_prefix(
 
         let actual_hash = sha256_hex(&data);
         if actual_hash != expected_hash {
-            return Err(format!("فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)").into());
+            return Err(ArchiveRestoreWriteFailure::other_with_stop_evidence(
+                format!("فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)"),
+                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+                completed,
+            ));
         }
 
         let target = dest_dir.join(&safe_rel);
@@ -410,6 +457,7 @@ pub fn restore_backup_archive_with_write_prefix(
                         files_written,
                         logical_bytes: total_bytes,
                     }),
+                    stop_evidence: None,
                 }
             } else {
                 ArchiveRestoreWriteFailure::from(format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"))
@@ -417,7 +465,11 @@ pub fn restore_backup_archive_with_write_prefix(
         })?;
         output
             .write_all(&data)
-            .map_err(|e| format!("تعذّرت كتابة الملف المستخرج {rel}: {e}"))?;
+            .map_err(|e| ArchiveRestoreWriteFailure::other_with_stop_evidence(
+                format!("تعذّرت كتابة الملف المستخرج {rel}: {e}"),
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+                completed,
+            ))?;
         total_bytes += file_len;
     }
 
@@ -703,6 +755,55 @@ mod tests {
         assert_eq!(fs::read(&archive).unwrap(), archive_before);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn counted_generic_stop_keeps_legacy_conversion_untyped() {
+        // Inert descriptors; no archive, writer or filesystem.
+        let mock_stop = |lengths: [u64; 3], fail_at: usize, phase| {
+            let mut completed = ArchiveRestoreWritePrefix {
+                files_written: 0,
+                logical_bytes: 0,
+            };
+            for (i, len) in lengths.into_iter().enumerate() {
+                if i == fail_at {
+                    return ArchiveRestoreWriteFailure::other_with_stop_evidence(
+                        "synthetic stop".into(), phase, completed,
+                    );
+                }
+                // Represents a prior, completed write_all call only.
+                completed.files_written += 1;
+                completed.logical_bytes += len;
+            }
+            unreachable!("fixture stops before completing all members")
+        };
+
+        for (lengths, fail_at, expected_bytes) in [
+            ([7u64, 11, 13], 0usize, 0u64),
+            ([7, 11, 13], 1, 7),
+            ([0, 11, 13], 1, 0),
+        ] {
+            for phase in [
+                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+            ] {
+                let (legacy_error, legacy_prefix) = mock_stop(lengths, fail_at, phase).into_parts();
+                assert!(matches!(legacy_error, ArchiveRestoreError::Other(s) if s == "synthetic stop"));
+                assert_eq!(legacy_prefix, None);
+                let (error, legacy_prefix, evidence) = mock_stop(lengths, fail_at, phase).into_native_parts();
+                assert!(matches!(error, ArchiveRestoreError::Other(s) if s == "synthetic stop"));
+                assert_eq!(legacy_prefix, None);
+                let evidence = evidence.unwrap();
+                assert_eq!(evidence.phase(), phase);
+                assert_eq!(evidence.completed_prefix(), ArchiveRestoreWritePrefix {
+                    files_written: fail_at as u64,
+                    logical_bytes: expected_bytes,
+                });
+            }
+        }
+        let (_, prefix, evidence) = ArchiveRestoreWriteFailure::from("legacy failure").into_native_parts();
+        assert_eq!(prefix, None);
+        assert_eq!(evidence, None);
     }
 
     #[test]

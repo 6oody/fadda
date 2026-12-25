@@ -1,0 +1,129 @@
+name: Integrated verified R39 UI review
+
+on:
+  push:
+    branches:
+      - dot/fadda-integrated-verified-ui-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  verified-ui-and-mover-cli:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact snapshot
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          Write-Output "candidate=$actual"
+          Write-Output "runner=$env:RUNNER_OS/$env:RUNNER_ARCH"
+          if ($actual -ne "${{ github.sha }}") { throw "Wrong snapshot" }
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy, rustfmt
+      - name: Verify formatting
+        shell: pwsh
+        run: |
+          rustc -Vv
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw "Formatting command failed" }
+            Write-Output "FMT_DIFF_BEGIN"
+            git diff --no-ext-diff --color=never
+            Write-Output "FMT_DIFF_END"
+            throw "Formatting must be committed before validation"
+          }
+      - name: Lint integrated UI, mover, and CLI
+        run: cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda --all-targets -- -D warnings
+      - name: Require all exact UI, mover, and CLI regressions
+        shell: pwsh
+        run: |
+          function Invoke-ExactTest($package, $target, $name) {
+            Write-Output "NAMED_TEST_BEGIN $package $name"
+            $argsList = @('test','--locked','-p',$package) + $target + @($name,'--','--exact')
+            $out = & cargo @argsList 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $text = $out -join "`n"
+            if ($code -ne 0 -or $text -notmatch "running 1 test" -or $text -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") {
+              throw "Exact nonzero test failed: $package $name"
+            }
+            Write-Output "NAMED_TEST_PASS $package $name"
+          }
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::explicit_archive_refresh_holds_writes_until_inventory_and_list_replies'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::archive_refresh_disconnect_does_not_reenable_a_stale_target'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::indexed_share_display_preserves_unknown_and_exact_endpoints'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::counted_archive_other_stop_projection_preserves_prior_count'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::archive_restore_failure_uses_typed_conflict_not_message_words'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::compact_archive_stop_shows_only_the_completed_write_prefix'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_archive_stop_copy_fits_native_text_metrics'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::undelete_scene_names_the_pending_operation_and_freezes_its_scope'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'state::tests::rescue_receipt_is_informational_and_partial_write_errors_stay_visible'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::data_rescue_destination_metadata_error_replaces_previous_receipt'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_data_rescue_receipt_and_arabic_destination_fit_separately'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::compact_data_rescue_partial_error_retains_separate_readable_diagnostic'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::first_review_timing_private_trace_boundaries'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::first_review_timing_native_duplicate_association'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::netref_unavailable_settings_scene_preserves_local_control'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::netref_unavailable_stale_action_preserves_saved_flag'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::counted_generic_stop_keeps_legacy_conversion_untyped'
+          Invoke-ExactTest 'fadda-mover' @('--lib') 'backup::tests::archive_restore_receipt_distinguishes_checked_input_from_unread_output'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::ordinary_missing_g_is_only_information_route'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::info_route_never_falls_through_or_rechecks'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::information_only_copy_discloses_disabled_tasks'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_preserves_error_stage_and_exact_existing_message'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_passes_the_resolved_workspace_to_bootstrap_once'
+      - name: Full UI unit suite (default, no ignored tests)
+        run: cargo test --locked -p fadda-ui --lib
+      - name: Full CLI unit suite (default, no ignored tests)
+        run: cargo test --locked -p fadda --bin fadda
+      - name: Provision owned G test volume for mover unit fixtures
+        shell: pwsh
+        run: |
+          if (Test-Path "G:\") { throw "Existing G is outside this job's fixture ownership" }
+          $vhdx = Join-Path $env:RUNNER_TEMP "fadda-integrated-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.vhdx"
+          if (Test-Path -LiteralPath $vhdx) { throw "Existing VHDX is not owned by this job" }
+          $scriptPath = Join-Path $env:RUNNER_TEMP "fadda-integrated-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
+          @"
+          create vdisk file="$vhdx" maximum=1024 type=expandable
+          select vdisk file="$vhdx"
+          attach vdisk
+          "@ | Set-Content -LiteralPath $scriptPath -Encoding ascii
+          & diskpart /s $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw "Owned VHDX creation/attach failed" }
+          $image = Get-DiskImage -ImagePath $vhdx -ErrorAction Stop
+          if (-not $image.Attached) { throw "Owned VHDX is not attached" }
+          $disks = @($image | Get-Disk -ErrorAction Stop)
+          if ($disks.Count -ne 1) { throw "Owned image must identify exactly one disk" }
+          $disk = $disks[0]
+          if ($disk.IsSystem -or $disk.IsBoot -or $disk.PartitionStyle -ne 'RAW' -or $disk.IsReadOnly) {
+            throw "Refusing to initialize a disk without fresh owned-image identity"
+          }
+          if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }
+          Initialize-Disk -Number $disk.Number -PartitionStyle GPT -ErrorAction Stop
+          $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -DriveLetter G -ErrorAction Stop
+          if ($part.DiskNumber -ne $disk.Number) { throw "Unexpected G identity before format" }
+          $volume = Format-Volume -Partition $part -FileSystem NTFS -NewFileSystemLabel 'FaddaTestOwned' -Confirm:$false -ErrorAction Stop
+          $assigned = Get-Partition -DriveLetter G -ErrorAction Stop
+          if ($assigned.DiskNumber -ne $disk.Number -or (Get-Volume -DriveLetter G -ErrorAction Stop).FileSystem -ne 'NTFS') { throw "G identity/NTFS mismatch" }
+          Write-Output "Owned VHDX NTFS fixture attached as G; disk=$($disk.Number)"
+      - name: Full mover unit suite (default, no ignored tests)
+        run: cargo test --locked -p fadda-mover --lib

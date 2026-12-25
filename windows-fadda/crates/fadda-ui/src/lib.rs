@@ -360,13 +360,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                             let cap = wide("فضّي — استرجاع");
                             MessageBoxW(hwnd, mw.as_ptr(), cap.as_ptr(), MB_ICONINFORMATION);
                         } else if id == ID_BTN_SETTINGS {
-                            let s = st.cb.settings();
-                            s.live_query_opt_in = !s.live_query_opt_in;
-                            let state_str = if s.live_query_opt_in {
-                                "الاستعلام السحابي المشفّر (اسم المجلد فقط): مفعّل"
-                            } else {
-                                "الاستعلام السحابي المشفّر: متوقف (الحزمة المحلية فقط)"
-                            };
+                            let state_str = "الاستعلام عبر الإنترنت: غير متاح في النسخة الحالية";
                             let mw = wide(state_str);
                             let cap = wide("إعدادات فضّي");
                             MessageBoxW(hwnd, mw.as_ptr(), cap.as_ptr(), MB_ICONINFORMATION);
