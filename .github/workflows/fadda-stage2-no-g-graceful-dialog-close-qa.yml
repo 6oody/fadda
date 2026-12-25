@@ -1,0 +1,34 @@
+name: Stage2 exact owned no-G dialog graceful shutdown QA
+on:
+  push:
+    branches:
+      - dot/fadda-stage2-no-g-graceful-dialog-close-20261225
+permissions:
+  contents: read
+jobs:
+  exact-no-g-graceful-shutdown:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4443411554e0c5ff28fd9e9597713753fcdc8829
+          path: candidate
+          persist-credentials: false
+      - name: Install exact previously verified Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned hosted Rust toolchain unavailable' }
+      - name: Frozen build, pure route and one admitted graceful dialog shutdown
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: ../../gate/windows-fadda/scripts/qa_stage2_no_g_graceful_close.ps1
