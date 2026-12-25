@@ -236,13 +236,18 @@ pub fn measure_safety_flow<'a>(
     if !width.is_finite() || !(96.0..=MAX_FLOW_DIP).contains(&width) {
         return Err(FlowError::InvalidWidth);
     }
-    if rows.iter().any(|row| row.role == TransferTextRole::ActionLabel) {
+    if rows
+        .iter()
+        .any(|row| row.role == TransferTextRole::ActionLabel)
+    {
         return Err(FlowError::InvalidText);
     }
     if let Some(action) = action {
         let required = required_readouts(action.action).ok_or(FlowError::UnsupportedAction)?;
         if action.enabled
-            && required.iter().any(|role| !rows.iter().any(|row| row.role == *role))
+            && required
+                .iter()
+                .any(|role| !rows.iter().any(|row| row.role == *role))
         {
             return Err(FlowError::MissingRequiredReadout);
         }
@@ -311,11 +316,7 @@ pub struct SafetyFlowView<'flow, 'text> {
 
 impl<'text> MeasuredSafetyFlow<'text> {
     /// Clamp prior scroll after remeasure (including returning to 100%).
-    pub fn view(
-        &self,
-        height: f32,
-        requested_scroll: f32,
-    ) -> Option<SafetyFlowView<'_, 'text>> {
+    pub fn view(&self, height: f32, requested_scroll: f32) -> Option<SafetyFlowView<'_, 'text>> {
         if !height.is_finite() || height <= 0.0 || !requested_scroll.is_finite() {
             return None;
         }
@@ -336,7 +337,8 @@ impl<'text> SafetyFlowView<'_, 'text> {
 
     /// Visible portion only; never converts presentation readouts into hits.
     pub fn visible_text(&self, row: usize) -> Option<Rect> {
-        self.viewport.intersect(self.project(self.flow.text.get(row)?.rect))
+        self.viewport
+            .intersect(self.project(self.flow.text.get(row)?.rect))
     }
 
     /// Refuse pointer hits on partially visible actions. Re-measure and
@@ -398,8 +400,7 @@ mod tests {
         r"H:\FaddaData\backups\ملفات مشروع عربي\VeryLongSyntheticUnbrokenFolderComponent";
     const RESCUE_SOURCE: &str = r"E:\Users\أحمد\Documents\LongSyntheticSourceFolder";
     const RESCUE_ROOT: &str = r"G:\FaddaRescue";
-    const RESCUE_TARGET: &str =
-        r"G:\FaddaRescue\أحمد\Documents\LongSyntheticDestinationFolder";
+    const RESCUE_TARGET: &str = r"G:\FaddaRescue\أحمد\Documents\LongSyntheticDestinationFolder";
 
     fn row(role: TransferTextRole, text: &str) -> SafetyText<'_> {
         SafetyText { role, text }
@@ -431,19 +432,97 @@ mod tests {
     fn transfer_text_roles_scale_100_150_225_100_with_native_tenths() {
         for (index, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
             for (role, expected, rtl, weight, align) in [
-                (PageTitle, [220, 275, 358, 220], true, TextWeight::SemiBold, TextAlign::Right),
-                (CardTitle, [160, 224, 320, 160], true, TextWeight::SemiBold, TextAlign::Right),
-                (Body, [130, 195, 293, 130], true, TextWeight::Regular, TextAlign::Right),
-                (ArchiveFidelityNote, [120, 180, 270, 120], true, TextWeight::Regular, TextAlign::Right),
-                (ArchivePrivacyWarning, [120, 180, 270, 120], true, TextWeight::SemiBold, TextAlign::Right),
-                (ArchivePathLabel, [120, 180, 270, 120], true, TextWeight::SemiBold, TextAlign::Right),
-                (ArchivePath, [120, 180, 270, 120], false, TextWeight::Regular, TextAlign::Left),
-                (RescueDestinationWarning, [110, 165, 248, 110], true, TextWeight::Regular, TextAlign::Right),
-                (RescueDestinationRoot, [110, 165, 248, 110], false, TextWeight::SemiBold, TextAlign::Left),
-                (RescueSourcePath, [110, 165, 248, 110], false, TextWeight::Regular, TextAlign::Left),
-                (RescuePathLabel, [110, 165, 248, 110], true, TextWeight::Regular, TextAlign::Right),
-                (RescueTargetPath, [110, 165, 248, 110], false, TextWeight::SemiBold, TextAlign::Left),
-                (ActionLabel, [130, 195, 293, 130], true, TextWeight::SemiBold, TextAlign::Center),
+                (
+                    PageTitle,
+                    [220, 275, 358, 220],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    CardTitle,
+                    [160, 224, 320, 160],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    Body,
+                    [130, 195, 293, 130],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    ArchiveFidelityNote,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    ArchivePrivacyWarning,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    ArchivePathLabel,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    ArchivePath,
+                    [120, 180, 270, 120],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Left,
+                ),
+                (
+                    RescueDestinationWarning,
+                    [110, 165, 248, 110],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    RescueDestinationRoot,
+                    [110, 165, 248, 110],
+                    false,
+                    TextWeight::SemiBold,
+                    TextAlign::Left,
+                ),
+                (
+                    RescueSourcePath,
+                    [110, 165, 248, 110],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Left,
+                ),
+                (
+                    RescuePathLabel,
+                    [110, 165, 248, 110],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    RescueTargetPath,
+                    [110, 165, 248, 110],
+                    false,
+                    TextWeight::SemiBold,
+                    TextAlign::Left,
+                ),
+                (
+                    ActionLabel,
+                    [130, 195, 293, 130],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                ),
             ] {
                 let style = role.style(scale(percent));
                 assert_eq!(style.size_tenths, expected[index], "{role:?}");
@@ -464,7 +543,8 @@ mod tests {
     ) {
         let mut layouts = Vec::new();
         for percent in [100.0, 150.0, 225.0, 100.0] {
-            let flow = measure_safety_flow(rows, Some(action), scale(percent), width, mock_measure).unwrap();
+            let flow = measure_safety_flow(rows, Some(action), scale(percent), width, mock_measure)
+                .unwrap();
             let placed = flow.action.as_ref().unwrap();
             assert_eq!(placed.identity, action.action);
             assert_eq!(placed.label.text, action.label);
@@ -481,7 +561,10 @@ mod tests {
                 bottom = placed_text.rect.bottom();
             }
             assert!(placed.rect.y > bottom);
-            assert_eq!(placed.label.rect.intersect(placed.rect), Some(placed.label.rect));
+            assert_eq!(
+                placed.label.rect.intersect(placed.rect),
+                Some(placed.label.rect)
+            );
 
             // Scroll in increments smaller than a viewport. The visible
             // pieces of every readout must be contiguous from its first to
@@ -498,7 +581,10 @@ mod tests {
                         let last = visible.bottom() + view.scroll;
                         assert!(first <= *covered + 0.01, "gap in row {i}");
                         *covered = covered.max(last);
-                        assert_eq!(view.hit_test(visible.x + visible.w * 0.5, visible.y + visible.h * 0.5), None);
+                        assert_eq!(
+                            view.hit_test(visible.x + visible.w * 0.5, visible.y + visible.h * 0.5),
+                            None
+                        );
                     }
                 }
                 if offset == max {
@@ -514,7 +600,10 @@ mod tests {
             let revealed = flow.view(viewport, revealed_scroll).unwrap();
             let (button, identity) = revealed.pointer_target().unwrap();
             assert_eq!(identity, action.action);
-            assert_eq!(revealed.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0), Some(action.action));
+            assert_eq!(
+                revealed.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0),
+                Some(action.action)
+            );
             assert_eq!(revealed.hit_test(button.x - 1.0, button.y + 2.0), None);
 
             // If content overflows, choose a viewport where only half the
@@ -542,10 +631,17 @@ mod tests {
         let create = UiAction::CreatePersonalBackup("H".into());
         let confirm = UiAction::ConfirmArchiveTarget("H".into());
         for (width, viewport) in [(532.0, 560.0), (352.0, 460.0)] {
-            for (identity, label) in [(&create, "إنشاء نسخة ملفات"), (&confirm, "اعتمد قرص الأرشيف")] {
+            for (identity, label) in [
+                (&create, "إنشاء نسخة ملفات"),
+                (&confirm, "اعتمد قرص الأرشيف"),
+            ] {
                 assert_flow(
                     &archive_rows(),
-                    SafetyAction { label, action: identity, enabled: true },
+                    SafetyAction {
+                        label,
+                        action: identity,
+                        enabled: true,
+                    },
                     width,
                     viewport,
                 );
@@ -559,7 +655,11 @@ mod tests {
         for (width, viewport) in [(532.0, 560.0), (352.0, 460.0)] {
             assert_flow(
                 &rescue_rows(),
-                SafetyAction { label: "نسخ إلى G:", action: &copy, enabled: true },
+                SafetyAction {
+                    label: "نسخ إلى G:",
+                    action: &copy,
+                    enabled: true,
+                },
                 width,
                 viewport,
             );
@@ -569,21 +669,37 @@ mod tests {
     #[test]
     fn disabled_or_missing_rescue_destination_never_gains_a_target() {
         let identity = UiAction::RescueOfflineProfile(3);
-        for warning in ["قرص الحفظ G: غير متاح.", "اختار مصدر غير G: للحفظ."] {
+        for warning in ["قرص الحفظ G: غير متاح.", "اختار مصدر غير G: للحفظ."]
+        {
             let rows = [
                 row(RescueDestinationWarning, warning),
                 row(RescueDestinationRoot, RESCUE_ROOT),
                 row(RescueSourcePath, RESCUE_SOURCE),
             ];
             for percent in [100.0, 150.0, 225.0, 100.0] {
-                let disabled = SafetyAction { label: "نسخ إلى G:", action: &identity, enabled: false };
-                let flow = measure_safety_flow(&rows, Some(disabled), scale(percent), 352.0, mock_measure).unwrap();
+                let disabled = SafetyAction {
+                    label: "نسخ إلى G:",
+                    action: &identity,
+                    enabled: false,
+                };
+                let flow =
+                    measure_safety_flow(&rows, Some(disabled), scale(percent), 352.0, mock_measure)
+                        .unwrap();
                 assert_eq!(flow.text[0].text, warning);
                 let view = flow.view(460.0, f32::MAX).unwrap();
                 assert!(view.pointer_target().is_none());
                 assert!(view.scroll_to_action().is_none());
                 assert_eq!(
-                    measure_safety_flow(&rows, Some(SafetyAction { enabled: true, ..disabled }), scale(percent), 352.0, mock_measure),
+                    measure_safety_flow(
+                        &rows,
+                        Some(SafetyAction {
+                            enabled: true,
+                            ..disabled
+                        }),
+                        scale(percent),
+                        352.0,
+                        mock_measure
+                    ),
                     Err(FlowError::MissingRequiredReadout)
                 );
             }
@@ -593,17 +709,61 @@ mod tests {
     #[test]
     fn incomplete_or_invalid_measurement_never_returns_actionable_geometry() {
         let identity = UiAction::CreatePersonalBackup("H".into());
-        let action = SafetyAction { label: "إنشاء نسخة ملفات", action: &identity, enabled: true };
+        let action = SafetyAction {
+            label: "إنشاء نسخة ملفات",
+            action: &identity,
+            enabled: true,
+        };
         let rows = archive_rows();
-        let valid = TextMeasurement { used_width: 100.0, occupied_height: 20.0, complete: true };
+        let valid = TextMeasurement {
+            used_width: 100.0,
+            occupied_height: 20.0,
+            complete: true,
+        };
         for (measurement, expected) in [
             (None, FlowError::MeasurementUnavailable),
-            (Some(TextMeasurement { complete: false, ..valid }), FlowError::IncompleteMeasurement),
-            (Some(TextMeasurement { used_width: 900.0, ..valid }), FlowError::InvalidMeasurement),
-            (Some(TextMeasurement { used_width: 0.0, ..valid }), FlowError::InvalidMeasurement),
-            (Some(TextMeasurement { occupied_height: f32::NAN, ..valid }), FlowError::InvalidMeasurement),
-            (Some(TextMeasurement { occupied_height: 0.0, ..valid }), FlowError::InvalidMeasurement),
-            (Some(TextMeasurement { occupied_height: MAX_FLOW_DIP, ..valid }), FlowError::FlowTooTall),
+            (
+                Some(TextMeasurement {
+                    complete: false,
+                    ..valid
+                }),
+                FlowError::IncompleteMeasurement,
+            ),
+            (
+                Some(TextMeasurement {
+                    used_width: 900.0,
+                    ..valid
+                }),
+                FlowError::InvalidMeasurement,
+            ),
+            (
+                Some(TextMeasurement {
+                    used_width: 0.0,
+                    ..valid
+                }),
+                FlowError::InvalidMeasurement,
+            ),
+            (
+                Some(TextMeasurement {
+                    occupied_height: f32::NAN,
+                    ..valid
+                }),
+                FlowError::InvalidMeasurement,
+            ),
+            (
+                Some(TextMeasurement {
+                    occupied_height: 0.0,
+                    ..valid
+                }),
+                FlowError::InvalidMeasurement,
+            ),
+            (
+                Some(TextMeasurement {
+                    occupied_height: MAX_FLOW_DIP,
+                    ..valid
+                }),
+                FlowError::FlowTooTall,
+            ),
         ] {
             assert_eq!(
                 measure_safety_flow(&rows, Some(action), scale(225.0), 352.0, |_| measurement),
@@ -632,7 +792,16 @@ mod tests {
         );
         let unrelated = UiAction::ConfirmClean;
         assert_eq!(
-            measure_safety_flow(&rows, Some(SafetyAction { action: &unrelated, ..action }), scale(225.0), 352.0, mock_measure),
+            measure_safety_flow(
+                &rows,
+                Some(SafetyAction {
+                    action: &unrelated,
+                    ..action
+                }),
+                scale(225.0),
+                352.0,
+                mock_measure
+            ),
             Err(FlowError::UnsupportedAction)
         );
         assert_eq!(
@@ -647,8 +816,13 @@ mod tests {
         let mut rows = archive_rows();
         rows[5].text = &long_path;
         let identity = UiAction::CreatePersonalBackup("H".into());
-        let action = SafetyAction { label: "إنشاء نسخة ملفات", action: &identity, enabled: true };
-        let flow = measure_safety_flow(&rows, Some(action), scale(225.0), 352.0, mock_measure).unwrap();
+        let action = SafetyAction {
+            label: "إنشاء نسخة ملفات",
+            action: &identity,
+            enabled: true,
+        };
+        let flow =
+            measure_safety_flow(&rows, Some(action), scale(225.0), 352.0, mock_measure).unwrap();
         assert_eq!(flow.text[5].text, long_path);
         assert!(flow.text[5].rect.h > 460.0);
         assert_flow(&rows, action, 352.0, 460.0);
