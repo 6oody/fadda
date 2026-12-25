@@ -1,6 +1,6 @@
 // Harmless shared in-memory fixture, compiled only into the two consumer test modules.
 // No files, device handles, writer, actual directory or user data.
-fn residual_name_reports() -> [fadda_undelete::UndeleteScanReport; 2] {
+pub(super) fn residual_name_reports() -> [fadda_undelete::UndeleteScanReport; 2] {
     let mut fat = vec![0u8; 4096];
     fat[11..13].copy_from_slice(&512u16.to_le_bytes());
     fat[13] = 1;
