@@ -4574,6 +4574,10 @@ fn build_personal_folders_panel(
     y + card.h + 12.0
 }
 
+const ARCHIVE_V1_FOLDER_REVIEW_NOTE: &str = "المجلدات الفاضية مش بتتحفظ.";
+const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str =
+    "المجلدات الفاضية مش محفوظة في الأرشيف؛ دي مش نسخة مطابقة للمجلدات.";
+
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -4646,6 +4650,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         for (text, height) in [
             ("بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.", 34.0),
             ("الناتج ما اتقراش تاني.", 22.0),
+            (ARCHIVE_V1_FOLDER_RECEIPT_NOTE, 32.0),
         ] {
             b.text(
                 text,
@@ -4738,6 +4743,19 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y = card.bottom() + 12.0;
     }
     if let Some(path) = state.displayed_created_archive_path() {
+        // Dedicated receipt line, not dependent on wrapping the backend banner.
+        b.text(
+            ARCHIVE_V1_FOLDER_RECEIPT_NOTE,
+            Rect::new(x + 12.0, y, w - 24.0, 32.0),
+            12.0,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+        y += 36.0;
         y = build_recovery_receipt_detail(
             b,
             x,
@@ -4800,7 +4818,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             });
 
             const FIDELITY_ROW_H: f32 = 32.0;
-            let hero = Rect::new(x, y, w, 150.0 + FIDELITY_ROW_H);
+            const EMPTY_FOLDER_ROW_H: f32 = 22.0;
+            let review_rows_h = FIDELITY_ROW_H + EMPTY_FOLDER_ROW_H;
+            let hero = Rect::new(x, y, w, 150.0 + review_rows_h);
             b.card(hero);
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
@@ -4815,7 +4835,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
+                "المصدر التلقائي: ملفات مقروءة من المستندات وسطح المكتب والصور. انقل الملف بنفسك.",
                 right_line(39.0, 36.0),
                 13.0,
                 TextWeight::Regular,
@@ -4826,7 +4846,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
-                "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.",
+                "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.",
                 right_line(76.0, FIDELITY_ROW_H),
                 12.0,
                 TextWeight::Regular,
@@ -4837,8 +4857,19 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
             );
             b.text(
+                ARCHIVE_V1_FOLDER_REVIEW_NOTE,
+                right_line(76.0 + FIDELITY_ROW_H, EMPTY_FOLDER_ROW_H),
+                12.0,
+                TextWeight::SemiBold,
+                p.warning_fg,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                true,
+            );
+            b.text(
                 "ملف النسخة غير مشفّر. احفظه في مكان خاص.",
-                right_line(76.0 + FIDELITY_ROW_H, 20.0),
+                right_line(76.0 + review_rows_h, 20.0),
                 12.0,
                 TextWeight::SemiBold,
                 p.warning_fg,
@@ -4855,7 +4886,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 },
                 Rect::new(
                     hero.x + 192.0,
-                    hero.y + 98.0 + FIDELITY_ROW_H,
+                    hero.y + 98.0 + review_rows_h,
                     hero.w - 208.0,
                     19.0,
                 ),
@@ -4874,7 +4905,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 ),
                 Rect::new(
                     hero.x + 192.0,
-                    hero.y + 120.0 + FIDELITY_ROW_H,
+                    hero.y + 120.0 + review_rows_h,
                     hero.w - 208.0,
                     18.0,
                 ),
@@ -4888,17 +4919,17 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             let (create_label, create_action) = if let Some(target) = reviewed {
                 (
-                    "إنشاء نسخة ملفات",
+                    "إنشاء نسخة ملفات فقط",
                     UiAction::CreatePersonalBackup(target.to_owned()),
                 )
             } else {
                 (
-                    "اعتمد قرص الأرشيف",
+                    "اعتمد النطاق والقرص",
                     UiAction::ConfirmArchiveTarget(candidate.unwrap_or_default().to_owned()),
                 )
             };
             b.button(
-                Rect::new(hero.x + 16.0, hero.y + 100.0 + FIDELITY_ROW_H, 160.0, 36.0),
+                Rect::new(hero.x + 16.0, hero.y + 100.0 + review_rows_h, 160.0, 36.0),
                 if state.transfer_busy {
                     "جارٍ العمل..."
                 } else if candidate.is_none() {
@@ -9155,7 +9186,9 @@ mod tests {
     #[test]
     fn compact_archive_explains_file_fidelity_before_create() {
         const NOTE: &str =
-            "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية، أو تواريخ تعديل، أو مجلدات فاضية.";
+            "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.";
+        const SOURCE: &str =
+            "المصدر التلقائي: ملفات مقروءة من المستندات وسطح المكتب والصور. انقل الملف بنفسك.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.appmove_target_drive = "G".into();
@@ -9166,9 +9199,8 @@ mod tests {
             ],
             false,
         );
-        state.confirm_archive_destination("G");
         let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
-        let caveat = |scene: &Scene| {
+        let text_rect = |scene: &Scene, expected: &str| {
             scene.cmds.iter().find_map(|cmd| match cmd {
                 DrawCmd::Text {
                     text,
@@ -9176,43 +9208,112 @@ mod tests {
                     rtl: true,
                     wrap: true,
                     ..
-                } if text == NOTE => Some(*rect),
+                } if text == expected => Some(*rect),
                 _ => None,
             })
         };
-        let archive = build(&state);
-        let note = caveat(&archive).expect("compact archive's file fidelity note");
-        let warning = archive
-            .cmds
-            .iter()
-            .find_map(|cmd| match cmd {
-                DrawCmd::Text {
-                    text,
-                    rect,
-                    rtl: true,
-                    ..
-                } if text == "ملف النسخة غير مشفّر. احفظه في مكان خاص." => {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .expect("unencrypted archive warning remains visible before creation");
-        let create = archive
-            .hits
-            .iter()
-            .find(|hit| hit.action == UiAction::CreatePersonalBackup("G".into()))
-            .expect("creation remains available")
-            .rect;
-        assert_eq!(archive.content_viewport.intersect(note), Some(note));
-        assert_eq!(archive.content_viewport.intersect(warning), Some(warning));
-        assert!(note.bottom() <= warning.y && warning.bottom() <= create.y);
-        assert_eq!(archive.hit_test(note.right() - 10.0, note.y + 8.0), None);
-        assert_eq!(
-            archive.hit_test(create.x + 4.0, create.y + 4.0),
-            Some(&UiAction::CreatePersonalBackup("G".into()))
-        );
+        let test_scope = |scene: &Scene, action: &UiAction| {
+            let source = text_rect(scene, SOURCE).expect("automatic source scope shown");
+            let note = text_rect(scene, NOTE).expect("file fidelity note shown");
+            let empty = text_rect(scene, ARCHIVE_V1_FOLDER_REVIEW_NOTE)
+                .expect("dedicated empty-folder limitation shown");
+            let warning = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == "ملف النسخة غير مشفّر. احفظه في مكان خاص." => Some(*rect),
+                    _ => None,
+                })
+                .expect("unencrypted archive warning remains visible");
+            let button = scene.hits.iter().find(|hit| &hit.action == action)
+                .expect("scope/destination action available").rect;
+            for rect in [source, note, empty, warning] {
+                assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            }
+            assert!(source.bottom() <= note.y && note.bottom() <= empty.y);
+            assert!(empty.bottom() <= warning.y && warning.bottom() <= button.y);
+            assert_eq!(scene.hit_test(empty.right() - 10.0, empty.y + 8.0), None);
+            assert_eq!(scene.hit_test(button.x + 4.0, button.y + 4.0), Some(action));
+        };
+
+        // The folder limitation is explicit BEFORE the combined scope/target
+        // approval, not merely before the subsequent create button.
+        assert!(state.archive_reviewed_target().is_none());
+        let unreviewed = build(&state);
+        test_scope(&unreviewed, &UiAction::ConfirmArchiveTarget("G".into()));
+        assert!(unreviewed.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "اعتمد النطاق والقرص"
+        )));
+        assert!(!unreviewed.hits.iter().any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
+
+        state.confirm_archive_destination("G");
+        let reviewed = build(&state);
+        test_scope(&reviewed, &UiAction::CreatePersonalBackup("G".into()));
+        assert!(reviewed.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "إنشاء نسخة ملفات فقط"
+        )));
         state.transfer_subtab = TransferSubTab::DataRescue;
-        assert!(caveat(&build(&state)).is_none());
+        assert!(text_rect(&build(&state), ARCHIVE_V1_FOLDER_REVIEW_NOTE).is_none());
+    }
+
+    #[test]
+    fn archive_positive_receipts_repeat_file_only_scope_without_false_clone() {
+        use crate::state::WorkerEvent;
+        use fadda_mover::BackupOutcome;
+
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        let visible = |state: &AppState| {
+            let scene = build_scene(state, 640.0, 460.0, None, None);
+            scene.cmds.iter().filter(|cmd| matches!(
+                cmd, DrawCmd::Text { text, rtl: true, wrap: true, .. }
+                if text == ARCHIVE_V1_FOLDER_RECEIPT_NOTE
+            )).count()
+        };
+        let out = |path: &str, count| BackupOutcome {
+            archive_path: PathBuf::from(path),
+            files_processed: count,
+            total_bytes: count * 8,
+            message_ar: "اتحفظت ملفات تجريبية.".into(),
+        };
+        assert_eq!(visible(&state), 0);
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Ok(out(r"G:\Fixture\example.faddabak", 2)),
+            backups: vec![],
+        });
+        assert_eq!(visible(&state), 1);
+        state.transfer_busy = true;
+        assert_eq!(visible(&state), 0);
+        state.transfer_busy = false;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        assert_eq!(visible(&state), 0);
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        assert_eq!(visible(&state), 1);
+
+        state.apply_event(WorkerEvent::BackupRestored {
+            outcome: out(r"G:\Fixture\Restored", 2),
+            backups: vec![],
+        });
+        assert_eq!(visible(&state), 1);
+        state.transfer_busy = true;
+        assert_eq!(visible(&state), 0);
+        state.transfer_busy = false;
+        state.apply_event(WorkerEvent::BackupRestored {
+            outcome: out(r"G:\Fixture\NoOutput", 0),
+            backups: vec![],
+        });
+        assert_eq!(visible(&state), 0);
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Err("عملية تجريبية توقفت.".into()),
+            backups: vec![],
+        });
+        assert_eq!(visible(&state), 0);
     }
 
     #[test]
