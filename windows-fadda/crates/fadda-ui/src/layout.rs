@@ -15,7 +15,7 @@ use crate::transfer_text_flow::{
     measure_safety_flow, measure_text, MeasureRequest, SafetyAction, SafetyText, TextMeasurement,
     TextScale, TransferTextRole, TransferTextStyle,
 };
-use fadda_core::SmartFileCategory;
+use fadda_core::{SmartFileCategory, VerdictTier};
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
 use fadda_undelete::{validate_recovery_destination, DiskHealthStatus, Recoverability, ScanSource};
 use std::path::{Path, PathBuf};
@@ -708,6 +708,7 @@ struct Builder<'a> {
     transfer_scope_ok: bool,
     home_scope_ok: bool,
     overview_scope_ok: bool,
+    cleaner_scope_ok: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -728,6 +729,7 @@ impl<'a> Builder<'a> {
             transfer_scope_ok: true,
             home_scope_ok: true,
             overview_scope_ok: true,
+            cleaner_scope_ok: true,
         }
     }
 
@@ -1173,7 +1175,7 @@ pub(crate) fn build_measured_scene_with_sidebar_policy<'a>(
     if scale == TextScale::from_percent(100.0).unwrap()
         || !matches!(
             state.tab,
-            ActiveTab::Transfer | ActiveTab::Home | ActiveTab::Overview
+            ActiveTab::Transfer | ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
         )
     {
         return build_scene(state, width, height, hovered, pressed);
@@ -1311,6 +1313,10 @@ fn build_scene_at_scroll<'a>(
             let (next, ok) = overview_status_card(&mut b, col_x, y, col_w, gb);
             y = next;
             b.overview_scope_ok &= ok;
+        } else if b.transfer_measure.is_some() && state.tab==ActiveTab::Cleaner {
+            let (next,ok)=cleaner_status_card(&mut b,col_x,y,col_w,gb);
+            y=next;
+            b.cleaner_scope_ok &= ok;
         } else {
             b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
             y += 54.0;
@@ -3703,6 +3709,9 @@ fn build_profile_advisory(
 }
 
 fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    if b.transfer_measure.is_some(){
+        return build_measured_cleaner_tab(b,state,x,y,w);
+    }
     let p = b.p;
     y = build_page_header(
         b,
@@ -4498,6 +4507,305 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += list_rect.h + 12.0;
     }
 
+    y
+}
+
+// Enlarged Cleaner pilot: measured Safe read/review flow. Final mutation
+// authority is deliberately held until independently reviewed across every
+// selected page. Other Cleaner tabs remain navigable but explicitly held.
+fn cleaner_measure(b:&mut Builder<'_>,role:TransferTextRole,text:&str,width:f32)
+    ->Option<(TransferTextStyle,f32)>{
+    let ctx=b.transfer_measure.as_mut()?;
+    let scale=ctx.scale;
+    measure_text(SafetyText{role,text},scale,width,0.0,0.0,
+        &mut |request|(ctx.measure)(request)).ok().map(|placed|(placed.style,placed.rect.h))
+}
+
+fn cleaner_run(b:&mut Builder<'_>,text:&str,rect:Rect,style:TransferTextStyle,color:Color){
+    b.cmds.push(DrawCmd::MeasuredTransferText{text:text.to_owned(),rect,style,color});
+}
+
+fn cleaner_unavailable(b:&mut Builder<'_>,x:f32,y:f32,w:f32)->f32{
+    let p=b.p;
+    let rect=Rect::new(x,y,w,66.0);
+    b.card(rect);
+    b.text("تعذّر عرض التفاصيل كاملة. الإجراء المعتمد عليها غير متاح.",
+        Rect::new(x+12.0,y+8.0,w-24.0,50.0),13.0,TextWeight::SemiBold,
+        p.warning_fg,true,TextAlign::Right,VAlign::Top,true);
+    rect.bottom()+8.0
+}
+
+fn cleaner_heading(b:&mut Builder<'_>,x:f32,y:f32,w:f32,role:TransferTextRole,text:&str,color:Color)->(f32,bool){
+    let Some((style,height))=cleaner_measure(b,role,text,w-24.0)
+    else{return(cleaner_unavailable(b,x,y,w),false);};
+    cleaner_run(b,text,Rect::new(x+12.0,y,w-24.0,height),style,color);
+    (y+height+8.0,true)
+}
+
+fn cleaner_status_card(b:&mut Builder<'_>,x:f32,y:f32,w:f32,status:&StatusBanner)->(f32,bool){
+    let Some((style,height))=cleaner_measure(b,TransferTextRole::CleanerStatus,&status.text,w-28.0)
+    else{return(cleaner_unavailable(b,x,y,w),false);};
+    let rect=Rect::new(x,y,w,height+12.0);
+    let (bg,fg)=b.p.tone_colors(status.tone);
+    b.fill_rounded(rect,10.0,bg);
+    b.stroke_rounded(rect,10.0,1.0,Color{a:0.35,..fg});
+    cleaner_run(b,&status.text,Rect::new(x+14.0,y+6.0,w-28.0,height),style,fg);
+    (rect.bottom()+12.0,true)
+}
+
+fn cleaner_action_hit(b:&mut Builder<'_>,rect:Rect,action:UiAction,enabled:bool){
+    if !enabled{return;}
+    if scoped_keyboard_action(&action){b.keyboard_targets.push(HitRegion{rect,action:action.clone()});}
+    if b.clip_rect.is_none_or(|clip|rect.x>=clip.x&&rect.y>=clip.y&&rect.right()<=clip.right()&&rect.bottom()<=clip.bottom()){
+        b.push_pointer_hit(rect,action);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cleaner_action(b:&mut Builder<'_>,x:f32,y:f32,w:f32,label:&str,
+    action:UiAction,enabled:bool,accent:bool)->(f32,bool){
+    let p=b.p;
+    let Some((style,height))=cleaner_measure(b,TransferTextRole::CleanerAction,label,w-24.0)
+    else{return(cleaner_unavailable(b,x,y,w),false);};
+    let rect=Rect::new(x,y,w,(height+12.0).max(40.0));
+    let fill=if !enabled{p.track}else if accent&&(b.is_hovered(&action)||b.is_pressed(&action)){p.accent_fill_hover}
+        else if accent{p.accent_fill}else if b.is_hovered(&action)||b.is_pressed(&action){p.ghost_hover}else{p.ghost_bg};
+    b.fill_rounded(rect,9.0,fill);
+    if !accent{b.stroke_rounded(rect,9.0,1.0,p.border);}
+    cleaner_run(b,label,Rect::new(x+12.0,y+(rect.h-height)/2.0,w-24.0,height),style,
+        if !enabled{p.muted}else if accent{Color::WHITE}else{p.ink});
+    cleaner_action_hit(b,rect,action,enabled);
+    (rect.bottom()+8.0,true)
+}
+
+/// Complete readouts in a single measured row. Never publish a row hit
+/// with partly measured identity, status, selection or capacity.
+fn cleaner_stacked_card(b:&mut Builder<'_>,x:f32,y:f32,w:f32,
+    rows:&[(TransferTextRole,String,Color)],active:bool)->(f32,Option<Rect>){
+    let p=b.p;
+    let width=w-24.0;
+    let mut measured=Vec::with_capacity(rows.len());
+    let mut total=16.0;
+    for (role,text,color) in rows{
+        let Some((style,height))=cleaner_measure(b,*role,text,width)
+        else{return(cleaner_unavailable(b,x,y,w),None);};
+        total+=height+4.0;
+        measured.push((text,style,height,*color));
+    }
+    let rect=Rect::new(x,y,w,total);
+    b.card(rect);
+    if active{
+        b.fill_rounded(rect,10.0,p.accent_soft);
+        b.stroke_rounded(rect,10.0,1.5,p.accent);
+    }
+    let mut ry=y+8.0;
+    for (text,style,height,color) in measured{
+        cleaner_run(b,text,Rect::new(x+12.0,ry,width,height),style,color);
+        ry+=height+4.0;
+    }
+    (rect.bottom()+6.0,Some(rect))
+}
+
+fn cleaner_drive_rows(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,enabled:bool)->(f32,bool){
+    use TransferTextRole::*;
+    let p=b.p;
+    if state.drives.is_empty(){
+        let status=if state.drives_busy{"جارٍ قراءة الأقراص المتصلة..."}else{"لم يتم اكتشاف أقراص — اضغط تحديث الأقراص"};
+        return (cleaner_heading(b,x,y,w,CleanerStatus,status,p.muted).0,false);
+    }
+    let mut current_drive_ok=false;
+    for d in &state.drives{
+        let active=state.cleaner_drive.eq_ignore_ascii_case(&d.letter);
+        let mut rows=vec![
+            (CleanerDriveLetter,format!("{}:",d.letter),p.accent),
+            (CleanerDriveLabel,if d.label.trim().is_empty(){"قرص بدون اسم".into()}else{d.label.clone()},p.ink),
+            (CleanerDriveType,format!("{} • {}",d.filesystem,d.drive_type),p.muted),
+            (CleanerSelectionState,if active{"القرص المختار".into()}else{"اختيار القرص".into()},p.ink),
+        ];
+        if d.total_bytes>0{
+            rows.push((CleanerStatus,"الاستخدام غير مقاس. المساحة الفارغة المبلّغ عنها للقرص:".into(),p.muted));
+            rows.push((CleanerCapacityValue,format_bytes_human(d.free_bytes),p.ink));
+        }else{rows.push((CleanerStatus,"السعة غير متاحة".into(),p.muted));}
+        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,active);
+        y=next;
+        if let Some(rect)=rect{
+            current_drive_ok |= active;
+            cleaner_action_hit(b,rect,UiAction::SelectCleanerDrive(d.letter.clone()),enabled);
+        }
+    }
+    (y+8.0,current_drive_ok)
+}
+
+fn cleaner_safe_item(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,idx:usize,
+    item:&fadda_core::AnalyzedItem,enabled:bool)->f32{
+    use TransferTextRole::*;
+    let p=b.p;
+    let preview=state.pending_clean.is_some();
+    let expanded=preview||state.expanded_item_idx==Some(idx);
+    let safe=item.tier==VerdictTier::Safe;
+    let selected=safe&&state.selected_safe_paths.contains(&item.path);
+    let folder=item.path.file_name().and_then(|n|n.to_str()).unwrap_or("اسم غير متاح");
+    let primary=match item.owner_app.as_deref(){Some(owner) if !owner.is_empty()=>format!("{owner} • {folder}"),_=>folder.to_owned()};
+    let status=if !safe{"غير متاح للاختيار في قائمة العناصر الآمنة"}
+        else if preview{"ضمن المعاينة للحجر فقط"}
+        else if selected{"العنصر مختار للمراجعة"}else{"العنصر غير مختار"};
+    let mut rows=vec![
+        (CleanerItemTitle,primary,p.ink),
+        (CleanerItemReason,item.reason_ar.clone(),p.muted),
+        (CleanerScope,format!("{} ملف • حجم منطقي مرصود:",item.file_count),p.muted),
+        (CleanerLogicalValue,format_bytes_human(item.size_bytes),p.ink),
+        (CleanerSelectionState,status.into(),p.ink),
+    ];
+    if expanded{rows.push((CleanerPath,path_display(&item.path.to_string_lossy()),p.muted));}
+    let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,selected);
+    y=next;
+    if rect.is_none(){return y;}
+    if !preview{
+        y=cleaner_action(b,x,y,w,if expanded{"إخفاء المسار"}else{"إظهار المسار"},
+            UiAction::ToggleExpandItem(idx),enabled,false).0;
+        if safe{
+            y=cleaner_action(b,x,y,w,if selected{"إلغاء اختيار العنصر"}else{"اختيار العنصر للمراجعة"},
+                UiAction::ToggleSafeItem(idx),enabled&&!state.cleaner_busy&&state.completed_clean_scan.is_some(),true).0;
+        }
+    }
+    y+4.0
+}
+
+fn build_measured_cleaner_tab(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+    use TransferTextRole::*;
+    let p=b.p;
+    let supported=state.cleaner_subtab==CleanerSubTab::Safe;
+    let fresh=b.transfer_measure.as_ref().is_some_and(|ctx|ctx.allow_safety_actions);
+    let (next,title_ok)=cleaner_heading(b,x,y,w,CleanerPageTitle,"تنظيف القرص",p.ink);
+    y=next;
+    let (next,scope_ok)=cleaner_heading(b,x,y,w,CleanerScope,
+        "مراجعة عناصر الكاش والملفات المؤقتة التي رشّحها الفحص للحجر. مفيش حذف تلقائي.",p.muted);
+    y=next;
+    let common=fresh&&title_ok&&scope_ok&&b.cleaner_scope_ok;
+    let preview=state.pending_clean.is_some();
+    if !fresh{
+        y=cleaner_status_card(b,x,y,w,&StatusBanner{tone:StatusTone::Warning,
+            text:"حجم النص غير مؤكّد. إجراءات الفحص والاختيار غير متاحة مؤقتًا.".into()}).0;
+    }
+    y=cleaner_action(b,x,y,w,"تحديث الأقراص",UiAction::RefreshDrives,
+        common&&supported&&!state.drives_busy&&!preview,false).0;
+    let(next,drive_ok)=cleaner_drive_rows(b,state,x,y,w,common&&supported&&!state.cleaner_busy&&!preview);
+    y=next;
+    if !drive_ok{
+        y=cleaner_heading(b,x,y,w,CleanerStatus,"القرص المختار مش مؤكّد في قائمة الأقراص المعروضة.",p.warning_fg).0;
+    }
+    let mut summary_ok=true;
+    if state.cleaner_busy{
+        let (heading,detail)=if let Some(drive)=state.pending_clean_scan_drive(){
+            (format!("في انتظار نتيجة فحص القرص {drive}:"),"النتائج الجديدة لسه مش جاهزة.")
+        }else{
+            (format!("عملية في الخلفية للقرص {}:",state.cleaner_drive),"انتظر نتيجة الطلب قبل مراجعة العناصر.")
+        };
+        let(next,ok)=cleaner_heading(b,x,y,w,CleanerCardTitle,&heading,p.ink);y=next;summary_ok&=ok;
+        let(next,ok)=cleaner_heading(b,x,y,w,CleanerStatus,detail,p.muted);y=next;summary_ok&=ok;
+    }else if let Some(sum)=&state.summary{
+        let rows=[
+            (CleanerCardTitle,format!("نتائج فحص القرص {}:",state.cleaner_drive),p.ink),
+            (CleanerStatus,if sum.warm_path{format!("{:.2} ث • تحديث الفحص",sum.elapsed_ms as f64/1000.0)}
+                else{format!("{:.2} ث • فحص جديد",sum.elapsed_ms as f64/1000.0)},p.muted),
+            (CleanerScope,format!("{} عنصر مصنّف آمناً للحجر في الملخص • الحجم المنطقي المبلّغ عنه:",sum.safe_count),p.ink),
+            (CleanerLogicalValue,format_bytes_human(sum.safe_bytes),p.ink),
+            (CleanerStatus,"النتيجة الحالية لا تثبت تغطية كل الملفات، والحجم المنطقي مش مساحة مضمونة للاسترجاع.".into(),p.muted),
+        ];
+        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,false);y=next;summary_ok&=rect.is_some();
+        if state.completed_clean_scan.is_none(){
+            let (next,ok)=cleaner_heading(b,x,y,w,CleanerStatus,"النتيجة للعرض فقط؛ مفيش فحص مُسلّم مرتبط باختيارات الحجر.",p.muted);
+            y=next;summary_ok&=ok;
+        }
+        for (tone,notice) in [
+            (StatusTone::Warning,sum.low_disk_notice_ar.as_ref().map(|_|"المساحة منخفضة. الترشيحات للحجر فقط، من غير مسح نهائي.".to_owned())),
+            (StatusTone::Info,sum.fallback_notice_ar.clone()),
+            (StatusTone::Info,sum.completeness_notice_ar.clone()),
+        ]{
+            if let Some(text)=notice{
+                let(next,ok)=cleaner_status_card(b,x,y,w,&StatusBanner{tone,text});y=next;summary_ok&=ok;
+            }
+        }
+    }else{
+        let (next,ok)=cleaner_heading(b,x,y,w,CleanerCardTitle,&format!("جاهز لمراجعة القرص {}:",state.cleaner_drive),p.ink);
+        y=next;summary_ok&=ok;
+        let(next,ok)=cleaner_heading(b,x,y,w,CleanerStatus,"لسه مفيش نتيجة فحص معروضة.",p.muted);
+        y=next;summary_ok&=ok;
+    }
+    if let Some(status)=&state.cleaner_status{
+        let(next,ok)=cleaner_status_card(b,x,y,w,status);y=next;summary_ok&=ok;
+    }
+    let enabled=common&&supported&&summary_ok&&drive_ok;
+    let scan=if state.summary.is_some(){"إعادة الفحص"}else{"فحص الآن"};
+    y=cleaner_action(b,x,y,w,scan,UiAction::RunAnalyze,
+        enabled&&!state.cleaner_busy&&!state.drives.is_empty()&&!preview,true).0;
+    if supported&&!preview&&!state.cleaner_busy&&!state.analyzed_items.is_empty(){
+        let valid_paths=state.analyzed_items.iter().filter(|it|it.tier==VerdictTier::Safe&&state.selected_safe_paths.contains(&it.path)).count();
+        let selected=state.selected_safe_paths.len();
+        let selection_ok=valid_paths==selected;
+        if !selection_ok{
+            y=cleaner_heading(b,x,y,w,CleanerStatus,"الاختيار مش مرتبط بكل العناصر المعروضة؛ راجع الاختيارات من جديد.",p.warning_fg).0;
+        }
+        y=cleaner_action(b,x,y,w,&format!("مراجعة المختار ({selected})"),UiAction::RequestConfirmClean,
+            enabled&&selection_ok&&selected>0&&state.completed_clean_scan.is_some(),true).0;
+    }
+    if let Some(selection)=&state.pending_clean{
+        let rows=[
+            (CleanerCardTitle,format!("معاينة {} عنصر من {} للحجر فقط",selection.paths.len(),selection.drive),p.ink),
+            (CleanerScope,"الحجم المنطقي للعناصر المختارة:".into(),p.muted),
+            (CleanerLogicalValue,format_bytes_human(selection.estimated_bytes),p.ink),
+            (CleanerStatus,"يشمل محتويات المجلد. مش مساحة مضمونة.".into(),p.muted),
+            (CleanerStatus,"تأكيد الحجر غير متاح في عرض النص المكبّر حاليًا. دي معاينة للقراءة فقط.".into(),p.warning_fg),
+        ];
+        y=cleaner_stacked_card(b,x,y,w,&rows,false).0;
+        // Safe cancellation never gains cleanup authority. Escape can also
+        // cancel a preview independently of failed/stale UI geometry.
+        y=cleaner_action(b,x,y,w,"إلغاء",UiAction::CancelConfirmClean,fresh,false).0;
+    }
+    if state.can_undo{
+        y=cleaner_heading(b,x,y,w,CleanerStatus,"استرجاع آخر تنظيف غير متاح في عرض النص المكبّر حاليًا.",p.warning_fg).0;
+    }
+    for sub in CleanerSubTab::ALL{
+        let active=state.cleaner_subtab==sub;
+        let text=if active{format!("{} • التبويب الحالي",sub.label_ar())}else{sub.label_ar().to_owned()};
+        y=cleaner_action(b,x,y,w,&text,UiAction::SetCleanerSubTab(sub),common&&!preview,active).0;
+    }
+    if !supported{
+        return cleaner_heading(b,x,y,w,CleanerStatus,
+            "مراجعة النص المكبّر للتبويب ده لسه غير مكتملة. إجراءاته غير متاحة في العرض ده؛ ارجع للعناصر الآمنة.",p.warning_fg).0;
+    }
+    if state.cleaner_busy{
+        return cleaner_heading(b,x,y,w,CleanerStatus,"مراجعة العناصر متوقفة مؤقتًا لحين نتيجة الطلب الجاري.",p.muted).0;
+    }
+    if state.summary.is_none(){
+        return cleaner_heading(b,x,y,w,CleanerStatus,"مافيش قائمة عناصر من فحص معروض.",p.muted).0;
+    }
+    let count=state.pending_clean.as_ref().map_or(state.analyzed_items.len(),|selection|selection.paths.len());
+    let total=state.pending_clean.as_ref().map_or_else(||state.summary.as_ref().map_or(0,|sum|sum.safe_bytes),|selection|selection.estimated_bytes);
+    let pages=state.safe_page_count();
+    let page=state.safe_page.min(pages-1);
+    let title=if preview{format!("معاينة العناصر المختارة للحجر ({count})")}else{format!("عناصر النتيجة المعروضة ({count}) — اختر ما تريد مراجعته")};
+    let rows=[
+        (CleanerCardTitle,title,p.ink),
+        (CleanerScope,"الحجم المنطقي المبلّغ عنه للقائمة:".into(),p.muted),
+        (CleanerLogicalValue,format_bytes_human(total),p.ink),
+        (CleanerSelectionState,format!("الصفحة {} من {} • الاختيار الكلي: {}",page+1,pages,state.selected_safe_paths.len()),p.muted),
+    ];
+    let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,false);
+    y=next;
+    let list_enabled=enabled&&rect.is_some();
+    if pages>1{
+        y=cleaner_action(b,x,y,w,"السابق",UiAction::SafePagePrevious,list_enabled&&page>0,false).0;
+        y=cleaner_action(b,x,y,w,"التالي",UiAction::SafePageNext,list_enabled&&page+1<pages,false).0;
+    }
+    let mut any=false;
+    for(idx,item)in state.safe_page_rows(){
+        any=true;
+        y=cleaner_safe_item(b,state,x,y,w,idx,item,list_enabled);
+    }
+    if !any{
+        y=cleaner_heading(b,x,y,w,CleanerStatus,"لا توجد عناصر معروضة للحجر",p.muted).0;
+    }
     y
 }
 

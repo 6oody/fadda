@@ -65,6 +65,20 @@ pub enum TransferTextRole {
     OverviewResultReason,
     OverviewLogicalLabel,
     OverviewLogicalValue,
+    CleanerPageTitle,
+    CleanerScope,
+    CleanerCardTitle,
+    CleanerStatus,
+    CleanerDriveLetter,
+    CleanerDriveLabel,
+    CleanerDriveType,
+    CleanerLogicalValue,
+    CleanerCapacityValue,
+    CleanerItemTitle,
+    CleanerItemReason,
+    CleanerPath,
+    CleanerSelectionState,
+    CleanerAction,
     ArchiveFidelityNote,
     ArchivePrivacyWarning,
     ArchivePathLabel,
@@ -160,6 +174,18 @@ impl TransferTextRole {
             OverviewResultReason => (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             OverviewLogicalLabel => (11.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             OverviewLogicalValue => (11.0, 1.0, TextWeight::Regular, false, TextAlign::Right),
+            CleanerPageTitle => (22.0, 0.5, TextWeight::Bold, true, TextAlign::Right),
+            CleanerScope | CleanerStatus => (12.5,1.0,TextWeight::Regular,true,TextAlign::Right),
+            CleanerCardTitle => (16.0,0.8,TextWeight::Bold,true,TextAlign::Right),
+            CleanerDriveLetter => (13.5,1.0,TextWeight::Bold,false,TextAlign::Center),
+            CleanerDriveLabel => (13.0,1.0,TextWeight::SemiBold,false,TextAlign::Right),
+            CleanerDriveType => (11.0,1.0,TextWeight::Regular,false,TextAlign::Right),
+            CleanerLogicalValue | CleanerCapacityValue => (13.0,1.0,TextWeight::SemiBold,false,TextAlign::Left),
+            CleanerItemTitle => (13.5,1.0,TextWeight::SemiBold,true,TextAlign::Right),
+            CleanerItemReason => (11.5,1.0,TextWeight::Regular,true,TextAlign::Right),
+            CleanerPath => (11.0,1.0,TextWeight::Regular,false,TextAlign::Left),
+            CleanerSelectionState => (12.0,1.0,TextWeight::SemiBold,true,TextAlign::Right),
+            CleanerAction => (13.0,1.0,TextWeight::SemiBold,true,TextAlign::Center),
             ArchiveFidelityNote => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ArchivePrivacyWarning | ArchivePathLabel => {
                 (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right)
@@ -550,6 +576,33 @@ mod tests {
             row(RescuePathLabel, "مسار الحفظ المقصود:"),
             row(RescueTargetPath, RESCUE_TARGET),
         ]
+    }
+
+    #[test]
+    fn cleaner_roles_preserve_rtl_scope_and_ltr_drive_path_logical_values() {
+        for (i,percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate(){
+            let scale=TextScale::from_percent(percent).unwrap();
+            for (role,expected,rtl,weight,align) in [
+                (CleanerPageTitle,[220,275,358,220],true,TextWeight::Bold,TextAlign::Right),
+                (CleanerScope,[125,188,281,125],true,TextWeight::Regular,TextAlign::Right),
+                (CleanerCardTitle,[160,224,320,160],true,TextWeight::Bold,TextAlign::Right),
+                (CleanerStatus,[125,188,281,125],true,TextWeight::Regular,TextAlign::Right),
+                (CleanerDriveLetter,[135,203,304,135],false,TextWeight::Bold,TextAlign::Center),
+                (CleanerDriveLabel,[130,195,293,130],false,TextWeight::SemiBold,TextAlign::Right),
+                (CleanerDriveType,[110,165,248,110],false,TextWeight::Regular,TextAlign::Right),
+                (CleanerLogicalValue,[130,195,293,130],false,TextWeight::SemiBold,TextAlign::Left),
+                (CleanerCapacityValue,[130,195,293,130],false,TextWeight::SemiBold,TextAlign::Left),
+                (CleanerItemTitle,[135,203,304,135],true,TextWeight::SemiBold,TextAlign::Right),
+                (CleanerItemReason,[115,173,259,115],true,TextWeight::Regular,TextAlign::Right),
+                (CleanerPath,[110,165,248,110],false,TextWeight::Regular,TextAlign::Left),
+                (CleanerSelectionState,[120,180,270,120],true,TextWeight::SemiBold,TextAlign::Right),
+                (CleanerAction,[130,195,293,130],true,TextWeight::SemiBold,TextAlign::Center),
+            ]{
+                let style=role.style(scale);
+                assert_eq!((style.size_tenths,style.rtl,style.weight,style.align,style.full_wrap),
+                    (expected[i],rtl,weight,align,true));
+            }
+        }
     }
 
     #[test]

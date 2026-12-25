@@ -2876,3 +2876,216 @@ fn measured_overview_uncertain_scope_and_stale_never_expose_unreviewed_actions()
     assert!(transfer_content_commands(&frame.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains(r"X:\Users\صناعي"))));
     println!("MEASURED_OVERVIEW_STALE_SCOPE_AND_REPLACEMENT_PASS");
 }
+
+
+fn synthetic_cleaner_safe_state(count:usize)->AppState{
+    use crate::state::{archive_test_drive,CleanerSubTab};
+    use fadda_core::{AnalyzedItem,VerdictTier};
+    let mut state=AppState::new("synthetic".into(),false,false,false);
+    state.tab=ActiveTab::Cleaner;
+    state.cleaner_subtab=CleanerSubTab::Safe;
+    let mut known=archive_test_drive("C");
+    known.label="قرص نظام صناعي".into();
+    known.total_bytes=1_048_576;known.free_bytes=524_288;known.used_bytes=111_111_111;
+    let mut unknown=archive_test_drive("D");
+    unknown.label="قرص صناعي بسعة غير مؤكدة".into();
+    unknown.total_bytes=0;unknown.free_bytes=9_876_543;unknown.used_bytes=22_222_222;
+    state.apply_drives(vec![known,unknown],true);
+    assert_eq!(state.cleaner_drive,"C");
+    if count>0{
+        state.analyzed_items=(0..count).map(|i|AnalyzedItem{
+            path:PathBuf::from(format!(r"C:\Users\حساب صناعي\AppData\Local\Cache\عنصر-{i}")),
+            size_bytes:1024+i as u64,
+            file_count:1,
+            tier:if i==2{VerdictTier::Review}else{VerdictTier::Safe},
+            rule_id:Some("synthetic_rule".into()),owner_app:Some("Synthetic App".into()),
+            reason_ar:"ملفات كاش مرشحة للمراجعة في هذا المثال الصناعي".into(),
+            reason_en:"synthetic".into(),ai:None,netref:Default::default(),selected:true,
+        }).collect();
+        state.summary=Some(crate::UiSummary::from_items(&state.analyzed_items,19,false,
+            Some("استخدم الفحص مسارًا بديلًا في المثال الصناعي.".into()),Some("synthetic".into()),
+            Some("الفحص جزئي في هذا المثال؛ بعض المسارات لم تُفحص.".into())));
+        state.completed_clean_scan=Some(11);
+        state.can_undo=true;
+    }
+    state
+}
+
+fn cleaner_common_fixture_actions()->Vec<UiAction>{
+    use crate::state::CleanerSubTab;
+    vec![UiAction::SetCleanerSubTab(CleanerSubTab::Safe),UiAction::SetCleanerSubTab(CleanerSubTab::Smart),
+        UiAction::SetCleanerSubTab(CleanerSubTab::Tree),UiAction::SetCleanerSubTab(CleanerSubTab::Duplicates)]
+}
+
+#[test]
+fn measured_cleaner_safe_rows_drive_scope_and_preview_hold_are_truthful_and_reachable(){
+    use crate::state::{CleanerSubTab,ThemeMode};
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let ready=synthetic_cleaner_safe_state(0);
+    let mut partial=synthetic_cleaner_safe_state(3);
+    partial.toggle_safe_item(0);
+    partial.expanded_item_idx=Some(0);
+    let mut preview=partial.clone();
+    preview.toggle_safe_item(1);
+    preview.begin_safe_preview();
+    assert_eq!(preview.pending_clean.as_ref().unwrap().paths,[preview.analyzed_items[0].path.clone(),preview.analyzed_items[1].path.clone()]);
+    let mut busy=partial.clone();busy.cleaner_busy=true;
+    let mut not_completed=partial.clone();not_completed.completed_clean_scan=None;not_completed.selected_safe_paths.clear();
+    let mut missing=ready.clone();missing.cleaner_drive="Z".into();
+    let mut held=partial.clone();held.cleaner_subtab=CleanerSubTab::Smart;
+    let cases=[
+        ("ready",ready,vec![RefreshDrives,SelectCleanerDrive("C".into()),SelectCleanerDrive("D".into()),RunAnalyze],vec!["لسه مفيش نتيجة فحص معروضة","مافيش قائمة عناصر"]),
+        ("partial",partial,vec![RefreshDrives,SelectCleanerDrive("C".into()),SelectCleanerDrive("D".into()),RunAnalyze,RequestConfirmClean,
+            ToggleExpandItem(0),ToggleSafeItem(0),ToggleExpandItem(1),ToggleSafeItem(1),ToggleExpandItem(2)],
+            vec!["الفحص جزئي في هذا المثال","الحجم المنطقي المبلّغ عنه","مش مساحة مضمونة للاسترجاع",
+                "العنصر مختار للمراجعة","غير متاح للاختيار في قائمة العناصر الآمنة",r"C:\Users\حساب صناعي\AppData\Local\Cache\عنصر-0",
+                "استرجاع آخر تنظيف غير متاح في عرض النص المكبّر"]),
+        ("preview",preview,vec![CancelConfirmClean],vec!["معاينة 2 عنصر من C للحجر فقط","تأكيد الحجر غير متاح في عرض النص المكبّر",
+            "يشمل محتويات المجلد. مش مساحة مضمونة.",r"C:\Users\حساب صناعي\AppData\Local\Cache\عنصر-0",r"C:\Users\حساب صناعي\AppData\Local\Cache\عنصر-1"]),
+        ("busy",busy,vec![RefreshDrives],vec!["عملية في الخلفية للقرص C","مراجعة العناصر متوقفة مؤقتًا"]),
+        ("not_completed",not_completed,vec![RefreshDrives,SelectCleanerDrive("C".into()),SelectCleanerDrive("D".into()),RunAnalyze,ToggleExpandItem(0),ToggleExpandItem(1),ToggleExpandItem(2)],vec!["النتيجة للعرض فقط"]),
+        ("missing_drive",missing,vec![RefreshDrives,SelectCleanerDrive("C".into()),SelectCleanerDrive("D".into())],vec!["القرص المختار مش مؤكّد"]),
+        ("held_smart",held,vec![],vec!["مراجعة النص المكبّر للتبويب ده لسه غير مكتملة"]),
+    ];
+    for (name,mut state,mut allowed,mut wanted) in cases{
+        if name!="preview"{allowed.extend(cleaner_common_fixture_actions());}
+        wanted.extend(["تنظيف القرص","مفيش حذف تلقائي","الاستخدام غير مقاس","السعة غير متاحة"]);
+        for (width,height,theme) in [(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
+            state.theme=theme;
+            state.set_current_scroll(0.0);
+            assert_default_scene_exact(&mut native,&state,width,height);
+            let baseline=build_scene(&state,width,height,None,None);
+            let expected_keyboard=content_keyboard_order(&baseline).into_iter().filter(|action|allowed.contains(action)).collect::<Vec<_>>();
+            for percent in [150.0,225.0]{
+                let scale=TextScale::from_percent(percent).unwrap();
+                state.set_current_scroll(0.0);
+                let initial=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,0.0,None);
+                let max=initial.scene.max_scroll;
+                let rail=initial.scene.sidebar.as_ref().unwrap().max_scroll.min(63.0);
+                let mut offset=0.0;
+                let mut seen=Vec::<UiAction>::new();
+                let mut readouts=vec![false;wanted.len()];
+                loop{
+                    state.set_current_scroll(offset);
+                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,rail,None);
+                    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+                    let scene=&frame.scene;
+                    let cmds=transfer_content_commands(scene);
+                    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"unmeasured Cleaner {name} {width} {percent}");
+                    assert_eq!(scene.sidebar.as_ref().unwrap().scroll_offset,rail);
+                    assert_eq!(scene.scroll_offset,offset);
+                    assert_eq!(content_keyboard_order(scene),expected_keyboard);
+                    for cmd in cmds{
+                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
+                            let run=matching_run(&frame.runs,text,*rect,*style).expect("exact complete Cleaner text");
+                            assert!(run.utf16_count==text.encode_utf16().count()&&run.line_count>0&&style.full_wrap);
+                            let ltr=matches!(run.role,TransferTextRole::CleanerDriveLetter|TransferTextRole::CleanerDriveLabel|TransferTextRole::CleanerDriveType|TransferTextRole::CleanerLogicalValue|TransferTextRole::CleanerCapacityValue|TransferTextRole::CleanerPath);
+                            assert_eq!(style.rtl,!ltr);
+                            assert_ne!(text,&format_bytes_human(9_876_543),"unavailable capacity cannot show stale free bytes");
+                            assert_ne!(text,&format_bytes_human(111_111_111),"used bytes must not be fabricated or displayed");
+                            if scene.content_viewport.intersect(*rect)==Some(*rect){
+                                for(i,want)in wanted.iter().enumerate(){if text.contains(*want){readouts[i]=true;}}
+                            }
+                        }
+                    }
+                    for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
+                        assert!(allowed.contains(&hit.action),"unexpected {name} {:?}",hit.action);
+                        assert_eq!(scene.content_viewport.intersect(hit.rect),Some(hit.rect));
+                        assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{rect,..}if hit.rect.intersect(*rect)==Some(*rect))));
+                        if let SelectCleanerDrive(letter)=&hit.action{
+                            let exact=format!("{letter}:");
+                            assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}
+                                if text==&exact&&hit.rect.intersect(*rect)==Some(*rect))));
+                        }
+                        assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
+                        if seen.iter().all(|a|*a!=hit.action){seen.push(hit.action.clone());}
+                    }
+                    assert!(!scene.hits.iter().any(|hit|matches!(hit.action,ConfirmClean|RunUndo|QuarantineSelectedSmart|QuarantineTreePath(_)|PickDuplicateFiles|VerifyDuplicateFiles)));
+                    for action in &content_keyboard_order(scene){
+                        assert!(allowed.contains(action));
+                        assert!(scene.keyboard_activation(action,true).is_none());
+                    }
+                    if name=="preview"{assert_eq!(content_keyboard_order(scene),[CancelConfirmClean]);}
+                    if offset==max{break;}
+                    offset=(offset+height*0.27).min(max);
+                }
+                assert!(allowed.iter().all(|act|seen.contains(act))&&seen.len()==allowed.len(),"missing {name} {width} {percent} {:?}",allowed.iter().filter(|act|!seen.contains(act)).collect::<Vec<_>>());
+                assert!(readouts.iter().all(|v|*v),"unreachable {name} {width} {percent} {:?}",wanted.iter().zip(&readouts).filter(|(_,seen)|!**seen).map(|(text,_)|text).collect::<Vec<_>>());
+                println!("MEASURED_CLEANER_SAFE_PASS {name} width={width} percent={percent} actions={} scroll_max={max}",allowed.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_cleaner_safe_pagination_and_uncertain_readouts_never_publish_destructive_hits(){
+    use UiAction::*;
+    let (_com,mut native,wic)=headless();
+    let scale=TextScale::from_percent(225.0).unwrap();
+    let mut state=synthetic_cleaner_safe_state(42);
+    state.toggle_safe_item(0);
+    state.safe_page=1;
+    state.toggle_safe_item(41);
+    let selected=state.selected_safe_paths.clone();
+    // Page 2 reuses original indices; off-page selected identities remain
+    // known in the count, never become current row targets.
+    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
+    assert!(frame.scene.keyboard_target(&ToggleSafeItem(41)).is_some());
+    assert!(frame.scene.keyboard_target(&ToggleSafeItem(0)).is_none());
+    assert!(frame.scene.keyboard_target(&SafePagePrevious).is_some());
+    assert!(frame.scene.keyboard_target(&SafePageNext).is_none());
+    state.begin_safe_preview();
+    assert_eq!(state.pending_clean.as_ref().unwrap().paths,[state.analyzed_items[0].path.clone(),state.analyzed_items[41].path.clone()]);
+    assert_eq!(state.selected_safe_paths,selected);
+    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
+    assert!(frame.scene.keyboard_target(&ConfirmClean).is_none());
+    assert_eq!(content_keyboard_order(&frame.scene),[CancelConfirmClean]);
+    assert!(transfer_content_commands(&frame.scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text==r"C:\Users\حساب صناعي\AppData\Local\Cache\عنصر-41")));
+    assert!(transfer_content_commands(&frame.scene).iter().all(|cmd|!matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text==r"C:\Users\حساب صناعي\AppData\Local\Cache\عنصر-40")));
+    state.cancel_safe_preview();
+    state.analyzed_items.truncate(3);
+    let wanted=state.analyzed_items[0].path.clone();
+    state.selected_safe_paths.retain(|path|path==&wanted);
+    state.expanded_item_idx=Some(0);
+    for rejected in [Some(TransferTextRole::CleanerScope),Some(TransferTextRole::CleanerDriveLabel),
+        Some(TransferTextRole::CleanerAction),Some(TransferTextRole::CleanerItemReason),Some(TransferTextRole::CleanerPath),None]{
+        let stale=rejected.is_none();
+        let mut offset=0.0;
+        let mut reason=false;
+        loop{
+            state.set_current_scroll(offset);
+            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,rejected);
+            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
+            let scene=&frame.scene;
+            let cmds=transfer_content_commands(scene);
+            reason|=cmds.iter().any(|cmd|match cmd{
+                DrawCmd::Text{text,rect,..}=>text.contains("غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
+                DrawCmd::MeasuredTransferText{text,rect,..}=>stale&&text.contains("إجراءات الفحص والاختيار غير متاحة")&&scene.content_viewport.intersect(*rect).is_some(),
+                _=>false
+            });
+            assert!(scene.hits.iter().all(|hit|!matches!(hit.action,ConfirmClean|RunUndo|QuarantineSelectedSmart|QuarantineTreePath(_))));
+            if stale||rejected==Some(TransferTextRole::CleanerScope){
+                assert!(scene.hits.iter().all(|h|scene.content_viewport.intersect(h.rect).is_none()));
+                assert!(content_keyboard_order(scene).is_empty());
+            }
+            if rejected==Some(TransferTextRole::CleanerDriveLabel){
+                assert!(scene.keyboard_target(&RunAnalyze).is_none()&&scene.keyboard_target(&RequestConfirmClean).is_none());
+                assert!(scene.keyboard_target(&SelectCleanerDrive("C".into())).is_none());
+            }
+            if rejected==Some(TransferTextRole::CleanerItemReason)||rejected==Some(TransferTextRole::CleanerPath){
+                assert!(scene.keyboard_target(&ToggleSafeItem(0)).is_none());
+                if rejected==Some(TransferTextRole::CleanerPath){
+                    assert!(scene.keyboard_target(&ToggleSafeItem(1)).is_some());
+                }
+            }
+            if rejected==Some(TransferTextRole::CleanerAction){
+                assert!(scene.keyboard_target(&RunAnalyze).is_none()&&scene.keyboard_target(&ToggleSafeItem(0)).is_none());
+            }
+            if offset==scene.max_scroll{break;}
+            offset=(offset+130.0).min(scene.max_scroll);
+        }
+        assert!(reason);
+    }
+    println!("MEASURED_CLEANER_SAFE_PAGES_STALE_AND_UNCERTAIN_HOLD_PASS");
+}
