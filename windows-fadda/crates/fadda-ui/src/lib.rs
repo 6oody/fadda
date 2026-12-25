@@ -8,6 +8,7 @@ pub mod duplicate_review;
 pub mod fast_overview;
 pub mod layout;
 pub mod profile_advisory;
+mod smart_review_display;
 #[cfg(any(windows, test))]
 mod startup_placement;
 pub mod state;

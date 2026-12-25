@@ -1,0 +1,74 @@
+name: Verify Smart review evidence presentation
+
+on:
+  push:
+    branches:
+      - dot/fadda-smart-review-evidence-display-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  review-evidence:
+    if: github.ref == 'refs/heads/dot/fadda-smart-review-evidence-display-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile non-test native application with review evidence display
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test application compile failed' }
+          Write-Output 'Verified non-test application check'
+      - name: Execute only named pure review display and existing gates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Crate, [string[]]$Target, [string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p $Crate @Target $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'smart_review_display::tests::smart_review_hints_do_not_infer_retention_age_or_match_from_lexical_inputs'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'smart_review_display::tests::smart_review_size_keeps_recorded_values_distinct_from_unproved_zero_and_saturation'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_observation_only_result_explains_why_there_is_no_quarantine_action'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_zero_move_error_replaces_old_named_results_with_rescan_guidance'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::smart_badge_distinguishes_no_inventory_from_verified_zero'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup'
+          Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::synthetic_cleanup_smart_observations_do_not_imply_deletion'
+          Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::smart_diagnostic_reason_does_not_promise_safe_cleanup'
+          Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::smart_report_keeps_unproven_folder_suggestions_observation_only'
