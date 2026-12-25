@@ -18,8 +18,11 @@
 //!      explicitly out of scope for v1.8.
 
 pub mod fat;
+mod mft_stream;
 pub mod signatures;
 pub mod tools;
+
+use mft_stream::MftStream;
 
 pub use fat::{
     detect_filesystem_from_boot_sector, scan_exfat_image, scan_fat32_image, VolumeFilesystem,
@@ -333,6 +336,34 @@ struct ParsedMftRecord {
     modified_secs: u64,
     size_bytes: u64,
     payload: PayloadLocation,
+    unsupported_unnamed_data: bool,
+}
+
+/// This reader handles ordinary allocated NTFS mapping pairs only. The
+/// generic decoder skips sparse and some invalid runs; do not grant payload
+/// eligibility to a stream containing those unsupported encodings.
+fn ordinary_mapping_run_count(pairs: &[u8]) -> Option<usize> {
+    let mut pos = 0;
+    let mut count = 0usize;
+    while pos < pairs.len() {
+        let header = pairs[pos];
+        pos += 1;
+        if header == 0 {
+            return (count != 0).then_some(count);
+        }
+        let length_size = usize::from(header & 0x0f);
+        let offset_size = usize::from(header >> 4);
+        if !(1..=8).contains(&length_size)
+            || !(1..=8).contains(&offset_size)
+            || length_size + offset_size > pairs.len() - pos
+            || pairs[pos..pos + length_size].iter().all(|&byte| byte == 0)
+        {
+            return None;
+        }
+        pos += length_size + offset_size;
+        count += 1;
+    }
+    None
 }
 
 fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<ParsedMftRecord> {
@@ -353,6 +384,7 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
     let mut modified_secs: u64 = 0;
     let mut size_bytes: u64 = 0;
     let mut payload = PayloadLocation::Missing;
+    let mut unsupported_unnamed_data = false;
 
     while attr_off + 16 <= rec.len() {
         let attr_type = u32::from_le_bytes([
@@ -417,35 +449,63 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
                 }
             }
         } else if attr_type == ATTR_DATA && name_len == 0 {
-            if non_resident == 0 && attr_off + 24 <= rec.len() {
-                let val_len = u32::from_le_bytes([
-                    rec[attr_off + 16],
-                    rec[attr_off + 17],
-                    rec[attr_off + 18],
-                    rec[attr_off + 19],
-                ]) as usize;
-                let val_off = u16::from_le_bytes([rec[attr_off + 20], rec[attr_off + 21]]) as usize;
-                let abs = attr_off + val_off;
-                if abs + val_len <= attr_off + attr_len {
+            // Compression (0x00ff), encryption (0x4000), sparse allocation
+            // (0x8000), and unknown nonzero attribute flags are unsupported
+            // by this ordinary-stream extractor. Keep metadata, not a payload.
+            // Latch refusal across later unnamed attributes in the same record.
+            let attr = &rec[attr_off..attr_off + attr_len];
+            let data_flags = u16::from_le_bytes([attr[12], attr[13]]);
+            if data_flags != 0 {
+                unsupported_unnamed_data = true;
+            }
+            match non_resident {
+                0 if attr.len() >= 24 => {
+                    let val_len = u32::from_le_bytes(attr[16..20].try_into().ok()?) as usize;
+                    let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
                     size_bytes = val_len as u64;
-                    payload = PayloadLocation::Resident(rec[abs..abs + val_len].to_vec());
+                    if val_off < 24
+                        || val_off
+                            .checked_add(val_len)
+                            .is_none_or(|end| end > attr.len())
+                    {
+                        unsupported_unnamed_data = true;
+                    } else if !unsupported_unnamed_data {
+                        payload =
+                            PayloadLocation::Resident(attr[val_off..val_off + val_len].to_vec());
+                    }
                 }
-            } else if non_resident != 0 && attr_off + 64 <= rec.len() {
-                let runs_off =
-                    u16::from_le_bytes([rec[attr_off + 32], rec[attr_off + 33]]) as usize;
-                let real_size =
-                    u64::from_le_bytes(rec[attr_off + 48..attr_off + 56].try_into().ok()?);
-                if attr_off + runs_off < attr_off + attr_len {
-                    let runs = parse_data_runs(&rec[attr_off + runs_off..attr_off + attr_len]);
-                    size_bytes = real_size;
-                    payload = PayloadLocation::DataRuns(runs);
+                1 if attr.len() >= 64 => {
+                    let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
+                    let compression_unit = u16::from_le_bytes([attr[34], attr[35]]);
+                    size_bytes = u64::from_le_bytes(attr[48..56].try_into().ok()?);
+                    if compression_unit != 0 || runs_off < 64 || runs_off >= attr.len() {
+                        unsupported_unnamed_data = true;
+                    } else if !unsupported_unnamed_data {
+                        let pairs = &attr[runs_off..];
+                        if let Some(count) = ordinary_mapping_run_count(pairs) {
+                            let runs = parse_data_runs(pairs);
+                            if runs.len() == count
+                                && runs.iter().all(|&(lcn, len)| lcn > 0 && len > 0)
+                            {
+                                payload = PayloadLocation::DataRuns(runs);
+                            } else {
+                                unsupported_unnamed_data = true;
+                            }
+                        } else {
+                            unsupported_unnamed_data = true;
+                        }
+                    }
                 }
+                _ => unsupported_unnamed_data = true,
             }
         }
 
         attr_off += attr_len;
     }
 
+    if unsupported_unnamed_data {
+        payload = PayloadLocation::Missing;
+    }
     Some(ParsedMftRecord {
         record_idx,
         in_use,
@@ -455,18 +515,26 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
         modified_secs,
         size_bytes,
         payload,
+        unsupported_unnamed_data,
     })
 }
 
 /// Reads `$Bitmap` (MFT record #6) from the volume so Quick Scan and Deep Scan know
 /// which clusters are currently allocated vs unallocated.
 pub fn read_volume_bitmap(reader: &dyn RawVolumeReader) -> io::Result<Vec<u8>> {
+    let stream = MftStream::open(reader)?;
+    read_volume_bitmap_mapped(reader, &stream)
+}
+
+fn read_volume_bitmap_mapped(
+    reader: &dyn RawVolumeReader,
+    stream: &MftStream,
+) -> io::Result<Vec<u8>> {
     let geom = reader.geometry();
     let rec_size = geom.bytes_per_mft_record as usize;
-    let mft_base = geom.mft_start_lcn * geom.bytes_per_cluster as u64;
-    let bitmap_rec_off = mft_base + MFT_BITMAP_RECORD_INDEX * rec_size as u64;
+    let bitmap_rec_off = MFT_BITMAP_RECORD_INDEX * rec_size as u64;
     let mut rec_buf = vec![0u8; rec_size];
-    reader.read_exact_at(bitmap_rec_off, &mut rec_buf)?;
+    stream.read_at(reader, bitmap_rec_off, &mut rec_buf)?;
     let Some(parsed) = parse_mft_record(
         MFT_BITMAP_RECORD_INDEX,
         &rec_buf,
@@ -544,14 +612,28 @@ pub fn quick_scan_mft(
     let t0 = Instant::now();
     let geom = reader.geometry();
     let rec_size = geom.bytes_per_mft_record as usize;
-    let mft_base = geom.mft_start_lcn * geom.bytes_per_cluster as u64;
-    let total_records = geom.mft_valid_bytes / rec_size as u64;
+    let total_records = geom
+        .mft_valid_bytes
+        .checked_div(rec_size as u64)
+        .unwrap_or(0);
+    let stream = MftStream::open(reader).map_err(|source| {
+        io::Error::new(
+            source.kind(),
+            QuickScanIncomplete {
+                records_scanned: 0,
+                records_planned: total_records,
+                source,
+            },
+        )
+    })?;
     let drive_up = drive_letter
         .trim()
         .trim_end_matches(&[':', '\\', '/'][..])
         .to_ascii_uppercase();
 
-    let bitmap = read_volume_bitmap(reader).ok().filter(|b| !b.is_empty());
+    let bitmap = read_volume_bitmap_mapped(reader, &stream)
+        .ok()
+        .filter(|b| !b.is_empty());
 
     let mut dirs: HashMap<u64, (u64, String)> = HashMap::new();
     let mut deleted_raw: Vec<ParsedMftRecord> = Vec::new();
@@ -562,8 +644,8 @@ pub fn quick_scan_mft(
     while idx < total_records {
         let batch = (total_records - idx).min(chunk_records);
         let mut buf = vec![0u8; (batch as usize) * rec_size];
-        reader
-            .read_exact_at(mft_base + idx * rec_size as u64, &mut buf)
+        stream
+            .read_at(reader, idx * rec_size as u64, &mut buf)
             .map_err(|source| {
                 io::Error::new(
                     source.kind(),
@@ -610,17 +692,27 @@ pub fn quick_scan_mft(
             .to_ascii_lowercase();
         let category = classify_extension(&ext).to_string();
 
-        let (recoverability, total_clusters, overwritten_clusters, note_ar) = match &rec.payload {
-            PayloadLocation::Resident(_) => (
-                Recoverability::Recoverable,
-                1,
+        let (recoverability, total_clusters, overwritten_clusters, note_ar) = if rec
+            .unsupported_unnamed_data
+        {
+            (
+                Recoverability::Unrecoverable,
                 0,
-                "بيانات المحتوى الأساسي موجودة في سجل MFT؛ ما اتقارنتش بالأصل.".to_string(),
-            ),
-            PayloadLocation::DataRuns(runs) => {
-                if let Some(ref bm) = bitmap {
-                    let (verdict, total, ov) = evaluate_runs_recoverability(runs, bm);
-                    let note = match verdict {
+                0,
+                "سجل الملف متاح للمراجعة، لكن طريقة تخزين بيانات NTFS غير مدعومة؛ الحفظ غير متاح من النتيجة دي.".into(),
+            )
+        } else {
+            match &rec.payload {
+                PayloadLocation::Resident(_) => (
+                    Recoverability::Recoverable,
+                    1,
+                    0,
+                    "بيانات المحتوى الأساسي موجودة في سجل MFT؛ ما اتقارنتش بالأصل.".to_string(),
+                ),
+                PayloadLocation::DataRuns(runs) => {
+                    if let Some(ref bm) = bitmap {
+                        let (verdict, total, ov) = evaluate_runs_recoverability(runs, bm);
+                        let note = match verdict {
                         Recoverability::Recoverable => {
                             "خريطة التخصيص بتشير إن الكتل مش مستخدمة حاليًا؛ المحتوى ما اتقارنش بالأصل.".into()
                         }
@@ -631,23 +723,24 @@ pub fn quick_scan_mft(
                             "خريطة التخصيص بتشير إن كل الكتل ({ov}/{total}) قيد الاستخدام؛ الاستخراج غير متاح."
                         ),
                     };
-                    (verdict, total, ov, note)
-                } else {
-                    let total: u64 = runs.iter().map(|(_, c)| *c).sum();
-                    (
-                        Recoverability::PartiallyOverwritten,
-                        total,
-                        0,
-                        "تعذّرت قراءة $Bitmap؛ حالة الكتل والمحتوى مش مؤكدة.".into(),
-                    )
+                        (verdict, total, ov, note)
+                    } else {
+                        let total: u64 = runs.iter().map(|(_, c)| *c).sum();
+                        (
+                            Recoverability::PartiallyOverwritten,
+                            total,
+                            0,
+                            "تعذّرت قراءة $Bitmap؛ حالة الكتل والمحتوى مش مؤكدة.".into(),
+                        )
+                    }
                 }
+                _ => (
+                    Recoverability::Unrecoverable,
+                    0,
+                    0,
+                    "سجل MFT لا يحتوي على بيانات أو خريطة كلاسترات صالحة — غير قابل للاستعادة".into(),
+                ),
             }
-            _ => (
-                Recoverability::Unrecoverable,
-                0,
-                0,
-                "سجل MFT لا يحتوي على بيانات أو خريطة كلاسترات صالحة — غير قابل للاستعادة".into(),
-            ),
         };
 
         match recoverability {
@@ -1546,6 +1639,321 @@ mod tests {
         rec
     }
 
+    /// Build a record-zero unnamed $DATA mapping for the synthetic MFT itself.
+    /// User-file payload data is never opened or saved by these tests.
+    fn make_mft_stream_record(runs: &[(u64, u64)], valid_bytes: u64) -> Vec<u8> {
+        let mut record = make_mft_record(1, 5, "$MFT", None, Some((valid_bytes, runs)));
+        let mut pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+        loop {
+            let kind = u32::from_le_bytes(record[pos..pos + 4].try_into().unwrap());
+            assert_ne!(kind, ATTR_END);
+            let len = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            if kind == ATTR_DATA {
+                let clusters: u64 = runs.iter().map(|(_, count)| count).sum();
+                record[pos + 16..pos + 24].copy_from_slice(&0u64.to_le_bytes());
+                record[pos + 24..pos + 32].copy_from_slice(&(clusters - 1).to_le_bytes());
+                record[pos + 40..pos + 48]
+                    .copy_from_slice(&(clusters * TEST_CLUSTER as u64).to_le_bytes());
+                record[pos + 56..pos + 64].copy_from_slice(&valid_bytes.to_le_bytes());
+                let used = pos + len + 4;
+                record[24..28].copy_from_slice(&(used as u32).to_le_bytes());
+                record[28..32].copy_from_slice(&(TEST_MFT_REC as u32).to_le_bytes());
+                break;
+            }
+            pos += len;
+        }
+        // Use a nonzero, correctly applied update-sequence number in record zero.
+        let usn = [0x34, 0x12];
+        record[48..50].copy_from_slice(&usn);
+        for (sector, usa_entry) in [(1usize, 50usize), (2, 52)] {
+            let off = sector * TEST_SECTOR - 2;
+            let saved = [record[off], record[off + 1]];
+            record[usa_entry..usa_entry + 2].copy_from_slice(&saved);
+            record[off..off + 2].copy_from_slice(&usn);
+        }
+        record
+    }
+
+    fn fixture_mft_physical(runs: &[(u64, u64)], logical_offset: usize) -> usize {
+        let mut remaining = logical_offset;
+        for &(lcn, clusters) in runs {
+            let bytes = clusters as usize * TEST_CLUSTER;
+            if remaining < bytes {
+                return lcn as usize * TEST_CLUSTER + remaining;
+            }
+            remaining -= bytes;
+        }
+        panic!("fixture mapping does not contain logical offset {logical_offset}");
+    }
+
+    struct MftAuditReader<'a> {
+        data: &'a [u8],
+        geom: NtfsGeometry,
+        reads: std::cell::RefCell<Vec<(u64, usize)>>,
+    }
+
+    impl RawVolumeReader for MftAuditReader<'_> {
+        fn geometry(&self) -> NtfsGeometry {
+            self.geom
+        }
+
+        fn read_exact_at(&self, byte_offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.reads.borrow_mut().push((byte_offset, buf.len()));
+            SliceVolumeReader {
+                data: self.data,
+                geom: self.geom,
+            }
+            .read_exact_at(byte_offset, buf)
+        }
+    }
+
+    /// 64 clusters in memory, exactly 24 logical MFT records, and a known bitmap.
+    /// The two layouts differ only in where the logical MFT bytes are stored.
+    fn mapped_mft_fixture(
+        runs: &[(u64, u64)],
+        misplaced_bitmap_decoy: bool,
+    ) -> (Vec<u8>, NtfsGeometry, Vec<u8>) {
+        let total_clusters = 64;
+        let mut data = vec![0; total_clusters as usize * TEST_CLUSTER];
+        let valid = 24 * TEST_MFT_REC as u64;
+        let geom = NtfsGeometry {
+            bytes_per_sector: TEST_SECTOR as u32,
+            bytes_per_cluster: TEST_CLUSTER as u32,
+            bytes_per_mft_record: TEST_MFT_REC as u32,
+            total_clusters,
+            mft_start_lcn: runs[0].0,
+            mft_valid_bytes: valid,
+        };
+        let mut bitmap = vec![0xffu8; 8];
+        bitmap[40 / 8] &= !(1 << (40 % 8)); // only 40 is unallocated
+        let write = |data: &mut [u8], index: usize, record: &[u8]| {
+            let logical = index * TEST_MFT_REC;
+            let physical = fixture_mft_physical(runs, logical);
+            data[physical..physical + TEST_MFT_REC].copy_from_slice(record);
+        };
+        write(&mut data, 0, &make_mft_stream_record(runs, valid));
+        write(&mut data, 5, &make_mft_record(3, 5, ".", None, None));
+        write(
+            &mut data,
+            6,
+            &make_mft_record(1, 5, "$Bitmap", Some(&bitmap), None),
+        );
+        write(
+            &mut data,
+            16,
+            &make_mft_record(3, 5, "Synthetic", None, None),
+        );
+        write(
+            &mut data,
+            17,
+            &make_mft_record(0, 16, "known-resident.txt", Some(b"known fixture"), None),
+        );
+
+        if misplaced_bitmap_decoy {
+            let linear = runs[0].0 as usize * TEST_CLUSTER + 6 * TEST_MFT_REC;
+            let mapped = fixture_mft_physical(runs, 6 * TEST_MFT_REC);
+            assert_ne!(linear, mapped);
+            // A valid-looking but unrelated bitmap at the WRONG linear address.
+            let mut wrong = vec![0xffu8; 8];
+            wrong[41 / 8] &= !(1 << (41 % 8));
+            data[linear..linear + TEST_MFT_REC].copy_from_slice(&make_mft_record(
+                1,
+                5,
+                "$Bitmap",
+                Some(&wrong),
+                None,
+            ));
+        }
+        for cluster in [40usize, 41] {
+            let signature = b"%PDF-1.7\nsynthetic signature only\n%%EOF";
+            let start = cluster * TEST_CLUSTER;
+            data[start..start + signature.len()].copy_from_slice(signature);
+        }
+        (data, geom, bitmap)
+    }
+
+    #[test]
+    fn quick_scan_uses_logical_fragmented_mft_stream() {
+        // Keep record #6 within the first run, so this tests Quick record traversal
+        // rather than depending on the separate Deep bitmap-location regression.
+        for runs in [&[(2u64, 6u64)][..], &[(2, 2), (12, 4)][..]] {
+            let (data, geom, _) = mapped_mft_fixture(runs, false);
+            let reader = MftAuditReader {
+                data: &data,
+                geom,
+                reads: Default::default(),
+            };
+            let report = quick_scan_mft(&reader, "X", 100).expect("known synthetic MFT map");
+            assert_eq!(report.records_or_clusters_scanned, 24);
+            assert_eq!(
+                report.files.len(), 1,
+                "logical record 17 must remain visible when the MFT itself is fragmented; runs={runs:?}"
+            );
+            let file = &report.files[0];
+            assert_eq!(file.mft_record, Some(17));
+            assert_eq!(file.name, "known-resident.txt");
+            assert_eq!(
+                file.original_path.as_deref(),
+                Some(r"X:\Synthetic\known-resident.txt")
+            );
+            assert_eq!(file.size_bytes, 13);
+            if runs.len() > 1 {
+                let gap_start = 4 * TEST_CLUSTER as u64;
+                let gap_end = 12 * TEST_CLUSTER as u64;
+                assert!(
+                    reader
+                        .reads
+                        .borrow()
+                        .iter()
+                        .all(|&(off, len)| off + len as u64 <= gap_start || off >= gap_end),
+                    "Quick must not read the physical gap between logical MFT runs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset() {
+        for runs in [&[(2u64, 6u64)][..], &[(2, 1), (10, 5)][..]] {
+            let (data, geom, bitmap) = mapped_mft_fixture(runs, runs.len() > 1);
+            let reader = MftAuditReader {
+                data: &data,
+                geom,
+                reads: Default::default(),
+            };
+            let report =
+                deep_scan_carve(&reader, "X", 64, 100).expect("known synthetic bitmap map");
+            assert_eq!(report.records_or_clusters_scanned, 64);
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(
+                report.files[0].id, "carve-X-40",
+                "Deep must read logical record #6 rather than the wrong linear decoy; runs={runs:?}"
+            );
+            assert_eq!(read_volume_bitmap(&reader).unwrap(), bitmap);
+            let mapped = fixture_mft_physical(runs, 6 * TEST_MFT_REC) as u64;
+            let reads = reader.reads.borrow();
+            assert!(reads
+                .iter()
+                .any(|&(off, len)| off == mapped && len == TEST_MFT_REC));
+            if runs.len() > 1 {
+                let linear = (2 * TEST_CLUSTER + 6 * TEST_MFT_REC) as u64;
+                assert!(reads
+                    .iter()
+                    .all(|&(off, len)| off + len as u64 <= linear
+                        || off >= linear + TEST_MFT_REC as u64));
+            }
+        }
+    }
+
+    #[test]
+    fn mft_stream_reads_across_runs_and_backward_lcn_delta() {
+        let runs = [(2, 2), (12, 2), (8, 2)];
+        let (mut data, geom, _) = mapped_mft_fixture(&runs, false);
+        let cases = [
+            (2 * TEST_CLUSTER - 37, 100usize),
+            (4 * TEST_CLUSTER - 19, 63usize),
+        ];
+        for (offset, len) in cases {
+            let expected = (0..len)
+                .map(|i| (i as u8).wrapping_mul(17))
+                .collect::<Vec<_>>();
+            for (i, &byte) in expected.iter().enumerate() {
+                data[fixture_mft_physical(&runs, offset + i)] = byte;
+            }
+        }
+        let reader = MftAuditReader {
+            data: &data,
+            geom,
+            reads: Default::default(),
+        };
+        let stream = MftStream::open(&reader).unwrap();
+        for (offset, len) in cases {
+            let expected = (0..len)
+                .map(|i| (i as u8).wrapping_mul(17))
+                .collect::<Vec<_>>();
+            let mut out = vec![0; len];
+            stream.read_at(&reader, offset as u64, &mut out).unwrap();
+            assert_eq!(out, expected);
+        }
+        let reads = reader.reads.borrow();
+        assert!(reads.contains(&((4 * TEST_CLUSTER - 37) as u64, 37)));
+        assert!(reads.contains(&((12 * TEST_CLUSTER) as u64, 63)));
+        assert!(reads.contains(&((14 * TEST_CLUSTER - 19) as u64, 19)));
+        assert!(reads.contains(&((8 * TEST_CLUSTER) as u64, 44)));
+    }
+
+    #[test]
+    fn mft_mapping_rejects_unqualified_root_without_linear_fallback() {
+        let (clean, geom, _) = mapped_mft_fixture(&[(2, 6)], false);
+        let off = 2 * TEST_CLUSTER;
+        let valid = geom.mft_valid_bytes;
+        let record = make_mft_stream_record(&[(2, 6)], valid);
+        let mut attr_pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+        while u32::from_le_bytes(record[attr_pos..attr_pos + 4].try_into().unwrap()) != ATTR_DATA {
+            attr_pos +=
+                u32::from_le_bytes(record[attr_pos + 4..attr_pos + 8].try_into().unwrap()) as usize;
+        }
+        let mut missing = record.clone();
+        missing[0..4].fill(0);
+        let mut wrong_usa = record.clone();
+        wrong_usa[TEST_SECTOR - 2] ^= 1;
+        let mut attribute_list = record.clone();
+        let first = u16::from_le_bytes(attribute_list[20..22].try_into().unwrap()) as usize;
+        attribute_list[first..first + 4].copy_from_slice(&0x20u32.to_le_bytes());
+        let mut sparse = record.clone();
+        sparse[attr_pos + 64] = 0x02;
+        let mut wrong_highest = record.clone();
+        wrong_highest[attr_pos + 24..attr_pos + 32].copy_from_slice(&4u64.to_le_bytes());
+        let mut no_terminator = record;
+        no_terminator[attr_pos + 69] = 0x88;
+        let variants = [
+            ("missing record zero", missing),
+            ("wrong fixup", wrong_usa),
+            ("attribute list", attribute_list),
+            ("sparse run", sparse),
+            ("incorrect highest VCN", wrong_highest),
+            ("unterminated runlist", no_terminator),
+            (
+                "incomplete coverage",
+                make_mft_stream_record(&[(2, 2)], valid),
+            ),
+            (
+                "overlapping physical runs",
+                make_mft_stream_record(&[(2, 2), (3, 4)], valid),
+            ),
+            (
+                "outside physical volume",
+                make_mft_stream_record(&[(2, 2), (62, 4)], valid),
+            ),
+            (
+                "wrong bootstrap LCN",
+                make_mft_stream_record(&[(4, 6)], valid),
+            ),
+        ];
+        for (label, malformed) in variants {
+            let mut data = clean.clone();
+            data[off..off + TEST_MFT_REC].copy_from_slice(&malformed);
+            let reader = MftAuditReader {
+                data: &data,
+                geom,
+                reads: Default::default(),
+            };
+            let error = quick_scan_mft(&reader, "X", 100).expect_err(label);
+            let incomplete = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<QuickScanIncomplete>())
+                .expect("failed mapping must preserve typed Quick progress");
+            assert_eq!(incomplete.records_scanned, 0, "{label}");
+            assert_eq!(incomplete.records_planned, 24, "{label}");
+            assert!(deep_scan_carve(&reader, "X", 64, 100).is_err(), "{label}");
+            assert_eq!(
+                *reader.reads.borrow(),
+                vec![(off as u64, TEST_MFT_REC); 2],
+                "{label}"
+            );
+        }
+    }
+
     /// Creates a synthetic 64-cluster NTFS volume image with MFT starting at cluster 2.
     fn build_synthetic_ntfs_volume() -> (Vec<u8>, NtfsGeometry, Vec<u8>, Vec<u8>) {
         let total_clusters = 64u64;
@@ -1570,6 +1978,16 @@ mod tests {
             vol[off..off + TEST_MFT_REC].copy_from_slice(rec);
         };
 
+        // Record #0: the contiguous logical $MFT stream itself.
+        let mft_valid_bytes = mft_records * TEST_MFT_REC as u64;
+        write_mft(
+            &mut vol,
+            0,
+            &make_mft_stream_record(
+                &[(mft_start_lcn, mft_valid_bytes.div_ceil(TEST_CLUSTER as u64))],
+                mft_valid_bytes,
+            ),
+        );
         // Record #5: Root dir
         write_mft(&mut vol, 5, &make_mft_record(0x0003, 5, ".", None, None));
         // Record #6: $Bitmap (resident)
@@ -1721,7 +2139,13 @@ mod tests {
         geom.mft_valid_bytes = total_records * TEST_MFT_REC as u64;
         // Include the first complete batch and only one of two final records.
         vol.resize(mft_base + chunk_bytes + TEST_MFT_REC, 0);
-        geom.total_clusters = (vol.len() / TEST_CLUSTER) as u64;
+        // Geometry describes the declared complete volume/map; the reader
+        // deliberately exposes a truncated byte slice for the I/O failure.
+        let clusters = geom.mft_valid_bytes.div_ceil(TEST_CLUSTER as u64);
+        geom.total_clusters = geom.mft_start_lcn + clusters;
+        let record_zero =
+            make_mft_stream_record(&[(geom.mft_start_lcn, clusters)], geom.mft_valid_bytes);
+        vol[mft_base..mft_base + TEST_MFT_REC].copy_from_slice(&record_zero);
         let reader = SliceVolumeReader { data: &vol, geom };
 
         let error = quick_scan_mft(&reader, "X", 100).expect_err("truncated second batch");
@@ -1820,6 +2244,237 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    fn synthetic_unnamed_data_offset(record: &[u8]) -> usize {
+        let mut pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+        loop {
+            let kind = u32::from_le_bytes(record[pos..pos + 4].try_into().unwrap());
+            assert_ne!(kind, ATTR_END);
+            if kind == ATTR_DATA && record[pos + 9] == 0 {
+                return pos;
+            }
+            pos += u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        }
+    }
+
+    fn inspect_unsupported_stream_fixture(record: Vec<u8>) -> DeletedFileEntry {
+        let (mut volume, geom, _, _) = build_synthetic_ntfs_volume();
+        let offset = geom.mft_start_lcn as usize * TEST_CLUSTER + 21 * TEST_MFT_REC;
+        volume[offset..offset + TEST_MFT_REC].copy_from_slice(&record);
+        let reader = SliceVolumeReader {
+            data: &volume,
+            geom,
+        };
+        quick_scan_mft(&reader, "X", 100)
+            .expect("bounded synthetic Quick metadata review")
+            .files
+            .into_iter()
+            .find(|entry| entry.mft_record == Some(21))
+            .expect("unsupported stream must remain metadata-visible")
+    }
+
+    fn assert_metadata_only(entry: &DeletedFileEntry, size: u64, case: &str) {
+        assert_eq!(entry.name, "flagged.txt");
+        assert_eq!(
+            entry.original_path.as_deref(),
+            Some(r"X:\Documents\flagged.txt")
+        );
+        assert_eq!(entry.size_bytes, size);
+        assert_eq!(entry.mft_record, Some(21));
+        assert_eq!(
+            entry.recoverability,
+            Recoverability::Unrecoverable,
+            "unsupported unnamed DATA must be review-only: {case}"
+        );
+        assert_eq!(entry.payload, PayloadLocation::Missing, "{case}");
+        assert_eq!(entry.total_clusters, 0, "{case}");
+        assert_eq!(entry.overwritten_clusters, 0, "{case}");
+        assert!(entry.note_ar.contains("الحفظ غير متاح"), "{case}");
+    }
+
+    fn flagged_resident_record(flags: u16) -> Vec<u8> {
+        let mut record = make_mft_record(0, 16, "flagged.txt", Some(b"fixture only"), None);
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 12..pos + 14].copy_from_slice(&flags.to_le_bytes());
+        record
+    }
+
+    fn flagged_nonresident_record(flags: u16) -> Vec<u8> {
+        let mut record = make_mft_record(0, 16, "flagged.txt", None, Some((5000, &[(20, 2)])));
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 12..pos + 14].copy_from_slice(&flags.to_le_bytes());
+        record
+    }
+
+    #[test]
+    fn quick_resident_unsupported_data_flags_are_review_only() {
+        for flags in [
+            0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff,
+        ] {
+            let entry = inspect_unsupported_stream_fixture(flagged_resident_record(flags));
+            assert_metadata_only(&entry, 12, &format!("resident flags {flags:#06x}"));
+        }
+    }
+
+    #[test]
+    fn quick_nonresident_unsupported_data_flags_are_review_only() {
+        for flags in [
+            0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff,
+        ] {
+            let entry = inspect_unsupported_stream_fixture(flagged_nonresident_record(flags));
+            assert_metadata_only(&entry, 5000, &format!("nonresident flags {flags:#06x}"));
+        }
+    }
+
+    #[test]
+    fn quick_nonzero_compression_unit_without_flags_is_review_only() {
+        let mut record = flagged_nonresident_record(0);
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 34..pos + 36].copy_from_slice(&4u16.to_le_bytes());
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_metadata_only(&entry, 5000, "nonzero compression unit despite clear flags");
+    }
+
+    #[test]
+    fn quick_explicit_sparse_run_without_flag_is_review_only() {
+        let mut record = make_mft_record(
+            0,
+            16,
+            "flagged.txt",
+            None,
+            Some((8192, &[(20, 1), (21, 1)])),
+        );
+        let pos = synthetic_unnamed_data_offset(&record);
+        let offset = u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        // One ordinary allocated cluster, then an explicit sparse run (offset width zero).
+        // No read or reconstruction of either stream is performed by this test.
+        let pairs = [0x22, 1, 0, 20, 0, 0x01, 1, 0];
+        record[pos + offset..pos + offset + pairs.len()].copy_from_slice(&pairs);
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_metadata_only(&entry, 8192, "explicit sparse run despite clear flags");
+    }
+
+    #[test]
+    fn quick_unknown_data_form_is_review_only() {
+        let mut record = flagged_nonresident_record(0);
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 8] = 2; // Neither documented resident nor nonresident form.
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_eq!(entry.name, "flagged.txt");
+        assert_eq!(entry.mft_record, Some(21));
+        assert_eq!(
+            entry.recoverability,
+            Recoverability::Unrecoverable,
+            "unsupported unnamed DATA must be review-only: unknown form"
+        );
+        assert_eq!(entry.payload, PayloadLocation::Missing);
+    }
+
+    #[test]
+    fn quick_unsupported_unnamed_data_cannot_be_overridden_by_later_ordinary() {
+        let mut record = flagged_resident_record(0x4000);
+        let pos = synthetic_unnamed_data_offset(&record);
+        let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let mut later = record[pos..pos + length].to_vec();
+        later[12..14].copy_from_slice(&0u16.to_le_bytes());
+        let end = pos + length;
+        record[end..end + length].copy_from_slice(&later);
+        record[end + length..end + length + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_metadata_only(
+            &entry,
+            12,
+            "later ordinary unnamed DATA cannot clear unsupported admission",
+        );
+    }
+
+    #[test]
+    fn quick_ordinary_unnamed_data_and_ignored_named_stream_remain_supported() {
+        let resident = inspect_unsupported_stream_fixture(flagged_resident_record(0));
+        assert_eq!(resident.size_bytes, 12);
+        assert_eq!(resident.recoverability, Recoverability::Recoverable);
+        assert_eq!(
+            resident.payload,
+            PayloadLocation::Resident(b"fixture only".to_vec())
+        );
+        let nonresident = inspect_unsupported_stream_fixture(flagged_nonresident_record(0));
+        assert_eq!(nonresident.size_bytes, 5000);
+        assert_eq!(nonresident.recoverability, Recoverability::Recoverable);
+        assert_eq!(
+            nonresident.payload,
+            PayloadLocation::DataRuns(vec![(20, 2)])
+        );
+
+        let mut record = flagged_resident_record(0);
+        let pos = synthetic_unnamed_data_offset(&record);
+        let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let end = pos + length;
+        // A distinct named resident stream is not the reviewed unnamed main stream.
+        let mut named = [0u8; 40];
+        named[..4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        named[4..8].copy_from_slice(&40u32.to_le_bytes());
+        named[9] = 1;
+        named[10..12].copy_from_slice(&24u16.to_le_bytes());
+        named[12..14].copy_from_slice(&0x4000u16.to_le_bytes());
+        named[16..20].copy_from_slice(&1u32.to_le_bytes());
+        named[20..22].copy_from_slice(&32u16.to_le_bytes());
+        named[24..26].copy_from_slice(&u16::from(b'n').to_le_bytes());
+        named[32] = b'X';
+        record[end..end + named.len()].copy_from_slice(&named);
+        record[end + named.len()..end + named.len() + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+        let with_named = inspect_unsupported_stream_fixture(record);
+        assert_eq!(with_named.size_bytes, 12);
+        assert_eq!(with_named.recoverability, Recoverability::Recoverable);
+        assert_eq!(
+            with_named.payload,
+            PayloadLocation::Resident(b"fixture only".to_vec())
+        );
+    }
+
+    #[test]
+    fn quick_malformed_ordinary_mapping_pairs_are_review_only() {
+        for pairs in [
+            vec![0x20, 1, 0, 0],                    // zero length-width
+            vec![0x92, 1, 0, 0],                    // unsupported offset width
+            vec![0x22, 0, 0, 20, 0, 0],             // zero cluster count
+            vec![0x22, 1, 0, 0xff, 0xff, 0],        // negative first LCN
+            vec![0x22, 1, 0, 0, 0, 0],              // zero LCN is not ordinary file data
+            vec![0x11, 1, 20, 0x11, 1, 1, 0x11, 1], // truncated mapping pair
+        ] {
+            let mut record = flagged_nonresident_record(0);
+            let pos = synthetic_unnamed_data_offset(&record);
+            let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let offset =
+                u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            let runlist = &mut record[pos + offset..pos + length];
+            runlist.fill(0xff);
+            runlist[..pairs.len()].copy_from_slice(&pairs);
+            let entry = inspect_unsupported_stream_fixture(record);
+            assert_metadata_only(
+                &entry,
+                5000,
+                &format!("unsupported mapping pairs {pairs:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn quick_ordinary_fragmented_user_stream_run_order_remains_supported() {
+        let runs = [(48, 2), (22, 1), (57, 1)];
+        let size = (3 * TEST_CLUSTER + 137) as u64;
+        let entry = inspect_unsupported_stream_fixture(make_mft_record(
+            0,
+            16,
+            "flagged.txt",
+            None,
+            Some((size, &runs)),
+        ));
+        assert_eq!(entry.name, "flagged.txt");
+        assert_eq!(entry.mft_record, Some(21));
+        assert_eq!(entry.size_bytes, size);
+        assert_eq!(entry.recoverability, Recoverability::Recoverable);
+        assert_eq!(entry.payload, PayloadLocation::DataRuns(runs.to_vec()));
     }
 
     #[test]

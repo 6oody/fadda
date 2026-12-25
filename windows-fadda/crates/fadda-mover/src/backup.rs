@@ -443,6 +443,9 @@ fn publish_archive_stage(_file: &File, stage_path: &Path, destination: &Path) ->
     Ok(true)
 }
 
+const ARCHIVE_V1_FOLDER_SCOPE_NOTE: &str =
+    "المجلدات الفاضية مش محفوظة في الأرشيف؛ دي مش نسخة مطابقة للمجلدات.";
+
 fn archive_creation_receipt(files: usize, retained_alias: bool) -> String {
     let mut message = format!(
         "اتحفظت نسخة ملفات محلية غير مشفّرة ({files} ملف). فضّي ما بعتهاش لجهاز تاني، ومش بتثبّت برامج."
@@ -450,6 +453,8 @@ fn archive_creation_receipt(files: usize, retained_alias: bool) -> String {
     if retained_alias {
         message.push_str(" النسخة المؤقتة قد تبقى باسم تاني؛ فضّي ما حاولش يحذفها.");
     }
+    message.push('\n');
+    message.push_str(ARCHIVE_V1_FOLDER_SCOPE_NOTE);
     message
 }
 
@@ -706,7 +711,7 @@ fn zero_entry_restore_outcome(
 
 fn format_restore_receipt(entry_count: u64, dest_dir: &Path) -> String {
     format!(
-        "اتحفظ {entry_count} ملف. بيانات كل ملف طابقت بصمته في الأرشيف قبل الحفظ. الناتج ما اتقراش تاني. الحفظ: {}",
+        "اتحفظ {entry_count} ملف. بيانات كل ملف طابقت بصمته في الأرشيف قبل الحفظ. الناتج ما اتقراش تاني. الحفظ: {}\n{ARCHIVE_V1_FOLDER_SCOPE_NOTE}",
         dest_dir.display()
     )
 }
@@ -1161,8 +1166,29 @@ mod tests {
     fn archive_restore_receipt_distinguishes_checked_input_from_unread_output() {
         assert_eq!(
             format_restore_receipt(2, Path::new("fixture-restore")),
-            "اتحفظ 2 ملف. بيانات كل ملف طابقت بصمته في الأرشيف قبل الحفظ. الناتج ما اتقراش تاني. الحفظ: fixture-restore"
+            "اتحفظ 2 ملف. بيانات كل ملف طابقت بصمته في الأرشيف قبل الحفظ. الناتج ما اتقراش تاني. الحفظ: fixture-restore\nالمجلدات الفاضية مش محفوظة في الأرشيف؛ دي مش نسخة مطابقة للمجلدات."
         );
+    }
+
+    #[test]
+    fn archive_v1_positive_receipts_explicitly_exclude_folder_clone() {
+        const NOTE: &str = "المجلدات الفاضية مش محفوظة في الأرشيف؛ دي مش نسخة مطابقة للمجلدات.";
+        for retained_alias in [false, true] {
+            let receipt = archive_creation_receipt(2, retained_alias);
+            assert!(receipt.starts_with("اتحفظت نسخة ملفات محلية غير مشفّرة (2 ملف)."));
+            assert!(receipt.ends_with(NOTE));
+            assert_eq!(receipt.contains("النسخة المؤقتة قد تبقى باسم تاني"), retained_alias);
+            assert!(!receipt.contains("كل المجلدات"));
+        }
+        let destination = Path::new("synthetic-restore");
+        let restore = format_restore_receipt(2, destination);
+        assert!(restore.contains("اتحفظ 2 ملف."));
+        assert!(restore.contains("الناتج ما اتقراش تاني."));
+        assert!(restore.ends_with(NOTE));
+        let empty = zero_entry_restore_outcome(0, destination).unwrap();
+        assert_eq!(empty.files_processed, 0);
+        assert_eq!(empty.message_ar, "مفيش ملفات مسجّلة للاستعادة.");
+        assert!(!empty.message_ar.contains(NOTE));
     }
 
     #[test]

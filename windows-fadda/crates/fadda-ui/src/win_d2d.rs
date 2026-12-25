@@ -5740,7 +5740,13 @@ mod tests {
     fn compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line() {
         use crate::state::archive_test_drive;
 
-        const CTA: &str = "اعتمد قرص الأرشيف";
+        const CTA: &str = "اعتمد النطاق والقرص";
+        const CREATE: &str = "إنشاء نسخة ملفات فقط";
+        const SOURCE: &str =
+            "المصدر التلقائي: ملفات مقروءة من المستندات وسطح المكتب والصور. انقل الملف بنفسك.";
+        const FIDELITY: &str =
+            "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.";
+        const EMPTY: &str = "المجلدات الفاضية مش بتتحفظ.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.transfer_loaded = true;
@@ -5771,7 +5777,17 @@ mod tests {
             .hits
             .iter()
             .any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
-        assert_ordered_text_fits(&scene, "Archive drive approval", &[(CTA, true)], false);
+        assert_ordered_text_fits(
+            &scene,
+            "Archive source scope before approval",
+            &[(SOURCE, true), (FIDELITY, true), (EMPTY, true)],
+            true,
+        );
+        assert_ordered_text_fits(&scene, "Archive scope and drive approval", &[(CTA, true)], false);
+
+        state.confirm_archive_destination("H");
+        let approved = build_scene(&state, 640.0, 460.0, None, None);
+        assert_ordered_text_fits(&approved, "Archive file-only create", &[(CREATE, true)], false);
     }
 
     #[test]
@@ -5888,7 +5904,34 @@ mod tests {
             backups: vec![],
         });
         let scene = build_scene(&state, 640.0, 460.0, None, None);
-        assert_receipt_text_fits(&scene, "Archive restore", &[(UNREAD, true), (DEST, false)]);
+        assert_receipt_text_fits(
+            &scene,
+            "Archive restore",
+            &[
+                (UNREAD, true),
+                ("نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.", true),
+                (DEST, false),
+            ],
+        );
+    }
+
+    #[test]
+    fn compact_archive_created_file_only_scope_receipt_fits_native_text() {
+        const SAVED: &str = r"G:\Fixture\saved.faddabak";
+        const NOTE: &str = "نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Ok(fadda_mover::BackupOutcome {
+                archive_path: PathBuf::from(SAVED),
+                files_processed: 2,
+                total_bytes: 16,
+                message_ar: "اتحفظت ملفات تجريبية.".into(),
+            }),
+            backups: vec![],
+        });
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        assert_receipt_text_fits(&scene, "Archive created file-only receipt", &[(NOTE, true), (SAVED, false)]);
     }
 
     #[test]
