@@ -91,9 +91,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HCURSOR, HMENU,
     IDC_ARROW, IDC_HAND, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNORMAL,
     WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETCURSOR,
-    WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 const WM_APP_WORKER_EVENT: u32 = WM_APP + 1;
@@ -1151,8 +1151,7 @@ impl WindowHost {
             self.scroll_continuation
         {
             let dy = y - self.drag_start_y;
-            let next = (self.drag_start_scroll + (dy / travel) * max_scroll)
-                .clamp(0.0, max_scroll);
+            let next = (self.drag_start_scroll + (dy / travel) * max_scroll).clamp(0.0, max_scroll);
             self.state.set_current_scroll(next);
             self.retire_pointer_hits();
             self.invalidate();
@@ -2300,12 +2299,10 @@ impl WindowHost {
     }
 
     fn scroll_by(&mut self, delta_dip: f32) {
-        let Some(max_scroll) = self
-            .last_scene
-            .as_ref()
-            .map(|s| s.max_scroll)
-            .or_else(|| self.scroll_continuation.map(PointerScrollContinuation::max_scroll))
-        else {
+        let Some(max_scroll) = self.last_scene.as_ref().map(|s| s.max_scroll).or_else(|| {
+            self.scroll_continuation
+                .map(PointerScrollContinuation::max_scroll)
+        }) else {
             return;
         };
         let next = (self.state.current_scroll() + delta_dip).clamp(0.0, max_scroll);
@@ -4137,14 +4134,20 @@ mod tests {
                 expected = next;
             }
             assert_eq!(host.state.current_scroll(), expected);
-            assert_eq!(host.invalidation_requests.get(), before + usize::from(changed));
+            assert_eq!(
+                host.invalidation_requests.get(),
+                before + usize::from(changed)
+            );
             assert!(host.last_scene.is_none() && host.pressed.is_none());
             assert!(host.hovered.is_none());
             assert_eq!(
                 host.scroll_continuation,
                 Some(PointerScrollContinuation::Wheel { max_scroll })
             );
-            assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+            assert_eq!(
+                host.matching_pointer_release(Some(action.clone()), x, y),
+                None
+            );
         }
         let current = host.prepare_paint_scene();
         assert_eq!(current.scroll_offset, expected);
@@ -4193,11 +4196,14 @@ mod tests {
         host.begin_scrollbar_drag(start_y, sb.max_scroll, travel);
         assert!(host.dragging_scrollbar && host.last_scene.is_none());
         assert!(host.pressed.is_none() && host.hovered.is_none());
-        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            None
+        );
         let y1 = start_y + travel * 0.25;
         host.drag_scrollbar_to(y1);
-        let expected = (start_scroll + ((y1 - start_y) / travel) * sb.max_scroll)
-            .clamp(0.0, sb.max_scroll);
+        let expected =
+            (start_scroll + ((y1 - start_y) / travel) * sb.max_scroll).clamp(0.0, sb.max_scroll);
         assert_eq!(host.state.current_scroll(), expected);
         assert!(host.last_scene.is_none());
 
@@ -4306,16 +4312,35 @@ mod tests {
         let (x, y) = stale_pointer_fixture_hit(&mut host, &action);
         host.pressed = Some(action.clone());
         assert_eq!(
-            unsafe { wnd_proc(window.0, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) }.0,
+            unsafe {
+                wnd_proc(
+                    window.0,
+                    WM_KEYDOWN,
+                    WPARAM(VK_ESCAPE.0 as usize),
+                    LPARAM(0),
+                )
+            }
+            .0,
             0
         );
         assert!(host.state.pending_move_idx.is_none());
         assert!(host.last_scene.is_none() && host.pressed.is_none());
-        assert_eq!(host.matching_pointer_release(Some(action.clone()), x, y), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(action.clone()), x, y),
+            None
+        );
         let (_x, _y) = stale_pointer_fixture_hit(&mut host, &action);
         let before = host.invalidation_requests.get();
         assert_eq!(
-            unsafe { wnd_proc(window.0, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0)) }.0,
+            unsafe {
+                wnd_proc(
+                    window.0,
+                    WM_KEYDOWN,
+                    WPARAM(VK_ESCAPE.0 as usize),
+                    LPARAM(0),
+                )
+            }
+            .0,
             0
         );
         assert!(host.last_scene.is_some());
