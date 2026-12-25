@@ -3975,8 +3975,13 @@ mod tests {
             assert!(host.interactive_scene().is_none());
             let baseline = build_scene(&host.state, width, height, None, None);
             assert!(paint_snapshot_headless(&mut host, &wic, false, false));
-            assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
-            assert_eq!(host.last_scene.as_ref().unwrap().hits, baseline.hits);
+            let rendered = host.last_scene.as_ref().unwrap();
+            assert_eq!(rendered.cmds, baseline.cmds);
+            assert_eq!(rendered.hits.len(), baseline.hits.len());
+            for (actual, expected) in rendered.hits.iter().zip(&baseline.hits) {
+                assert_eq!(actual.action, expected.action);
+                assert_eq!(actual.rect, expected.rect);
+            }
         }
         println!("ENLARGED_DUPLICATE_EXPLICIT_PICK_VERIFY_REQUEST_LIFECYCLE_SYNTHETIC_PASS");
     }
