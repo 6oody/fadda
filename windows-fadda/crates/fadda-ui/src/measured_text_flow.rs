@@ -202,14 +202,33 @@ mod tests {
             let scale = TextScale::from_percent(percent).unwrap();
             let title_style = HomePageTitle.style(scale);
             let body_style = HomeTaskDetail.style(scale);
-            assert_eq!((title_style.size_tenths, body_style.size_tenths), (title, body));
-            assert!(title_style.rtl && body_style.rtl && title_style.full_wrap && body_style.full_wrap);
+            assert_eq!(
+                (title_style.size_tenths, body_style.size_tenths),
+                (title, body)
+            );
+            assert!(
+                title_style.rtl && body_style.rtl && title_style.full_wrap && body_style.full_wrap
+            );
             assert!(!SidebarVersion.style(scale).rtl);
             for role in [
-                SidebarBrand, SidebarSubtitle, SidebarNav, SidebarActiveNav, SidebarActiveMarker,
-                SidebarUtility, SidebarStatus, SidebarVersion, SidebarUnavailable, HomePageTitle,
-                HomeScopeNotice, HomeGroupHeading, HomeTaskTitle, HomeTaskDetail,
-                HomeDisclosureTitle, HomeDisclosureDetail, HomeDisclosureState, HomeStatusNotice,
+                SidebarBrand,
+                SidebarSubtitle,
+                SidebarNav,
+                SidebarActiveNav,
+                SidebarActiveMarker,
+                SidebarUtility,
+                SidebarStatus,
+                SidebarVersion,
+                SidebarUnavailable,
+                HomePageTitle,
+                HomeScopeNotice,
+                HomeGroupHeading,
+                HomeTaskTitle,
+                HomeTaskDetail,
+                HomeDisclosureTitle,
+                HomeDisclosureDetail,
+                HomeDisclosureState,
+                HomeStatusNotice,
             ] {
                 let style = role.style(scale);
                 assert!(style.full_wrap && style.size_tenths > 0);

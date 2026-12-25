@@ -48,9 +48,16 @@ impl MeasuredHomeRow<'_> {
     // logical row, but activation still requires this exact fully visible row
     // and a current published native scene in the future host.
     pub fn pointer_identity(&self, viewport: Rect) -> Option<UiAction> {
-        if ![viewport.x, viewport.y, viewport.w, viewport.h, viewport.right(), viewport.bottom()]
-            .iter()
-            .all(|v| v.is_finite())
+        if ![
+            viewport.x,
+            viewport.y,
+            viewport.w,
+            viewport.h,
+            viewport.right(),
+            viewport.bottom(),
+        ]
+        .iter()
+        .all(|v| v.is_finite())
             || viewport.w <= 0.0
             || viewport.h <= 0.0
             || viewport.intersect(self.rect) != Some(self.rect)
@@ -74,7 +81,8 @@ pub(crate) fn measure_home_row<'a>(
     if !x.is_finite() || !y.is_finite() || !width.is_finite() || width <= 100.0 || width > 8192.0 {
         return Err(FlowError::InvalidMeasurement);
     }
-    let (left, reserve, title_role, detail_role, extra) = match (input.kind, input.disclosure_state) {
+    let (left, reserve, title_role, detail_role, extra) = match (input.kind, input.disclosure_state)
+    {
         (HomeRowKind::Goal(_), None) => (32.0, 75.0, HomeTaskTitle, HomeTaskDetail, None),
         (HomeRowKind::Disclosure, Some(state)) => (
             36.0,
@@ -146,9 +154,19 @@ mod tests {
     fn stage7_home_pure_row_readouts_preserve_exact_identity_and_fully_visible_hit_gate() {
         use HomeGoal::*;
         let goals = [
-            Clean, InspectDrives, RecoverDeleted, ArchiveFiles, MoveApps, BrowseIndexedFiles,
-            VerifyDuplicates, MoveFolders, InspectDiskHealth, ProtectFiles, CopyFromOfflineDisk,
-            ProductKeys, Settings,
+            Clean,
+            InspectDrives,
+            RecoverDeleted,
+            ArchiveFiles,
+            MoveApps,
+            BrowseIndexedFiles,
+            VerifyDuplicates,
+            MoveFolders,
+            InspectDiskHealth,
+            ProtectFiles,
+            CopyFromOfflineDisk,
+            ProductKeys,
+            Settings,
         ];
         for percent in [100.0, 150.0, 225.0] {
             let scale = TextScale::from_percent(percent).unwrap();
@@ -166,12 +184,15 @@ mod tests {
                         complete: true,
                     })
                 };
-                let row = measure_home_row(input, scale, 28.0, 24.0, 320.0, true, &mut measure)
-                    .unwrap();
+                let row =
+                    measure_home_row(input, scale, 28.0, 24.0, 320.0, true, &mut measure).unwrap();
                 assert_eq!(row.runs[0].text, input.title);
                 assert_eq!(row.runs[1].text, input.detail);
                 assert!(row.runs[0].rect.bottom() < row.runs[1].rect.y);
-                assert!(row.runs.iter().all(|r| row.rect.intersect(r.rect) == Some(r.rect)));
+                assert!(row
+                    .runs
+                    .iter()
+                    .all(|r| row.rect.intersect(r.rect) == Some(r.rect)));
                 assert_eq!(row.identity(), Some(UiAction::OpenHomeGoal(goal)));
                 assert_eq!(
                     row.pointer_identity(Rect::new(0.0, 0.0, 408.0, row.rect.bottom())),
@@ -185,8 +206,8 @@ mod tests {
                 ] {
                     assert_eq!(row.pointer_identity(clipped_or_invalid), None);
                 }
-                let stale = measure_home_row(input, scale, 28.0, 24.0, 320.0, false, &mut measure)
-                    .unwrap();
+                let stale =
+                    measure_home_row(input, scale, 28.0, 24.0, 320.0, false, &mut measure).unwrap();
                 assert_eq!(stale.rect, row.rect);
                 assert!(stale.identity().is_none() && stale.pointer_identity(row.rect).is_none());
             }
@@ -213,7 +234,14 @@ mod tests {
             })
         })
         .unwrap();
-        assert_eq!(seen, [HomeDisclosureTitle, HomeDisclosureDetail, HomeDisclosureState]);
+        assert_eq!(
+            seen,
+            [
+                HomeDisclosureTitle,
+                HomeDisclosureDetail,
+                HomeDisclosureState
+            ]
+        );
         assert_eq!(row.identity(), Some(UiAction::ToggleHomeTasks));
         for failed in seen {
             let stopped = measure_home_row(input, scale, 28.0, 24.0, 320.0, true, &mut |r| {
@@ -230,7 +258,15 @@ mod tests {
             ..input
         };
         assert_eq!(
-            measure_home_row(invalid, scale, 28.0, 24.0, 320.0, true, &mut |_| unreachable!()),
+            measure_home_row(
+                invalid,
+                scale,
+                28.0,
+                24.0,
+                320.0,
+                true,
+                &mut |_| unreachable!()
+            ),
             Err(FlowError::InvalidText)
         );
     }
