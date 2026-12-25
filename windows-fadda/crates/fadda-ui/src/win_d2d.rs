@@ -60,8 +60,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, UpdateWindow,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient,
+    UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA, IWICBitmap,
@@ -1080,7 +1080,9 @@ impl WindowHost {
             return false;
         }
         self.retire_geometry(true, self.state.tab != ActiveTab::Home);
-        if !self.text_size.enlarged() { self.sidebar_scroll = 0.0; }
+        if !self.text_size.enlarged() {
+            self.sidebar_scroll = 0.0;
+        }
         if !self.hwnd.is_invalid() {
             self.invalidate();
         }
@@ -1114,7 +1116,10 @@ impl WindowHost {
         if self.state.current_scroll() > scene.max_scroll {
             self.state.set_current_scroll(scene.max_scroll);
         }
-        self.sidebar_scroll = scene.sidebar.as_ref().map_or(0.0,|rail|rail.scroll_offset);
+        self.sidebar_scroll = scene
+            .sidebar
+            .as_ref()
+            .map_or(0.0, |rail| rail.scroll_offset);
         self.last_scene = Some(scene);
         self.published_epoch = Some(epoch);
         true
@@ -1296,7 +1301,8 @@ impl WindowHost {
 
     fn handle_action(&mut self, action: UiAction) {
         let was_scaled = self.scaled_scene_active();
-        let is_measured_safety = (self.scaled_transfer_active() && is_transfer_safety_action(&action))
+        let is_measured_safety = (self.scaled_transfer_active()
+            && is_transfer_safety_action(&action))
             || (was_scaled && matches!(action, UiAction::ElevateAdmin | UiAction::ToggleTheme));
         if is_measured_safety
             && !self
@@ -2082,14 +2088,24 @@ impl WindowHost {
     /// Independent rail scrolling never changes the active content scroll or
     /// logical keyboard focus. A new frame is required before pointer hits.
     fn set_sidebar_scroll(&mut self, requested: f32) {
-        let Some(maximum) = self.last_scene.as_ref()
-            .and_then(|scene| scene.sidebar.as_ref()).map(|rail| rail.max_scroll) else { return; };
-        if !requested.is_finite() { return; }
+        let Some(maximum) = self
+            .last_scene
+            .as_ref()
+            .and_then(|scene| scene.sidebar.as_ref())
+            .map(|rail| rail.max_scroll)
+        else {
+            return;
+        };
+        if !requested.is_finite() {
+            return;
+        }
         let next = requested.clamp(0.0, maximum);
         if (next - self.sidebar_scroll).abs() > 0.1 {
             self.sidebar_scroll = next;
             self.retire_scaled_scroll();
-            if !self.hwnd.is_invalid() { self.invalidate(); }
+            if !self.hwnd.is_invalid() {
+                self.invalidate();
+            }
         }
     }
 
@@ -2235,7 +2251,9 @@ unsafe extern "system" fn wnd_proc(
                 let bar = host.last_scene.as_ref().and_then(|scene| {
                     if host.dragging_sidebar {
                         scene.sidebar.as_ref()?.scrollbar.clone()
-                    } else { scene.scrollbar.clone() }
+                    } else {
+                        scene.scrollbar.clone()
+                    }
                 });
                 if let Some(sb) = bar {
                     let travel = (sb.track.h - sb.thumb.h).max(1.0);
@@ -2287,7 +2305,10 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = host.px_to_dip(loword_i16(lparam));
             let y = host.px_to_dip(hiword_i16(lparam));
-            if let Some(sb) = host.interactive_scene().and_then(|s| s.sidebar.as_ref()?.scrollbar.clone()) {
+            if let Some(sb) = host
+                .interactive_scene()
+                .and_then(|s| s.sidebar.as_ref()?.scrollbar.clone())
+            {
                 let hit_bar = Rect::new(sb.track.x - 2.0, sb.track.y, sb.track.w + 4.0, sb.track.h);
                 if hit_bar.contains(x, y) {
                     host.dragging_scrollbar = true;
@@ -2350,12 +2371,21 @@ unsafe extern "system" fn wnd_proc(
                 // WM_MOUSEWHEEL uses signed screen coordinates. This window
                 // draws RTL itself (not WS_EX_LAYOUTRTL), so ScreenToClient
                 // supplies the client coordinates before the existing DIP conversion.
-                let mut point = POINT { x: loword_i16(lparam), y: hiword_i16(lparam) };
+                let mut point = POINT {
+                    x: loword_i16(lparam),
+                    y: hiword_i16(lparam),
+                };
                 if !ScreenToClient(hwnd, &mut point).as_bool() {
                     return LRESULT(0);
                 }
-                if host.last_scene.as_ref().and_then(|scene| scene.sidebar.as_ref())
-                    .is_some_and(|rail| rail.viewport.contains(host.px_to_dip(point.x), host.px_to_dip(point.y)))
+                if host
+                    .last_scene
+                    .as_ref()
+                    .and_then(|scene| scene.sidebar.as_ref())
+                    .is_some_and(|rail| {
+                        rail.viewport
+                            .contains(host.px_to_dip(point.x), host.px_to_dip(point.y))
+                    })
                 {
                     host.scroll_sidebar_by(-delta * 0.45);
                     return LRESULT(0);
@@ -2933,8 +2963,8 @@ mod tests {
             mock_undelete_picker: None,
             tracking_mouse: false,
             dragging_scrollbar: false,
-        dragging_sidebar: false,
-        sidebar_scroll: 0.0,
+            dragging_sidebar: false,
+            sidebar_scroll: 0.0,
             drag_start_y: 0.0,
             drag_start_scroll: 0.0,
             timer_running: false,
@@ -3373,71 +3403,102 @@ mod tests {
     fn shared_sidebar_host_scroll_keeps_home_focus_stale_hits_and_content_scroll_separate() {
         use super::text_size_snapshot::ProbeFailure;
         use crate::transfer_text_flow::TextScale;
-        use std::sync::mpsc::{self,TryRecvError};
-        let _com=init_com();
-        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
-        let (cmd_tx,cmd_rx)=mpsc::channel();
-        let (_evt_tx,evt_rx)=mpsc::channel();
-        let mut state=AppState::new("synthetic".into(),false,false,false);
-        state.tab=ActiveTab::Home;
-        let mut host=synthetic_host(state,cmd_tx,evt_rx);
-        host.width_dip=640.0;
-        host.height_dip=460.0;
-        let baseline=build_scene(&host.state,640.0,460.0,None,None);
-        let original_theme=host.state.theme;
-        let focus=baseline.next_keyboard_target(None,false).unwrap().action.clone();
-        host.keyboard_focus=Some(focus.clone());
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(TextScale::from_percent(150.0).unwrap())}));
+        use std::sync::mpsc::{self, TryRecvError};
+        let _com = init_com();
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Home;
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let baseline = build_scene(&host.state, 640.0, 460.0, None, None);
+        let original_theme = host.state.theme;
+        let focus = baseline
+            .next_keyboard_target(None, false)
+            .unwrap()
+            .action
+            .clone();
+        host.keyboard_focus = Some(focus.clone());
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 1,
+            result: Ok(TextScale::from_percent(150.0).unwrap())
+        }));
         assert!(host.scaled_scene_active());
         assert!(host.interactive_scene().is_none() && host.keyboard_scene_for_input().is_none());
-        assert_eq!(host.keyboard_focus.as_ref(),Some(&focus));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap();
-        let max=scene.sidebar.as_ref().unwrap().max_scroll;
-        assert!(max>0.0);
-        let content_scroll=host.state.current_scroll();
-        assert!(scene.keyboard_focus_overlay(&focus,original_theme).is_some());
-        host.scroll_sidebar_by(max+100.0);
-        assert!((host.sidebar_scroll-max).abs()<0.1);
-        assert_eq!(host.state.current_scroll(),content_scroll);
-        assert_eq!(host.keyboard_focus.as_ref(),Some(&focus));
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&focus));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap();
+        let max = scene.sidebar.as_ref().unwrap().max_scroll;
+        assert!(max > 0.0);
+        let content_scroll = host.state.current_scroll();
+        assert!(scene
+            .keyboard_focus_overlay(&focus, original_theme)
+            .is_some());
+        host.scroll_sidebar_by(max + 100.0);
+        assert!((host.sidebar_scroll - max).abs() < 0.1);
+        assert_eq!(host.state.current_scroll(), content_scroll);
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&focus));
         assert!(host.interactive_scene().is_none() && host.keyboard_scene_for_input().is_none());
         // The previous theme coordinates no longer have authority, and no
         // OS elevation or worker command is issued by this fixture.
         host.handle_action(UiAction::ToggleTheme);
-        assert_eq!(host.state.theme,original_theme);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap();
-        assert!(scene.hits.iter().any(|hit|hit.action==UiAction::ToggleTheme));
-        assert!(scene.hits.iter().all(|hit|hit.action!=UiAction::ElevateAdmin));
-        assert!(scene.keyboard_focus_overlay(&focus,original_theme).is_some());
-        let epoch=host.scene_epoch;
-        let frame=host.prepare_scene_frame();
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Ok(TextScale::from_percent(225.0).unwrap())}));
-        assert!(!host.publish_scene_frame(epoch,frame.scene,true));
+        assert_eq!(host.state.theme, original_theme);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap();
+        assert!(scene
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::ToggleTheme));
+        assert!(scene
+            .hits
+            .iter()
+            .all(|hit| hit.action != UiAction::ElevateAdmin));
+        assert!(scene
+            .keyboard_focus_overlay(&focus, original_theme)
+            .is_some());
+        let epoch = host.scene_epoch;
+        let frame = host.prepare_scene_frame();
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 2,
+            result: Ok(TextScale::from_percent(225.0).unwrap())
+        }));
+        assert!(!host.publish_scene_frame(epoch, frame.scene, true));
         assert!(host.interactive_scene().is_none());
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(!paint_snapshot_headless(&mut host, &wic, true, false));
         assert!(host.interactive_scene().is_none() && host.keyboard_scene_for_input().is_none());
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(!paint_snapshot_headless(&mut host, &wic, false, true));
         assert!(host.last_scene.is_none());
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Err(ProbeFailure::Read)}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.interactive_scene().unwrap();
-        let rail=scene.sidebar.as_ref().unwrap();
-        assert!(scene.hits.iter().all(|hit|rail.viewport.intersect(hit.rect).is_none()));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 3,
+            result: Err(ProbeFailure::Read)
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.interactive_scene().unwrap();
+        let rail = scene.sidebar.as_ref().unwrap();
+        assert!(scene
+            .hits
+            .iter()
+            .all(|hit| rail.viewport.intersect(hit.rect).is_none()));
         host.handle_action(UiAction::ToggleTheme);
         host.handle_action(UiAction::ElevateAdmin);
-        assert_eq!(host.state.theme,original_theme);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
-        assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Ok(TextScale::from_percent(100.0).unwrap())}));
-        assert!(paint_snapshot_headless(&mut host,&wic,false,false));
-        let scene=host.last_scene.as_ref().unwrap();
-        assert!(scene.sidebar.is_none() && host.sidebar_scroll==0.0);
-        assert_eq!(scene.cmds,baseline.cmds);
-        assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        assert_eq!(host.state.theme, original_theme);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(host.apply_text_size_receipt(ScaleReceipt {
+            sequence: 4,
+            result: Ok(TextScale::from_percent(100.0).unwrap())
+        }));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene = host.last_scene.as_ref().unwrap();
+        assert!(scene.sidebar.is_none() && host.sidebar_scroll == 0.0);
+        assert_eq!(scene.cmds, baseline.cmds);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         println!("SHARED_RAIL_HOST_SCROLL_FOCUS_STALE_AND_EXIT_PASS");
     }
 

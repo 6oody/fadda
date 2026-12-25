@@ -1630,21 +1630,35 @@ fn empty_rescue_and_key_routes_keep_measured_guidance_without_unearned_actions()
     }
 }
 
-
 fn rail_commands(scene: &Scene) -> &[DrawCmd] {
-    let viewport=scene.sidebar.as_ref().expect("enlarged measured rail").viewport;
-    let start=scene.cmds.iter().position(|cmd| matches!(cmd, DrawCmd::PushClip(rect) if *rect==viewport)).expect("rail clip");
-    let end=scene.cmds.iter().enumerate().skip(start+1)
-        .find_map(|(i,cmd)| matches!(cmd,DrawCmd::PopClip).then_some(i)).expect("balanced rail clip");
-    &scene.cmds[start+1..end]
+    let viewport = scene
+        .sidebar
+        .as_ref()
+        .expect("enlarged measured rail")
+        .viewport;
+    let start = scene
+        .cmds
+        .iter()
+        .position(|cmd| matches!(cmd, DrawCmd::PushClip(rect) if *rect==viewport))
+        .expect("rail clip");
+    let end = scene
+        .cmds
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find_map(|(i, cmd)| matches!(cmd, DrawCmd::PopClip).then_some(i))
+        .expect("balanced rail clip");
+    &scene.cmds[start + 1..end]
 }
 
 fn content_keyboard_order(scene: &Scene) -> Vec<UiAction> {
-    let mut result=Vec::new();
-    while let Some(target)=scene.next_keyboard_target(result.last(),false) {
-        if result.contains(&target.action) {break;}
+    let mut result = Vec::new();
+    while let Some(target) = scene.next_keyboard_target(result.last(), false) {
+        if result.contains(&target.action) {
+            break;
+        }
         result.push(target.action.clone());
-        assert!(result.len()<200);
+        assert!(result.len() < 200);
     }
     result
 }
@@ -1652,106 +1666,194 @@ fn content_keyboard_order(scene: &Scene) -> Vec<UiAction> {
 #[test]
 fn shared_sidebar_measured_and_scroll_reachable_for_home_and_all_transfer_routes() {
     use crate::state::{ThemeMode, TransferSubTab};
-    let (_com,mut native,wic)=headless();
-    let routes=[
-        (ActiveTab::Home,TransferSubTab::BackupRestore),
-        (ActiveTab::Transfer,TransferSubTab::BackupRestore),
-        (ActiveTab::Transfer,TransferSubTab::DataRescue),
-        (ActiveTab::Transfer,TransferSubTab::LanTransfer),
-        (ActiveTab::Transfer,TransferSubTab::ProductKeys),
+    let (_com, mut native, wic) = headless();
+    let routes = [
+        (ActiveTab::Home, TransferSubTab::BackupRestore),
+        (ActiveTab::Transfer, TransferSubTab::BackupRestore),
+        (ActiveTab::Transfer, TransferSubTab::DataRescue),
+        (ActiveTab::Transfer, TransferSubTab::LanTransfer),
+        (ActiveTab::Transfer, TransferSubTab::ProductKeys),
     ];
-    for (tab,route) in routes {
-        let mut state=AppState::new("synthetic".into(),false,false,false);
-        state.tab=tab;
-        state.transfer_subtab=route;
-        state.transfer_loaded=true;
-        for (width,height,theme,elevated) in [
-            (820.0,560.0,ThemeMode::Light,false),
-            (640.0,460.0,ThemeMode::Dark,true),
+    for (tab, route) in routes {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = tab;
+        state.transfer_subtab = route;
+        state.transfer_loaded = true;
+        for (width, height, theme, elevated) in [
+            (820.0, 560.0, ThemeMode::Light, false),
+            (640.0, 460.0, ThemeMode::Dark, true),
         ] {
-            state.theme=theme;
-            state.is_elevated=elevated;
+            state.theme = theme;
+            state.is_elevated = elevated;
             state.set_current_scroll(0.0);
-            let baseline=build_scene(&state,width,height,None,None);
-            assert_default_scene_exact(&mut native,&state,width,height);
-            let mut expected=ActiveTab::ALL.into_iter().map(UiAction::SwitchTab).collect::<Vec<_>>();
-            if tab==ActiveTab::Transfer && !elevated {expected.push(UiAction::ElevateAdmin);}
+            let baseline = build_scene(&state, width, height, None, None);
+            assert_default_scene_exact(&mut native, &state, width, height);
+            let mut expected = ActiveTab::ALL
+                .into_iter()
+                .map(UiAction::SwitchTab)
+                .collect::<Vec<_>>();
+            if tab == ActiveTab::Transfer && !elevated {
+                expected.push(UiAction::ElevateAdmin);
+            }
             expected.push(UiAction::ToggleTheme);
-            let theme_label=if theme.is_dark() {"الوضع الفاتح"} else {"الوضع الداكن"};
-            let admin_label=if tab==ActiveTab::Home {"اختار المهمة الأول"} else if elevated {"وضع المسؤول مفعّل"} else {"تشغيل كمسؤول"};
-            for percent in [150.0,225.0] {
-                let scale=TextScale::from_percent(percent).unwrap();
-                let mut offset=0.0f32;
-                let mut seen=Vec::<(UiAction,f32)>::new();
-                let mut seen_status=false;
-                let mut seen_version=false;
-                let mut seen_brand=false;
-                let mut seen_active=false;
+            let theme_label = if theme.is_dark() {
+                "الوضع الفاتح"
+            } else {
+                "الوضع الداكن"
+            };
+            let admin_label = if tab == ActiveTab::Home {
+                "اختار المهمة الأول"
+            } else if elevated {
+                "وضع المسؤول مفعّل"
+            } else {
+                "تشغيل كمسؤول"
+            };
+            for percent in [150.0, 225.0] {
+                let scale = TextScale::from_percent(percent).unwrap();
+                let mut offset = 0.0f32;
+                let mut seen = Vec::<(UiAction, f32)>::new();
+                let mut seen_status = false;
+                let mut seen_version = false;
+                let mut seen_brand = false;
+                let mut seen_active = false;
                 let maximum;
                 loop {
-                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,offset,None);
-                    let scene=&frame.scene;
-                    let rail=scene.sidebar.as_ref().expect("separate measured rail");
-                    assert_eq!(rail.viewport.x,scene.content_viewport.right());
-                    assert_eq!(rail.viewport.right(),scene.width);
-                    assert_eq!(rail.scroll_offset,offset);
-                    assert_eq!(scene.scroll_offset,0.0);
-                    assert_eq!(content_keyboard_order(scene),content_keyboard_order(&baseline),"existing content focus order must not be changed by rail");
-                    render_prepared_app_scene(&mut native,&wic,scene,&frame.runs).unwrap();
-                    let commands=rail_commands(scene);
-                    assert!(commands.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"ordinary unmeasured rail text");
+                    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                        &mut native,
+                        &state,
+                        width,
+                        height,
+                        None,
+                        None,
+                        Some(scale),
+                        false,
+                        offset,
+                        None,
+                    );
+                    let scene = &frame.scene;
+                    let rail = scene.sidebar.as_ref().expect("separate measured rail");
+                    assert_eq!(rail.viewport.x, scene.content_viewport.right());
+                    assert_eq!(rail.viewport.right(), scene.width);
+                    assert_eq!(rail.scroll_offset, offset);
+                    assert_eq!(scene.scroll_offset, 0.0);
+                    assert_eq!(
+                        content_keyboard_order(scene),
+                        content_keyboard_order(&baseline),
+                        "existing content focus order must not be changed by rail"
+                    );
+                    render_prepared_app_scene(&mut native, &wic, scene, &frame.runs).unwrap();
+                    let commands = rail_commands(scene);
+                    assert!(
+                        commands
+                            .iter()
+                            .all(|cmd| !matches!(cmd, DrawCmd::Text { .. })),
+                        "ordinary unmeasured rail text"
+                    );
                     for cmd in commands {
-                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd {
-                            let run=matching_run(&frame.runs,text,*rect,*style).expect("exact checked rail text");
-                            assert!(run.utf16_count==text.encode_utf16().count() && run.line_count>0 && style.full_wrap);
-                            let version=text.starts_with('v');
-                            assert_eq!(style.rtl,!version);
-                            assert_eq!(rect.x>=rail.viewport.x && rect.right()<=rail.viewport.right(),true);
-                            if rail.viewport.intersect(*rect)==Some(*rect) {
-                                seen_status |= text==admin_label;
+                        if let DrawCmd::MeasuredTransferText {
+                            text, rect, style, ..
+                        } = cmd
+                        {
+                            let run = matching_run(&frame.runs, text, *rect, *style)
+                                .expect("exact checked rail text");
+                            assert!(
+                                run.utf16_count == text.encode_utf16().count()
+                                    && run.line_count > 0
+                                    && style.full_wrap
+                            );
+                            let version = text.starts_with('v');
+                            assert_eq!(style.rtl, !version);
+                            assert_eq!(
+                                rect.x >= rail.viewport.x && rect.right() <= rail.viewport.right(),
+                                true
+                            );
+                            if rail.viewport.intersect(*rect) == Some(*rect) {
+                                seen_status |= text == admin_label;
                                 seen_version |= version;
-                                seen_brand |= text=="فضّي";
-                                seen_active |= text=="التبويب الحالي";
+                                seen_brand |= text == "فضّي";
+                                seen_active |= text == "التبويب الحالي";
                             }
                         }
                     }
-                    let hits=scene.hits.iter().filter(|hit| rail.viewport.intersect(hit.rect).is_some()).collect::<Vec<_>>();
-                    for (i,hit) in hits.iter().enumerate() {
+                    let hits = scene
+                        .hits
+                        .iter()
+                        .filter(|hit| rail.viewport.intersect(hit.rect).is_some())
+                        .collect::<Vec<_>>();
+                    for (i, hit) in hits.iter().enumerate() {
                         assert!(expected.contains(&hit.action));
-                        assert_eq!(rail.viewport.intersect(hit.rect),Some(hit.rect));
-                        assert!(hits.iter().skip(i+1).all(|other| other.rect.intersect(hit.rect).is_none()));
+                        assert_eq!(rail.viewport.intersect(hit.rect), Some(hit.rect));
+                        assert!(hits
+                            .iter()
+                            .skip(i + 1)
+                            .all(|other| other.rect.intersect(hit.rect).is_none()));
                         let label = match hit.action {
                             UiAction::SwitchTab(tab) => tab.label_ar(),
                             UiAction::ElevateAdmin => "تشغيل كمسؤول",
                             UiAction::ToggleTheme => theme_label,
                             _ => unreachable!(),
                         };
-                        let label_rect=commands.iter().find_map(|cmd| match cmd {
-                            DrawCmd::MeasuredTransferText{text,rect,style,..}
-                                if text==label && style.rtl && style.align==TextAlign::Right
-                                   && hit.rect.intersect(*rect)==Some(*rect) => Some(*rect),
-                            _=>None,
-                        }).expect("whole checked RTL label must pair exactly with the rail hit");
+                        let label_rect = commands
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::MeasuredTransferText {
+                                    text, rect, style, ..
+                                } if text == label
+                                    && style.rtl
+                                    && style.align == TextAlign::Right
+                                    && hit.rect.intersect(*rect) == Some(*rect) =>
+                                {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .expect("whole checked RTL label must pair exactly with the rail hit");
                         assert!(commands.iter().any(|cmd|matches!(cmd,DrawCmd::Icon{rect,..}
                             if hit.rect.intersect(*rect)==Some(*rect) && rect.x>=label_rect.right())));
-                        assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
-                        assert!(scene.keyboard_target(&hit.action).is_none() && scene.keyboard_activation(&hit.action,false).is_none());
-                        if !seen.iter().any(|(existing,_)|*existing==hit.action) {
-                            seen.push((hit.action.clone(),hit.rect.y+offset));
+                        assert_eq!(
+                            scene.hit_test(
+                                hit.rect.x + hit.rect.w / 2.0,
+                                hit.rect.y + hit.rect.h / 2.0
+                            ),
+                            Some(&hit.action)
+                        );
+                        assert!(
+                            scene.keyboard_target(&hit.action).is_none()
+                                && scene.keyboard_activation(&hit.action, false).is_none()
+                        );
+                        if !seen.iter().any(|(existing, _)| *existing == hit.action) {
+                            seen.push((hit.action.clone(), hit.rect.y + offset));
                         }
                     }
-                    if offset==rail.max_scroll {
-                        maximum=rail.max_scroll;
+                    if offset == rail.max_scroll {
+                        maximum = rail.max_scroll;
                         break;
                     }
-                    offset=(offset+height*0.35).min(rail.max_scroll);
+                    offset = (offset + height * 0.35).min(rail.max_scroll);
                 }
-                seen.sort_by(|(_,a),(_,b)|a.total_cmp(b));
-                assert_eq!(seen.into_iter().map(|(act,_)|act).collect::<Vec<_>>(),expected,"RTL rail route order and all permitted actions reachable");
+                seen.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+                assert_eq!(
+                    seen.into_iter().map(|(act, _)| act).collect::<Vec<_>>(),
+                    expected,
+                    "RTL rail route order and all permitted actions reachable"
+                );
                 assert!(seen_status && seen_version && seen_brand && seen_active);
-                let clamped=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,maximum+10_000.0,None);
-                assert!((clamped.scene.sidebar.as_ref().unwrap().scroll_offset-maximum).abs()<0.1);
-                assert_eq!(clamped.scene.scroll_offset,0.0);
+                let clamped = NativeTransferFrame::build_with_sidebar_scroll(
+                    &mut native,
+                    &state,
+                    width,
+                    height,
+                    None,
+                    None,
+                    Some(scale),
+                    false,
+                    maximum + 10_000.0,
+                    None,
+                );
+                assert!(
+                    (clamped.scene.sidebar.as_ref().unwrap().scroll_offset - maximum).abs() < 0.1
+                );
+                assert_eq!(clamped.scene.scroll_offset, 0.0);
                 println!("MEASURED_SHARED_RAIL_PASS {tab:?}/{route:?} {width} {percent}% actions={} rail_max={maximum}",expected.len());
             }
         }
@@ -1761,46 +1863,85 @@ fn shared_sidebar_measured_and_scroll_reachable_for_home_and_all_transfer_routes
 #[test]
 fn measured_sidebar_scope_failure_and_stale_snapshot_withhold_only_existing_rail_actions() {
     use crate::state::TransferSubTab;
-    let (_com,mut native,wic)=headless();
-    let mut state=AppState::new("synthetic".into(),false,false,false);
-    state.tab=ActiveTab::Transfer;
-    state.transfer_subtab=TransferSubTab::LanTransfer;
-    state.transfer_loaded=true;
-    let scale=TextScale::from_percent(225.0).unwrap();
-    for (rejected,forbidden) in [
-        (Some(TransferTextRole::SidebarNav),None),
-        (Some(TransferTextRole::SidebarActiveMarker),Some(UiAction::SwitchTab(ActiveTab::Transfer))),
-        (Some(TransferTextRole::SidebarUtility),Some(UiAction::ToggleTheme)),
-        (None,None),
+    let (_com, mut native, wic) = headless();
+    let mut state = AppState::new("synthetic".into(), false, false, false);
+    state.tab = ActiveTab::Transfer;
+    state.transfer_subtab = TransferSubTab::LanTransfer;
+    state.transfer_loaded = true;
+    let scale = TextScale::from_percent(225.0).unwrap();
+    for (rejected, forbidden) in [
+        (Some(TransferTextRole::SidebarNav), None),
+        (
+            Some(TransferTextRole::SidebarActiveMarker),
+            Some(UiAction::SwitchTab(ActiveTab::Transfer)),
+        ),
+        (
+            Some(TransferTextRole::SidebarUtility),
+            Some(UiAction::ToggleTheme),
+        ),
+        (None, None),
     ] {
-        let stale=rejected.is_none();
-        let mut offset=0.0;
-        let mut fallback_seen=false;
+        let stale = rejected.is_none();
+        let mut offset = 0.0;
+        let mut fallback_seen = false;
         loop {
-            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,offset,rejected);
-            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-            let rail=frame.scene.sidebar.as_ref().unwrap();
-            let commands=rail_commands(&frame.scene);
+            let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                &mut native,
+                &state,
+                640.0,
+                460.0,
+                None,
+                None,
+                Some(scale),
+                stale,
+                offset,
+                rejected,
+            );
+            render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+            let rail = frame.scene.sidebar.as_ref().unwrap();
+            let commands = rail_commands(&frame.scene);
             fallback_seen |= commands.iter().any(|cmd| match cmd {
-                DrawCmd::Text{text,rect,..} => text.contains("غير متاح") && rail.viewport.intersect(*rect).is_some(),
-                DrawCmd::MeasuredTransferText{text,rect,..} => stale && text.contains("التحكم في الشريط غير متاح") && rail.viewport.intersect(*rect).is_some(),
-                _=>false
-            });
-            for hit in frame.scene.hits.iter().filter(|hit|rail.viewport.intersect(hit.rect).is_some()) {
-                assert!(!stale,"stale rail must expose no pointer targets");
-                assert_ne!(Some(&hit.action),forbidden.as_ref());
-                if rejected==Some(TransferTextRole::SidebarNav) {
-                    assert!(!matches!(hit.action,UiAction::SwitchTab(tab) if tab!=ActiveTab::Transfer));
+                DrawCmd::Text { text, rect, .. } => {
+                    text.contains("غير متاح") && rail.viewport.intersect(*rect).is_some()
                 }
-                if rejected==Some(TransferTextRole::SidebarUtility) {
-                    assert_ne!(hit.action,UiAction::ElevateAdmin);
+                DrawCmd::MeasuredTransferText { text, rect, .. } => {
+                    stale
+                        && text.contains("التحكم في الشريط غير متاح")
+                        && rail.viewport.intersect(*rect).is_some()
+                }
+                _ => false,
+            });
+            for hit in frame
+                .scene
+                .hits
+                .iter()
+                .filter(|hit| rail.viewport.intersect(hit.rect).is_some())
+            {
+                assert!(!stale, "stale rail must expose no pointer targets");
+                assert_ne!(Some(&hit.action), forbidden.as_ref());
+                if rejected == Some(TransferTextRole::SidebarNav) {
+                    assert!(
+                        !matches!(hit.action,UiAction::SwitchTab(tab) if tab!=ActiveTab::Transfer)
+                    );
+                }
+                if rejected == Some(TransferTextRole::SidebarUtility) {
+                    assert_ne!(hit.action, UiAction::ElevateAdmin);
                 }
             }
-            assert!(frame.scene.hits.iter().all(|hit| hit.action!=UiAction::StartLanReceive));
-            if offset==rail.max_scroll {break;}
-            offset=(offset+150.0).min(rail.max_scroll);
+            assert!(frame
+                .scene
+                .hits
+                .iter()
+                .all(|hit| hit.action != UiAction::StartLanReceive));
+            if offset == rail.max_scroll {
+                break;
+            }
+            offset = (offset + 150.0).min(rail.max_scroll);
         }
-        assert!(fallback_seen,"failed or stale rail explains withheld authority");
+        assert!(
+            fallback_seen,
+            "failed or stale rail explains withheld authority"
+        );
     }
     println!("MEASURED_SHARED_RAIL_FAILURE_AND_STALE_HOLD_PASS");
 }

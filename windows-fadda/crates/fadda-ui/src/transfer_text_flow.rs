@@ -110,7 +110,9 @@ impl TransferTextRole {
             SidebarActiveNav => (13.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             SidebarActiveMarker => (10.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             SidebarUtility => (12.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
-            SidebarStatus | SidebarUnavailable => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            SidebarStatus | SidebarUnavailable => {
+                (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
             SidebarVersion => (10.5, 1.0, TextWeight::Regular, false, TextAlign::Center),
             ArchiveFidelityNote => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ArchivePrivacyWarning | ArchivePathLabel => {
@@ -506,22 +508,84 @@ mod tests {
 
     #[test]
     fn shared_sidebar_role_sizes_preserve_rtl_hierarchy_and_ltr_version() {
-        for (index, percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate() {
+        for (index, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
             let scale = TextScale::from_percent(percent).unwrap();
             for (role, expected, rtl, weight, align) in [
-                (SidebarBrand,[200,250,325,200],true,TextWeight::Bold,TextAlign::Right),
-                (SidebarSubtitle,[115,173,259,115],true,TextWeight::Regular,TextAlign::Right),
-                (SidebarNav,[135,203,304,135],true,TextWeight::Regular,TextAlign::Right),
-                (SidebarActiveNav,[135,203,304,135],true,TextWeight::SemiBold,TextAlign::Right),
-                (SidebarActiveMarker,[105,158,236,105],true,TextWeight::SemiBold,TextAlign::Right),
-                (SidebarUtility,[125,188,281,125],true,TextWeight::SemiBold,TextAlign::Right),
-                (SidebarStatus,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
-                (SidebarUnavailable,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
-                (SidebarVersion,[105,158,236,105],false,TextWeight::Regular,TextAlign::Center),
+                (
+                    SidebarBrand,
+                    [200, 250, 325, 200],
+                    true,
+                    TextWeight::Bold,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarSubtitle,
+                    [115, 173, 259, 115],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarNav,
+                    [135, 203, 304, 135],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarActiveNav,
+                    [135, 203, 304, 135],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarActiveMarker,
+                    [105, 158, 236, 105],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarUtility,
+                    [125, 188, 281, 125],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarStatus,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarUnavailable,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    SidebarVersion,
+                    [105, 158, 236, 105],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Center,
+                ),
             ] {
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths,style.rtl,style.weight,style.align,style.full_wrap),
-                    (expected[index],rtl,weight,align,true));
+                let style = role.style(scale);
+                assert_eq!(
+                    (
+                        style.size_tenths,
+                        style.rtl,
+                        style.weight,
+                        style.align,
+                        style.full_wrap
+                    ),
+                    (expected[index], rtl, weight, align, true)
+                );
             }
         }
     }
