@@ -5,8 +5,8 @@ use crate::layout::UiAction;
 use crate::state::TransferSubTab;
 use fadda_mover::{
     review_winget_export_bytes, WinGetDeclaredChannel, WinGetDeclaredScope, WinGetDeclaredVersion,
-    WinGetNextReview, WinGetPackageReview, WinGetReviewError, WinGetReviewEvidence, WinGetReviewPlan,
-    WinGetWarningDeclaration, MAX_WINGET_EXPORT_REVIEW_BYTES,
+    WinGetNextReview, WinGetPackageReview, WinGetReviewError, WinGetReviewEvidence,
+    WinGetReviewPlan, WinGetWarningDeclaration, MAX_WINGET_EXPORT_REVIEW_BYTES,
 };
 use std::sync::Arc;
 
@@ -370,12 +370,14 @@ impl From<WinGetWarningDeclaration> for WarningProjection {
 
 impl WarningProjection {
     fn text(self) -> String {
-        let count = |value: Option<u64>| {
-            value.map_or_else(|| "غير معروف".to_owned(), |n| n.to_string())
-        };
+        let count =
+            |value: Option<u64>| value.map_or_else(|| "غير معروف".to_owned(), |n| n.to_string());
         match self {
             Self::NotProvided => "عدد التحذيرات والبرامج غير المطابقة: غير معروف.".into(),
-            Self::CallerDeclared { warnings, unmatched } => format!(
+            Self::CallerDeclared {
+                warnings,
+                unmatched,
+            } => format!(
                 "حسب ما أدخلته: التحذيرات {}، البرامج غير المطابقة {}. القائمة مش حصر كامل.",
                 count(warnings),
                 count(unmatched)
@@ -417,9 +419,7 @@ impl<'a> RowProjection<'a> {
             WinGetDeclaredVersion::UnknownOrUnpinnedDeclared(value) => {
                 ("إصدار غير مُثبّت أو غير معروف", Some(value))
             }
-            WinGetDeclaredVersion::ExactDeclaredString(value) => {
-                ("الإصدار المُعلن فقط", Some(value))
-            }
+            WinGetDeclaredVersion::ExactDeclaredString(value) => ("الإصدار المُعلن فقط", Some(value)),
         }
     }
 
@@ -456,8 +456,12 @@ impl<'a> RowProjection<'a> {
     fn next_review(&self) -> &'static str {
         match self.row.next_review() {
             WinGetNextReview::ResolveSameIdAcrossSources => "راجع المعرّف المتكرر بين المصادر.",
-            WinGetNextReview::ReviewUnicodeIdentityBeforeReinstall => "راجع هوية الاسم قبل أي إعادة تثبيت.",
-            WinGetNextReview::ReviewRedactedInstallArguments => "راجع وجود خيارات تثبيت غير معروضة؛ لم تُشغّل.",
+            WinGetNextReview::ReviewUnicodeIdentityBeforeReinstall => {
+                "راجع هوية الاسم قبل أي إعادة تثبيت."
+            }
+            WinGetNextReview::ReviewRedactedInstallArguments => {
+                "راجع وجود خيارات تثبيت غير معروضة؛ لم تُشغّل."
+            }
             WinGetNextReview::PinVersionAndReviewSource => "حدّد الإصدار وراجع المصدر.",
             WinGetNextReview::VerifySourceVersionAndLocalOfflinePackageBeforeUserReinstall => {
                 "راجع المصدر والإصدار ووجود حزمة محلية قبل أي إعادة تثبيت يدوية."
@@ -469,10 +473,19 @@ impl<'a> RowProjection<'a> {
         [
             (self.row.source_trust(), "المصدر غير متحقق منه"),
             (self.row.version_availability(), "توفر الإصدار لم يُفحص"),
-            (self.row.target_installation(), "حالة البرنامج على الجهاز الهدف لم تُفحص"),
+            (
+                self.row.target_installation(),
+                "حالة البرنامج على الجهاز الهدف لم تُفحص",
+            ),
             (self.row.offline_package(), "وجود حزمة بدون إنترنت لم يُفحص"),
-            (self.row.installer_digest(), "بصمة حزمة التثبيت غير متحقق منها"),
-            (self.row.license_or_activation(), "الترخيص والتفعيل غير متحقق منهما"),
+            (
+                self.row.installer_digest(),
+                "بصمة حزمة التثبيت غير متحقق منها",
+            ),
+            (
+                self.row.license_or_activation(),
+                "الترخيص والتفعيل غير متحقق منهما",
+            ),
             (self.row.actual_installation(), "لم يتم تثبيت برنامج"),
             (self.row.binary_transfer(), "لم يتم نقل ملفات البرامج"),
             (self.row.settings_transfer(), "لم يتم نقل إعدادات البرامج"),
@@ -490,7 +503,9 @@ fn entered() -> Pane {
 const WARN: WinGetWarningDeclaration = WinGetWarningDeclaration::NotProvided;
 
 fn export(groups: &str) -> String {
-    format!(r#"{{"$schema":"https://aka.ms/winget-packages.schema.2.0.json","Sources":[{groups}]}}"#)
+    format!(
+        r#"{{"$schema":"https://aka.ms/winget-packages.schema.2.0.json","Sources":[{groups}]}}"#
+    )
 }
 fn source(id: &str, rows: &str) -> String {
     format!(
@@ -634,7 +649,10 @@ fn pending_wrong_ticket_or_warning_and_stale_completion_are_ignored() {
     };
     pane.complete(wrong, review_winget_export_bytes(payload.as_bytes(), WARN));
     assert!(matches!(pane.phase, Phase::Pending { .. }));
-    pane.complete(request, review_winget_export_bytes(payload.as_bytes(), WARN));
+    pane.complete(
+        request,
+        review_winget_export_bytes(payload.as_bytes(), WARN),
+    );
     assert_eq!(pane.projection().unwrap().count, Some(1));
     pane.complete(request, Err(WinGetReviewError::JsonSyntax));
     assert_eq!(pane.projection().unwrap().count, Some(1));
@@ -650,7 +668,10 @@ fn mismatched_parser_warning_result_fails_closed_without_old_plan() {
         warning_count: Some(0),
         unmatched_application_count: Some(0),
     };
-    pane.complete(request, review_winget_export_bytes(payload.as_bytes(), other));
+    pane.complete(
+        request,
+        review_winget_export_bytes(payload.as_bytes(), other),
+    );
     assert!(matches!(pane.phase, Phase::Failed(Failure::Contract)));
     assert!(pane.projection().unwrap().rows.is_empty());
 }
@@ -674,9 +695,15 @@ fn leaving_and_reentering_drops_pending_and_disallows_old_controls() {
     let request = start(&mut pane, payload.as_bytes(), WARN);
     pane.navigate(Location::LegacyTransfer);
     assert!(pane.projection().is_none());
-    pane.complete(request, review_winget_export_bytes(payload.as_bytes(), WARN));
+    pane.complete(
+        request,
+        review_winget_export_bytes(payload.as_bytes(), WARN),
+    );
     pane.navigate(Location::WinGetReview);
-    pane.complete(request, review_winget_export_bytes(payload.as_bytes(), WARN));
+    pane.complete(
+        request,
+        review_winget_export_bytes(payload.as_bytes(), WARN),
+    );
     assert!(matches!(pane.phase, Phase::Empty));
     assert!(!pane.act(ReviewAction::Row(request.ticket, 0)));
 }
@@ -689,7 +716,10 @@ fn clear_pending_then_new_review_ignores_old_completion() {
     assert!(pane.act(ReviewAction::Clear(old_request.ticket)));
     let fresh = packages(2);
     let fresh_request = start(&mut pane, fresh.as_bytes(), WARN);
-    pane.complete(old_request, review_winget_export_bytes(old.as_bytes(), WARN));
+    pane.complete(
+        old_request,
+        review_winget_export_bytes(old.as_bytes(), WARN),
+    );
     assert!(pane.projection().unwrap().count.is_none());
     pane.complete(
         fresh_request,
@@ -715,7 +745,12 @@ fn zero_declared_rows_is_not_empty_installed_inventory() {
 #[test]
 fn warning_counts_unknown_zero_and_nonzero_distinct() {
     let mut pane = entered();
-    for (warning, unmatched) in [(None, None), (Some(0), None), (Some(0), Some(0)), (Some(5), Some(2))] {
+    for (warning, unmatched) in [
+        (None, None),
+        (Some(0), None),
+        (Some(0), Some(0)),
+        (Some(5), Some(2)),
+    ] {
         let declared = WinGetWarningDeclaration::CallerDeclared {
             warning_count: warning,
             unmatched_application_count: unmatched,
@@ -723,7 +758,13 @@ fn warning_counts_unknown_zero_and_nonzero_distinct() {
         review(&mut pane, &packages(1), declared);
         let projection = pane.projection().unwrap();
         let evidence = projection.warnings.unwrap();
-        assert_eq!(evidence, WarningProjection::CallerDeclared { warnings: warning, unmatched });
+        assert_eq!(
+            evidence,
+            WarningProjection::CallerDeclared {
+                warnings: warning,
+                unmatched
+            }
+        );
         let text = evidence.text();
         assert!(text.contains("حسب ما أدخلته") && text.contains("مش حصر كامل"));
         assert!(projection.coverage.contains("مش كل البرامج"));
@@ -741,10 +782,15 @@ fn every_declared_row_reachable_at_maximum_without_wrap() {
         assert_eq!(projection.count, Some(MAX_ROWS));
         assert!(projection.rows.len() <= PAGE_SIZE);
         for row in &projection.rows {
-            assert!(projection.controls.contains(&ReviewAction::Row(ticket, row.index)));
+            assert!(projection
+                .controls
+                .contains(&ReviewAction::Row(ticket, row.index)));
             visited.push(row.index);
         }
-        assert_eq!(pane.act(ReviewAction::Next(ticket)), page < MAX_ROWS.div_ceil(PAGE_SIZE));
+        assert_eq!(
+            pane.act(ReviewAction::Next(ticket)),
+            page < MAX_ROWS.div_ceil(PAGE_SIZE)
+        );
     }
     assert_eq!(visited, (0..MAX_ROWS).collect::<Vec<_>>());
     assert!(pane.act(ReviewAction::Previous(ticket)));
@@ -771,7 +817,10 @@ fn page_change_and_offpage_detail_actions_are_guarded() {
 #[test]
 fn exact_declared_unicode_values_and_evidence_not_implicit_install() {
     let mut pane = entered();
-    let payload = export(&source("Example.Source", r#"{"PackageIdentifier":"مثال.برنامج","Version":"إصدار ١","Channel":"قناة تجريبية","Scope":"user","InitialOverrideArguments":"PRIVATE_OVERRIDE_SENTINEL","InitialCustomSwitches":""}"#));
+    let payload = export(&source(
+        "Example.Source",
+        r#"{"PackageIdentifier":"مثال.برنامج","Version":"إصدار ١","Channel":"قناة تجريبية","Scope":"user","InitialOverrideArguments":"PRIVATE_OVERRIDE_SENTINEL","InitialCustomSwitches":""}"#,
+    ));
     let ticket = review(&mut pane, &payload, WARN);
     assert!(pane.act(ReviewAction::Row(ticket, 0)));
     let view = pane.projection().unwrap();
@@ -780,7 +829,14 @@ fn exact_declared_unicode_values_and_evidence_not_implicit_install() {
     assert_eq!(row.version(), ("الإصدار المُعلن فقط", Some("إصدار ١")));
     assert_eq!(row.channel(), ("القناة المُعلنة فقط", Some("قناة تجريبية")));
     assert_eq!(row.scope(), "نطاق مُعلن: المستخدم");
-    assert_eq!(row.declared_source(), ("مصدر مُعلن", "Example.Source", "Microsoft.PreIndexed.Package"));
+    assert_eq!(
+        row.declared_source(),
+        (
+            "مصدر مُعلن",
+            "Example.Source",
+            "Microsoft.PreIndexed.Package"
+        )
+    );
     assert_eq!(row.flags(), [false, true, true, true]);
     assert!(row.next_review().contains("هوية الاسم"));
     let evidence = row.evidence();
@@ -799,7 +855,9 @@ fn exact_declared_unicode_values_and_evidence_not_implicit_install() {
             WinGetReviewEvidence::NotPerformed,
         ]
     );
-    assert!(evidence.iter().all(|(_, label)| label.contains("غير متحقق") || label.contains("لم ")));
+    assert!(evidence
+        .iter()
+        .all(|(_, label)| label.contains("غير متحقق") || label.contains("لم ")));
     for marker in ["PRIVATE_OVERRIDE_SENTINEL", "PRIVATE_SOURCE_SENTINEL"] {
         assert!(!format!("{pane:?}").contains(marker));
     }
@@ -818,7 +876,10 @@ fn version_channel_scope_absence_and_unknown_are_not_inferred() {
     assert_eq!(rows[1].version().1, Some(""));
     assert_eq!(rows[1].channel().1, Some(""));
     assert_eq!(rows[1].scope(), "نطاق مُعلن: الجهاز");
-    assert_eq!(rows[2].version(), ("إصدار غير مُثبّت أو غير معروف", Some("latest")));
+    assert_eq!(
+        rows[2].version(),
+        ("إصدار غير مُثبّت أو غير معروف", Some("latest"))
+    );
     assert_eq!(rows[3].version(), ("الإصدار المُعلن فقط", Some("alpha 1")));
     assert_eq!(rows[3].channel(), ("القناة المُعلنة فقط", Some("preview")));
     assert!(rows[0].next_review().contains("حدّد الإصدار"));
@@ -829,7 +890,11 @@ fn version_channel_scope_absence_and_unknown_are_not_inferred() {
 fn ambiguity_and_redacted_flags_remain_distinct() {
     let mut pane = entered();
     let shared = r#"{"PackageIdentifier":"Example.App","Version":"1","InitialCustomSwitches":""}"#;
-    let payload = export(&format!("{},{}", source("One", shared), source("Two", shared)));
+    let payload = export(&format!(
+        "{},{}",
+        source("One", shared),
+        source("Two", shared)
+    ));
     review(&mut pane, &payload, WARN);
     let view = pane.projection().unwrap();
     assert_eq!(view.count, Some(2));
@@ -837,7 +902,10 @@ fn ambiguity_and_redacted_flags_remain_distinct() {
         assert_eq!(row.flags(), [true, false, false, true]);
         assert!(row.next_review().contains("المتكرر"));
     }
-    assert_ne!(view.rows[0].declared_source().1, view.rows[1].declared_source().1);
+    assert_ne!(
+        view.rows[0].declared_source().1,
+        view.rows[1].declared_source().1
+    );
 }
 
 #[test]
