@@ -692,7 +692,12 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::RunProfileAdvisory
             | UiAction::CancelProfileAdvisory
             | UiAction::SelectCleanerDrive(_)
-            | UiAction::SetCleanerSubTab(CleanerSubTab::Safe | CleanerSubTab::Duplicates)
+            | UiAction::SetCleanerSubTab(
+                CleanerSubTab::Safe
+                    | CleanerSubTab::Smart
+                    | CleanerSubTab::Duplicates
+                    | CleanerSubTab::Tree
+            )
             | UiAction::PickDuplicateFiles
             | UiAction::VerifyDuplicateFiles
             | UiAction::SetDuplicateRetentionIntent { .. }
@@ -12500,11 +12505,7 @@ mod tests {
                     }]
                 );
                 let key = scene.keyboard_target(&UiAction::SetCleanerSubTab(*sub));
-                if matches!(*sub, CleanerSubTab::Safe | CleanerSubTab::Duplicates) {
-                    assert_eq!(key.unwrap().rect, button);
-                } else {
-                    assert!(key.is_none(), "Smart/Tree remain pointer-only");
-                }
+                assert_eq!(key.unwrap().rect, button);
                 button
             })
             .collect()
@@ -12609,7 +12610,7 @@ mod tests {
                                 _ => None,
                             })
                             .collect();
-                        assert_eq!(order, [CleanerSubTab::Safe, CleanerSubTab::Duplicates]);
+                        assert_eq!(order, CleanerSubTab::ALL);
                         for (i, rect) in visible.iter().enumerate() {
                             let action = UiAction::SetCleanerSubTab(CleanerSubTab::ALL[i]);
                             assert_eq!(shown.content_viewport.intersect(*rect), Some(*rect));
@@ -12619,15 +12620,10 @@ mod tests {
                                 shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
                                 Some(&action)
                             );
-                            let expected_key = if matches!(
-                                CleanerSubTab::ALL[i],
-                                CleanerSubTab::Safe | CleanerSubTab::Duplicates
-                            ) {
+                            assert_eq!(
+                                shown.keyboard_activation(&action, false),
                                 Some(action.clone())
-                            } else {
-                                None
-                            };
-                            assert_eq!(shown.keyboard_activation(&action, false), expected_key);
+                            );
                             assert_eq!(shown.keyboard_activation(&action, true), None);
                         }
                         if sub == CleanerSubTab::Safe {
@@ -12726,6 +12722,83 @@ mod tests {
             assert_eq!(format!("{same:?}"), format!("{direct:?}"));
         }
         println!("CLEANER_FIXED_GRID_DOWNSTREAM deltas=46,138 normal_valid_scroll_exact=true stale_clamped_exact=true");
+    }
+
+    #[test]
+    fn cleaner_read_only_smart_tree_subtab_keys_do_not_expand_action_authority() {
+        for sub in CleanerSubTab::ALL {
+            assert!(scoped_keyboard_action(&UiAction::SetCleanerSubTab(sub)));
+        }
+        for action in [
+            UiAction::ToggleSmartFinding("synthetic".into()),
+            UiAction::ToggleSmartSelectAll,
+            UiAction::QuarantineSelectedSmart,
+            UiAction::DrillTreeNode(7, "synthetic".into()),
+            UiAction::QuarantineTreePath(PathBuf::from(r"C:\Fixture\cached")),
+            UiAction::RunUndo,
+        ] {
+            assert!(!scoped_keyboard_action(&action));
+        }
+        // These two existing keys have not been expanded or removed by the
+        // new read-only view selectors.
+        assert!(scoped_keyboard_action(&UiAction::RunAnalyze));
+        assert!(scoped_keyboard_action(&UiAction::TreeGoUp));
+
+        let mut state = cleaner_count_grid_fixture(4, 4);
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        let finding = &mut state.inventory.as_mut().unwrap().smart_findings[0];
+        finding.category = SmartFileCategory::OldInstaller;
+        let id = finding.id.clone();
+        state.selected_smart_ids.insert(id.clone());
+        let smart = build_scene(&state, 820.0, 2000.0, None, None);
+        for action in [
+            UiAction::ToggleSmartFinding(id),
+            UiAction::QuarantineSelectedSmart,
+        ] {
+            assert!(smart.hits.iter().any(|hit| hit.action == action));
+            assert!(smart.keyboard_target(&action).is_none());
+            assert_eq!(smart.keyboard_activation(&action, false), None);
+        }
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.tree_stack = vec![(5, "cached-parent".into())];
+        let path = PathBuf::from(r"C:\Fixture\cached");
+        state.tree_nodes = vec![fadda_core::TreeNodeSummary {
+            frn: 7,
+            parent_frn: 5,
+            name: "cached".into(),
+            full_path: path.clone(),
+            size_bytes: 1,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir: true,
+            mtime_secs: 0,
+        }];
+        let tree = build_scene(&state, 820.0, 2000.0, None, None);
+        for action in [
+            UiAction::DrillTreeNode(7, "cached".into()),
+            UiAction::QuarantineTreePath(path),
+        ] {
+            assert!(tree.hits.iter().any(|hit| hit.action == action));
+            assert!(tree.keyboard_target(&action).is_none());
+            assert_eq!(tree.keyboard_activation(&action, false), None);
+        }
+        assert!(tree.keyboard_target(&UiAction::TreeGoUp).is_some());
+
+        // Deliberate cleanup preview continues to have its own restricted
+        // keyboard list, including no newly navigable tab.
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.toggle_safe_item(0);
+        state.begin_safe_preview();
+        assert!(state.pending_clean.is_some());
+        let preview = build_scene(&state, 640.0, 2000.0, None, None);
+        for sub in CleanerSubTab::ALL {
+            let action = UiAction::SetCleanerSubTab(sub);
+            assert!(preview.keyboard_target(&action).is_none());
+            assert_eq!(preview.keyboard_activation(&action, false), None);
+        }
+        assert!(preview.keyboard_target(&UiAction::CancelConfirmClean).is_some());
+        assert!(preview.keyboard_target(&UiAction::ConfirmClean).is_some());
+        println!("CLEANER_SMART_TREE_KEY_SCOPE only_two_new_read_only_selectors=true modal_and_existing_action_authority=true");
     }
 
     fn smart_layout_finding(

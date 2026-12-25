@@ -2290,7 +2290,23 @@ impl WindowHost {
                     return;
                 }
             }
+            let reveal_after = match &action {
+                UiAction::SetCleanerSubTab(sub)
+                    if self.state.tab == ActiveTab::Cleaner
+                        && self.state.cleaner_subtab != *sub
+                        && matches!(*sub, CleanerSubTab::Smart | CleanerSubTab::Tree) =>
+                {
+                    Some(action.clone())
+                }
+                _ => None,
+            };
             self.handle_action(action);
+            // The new read-only keyboard selectors use the existing local
+            // navigation, then reveal their current focus after its scroll reset.
+            if let Some(nav) = reveal_after {
+                let current = self.cleaner_keyboard_scene();
+                self.focus_cleaner_target(&current, &nav);
+            }
         } else {
             // A manual scroll may have moved the focus off screen. First reveal it;
             // a separate press is required to activate it.
@@ -4349,6 +4365,171 @@ mod tests {
         assert!(host.last_scene.is_some());
         assert_eq!(host.invalidation_requests.get(), before + 1);
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_cleaner_smart_tree_keyboard_navigation_reveals_current_view_without_work() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup};
+        use crate::state::archive_test_drive;
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            TreeNodeSummary,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let mut cases = 0;
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = stale_pointer_selected_cleaner_state();
+                state.theme = theme;
+                state.apply_drives(
+                    ["C", "D", "E", "F", "G", "H"]
+                        .into_iter()
+                        .map(archive_test_drive)
+                        .collect(),
+                    false,
+                );
+                state.cleaner_subtab = CleanerSubTab::Duplicates;
+                assert!(state.duplicate_review.select(vec![
+                    PathBuf::from(r"C:\Fixture\a.bin"),
+                    PathBuf::from(r"C:\Fixture\b.bin"),
+                ]));
+                let request = state.duplicate_review.begin().unwrap();
+                let report = DuplicateReview {
+                    groups: vec![MatchGroup {
+                        input_numbers: vec![1, 2],
+                        logical_bytes_per_file: 2 * 1024 * 1024,
+                    }],
+                    accepted_inputs: 2,
+                    ..Default::default()
+                };
+                assert!(state.duplicate_review.finish(request.id, Ok(report.clone())));
+                let offer = state.duplicate_review.retention_offer(1).unwrap();
+                assert!(state.duplicate_review.apply_retention_intent(offer.intent));
+
+                let finding = SmartFinding {
+                    id: "review-only-keyboard-fixture".into(),
+                    path: PathBuf::from(r"C:\Fixture\review.bin"),
+                    name: "review.bin".into(),
+                    size_bytes: 1,
+                    file_count: 1,
+                    age_days: 1,
+                    category: SmartFileCategory::OldInstaller,
+                    reason_ar: "مراجعة تجريبية".into(),
+                    is_dir: false,
+                    selected: false,
+                };
+                let cached = TreeNodeSummary {
+                    frn: 7,
+                    parent_frn: 5,
+                    name: "cached-folder".into(),
+                    full_path: PathBuf::from(r"C:\Fixture\cached-folder"),
+                    size_bytes: 1,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir: true,
+                    mtime_secs: 0,
+                };
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: state.cleaner_drive.clone(),
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![finding],
+                    ..Default::default()
+                });
+                state.selected_smart_ids.insert("review-only-keyboard-fixture".into());
+                state.tree_stack = vec![(5, "cached-parent".into())];
+                state.tree_nodes = vec![cached];
+                let safe = state.selected_safe_paths.clone();
+                let smart_ids = state.selected_smart_ids.clone();
+                let stack = state.tree_stack.clone();
+                let nodes = state.tree_nodes.clone();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                host.width_dip = width;
+                host.height_dip = height;
+                let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+                let smart = UiAction::SetCleanerSubTab(CleanerSubTab::Smart);
+                let duplicates = UiAction::SetCleanerSubTab(CleanerSubTab::Duplicates);
+                let tree = UiAction::SetCleanerSubTab(CleanerSubTab::Tree);
+                host.keyboard_focus = Some(smart.clone());
+                let hidden = host.cleaner_keyboard_scene();
+                assert_eq!(hidden.keyboard_activation(&smart, false), None);
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Duplicates);
+                assert_eq!(host.keyboard_focus, Some(smart.clone()));
+                assert!(host.state.current_scroll() > 0.0);
+                assert!(host.state.duplicate_review.retention_offer(1).is_some());
+                let (x, y) = stale_pointer_fixture_hit(&mut host, &smart);
+                host.pressed = Some(smart.clone());
+                host.activate_cleaner_keyboard_focus(true);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Duplicates);
+                assert!(host.last_scene.is_some());
+
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Smart);
+                assert_eq!(host.keyboard_focus, Some(smart.clone()));
+                assert!(host.state.current_scroll() > 0.0);
+                assert!(host.last_scene.is_none() && host.pressed.is_none());
+                assert_eq!(host.matching_pointer_release(Some(smart.clone()), x, y), None);
+                assert!(host.state.duplicate_review.retention_offer(1).is_none());
+                assert_eq!(host.state.duplicate_review.outcome(), Some(&Ok(report.clone())));
+                assert_eq!(host.state.selected_safe_paths, safe);
+                assert_eq!(host.state.selected_smart_ids, smart_ids);
+
+                let current = host.cleaner_keyboard_scene();
+                let smart_rect = current.keyboard_target(&smart).unwrap().rect;
+                assert_eq!(current.content_viewport.intersect(smart_rect), Some(smart_rect));
+                assert_eq!(current.hit_test(smart_rect.x + smart_rect.w * 0.5,
+                    smart_rect.y + smart_rect.h * 0.5), Some(&smart));
+                assert!(matches!(current.keyboard_focus_overlay(&smart, theme),
+                    Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == smart_rect));
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus, Some(duplicates.clone()));
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus, Some(tree.clone()));
+                let (x, y) = stale_pointer_fixture_hit(&mut host, &tree);
+                host.pressed = Some(tree.clone());
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Tree);
+                assert_eq!(host.keyboard_focus, Some(tree.clone()));
+                assert!(host.last_scene.is_none() && host.pressed.is_none());
+                assert_eq!(host.matching_pointer_release(Some(tree.clone()), x, y), None);
+                assert_eq!(host.state.tree_stack, stack);
+                assert_eq!(host.state.tree_nodes, nodes);
+                assert!(!host.state.tree_loading);
+                assert_eq!(host.state.selected_safe_paths, safe);
+                assert_eq!(host.state.selected_smart_ids, smart_ids);
+                let current = host.cleaner_keyboard_scene();
+                let tree_rect = current.keyboard_target(&tree).unwrap().rect;
+                assert_eq!(current.content_viewport.intersect(tree_rect), Some(tree_rect));
+                assert_eq!(current.hit_test(tree_rect.x + tree_rect.w * 0.5,
+                    tree_rect.y + tree_rect.h * 0.5), Some(&tree));
+                assert!(matches!(current.keyboard_focus_overlay(&tree, theme),
+                    Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == tree_rect));
+                assert!(current.keyboard_target(&UiAction::TreeGoUp).is_some());
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.keyboard_focus, Some(duplicates));
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.keyboard_focus, Some(smart.clone()));
+
+                // A stale navigation focus during a deliberate Safe preview
+                // cannot leave that restricted keyboard list or dispatch work.
+                host.state.cleaner_subtab = CleanerSubTab::Safe;
+                host.state.begin_safe_preview();
+                assert!(host.state.pending_clean.is_some());
+                host.keyboard_focus = Some(smart);
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Safe);
+                assert!(host.state.pending_clean.is_some());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 4);
+        println!("CLEANER_SMART_TREE_KEY_NAV cases={cases} exact_focus_reveal_no_commands_cached_state=true");
     }
 
     #[test]
