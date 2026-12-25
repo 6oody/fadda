@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_LAN_PORT: u16 = 47921;
 const LAN_MAGIC: &[u8; 8] = b"FADDLAN1";
+const LAN_DONE: &[u8; 4] = b"DONE";
 
 #[derive(Debug, Clone)]
 pub struct LanTransferSummary {
@@ -161,7 +162,7 @@ fn handle_incoming_stream(
         total_bytes += file_len;
     }
 
-    let _ = stream.write_all(b"DONE");
+    let _ = stream.write_all(LAN_DONE);
     let mb = total_bytes as f64 / (1024.0 * 1024.0);
     Ok(LanTransferSummary {
         files_transferred: count,
@@ -226,17 +227,35 @@ pub fn send_paths_over_lan(
         w.write_all(&data).map_err(|e| e.to_string())?;
         total_bytes += data.len() as u64;
     }
-    w.flush().map_err(|e| e.to_string())?;
+    complete_sender_transfer(&mut w, &mut stream, files.len() as u64, total_bytes, addr)
+}
 
+/// A local flush is not a receiver receipt. The existing four-byte wire marker
+/// must arrive intact before a completed sender summary can be produced.
+/// The marker is only protocol confirmation, not an independent destination reread.
+fn complete_sender_transfer(
+    writer: &mut impl Write,
+    reader: &mut impl Read,
+    files_transferred: u64,
+    total_bytes: u64,
+    receiver: &str,
+) -> Result<LanTransferSummary, String> {
+    writer.flush().map_err(|_| {
+        "الإرسال ما اكتملش؛ حالة استقبال الملفات مش مؤكدة.".to_owned()
+    })?;
     let mut done = [0u8; 4];
-    let _ = stream.read_exact(&mut done);
+    reader.read_exact(&mut done).map_err(|_| {
+        "لم يصل تأكيد اكتمال الاستقبال؛ ممكن تكون ملفات وصلت.".to_owned()
+    })?;
+    if &done != LAN_DONE {
+        return Err("رد اكتمال الاستقبال غير صالح؛ حالة الملفات مش مؤكدة.".into());
+    }
     let mb = total_bytes as f64 / (1024.0 * 1024.0);
     Ok(LanTransferSummary {
-        files_transferred: files.len() as u64,
+        files_transferred,
         total_bytes,
         message_ar: format!(
-            "تم إرسال {} ملف ({mb:.1} MB) بنجاح عبر الشبكة المحلية إلى {addr}",
-            files.len()
+            "وصل تأكيد اكتمال استقبال {files_transferred} ملف ({mb:.1} MB) من الجهاز {receiver} عبر الشبكة المحلية."
         ),
     })
 }
@@ -312,6 +331,187 @@ fn read_u64(r: &mut impl Read) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::io;
+    use std::rc::Rc;
+
+    // Receipt-only fixtures. These never create files or sockets, connect to a
+    // peer, or invoke a receiver. The real sender calls this same completion gate.
+    enum ReceiptStep {
+        Bytes(Vec<u8>),
+        Error(io::ErrorKind),
+    }
+
+    type ReceiptEvents = Rc<RefCell<Vec<&'static str>>>;
+
+    struct ReceiptReader {
+        steps: VecDeque<ReceiptStep>,
+        events: ReceiptEvents,
+    }
+
+    impl Read for ReceiptReader {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.events.borrow_mut().push("read");
+            match self.steps.pop_front() {
+                Some(ReceiptStep::Bytes(mut bytes)) => {
+                    let n = out.len().min(bytes.len());
+                    out[..n].copy_from_slice(&bytes[..n]);
+                    if n < bytes.len() {
+                        self.steps.push_front(ReceiptStep::Bytes(bytes.split_off(n)));
+                    }
+                    Ok(n)
+                }
+                Some(ReceiptStep::Error(kind)) => Err(io::Error::from(kind)),
+                None => Ok(0),
+            }
+        }
+    }
+
+    struct ReceiptWriter {
+        events: ReceiptEvents,
+        fail_flush: bool,
+    }
+
+    impl Write for ReceiptWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.events.borrow_mut().push("write");
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.events.borrow_mut().push("flush");
+            if self.fail_flush {
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn run_receipt(
+        steps: Vec<ReceiptStep>,
+        fail_flush: bool,
+    ) -> (Result<LanTransferSummary, String>, Vec<&'static str>) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut reader = ReceiptReader { steps: steps.into(), events: events.clone() };
+        let mut writer = ReceiptWriter { events: events.clone(), fail_flush };
+        let result = complete_sender_transfer(&mut writer, &mut reader, 2, 24, "synthetic-receiver");
+        let observed = events.borrow().clone();
+        (result, observed)
+    }
+
+    fn partition_receipt(mask: u8) -> Vec<ReceiptStep> {
+        let mut steps = Vec::new();
+        let mut start = 0;
+        for boundary in 1..LAN_DONE.len() {
+            if mask & (1 << (boundary - 1)) != 0 {
+                steps.push(ReceiptStep::Bytes(LAN_DONE[start..boundary].to_vec()));
+                start = boundary;
+            }
+        }
+        steps.push(ReceiptStep::Bytes(LAN_DONE[start..].to_vec()));
+        steps
+    }
+
+    #[test]
+    fn sender_confirmation_accepts_all_eight_fragmentations_after_flush() {
+        for mask in 0..8 {
+            let (result, events) = run_receipt(partition_receipt(mask), false);
+            let receipt = result.expect("exact completion marker");
+            assert_eq!((receipt.files_transferred, receipt.total_bytes), (2, 24));
+            assert!(receipt.message_ar.starts_with("وصل تأكيد اكتمال استقبال"));
+            assert_eq!(events.first(), Some(&"flush"));
+            assert!(events[1..].iter().all(|event| *event == "read"));
+        }
+        println!("SENDER_CONFIRMATION_FRAGMENTED_CASES=8");
+    }
+
+    #[test]
+    fn sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads() {
+        use io::ErrorKind;
+        for prefix in 0..LAN_DONE.len() {
+            for end in [
+                None,
+                Some(ErrorKind::UnexpectedEof),
+                Some(ErrorKind::TimedOut),
+                Some(ErrorKind::WouldBlock),
+                Some(ErrorKind::ConnectionReset),
+                Some(ErrorKind::Interrupted),
+            ] {
+                let mut steps = Vec::new();
+                if prefix != 0 {
+                    steps.push(ReceiptStep::Bytes(LAN_DONE[..prefix].to_vec()));
+                }
+                if let Some(kind) = end {
+                    // Interrupted is a transient read; after it, the script
+                    // ends in EOF, so no infinite retry or completion claim.
+                    steps.push(ReceiptStep::Error(kind));
+                }
+                let (result, events) = run_receipt(steps, false);
+                assert_eq!(
+                    result.unwrap_err(),
+                    "لم يصل تأكيد اكتمال الاستقبال؛ ممكن تكون ملفات وصلت.",
+                    "prefix {prefix}, terminal {end:?}"
+                );
+                assert_eq!(events.first(), Some(&"flush"));
+            }
+        }
+        println!("SENDER_CONFIRMATION_INTERRUPTED_CASES=24");
+    }
+
+    #[test]
+    fn sender_confirmation_refuses_invalid_marker_and_flush_failure() {
+        for bytes in [b"FAIL", b"DONX", b"done", b"    "] {
+            let (result, events) = run_receipt(vec![ReceiptStep::Bytes(bytes.to_vec())], false);
+            assert_eq!(
+                result.unwrap_err(),
+                "رد اكتمال الاستقبال غير صالح؛ حالة الملفات مش مؤكدة."
+            );
+            assert_eq!(events.first(), Some(&"flush"));
+        }
+        let (result, events) = run_receipt(partition_receipt(0), true);
+        assert_eq!(result.unwrap_err(), "الإرسال ما اكتملش؛ حالة استقبال الملفات مش مؤكدة.");
+        assert_eq!(events, vec!["flush"]);
+    }
+
+    #[test]
+    fn sender_confirmation_restart_never_reuses_partial_marker() {
+        for prefix in 0..LAN_DONE.len() {
+            let incomplete = if prefix == 0 {
+                vec![]
+            } else {
+                vec![ReceiptStep::Bytes(LAN_DONE[..prefix].to_vec())]
+            };
+            let (prior, _) = run_receipt(incomplete, false);
+            assert!(prior.is_err());
+            let (next, events) = run_receipt(partition_receipt(7), false);
+            assert_eq!(next.unwrap().files_transferred, 2);
+            assert_eq!(events.first(), Some(&"flush"));
+        }
+        println!("SENDER_CONFIRMATION_RESTART_CASES=4");
+    }
+
+    #[test]
+    fn sender_confirmation_retries_transient_interruption_and_reads_only_wire_frame() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut reader = ReceiptReader {
+            steps: VecDeque::from([
+                ReceiptStep::Error(io::ErrorKind::Interrupted),
+                ReceiptStep::Bytes(LAN_DONE[..2].to_vec()),
+                ReceiptStep::Error(io::ErrorKind::Interrupted),
+                ReceiptStep::Bytes([&LAN_DONE[2..], b"x"].concat()),
+            ]),
+            events: events.clone(),
+        };
+        let mut writer = ReceiptWriter { events: events.clone(), fail_flush: false };
+        let receipt = complete_sender_transfer(&mut writer, &mut reader, 1, 0, "synthetic-receiver").unwrap();
+        assert_eq!((receipt.files_transferred, receipt.total_bytes), (1, 0));
+        assert_eq!(events.borrow().first(), Some(&"flush"));
+        let mut remaining = [0u8; 1];
+        reader.read_exact(&mut remaining).unwrap();
+        assert_eq!(remaining, [b'x']);
+    }
 
     #[test]
     fn lan_transfer_authenticates_pin_and_transfers_byte_identical_files() {

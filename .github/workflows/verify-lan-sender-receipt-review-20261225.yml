@@ -1,0 +1,60 @@
+name: Verify LAN sender confirmation with inert endpoints only
+
+on:
+  push:
+    branches:
+      - dot/fadda-lan-sender-receipt-review-20261225
+    paths:
+      - .github/workflows/verify-lan-sender-receipt-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/src/lan.rs
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-sender-confirmation:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned MSVC Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Compile mover library tests without executing them
+        run: cargo test --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc --no-run
+      - name: Require only the five exact in-memory sender confirmation tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(
+            'lan::tests::sender_confirmation_accepts_all_eight_fragmentations_after_flush',
+            'lan::tests::sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads',
+            'lan::tests::sender_confirmation_refuses_invalid_marker_and_flush_failure',
+            'lan::tests::sender_confirmation_restart_never_reuses_partial_marker',
+            'lan::tests::sender_confirmation_retries_transient_interruption_and_reads_only_wire_frame'
+          )
+          $expected = @{
+            'lan::tests::sender_confirmation_accepts_all_eight_fragmentations_after_flush' = 'SENDER_CONFIRMATION_FRAGMENTED_CASES=8'
+            'lan::tests::sender_confirmation_rejects_twenty_four_incomplete_or_terminal_reads' = 'SENDER_CONFIRMATION_INTERRUPTED_CASES=24'
+            'lan::tests::sender_confirmation_restart_never_reuses_partial_marker' = 'SENDER_CONFIRMATION_RESTART_CASES=4'
+          }
+          foreach ($test in $tests) {
+            $lines = & cargo test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $test -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { throw "Test command failed: $test ($code)" }
+            if (-not ($lines | Select-String -SimpleMatch "test $test ... ok")) { throw "Exact named result missing: $test" }
+            if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw "Nonzero exact count missing: $test" }
+            if ($expected.ContainsKey($test)) {
+              $marker = $expected[$test]
+              if (-not ($lines | Select-String -SimpleMatch $marker)) { throw "Fixture case count missing: $test" }
+            }
+            Write-Host "NAMED_SENDER_TEST_PASS=$test"
+          }
+          Write-Host "NAMED_SENDER_TEST_TOTAL=$($tests.Count)"
