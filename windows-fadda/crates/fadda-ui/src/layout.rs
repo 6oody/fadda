@@ -2680,9 +2680,9 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             b.button(
                 brect,
                 &lbl,
-                if active { p.accent } else { p.ghost_bg },
+                if active { p.accent_fill } else { p.ghost_bg },
                 if active {
-                    p.accent_hover
+                    p.accent_fill_hover
                 } else {
                     p.ghost_hover
                 },
@@ -5014,9 +5014,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         b.button(
             brect,
             sub.label_ar(),
-            if active { p.accent } else { p.ghost_bg },
+            if active { p.accent_fill } else { p.ghost_bg },
             if active {
-                p.accent_hover
+                p.accent_fill_hover
             } else {
                 p.ghost_hover
             },

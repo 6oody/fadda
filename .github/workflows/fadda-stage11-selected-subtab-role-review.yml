@@ -1,0 +1,190 @@
+name: Stage11 production selected-subtab role-only QA
+on:
+  push:
+    branches: ["dot/fadda-stage11-selected-subtab-role-review-20261225"]
+permissions:
+  contents: read
+jobs:
+  contrast-tests:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify exact hosted snapshot and role-only product source pins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only '685d6a13e59f94df50a211895b1c665be6bd4e75' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/layout.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage11-selected-subtab-role-review.yml') { throw 'Unexpected product diff' }
+          $roleStats = (git -C .. diff --numstat '685d6a13e59f94df50a211895b1c665be6bd4e75' HEAD -- windows-fadda/crates/fadda-ui/src/layout.rs).Trim()
+          if ($LASTEXITCODE -ne 0 -or $roleStats -notmatch '^4\s+4\s+windows-fadda/crates/fadda-ui/src/layout\.rs$') { throw 'Expected exactly four line replacements' }
+          if ((git rev-parse '685d6a13e59f94df50a211895b1c665be6bd4e75:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '05f4c442e95e96a5bf2a9745b1ec5a00e077fbc6') { throw 'Baseline layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Candidate layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Product source state.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '97072891cb76769f7d69a8542b17875ddaeab859') { throw 'Product source win_d2d.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Product source lib.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Cargo.lock changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.toml').Trim() -cne '1af92a2bbffc3813c2d5ef1ecd8e770234261f8e') { throw 'Workspace manifest changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/Cargo.toml').Trim() -cne 'b46adcdcdb071394bbc764ab958b8674e0ac0799') { throw 'UI manifest changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/Cargo.toml').Trim() -cne 'c244a12c66af0f79993faed30e7dba15f73da777') { throw 'CLI manifest changed' }
+      - name: Use official locked Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Independently build pinned baseline and candidate with same inert synthetic fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TERM_COLOR = 'never'
+          $base = '685d6a13e59f94df50a211895b1c665be6bd4e75'
+          $candidate = (Get-Location).Path
+          $baselineRoot = Join-Path $env:RUNNER_TEMP 'fadda-stage11-role-baseline'
+          $baselineReceipt = Join-Path $env:RUNNER_TEMP 'fadda-stage11-role-before.txt'
+          $candidateReceipt = Join-Path $env:RUNNER_TEMP 'fadda-stage11-role-after.txt'
+          if ((Test-Path $baselineRoot) -or (Test-Path $baselineReceipt) -or (Test-Path $candidateReceipt)) { throw 'Expected fresh hosted fixture paths' }
+          git -C .. worktree add --detach $baselineRoot $base
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned baseline checkout failed' }
+          if ((git -C $baselineRoot rev-parse HEAD).Trim() -cne $base) { throw 'Baseline SHA mismatch' }
+          $baseline = Join-Path $baselineRoot 'windows-fadda'
+          $harnessPath = 'crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs'
+          $sourceHarness = Join-Path $candidate $harnessPath
+          $baselineHarness = Join-Path $baseline $harnessPath
+          if (Test-Path $baselineHarness) { throw 'Unexpected pre-existing baseline fixture' }
+          New-Item -ItemType Directory -Path (Split-Path $baselineHarness -Parent) -Force | Out-Null
+          Copy-Item -LiteralPath $sourceHarness -Destination $baselineHarness
+          if ((Get-FileHash -LiteralPath $sourceHarness).Hash -cne (Get-FileHash -LiteralPath $baselineHarness).Hash) { throw 'Harness copy mismatch' }
+          $baselineOverlay = @(git -C $baselineRoot status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $baselineOverlay.Count -ne 1 -or $baselineOverlay[0] -cne '?? windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs') { throw 'Unexpected baseline fixture checkout change' }
+          function Invoke-RoleFixture($kind, $directory, $receipt) {
+            $env:FADDA_STAGE11_ROLE_FIXTURE_MODE = $kind
+            $env:FADDA_STAGE11_ROLE_FIXTURE_RECEIPT = $receipt
+            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP ("fadda-stage11-role-target-" + $kind)
+            Push-Location $directory
+            try {
+              $output = & cargo +1.100.1-x86_64-pc-windows-msvc test --locked -p fadda-ui --test stage11_selected_subtab_role_qa --target x86_64-pc-windows-msvc stage11_selected_subtab_actual_role_and_invariance_receipt -- --exact --nocapture 2>&1
+              $exitCode = $LASTEXITCODE
+              $summary = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^test result: ok\.\s+1 passed; 0 failed; 0 ignored;' })
+              $cases = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^STAGE11_TAB_ROLE_CASE ' })
+              $expectedBelow = if ($kind -eq 'baseline') { 48 } else { 0 }
+              $expectedBoolean = if ($kind -eq 'baseline') { 'true' } else { 'false' }
+              $marker = "STAGE11_ROLE_SCENES_PASS baseline=$expectedBoolean states=96 below=$expectedBelow"
+              if ($exitCode -ne 0 -or $summary.Count -ne 1 -or $cases.Count -ne 96 -or $output -notcontains $marker -or -not (Test-Path -LiteralPath $receipt)) {
+                $output | Write-Output
+                throw "Invalid independently built role fixture result: $kind"
+              }
+              $cases | Write-Output
+              Write-Output $marker
+              Write-Output "RECEIPT actual $kind role fixture: 1 passed; 0 failed; 0 ignored"
+            } finally {
+              Pop-Location
+            }
+          }
+          Invoke-RoleFixture 'baseline' $baseline $baselineReceipt
+          Invoke-RoleFixture 'candidate' $candidate $candidateReceipt
+          Remove-Item Env:FADDA_STAGE11_ROLE_FIXTURE_MODE
+          Remove-Item Env:FADDA_STAGE11_ROLE_FIXTURE_RECEIPT
+          $before = Get-Item -LiteralPath $baselineReceipt
+          $after = Get-Item -LiteralPath $candidateReceipt
+          if ($before.Length -le 0 -or $before.Length -ne $after.Length) { throw 'Normalized complete scene receipt lengths differ' }
+          $beforeHash = (Get-FileHash -LiteralPath $baselineReceipt -Algorithm SHA256).Hash
+          $afterHash = (Get-FileHash -LiteralPath $candidateReceipt -Algorithm SHA256).Hash
+          if ($beforeHash -cne $afterHash) { throw 'Normalized complete scenes differ' }
+          & fc.exe /b $baselineReceipt $candidateReceipt | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Normalized complete scene receipt bytes differ' }
+          Write-Output "STAGE11_NORMALIZED_SCENE_RECEIPTS_EXACT count=96 length=$($before.Length) sha256=$beforeHash"
+      - name: Old exact palette and native navigation safety regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TERM_COLOR = 'never'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'fadda-stage11-role-target-candidate'
+          $old = @(
+            'layout::tests::palette_accent_ink_and_white_label_fills_meet_normal_text_contrast',
+            'layout::tests::cleaner_renders_contrasting_labels_at_rest_hover_and_press',
+            'layout::tests::compact_transfer_marks_open_archive_without_marking_focused_receive_active',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size',
+            'win_d2d::tests::home_focus_survives_synthetic_background_completions',
+            'win_d2d::tests::transfer_keyboard_switches_views_without_loading_or_listening',
+            'win_d2d::tests::native_home_startup_scene_renders_arabic_in_small_client'
+          )
+          $total = 0
+          foreach ($selector in $old) {
+            $output = & cargo +1.100.1-x86_64-pc-windows-msvc test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $selector -- --exact --nocapture 2>&1
+            $exitCode = $LASTEXITCODE
+            $summary = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^test result: ok\.\s+1 passed; 0 failed; 0 ignored;' })
+            if ($exitCode -ne 0 -or $summary.Count -ne 1) {
+              $output | Write-Output
+              throw "Selected test failed or count differs: $selector"
+            }
+            $total += 1
+            Write-Output "RECEIPT ${selector}: 1 passed; 0 failed; 0 ignored"
+          }
+          if ($total -ne 8) { throw "Expected 8 old tests; observed $total" }
+          Write-Output "SELECTED_TEST_RECEIPT: 10 passed; 0 failed; 0 ignored (2 role fixture builds + 8 old exact tests)"
+      - name: Compile-check native CLI without running it
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'fadda-stage11-role-target-candidate'
+          cargo +1.100.1-x86_64-pc-windows-msvc check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+  format:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify exact hosted snapshot and role-only product source pins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only '685d6a13e59f94df50a211895b1c665be6bd4e75' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/layout.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage11-selected-subtab-role-review.yml') { throw 'Unexpected product diff' }
+          $roleStats = (git -C .. diff --numstat '685d6a13e59f94df50a211895b1c665be6bd4e75' HEAD -- windows-fadda/crates/fadda-ui/src/layout.rs).Trim()
+          if ($LASTEXITCODE -ne 0 -or $roleStats -notmatch '^4\s+4\s+windows-fadda/crates/fadda-ui/src/layout\.rs$') { throw 'Expected exactly four line replacements' }
+          if ((git rev-parse '685d6a13e59f94df50a211895b1c665be6bd4e75:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '05f4c442e95e96a5bf2a9745b1ec5a00e077fbc6') { throw 'Baseline layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Candidate layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Product source state.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '97072891cb76769f7d69a8542b17875ddaeab859') { throw 'Product source win_d2d.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Product source lib.rs changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Cargo.lock changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.toml').Trim() -cne '1af92a2bbffc3813c2d5ef1ecd8e770234261f8e') { throw 'Workspace manifest changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/Cargo.toml').Trim() -cne 'b46adcdcdb071394bbc764ab958b8674e0ac0799') { throw 'UI manifest changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/Cargo.toml').Trim() -cne 'c244a12c66af0f79993faed30e7dba15f73da777') { throw 'CLI manifest changed' }
+      - name: Use official locked Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Check formatting of exact changed product file and new harness
+        shell: pwsh
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting difference' }
