@@ -17,6 +17,10 @@ mod cloud_storage_review_regression;
 mod firefox_review_regression;
 #[cfg(test)]
 mod http_cache_data_review_regression;
+#[cfg(test)]
+mod lexical_heldout;
+#[cfg(test)]
+mod third_evidence_frozen;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
