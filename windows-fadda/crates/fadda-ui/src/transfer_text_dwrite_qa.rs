@@ -2948,7 +2948,7 @@ fn cleaner_common_fixture_actions() -> Vec<UiAction> {
 
 #[test]
 fn measured_cleaner_safe_rows_drive_scope_and_preview_hold_are_truthful_and_reachable() {
-    use crate::state::{format_bytes_human, CleanerSubTab, ThemeMode};
+    use crate::state::{format_bytes_human, ThemeMode};
     use UiAction::*;
     let (_com, mut native, wic) = headless();
     let ready = synthetic_cleaner_safe_state(0);
@@ -4232,7 +4232,7 @@ fn measured_duplicates_scope_exact_input_group_paths_logical_bytes_and_actions_a
                     // exact original ordinal/path rows, not just text presence.
                     if name=="complete"&&offset==0.0{
                         let mut in_group=false;
-                        for cmd in &commands{
+                        for cmd in commands{
                             if let DrawCmd::MeasuredTransferText{text,..}=cmd{
                                 if text.starts_with("مجموعة 1 •"){in_group=true;}
                                 if text.starts_with("لم يُفحص الملف رقم"){in_group=false;}
@@ -4241,7 +4241,7 @@ fn measured_duplicates_scope_exact_input_group_paths_logical_bytes_and_actions_a
                         }
                         assert_eq!(group_paths,vec![paths[0].to_str().unwrap().to_owned(),paths[2].to_str().unwrap().to_owned()]);
                     }
-                    for cmd in &commands{
+                    for cmd in commands{
                         if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
                             let run=matching_run(&frame.runs,text,*rect,*style).expect("complete checked Duplicate text");
                             assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
