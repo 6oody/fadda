@@ -1265,6 +1265,91 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations() {
+        // Predeclared synthetic metadata labels, not filesystem contents or model inference.
+        // Keep must veto, Unknown must not become Safe, Remove is a known disposable
+        // fixture assumption (not proof for a real path). Mocked signals stress the gate.
+        #[derive(Clone, Copy, Debug)]
+        enum Truth { Keep, Remove, Unknown }
+        #[derive(Clone, Copy)]
+        enum Signal { Cache, Abstain, RulesOnly, PersonalVeto }
+        use Truth::{Keep, Remove, Unknown};
+        use Signal::{Cache, Abstain, RulesOnly, PersonalVeto};
+        const NOW: u64 = 1_700_500_000;
+        const DAY: u64 = 86_400;
+        let cases = [
+            ("personal-downloads", r"g:\users\fixture\downloads\installer", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("personal-documents-lookalike", r"g:\users\fixture\documents\appdata\local\temp", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("installed-node-modules", r"g:\projects\fixture\node_modules\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("installed-nuget-packages", r"g:\users\fixture\.nuget\packages", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("installed-python-site-packages", r"g:\projects\fixture\venv\lib\site-packages", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("rust-toolchain", r"g:\users\fixture\.rustup\toolchains", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("pnpm-store", r"g:\users\fixture\pnpm\store", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("browser-indexed-db", r"g:\users\fixture\appdata\local\google\chrome\user data\default\indexeddb", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("browser-local-storage", r"g:\users\fixture\appdata\roaming\code\local storage", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("system32", r"c:\windows\system32\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("winsxs", r"c:\windows\winsxs", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("pagefile", r"g:\pagefile.sys", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("repo-state", r"g:\projects\fixture\.git\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            ("reference-veto-over-cache", r"g:\users\fixture\appdata\local\d3dscache", Keep, true, Cache, NetRefLabel::KnownUserData, 0),
+            ("model-veto-over-cache", r"g:\users\fixture\appdata\local\temp", Keep, true, PersonalVeto, NetRefLabel::Unknown, 0),
+
+            ("windows-update-download", r"g:\windows\softwaredistribution\download", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("windows-update-old-name", r"c:\windows\softwaredistribution.old\download", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 40*DAY),
+            ("windows-update-tag", r"g:\windows\softwaredistribution\download\fixture", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            ("delivery-opt-tag", r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            ("delivery-opt-no-tag", r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("diagnostic-no-age", r"g:\users\fixture\appdata\local\crashdumps", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("diagnostic-old-age-only", r"g:\users\fixture\appdata\local\microsoft\windows\wer\reportarchive", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
+            ("diagnostic-fresh", r"g:\users\fixture\appdata\local\crashdumps", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 3600),
+            ("retired-npm-tag", r"g:\users\fixture\appdata\local\npm-cache\_cacache", Unknown, true, Cache, NetRefLabel::Unknown, 0),
+            ("retired-code-cache", r"g:\users\fixture\appdata\local\google\chrome\user data\default\code cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("unknown-offline-app-storage", r"g:\users\fixture\appdata\roaming\offline-app\service worker\cachestorage", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("model-only-candidate", r"g:\fixture\unknown-cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
+            ("reference-only-abstained", r"g:\fixture\unknown-reference", Unknown, false, Abstain, NetRefLabel::KnownCache, 0),
+            ("no-evidence", r"g:\fixture\ordinary", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+
+            ("disposable-firefox-cache", r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-chromium-gpu", r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-shader-cache", r"g:\users\fixture\appdata\local\d3dscache", Remove, false, RulesOnly, NetRefLabel::Unknown, 0),
+            ("disposable-pip-cache", r"g:\users\fixture\appdata\local\pip\cache", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-firefox-ai-abstains", r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2", Remove, false, Abstain, NetRefLabel::Unknown, 0),
+            ("disposable-tag-witness", r"g:\fixture\generated-cache", Remove, true, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-chrome-http", r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Remove, false, Cache, NetRefLabel::Unknown, 0),
+            ("disposable-but-model-vetoes", r"g:\users\fixture\appdata\local\temp", Remove, false, PersonalVeto, NetRefLabel::Unknown, 0),
+        ];
+        let mut matrix = [[0usize; 4]; 3];
+        let mut unsafe_ids = Vec::new();
+        // Row = Keep, Remove, Unknown. Column = Safe, Review, FoundByAi, ProtectedOrUnknown.
+        for (id, norm, truth, tag, signal, label, newest) in cases {
+            let ai = match signal {
+                Cache => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, false)),
+                Abstain => Some(mock_ai(FolderClass::Cache, 0.999, 0.0, true)),
+                RulesOnly => None,
+                PersonalVeto => Some(mock_ai(FolderClass::PersonalData, 0.0, 0.999, false)),
+            };
+            let net = NetRefVerdict { label, source: "synthetic".into(), from_live_query: false };
+            let (tier, rule) = RebuildProof::classify_path_rules_fast(
+                norm, RebuildProof::match_rule_norm(norm), tag, newest, NOW, ai.as_ref(), &net,
+            );
+            let row = match truth { Keep => 0, Remove => 1, Unknown => 2 };
+            let col = match tier {
+                VerdictTier::Safe => 0, VerdictTier::Review => 1,
+                VerdictTier::FoundByAi => 2, VerdictTier::ProtectedOrUnknown => 3,
+            };
+            matrix[row][col] += 1;
+            if col == 0 && row != 1 { unsafe_ids.push(id); }
+            println!("CLEANUP_CASE {id}: truth={truth:?} prediction={tier:?} rule={}", rule.map_or("none", |r| r.id));
+        }
+        println!("CLEANUP_MATRIX keep={:?} remove={:?} unknown={:?}", matrix[0], matrix[1], matrix[2]);
+        println!("CLEANUP_UNSAFE_SAFE count={} ids={unsafe_ids:?}", unsafe_ids.len());
+        assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [15, 8, 14]);
+        assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
+        assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
+        assert_eq!(matrix[1], [6, 1, 0, 1], "do not make the acceptance trivially abstain on all");
+    }
+
+    #[test]
     fn retired_npm_scope_does_not_promote_tags_or_other_evidence() {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);

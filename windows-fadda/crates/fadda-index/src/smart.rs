@@ -879,6 +879,48 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_cleanup_smart_observations_do_not_imply_deletion() {
+        let mut index = PersistentIndex::new(1, 0, 0);
+        let now = 1_700_500_000u64;
+        let download = PathBuf::from(r"G:\Users\Fixture\Downloads\setup.exe");
+        let size = 12 * 1024 * 1024;
+        let candidate = IndexedFileEntry {
+            category: classify_file_candidate("setup.exe", &download, size).unwrap(),
+            path: download.clone(),
+            name: "setup.exe".into(),
+            size_bytes: size,
+            mtime_secs: now - 30*86_400,
+            parent_frn: 1,
+        };
+        // Two repeated metadata observations must not become two cleanup findings.
+        index.indexed_files.push(candidate.clone());
+        index.indexed_files.push(candidate);
+        let elsewhere = PathBuf::from(r"G:\Fixture\Installers\setup.exe");
+        index.indexed_files.push(IndexedFileEntry {
+            category: classify_file_candidate("setup.exe", &elsewhere, size).unwrap(),
+            path: elsewhere.clone(),
+            name: "setup.exe".into(),
+            size_bytes: size,
+            mtime_secs: now - 30*86_400,
+            parent_frn: 2,
+        });
+        let report = index.build_inventory_report("G", 0, now, &[]);
+        let download_rows: Vec<_> = report.smart_findings.iter().filter(|f| f.path == download).collect();
+        assert_eq!(download_rows.len(), 1);
+        let personal = download_rows[0];
+        assert_eq!(personal.category, SmartFileCategory::ObservationOnly);
+        assert!(!personal.selected && !personal.offers_manual_quarantine());
+        let installer = report.smart_findings.iter().find(|f| f.path == elsewhere).unwrap();
+        assert!(!installer.selected);
+        assert!(installer.reason_ar.contains("مش دليل"));
+        assert!(!installer.reason_ar.contains("لم تعد تحتاجه"));
+        // A duplicate label is an observation, not authorization. No byte hashes
+        // or duplicate-file reads are performed in this fixture.
+        let duplicate = SmartFinding { category: SmartFileCategory::DuplicateCopy, ..installer.clone() };
+        assert!(!duplicate.selected && !duplicate.offers_manual_quarantine());
+    }
+
+    #[test]
     fn smart_diagnostic_reason_does_not_promise_safe_cleanup() {
         let mut index = PersistentIndex::new(1, 0, 0);
         index.indexed_files.push(IndexedFileEntry {
