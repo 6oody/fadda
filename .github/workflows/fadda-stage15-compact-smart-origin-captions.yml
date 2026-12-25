@@ -22,13 +22,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '74ab2076e9b58da2c2070d4bdea26406b7111fd2') { throw 'Unexpected head or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '086ff8bd9ae65c9e24a5816b8a0e453395a00027') { throw 'Unexpected head or parent' }
           $changed = @(git diff-tree --no-commit-id --name-only -r HEAD | Sort-Object)
-          $expected = @('.github/workflows/fadda-stage15-compact-smart-origin-captions.yml','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/smart_review_display.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          $expected = @('windows-fadda/crates/fadda-ui/src/win_d2d.rs','.github/workflows/fadda-stage15-compact-smart-origin-captions.yml') | Sort-Object
           if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed path' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/smart_review_display.rs').Trim() -cne '58ab4f9b562dbf89142fae324a77d4b3cb39be36') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/smart_review_display.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '3c64fe518754493875b358324e39927f5b90eea4') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/layout.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '8ea56314b49392c65d92195d0b386ea21cd921c6') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '9150d1fc3081beadf34c22f913690e23190c73a4') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source pin mismatch: windows-fadda/Cargo.lock' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Source pin mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '01a52bebb48cc2a02c146e53adf0ab4a848ff337') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }

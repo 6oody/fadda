@@ -6562,7 +6562,9 @@ mod tests {
             let mut matches = scene.cmds.iter().enumerate().filter_map(|(i, cmd)| {
                 matches!(cmd, DrawCmd::Text { text, .. } if text == expected).then_some(i)
             });
-            let idx = matches.next().unwrap_or_else(|| panic!("missing caption {expected}"));
+            let idx = matches
+                .next()
+                .unwrap_or_else(|| panic!("missing caption {expected}"));
             assert!(matches.next().is_none(), "duplicate caption {expected}");
             idx
         }
@@ -6631,7 +6633,11 @@ mod tests {
         }
 
         fn hit_geometry(scene: &Scene) -> Vec<(UiAction, Rect)> {
-            scene.hits.iter().map(|h| (h.action.clone(), h.rect)).collect()
+            scene
+                .hits
+                .iter()
+                .map(|h| (h.action.clone(), h.rect))
+                .collect()
         }
 
         fn keyboard_geometry(scene: &Scene) -> Vec<(UiAction, Rect)> {
@@ -6718,12 +6724,19 @@ mod tests {
                     let missing_idx = draw_index(&scene, missing);
                     let basis_rect = text_rect(&scene.cmds[basis_idx]);
                     let missing_rect = text_rect(&scene.cmds[missing_idx]);
-                    let name_rect = text_rect(&scene.cmds[draw_index(&scene, "origin-fixture-name")]);
+                    let name_rect =
+                        text_rect(&scene.cmds[draw_index(&scene, "origin-fixture-name")]);
                     let row_x = name_rect.x - 230.0;
                     let row_y = name_rect.y - 8.0;
                     let badge_rect = Rect::new(row_x + 104.0, row_y + 19.0, 118.0, 24.0);
-                    assert_eq!(basis_rect, Rect::new(row_x + 106.0, row_y + 2.0, 114.0, 16.0));
-                    assert_eq!(missing_rect, Rect::new(row_x + 106.0, row_y + 44.0, 114.0, 16.0));
+                    assert_eq!(
+                        basis_rect,
+                        Rect::new(row_x + 106.0, row_y + 2.0, 114.0, 16.0)
+                    );
+                    assert_eq!(
+                        missing_rect,
+                        Rect::new(row_x + 106.0, row_y + 44.0, 114.0, 16.0)
+                    );
                     for rect in [basis_rect, missing_rect] {
                         assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
                         assert!(rect.intersect(badge_rect).is_none());
@@ -6756,7 +6769,9 @@ mod tests {
             }
         }
         let current = accepted(
-            SmartReviewOrigin::RecordedReviewRule { rule_id: "cargo_cache".into() },
+            SmartReviewOrigin::RecordedReviewRule {
+                rule_id: "cargo_cache".into(),
+            },
             ThemeMode::Light,
         );
         for invalid in 0..4 {
@@ -6769,7 +6784,9 @@ mod tests {
             }
             let scene = build_scene(&stale, 820.0, 560.0, None, None);
             for cmd in &scene.cmds {
-                assert!(!matches!(cmd, DrawCmd::Text { text, .. } if text == "قاعدة Cargo" || text == "ناقص: نسخة محلية"));
+                assert!(
+                    !matches!(cmd, DrawCmd::Text { text, .. } if text == "قاعدة Cargo" || text == "ناقص: نسخة محلية")
+                );
             }
         }
         assert_eq!(measured, cases.len() * 3 * 2 * 2);
