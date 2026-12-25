@@ -14,9 +14,10 @@ use std::fmt;
 
 mod portable_projection;
 pub use self::portable_projection::{
-    decode_portable_winget_review, encode_portable_winget_review, verify_portable_winget_review_source,
-    PortableWinGetReview, PortableWinGetReviewError, PortableWinGetReviewRow, PortableWinGetReviewScope,
-    MAX_PORTABLE_WINGET_REVIEW_BYTES, PORTABLE_WINGET_REVIEW_VERSION,
+    decode_portable_winget_review, encode_portable_winget_review,
+    verify_portable_winget_review_source, PortableWinGetReview, PortableWinGetReviewError,
+    PortableWinGetReviewRow, PortableWinGetReviewScope, MAX_PORTABLE_WINGET_REVIEW_BYTES,
+    PORTABLE_WINGET_REVIEW_VERSION,
 };
 
 const SCHEMA_V1: &str = "https://aka.ms/winget-packages.schema.1.0.json";

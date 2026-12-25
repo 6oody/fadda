@@ -56,9 +56,10 @@ pub use winget_review::{
 };
 
 pub use winget_review::{
-    decode_portable_winget_review, encode_portable_winget_review, verify_portable_winget_review_source,
-    PortableWinGetReview, PortableWinGetReviewError, PortableWinGetReviewRow, PortableWinGetReviewScope,
-    MAX_PORTABLE_WINGET_REVIEW_BYTES, PORTABLE_WINGET_REVIEW_VERSION,
+    decode_portable_winget_review, encode_portable_winget_review,
+    verify_portable_winget_review_source, PortableWinGetReview, PortableWinGetReviewError,
+    PortableWinGetReviewRow, PortableWinGetReviewScope, MAX_PORTABLE_WINGET_REVIEW_BYTES,
+    PORTABLE_WINGET_REVIEW_VERSION,
 };
 
 use fadda_core::{drives::get_free_bytes_for_path, storage::write_guard, AuditLog, StorageRoot};
