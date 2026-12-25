@@ -1,0 +1,221 @@
+name: Recovery pure-test inventory and exact allowlist
+on:
+  push:
+    branches: [dot/fadda-recovery-pure-regression-review-20261225]
+permissions:
+  contents: read
+jobs:
+  recovery-pure-only:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact fixed MFT source and workflow-only branch
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8b6c9a290d3e53c9119944a5e4efb4a97a2fc0c5') {throw 'Wrong source'}
+          $files=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -ne 1 -or $files[0] -cne '.github/workflows/fadda-recovery-pure-regression-review.yml') {throw 'Product source or other files changed'}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Inventory all recovery tests; run only explicitly audited pure tests
+        run: |
+          rustc -Vv
+          $pure=@(
+            'tests::quick_scan_uses_logical_fragmented_mft_stream'
+            'tests::deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset'
+            'tests::mft_stream_reads_across_runs_and_backward_lcn_delta'
+            'tests::mft_mapping_rejects_unqualified_root_without_linear_fallback'
+            'tests::quick_scan_progress_requires_typed_error_not_identical_message'
+            'tests::quick_scan_read_failure_in_first_batch_is_incomplete_not_empty_success'
+            'tests::quick_scan_read_failure_after_complete_batch_counts_exact_prefix'
+            'tests::quick_scan_completed_without_observations_reports_all_records_examined'
+            'tests::recovery_output_name_must_be_an_ordinary_windows_leaf'
+            'tests::unreadable_bitmap_never_labels_nonresident_files_recoverable'
+            'tests::partially_overwritten_file_is_reported_honestly'
+            'tests::deep_preview_describes_estimated_fragment_without_claiming_extraction'
+            'tests::deep_scan_carves_signatures_from_unallocated_clusters_only'
+            'tests::recovery_refuses_same_drive_destination'
+            'fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only'
+            'fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file'
+            'fat::tests::parses_synthetic_fat32_and_exfat_deleted_files'
+            'signatures::tests::extended_signatures_count_and_zip_ooxml_refinement'
+            'tools::tests::smart_prediction_treats_missing_or_short_reply_as_unavailable'
+          )
+          $excluded=[ordered]@{
+            'tests::quick_scan_recovers_resident_and_nonresident_files_byte_identical'='temporary file creation, extraction/save and removal'
+            'tests::short_nonresident_extent_fails_before_output'='calls recovery writer even though synthetic refusal expected'
+            'tests::overwritten_file_is_reported_unrecoverable_and_never_falsely_recovered'='calls recovery writer even though rejection expected'
+            'tests::quick_scan_recovers_fragmented_nonresident_stream_in_logical_order'='temporary file recovery/save and reread/removal'
+            'tests::resident_recovery_exhausts_name_reservations_without_replacing_files'='creates 1000 real reservation files and calls recovery writer'
+            'tools::tests::byte_backup_and_vault_work_and_block_c_or_same_drive'='backup/vault writer and temporary files'
+            'tools::tests::vault_counts_copies_separately_from_unverified_same_length_entries'='vault copy writer and temporary files'
+          }
+          $listed=@(cargo test --locked -p fadda-undelete --lib -- --list 2>&1)
+          $code=$LASTEXITCODE
+          $listed | ForEach-Object {Write-Output $_}
+          if ($code -ne 0) {throw 'Test inventory unavailable'}
+          $actual=@($listed | ForEach-Object {if ($_.ToString() -cmatch '^([A-Za-z0-9_:]+): test$') {$Matches[1]}})
+          $expected=@($pure)+@($excluded.Keys)
+          if ($actual.Count -ne 26 -or $pure.Count -ne 19 -or $excluded.Count -ne 7 -or
+              @($actual | Sort-Object -Unique).Count -ne $actual.Count) {throw 'Unexpected test inventory'}
+          foreach ($name in $expected) {if ($name -cnotin $actual) {throw 'Known audited test missing'}}
+          foreach ($name in $actual) {if ($name -cnotin $expected) {throw 'Unaudited test found'}}
+          foreach ($entry in $excluded.GetEnumerator()) {Write-Output ("EXCLUDED_NOT_EXECUTED "+$entry.Key+" | "+$entry.Value)}
+          $passed=0
+          foreach ($name in $pure) {
+            Write-Output "PURE_TEST_BEGIN $name"
+            $out=@(cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1)
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $joined=$out -join [Environment]::NewLine
+            if ($code -ne 0 -or $joined -notmatch 'running 1 test' -or $joined -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw 'Named audited pure test did not pass'}
+            $passed++
+            Write-Output "PURE_TEST_PASS $name"
+          }
+          if ($passed -ne 19) {throw 'Incomplete pure test suite'}
+          Write-Output 'PURE_RECOVERY_INVENTORY=26; PURE_PASSED=19; EXCLUDED_NOT_RUN=7'
+      - name: Run two exact runner-only extracted scan assertions; restore source
+        run: |
+          $relativePath='crates/fadda-undelete/src/lib.rs'
+          $path=Join-Path (Get-Location).Path $relativePath
+          $repoPath='windows-fadda/crates/fadda-undelete/src/lib.rs'
+          $utf8=[Text.UTF8Encoding]::new($false,$true)
+          $lf=[string][char]10;$crlf=[string][char]13+$lf
+          function HashText([string]$Value) {
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($Value))).ToLowerInvariant()
+          }
+          $blob=(git rev-parse ('HEAD:'+$repoPath)).Trim()
+          if ($LASTEXITCODE -ne 0 -or $blob -cne 'c5764144754c55764354563161d82bb4f938b0ef') {throw 'Exact source blob unavailable'}
+          $originalBytes=[IO.File]::ReadAllBytes($path)
+          $rawHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($originalBytes)).ToLowerInvariant()
+          $original=$utf8.GetString($originalBytes).Replace($crlf,$lf)
+          if ($utf8.GetByteCount($original) -ne 97101 -or (HashText $original) -cne '5da35f9753399d81a9e20804604a8504479e0966530ab1da6952446c4ff1949a' -or -not $original.EndsWith('}'+$lf)) {throw 'Normalized source differs'}
+          $snippet=@'
+          
+              #[test]
+              fn audited_scan_only_resident_nonresident_exact_metadata() {
+                  let (vol, geom, resident_payload, nonres_payload) = build_synthetic_ntfs_volume();
+                  let reader = SliceVolumeReader { data: &vol, geom };
+          
+                  let report = quick_scan_mft(&reader, "X", 100).expect("quick scan should succeed");
+                  assert_eq!(report.recoverable_count, 2);
+                  assert_eq!(report.partial_count, 1);
+                  assert_eq!(report.unrecoverable_count, 1);
+          
+                  let notes = report
+                      .files
+                      .iter()
+                      .find(|f| f.name == "notes.txt")
+                      .expect("notes.txt found");
+                  assert_eq!(notes.recoverability, Recoverability::Recoverable);
+                  assert!(notes.note_ar.contains("المحتوى الأساسي"));
+                  assert!(notes.note_ar.contains("ما اتقارنتش بالأصل"));
+                  assert_eq!(
+                      notes.original_path.as_deref(),
+                      Some(r"X:\Documents\notes.txt")
+                  );
+          
+                  let pdf = report
+                      .files
+                      .iter()
+                      .find(|f| f.name == "report.pdf")
+                      .expect("report.pdf found");
+                  assert_eq!(pdf.recoverability, Recoverability::Recoverable);
+                  let preview = signatures::preview_entry_summary(pdf);
+                  assert!(preview.contains("المحتوى الأساسي"));
+                  assert!(preview.contains("دليل الفحص"));
+                  assert!(preview.contains("ما اتقارنش بالأصل"));
+                  assert_eq!(
+                      pdf.original_path.as_deref(),
+                      Some(r"X:\Documents\report.pdf")
+                  );
+          
+                  // Read-only assertions on the existing synthetic scan result; no extraction.
+                  assert_eq!(notes.payload, PayloadLocation::Resident(resident_payload));
+                  assert_eq!(pdf.payload, PayloadLocation::DataRuns(vec![(20, 2)]));
+                  assert_eq!(pdf.size_bytes, nonres_payload.len() as u64);
+              }
+          
+              #[test]
+              fn audited_scan_only_fragmented_user_file_logical_runs() {
+                  let (mut vol, geom, _, _) = build_synthetic_ntfs_volume();
+                  let runs = [(48, 2), (22, 1), (57, 1)];
+                  let logical_size = 3 * TEST_CLUSTER + 137;
+          
+                  // Lay out distinct bytes in physical order; the second extent goes backwards.
+                  for (lcn, byte) in [(22, b'C'), (48, b'A'), (49, b'B'), (57, b'D')] {
+                      vol[lcn * TEST_CLUSTER..(lcn + 1) * TEST_CLUSTER].fill(byte);
+                  }
+                  vol[57 * TEST_CLUSTER + 137..58 * TEST_CLUSTER].fill(b'#');
+                  let record = make_mft_record(
+                      0,
+                      16,
+                      "fragmented.bin",
+                      None,
+                      Some((logical_size as u64, &runs)),
+                  );
+                  let offset = geom.mft_start_lcn as usize * TEST_CLUSTER + 21 * TEST_MFT_REC;
+                  vol[offset..offset + TEST_MFT_REC].copy_from_slice(&record);
+          
+                  let reader = SliceVolumeReader { data: &vol, geom };
+                  let report = quick_scan_mft(&reader, "X", 100).unwrap();
+                  let entry = report
+                      .files
+                      .iter()
+                      .find(|entry| entry.name == "fragmented.bin")
+                      .unwrap();
+                  assert_eq!(entry.payload, PayloadLocation::DataRuns(runs.to_vec()));
+                  assert_eq!(entry.recoverability, Recoverability::Recoverable);
+          
+                  assert_eq!(entry.size_bytes, logical_size as u64);
+                  assert_eq!(entry.mft_record, Some(21));
+                  assert_eq!(entry.original_path.as_deref(), Some(r"X:\Documents\fragmented.bin"));
+              }
+          '@
+          $snippet=$snippet.Replace($crlf,$lf)+$lf
+          if ($utf8.GetByteCount($snippet) -ne 3390 -or (HashText $snippet) -cne 'bccce650de7ad16223d7e81569f234783714dd9d4aaba208e2caa39987c9a903') {throw 'Exact extracted snippet differs'}
+          if ($snippet -match '(recover_entry_to_dir|recover_entry_from_drive|write_recovery_output|create_byte_backup|snapshot_folders_to_vault|File::|fs::|std::env|temp_dir|SystemTime|WindowsRawVolumeReader|scan_drive_quick|scan_drive_deep|open_readonly|DeviceIoControl|unsafe|PathBuf|Path::|create_dir|remove_file|write_all)' -or
+              ([regex]::Matches($snippet,'#\[test\]')).Count -ne 2) {throw 'Ephemeral scan-only static admission failed'}
+          $patched=$original.Substring(0,$original.Length-2)+$snippet+'}'+$lf
+          if ($utf8.GetByteCount($patched) -ne 100491 -or (HashText $patched) -cne 'a3f556ec601c84c4198337a54e03da68a2ca6512e275201cd2fb5966aa0cd411') {throw 'Patched fixture source hash not exact'}
+          Write-Output 'EPHEMERAL_SOURCE_AND_SNIPPET_SHA_VERIFIED'
+          try {
+            [IO.File]::WriteAllText($path,$patched,$utf8)
+            $paths=@(git diff --name-only)
+            if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -cne $repoPath) {throw 'Unexpected runner-only changes'}
+            $statistics=@(git diff --numstat)
+            if ($LASTEXITCODE -ne 0 -or $statistics.Count -ne 1 -or $statistics[0] -cnotmatch '^80\s+0\s+windows-fadda/crates/fadda-undelete/src/lib.rs$') {throw 'Runner test insertion not additive-only'}
+            $delta=@(git diff --no-ext-diff --unified=0 -- $relativePath)
+            if ($LASTEXITCODE -ne 0) {throw 'Cannot inspect exact runner diff'}
+            $add=@($delta | Where-Object {$_.StartsWith('+') -and -not $_.StartsWith('+++')} | ForEach-Object {$_.Substring(1)})
+            $expected=$snippet.Split([char]10)
+            if ($add.Count -ne ($expected.Count-1)) {throw 'Added line count differs'}
+            for ($i=0;$i -lt $add.Count;$i++) {if ($add[$i] -cne $expected[$i]) {throw 'Nonexact added source line'}}
+            Write-Output 'EPHEMERAL_EXACT_ADDITIVE_SOURCE_DIFF_BEGIN'
+            $delta | ForEach-Object {Write-Output $_}
+            Write-Output 'EPHEMERAL_EXACT_ADDITIVE_SOURCE_DIFF_END'
+            foreach ($name in @('tests::audited_scan_only_resident_nonresident_exact_metadata','tests::audited_scan_only_fragmented_user_file_logical_runs')) {
+              Write-Output "EPHEMERAL_SCAN_ONLY_BEGIN $name"
+              $out=@(cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1)
+              $code=$LASTEXITCODE
+              $out | ForEach-Object {Write-Output $_}
+              $joined=$out -join [Environment]::NewLine
+              if ($code -ne 0 -or $joined -notmatch 'running 1 test' -or $joined -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw 'Exact scan-only test not passed'}
+              Write-Output "EPHEMERAL_SCAN_ONLY_PASS $name"
+            }
+          } finally {
+            [IO.File]::WriteAllBytes($path,$originalBytes)
+            $restored=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($path))).ToLowerInvariant()
+            if ($restored -cne $rawHash -or @(git diff --name-only).Count -ne 0) {throw 'Runner source restoration not verified'}
+            Write-Output 'EPHEMERAL_ORIGINAL_SOURCE_RESTORED'
+          }
