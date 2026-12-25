@@ -1530,35 +1530,78 @@ mod archive_review_probe_contract {
                 f.request.operation = ProbeOperation::Restore;
             }
         );
-        case!(SelectionUnavailable, |f: &mut Fixture| f.request.selected_letter = 'H');
-        case!(SelectionUnavailable, |f: &mut Fixture| f.mapping.direct = false);
-        case!(SelectionUnavailable, |f: &mut Fixture| f.mapping.fixed_local = false);
+        case!(SelectionUnavailable, |f: &mut Fixture| f
+            .request
+            .selected_letter =
+            'H');
+        case!(SelectionUnavailable, |f: &mut Fixture| f.mapping.direct =
+            false);
+        case!(SelectionUnavailable, |f: &mut Fixture| f
+            .mapping
+            .fixed_local =
+            false);
         case!(VolumeUnverified, |f: &mut Fixture| f.mapping.before = None);
         case!(VolumeUnverified, |f: &mut Fixture| f.mapping.after = None);
-        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.after = Some(11));
-        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.windows_installation = None);
-        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.literal_c = None);
-        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.windows_installation = Some(10));
-        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.literal_c = Some(10));
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider = RoleProvider::Unavailable);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.after =
+            Some(11));
+        case!(VolumeUnverified, |f: &mut Fixture| f
+            .mapping
+            .windows_installation =
+            None);
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.literal_c =
+            None);
+        case!(VolumeUnverified, |f: &mut Fixture| f
+            .mapping
+            .windows_installation =
+            Some(10));
+        case!(VolumeUnverified, |f: &mut Fixture| f.mapping.literal_c =
+            Some(10));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider =
+            RoleProvider::Unavailable);
         case!(DataRoleUnverified, |f: &mut Fixture| {
             f.role.provider = RoleProvider::UnverifiedRemote;
         });
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.volume_matches = 0);
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.volume_matches = 2);
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.partition_associations = 0);
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.partition_associations = 2);
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider_device = Some(11));
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider_fs = None);
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.role_stable = false);
+        case!(DataRoleUnverified, |f: &mut Fixture| f
+            .role
+            .volume_matches =
+            0);
+        case!(DataRoleUnverified, |f: &mut Fixture| f
+            .role
+            .volume_matches =
+            2);
+        case!(DataRoleUnverified, |f: &mut Fixture| f
+            .role
+            .partition_associations =
+            0);
+        case!(DataRoleUnverified, |f: &mut Fixture| f
+            .role
+            .partition_associations =
+            2);
+        case!(DataRoleUnverified, |f: &mut Fixture| f
+            .role
+            .provider_device =
+            Some(11));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.provider_fs =
+            None);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.role_stable =
+            false);
         case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = None);
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Efi));
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Recovery));
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Msr));
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind = Some(PartitionKind::Ldm));
-        case!(DataRoleUnverified, |f: &mut Fixture| f.role.partition_before = None);
-        case!(ParentUnverified, |f: &mut Fixture| f.directories.root = None);
-        case!(ParentUnverified, |f: &mut Fixture| f.directories.parent = None);
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind =
+            Some(PartitionKind::Efi));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind =
+            Some(PartitionKind::Recovery));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind =
+            Some(PartitionKind::Msr));
+        case!(DataRoleUnverified, |f: &mut Fixture| f.role.kind =
+            Some(PartitionKind::Ldm));
+        case!(DataRoleUnverified, |f: &mut Fixture| f
+            .role
+            .partition_before =
+            None);
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.root =
+            None);
+        case!(ParentUnverified, |f: &mut Fixture| f.directories.parent =
+            None);
         case!(ParentUnverified, |f: &mut Fixture| {
             f.directories.root.as_mut().unwrap().filesystem = Some(FileSystem::Refs);
         });
@@ -1574,8 +1617,14 @@ mod archive_review_probe_contract {
         case!(ParentUnverified, |f: &mut Fixture| {
             f.directories.root.as_mut().unwrap().read_only_handle = false;
         });
-        case!(ParentUnverified, |f: &mut Fixture| f.directories.observed_parent_id = Some(999));
-        case!(ParentUnverified, |f: &mut Fixture| f.directories.observed_root_id = Some(999));
+        case!(ParentUnverified, |f: &mut Fixture| f
+            .directories
+            .observed_parent_id =
+            Some(999));
+        case!(ParentUnverified, |f: &mut Fixture| f
+            .directories
+            .observed_root_id =
+            Some(999));
         case!(ParentUnverified, |f: &mut Fixture| {
             f.directories.parent.as_mut().unwrap().held = false;
         });
@@ -1588,14 +1637,28 @@ mod archive_review_probe_contract {
         case!(ParentUnverified, |f: &mut Fixture| {
             f.directories.root.as_mut().unwrap().volume = Some(11);
         });
-        case!(ParentUnverified, |f: &mut Fixture| f.request.actual_scope = 2);
-        case!(ParentUnverified, |f: &mut Fixture| f.directories.complete_chain = false);
-        case!(ParentUnverified, |f: &mut Fixture| f.directories.ancestors_held = false);
-        case!(ParentUnverified, |f: &mut Fixture| f.request.exact_components = false);
-        case!(ParentUnverified, |f: &mut Fixture| f.request.within_deadline = false);
+        case!(ParentUnverified, |f: &mut Fixture| f.request.actual_scope =
+            2);
+        case!(ParentUnverified, |f: &mut Fixture| f
+            .directories
+            .complete_chain =
+            false);
+        case!(ParentUnverified, |f: &mut Fixture| f
+            .directories
+            .ancestors_held =
+            false);
+        case!(ParentUnverified, |f: &mut Fixture| f
+            .request
+            .exact_components =
+            false);
+        case!(ParentUnverified, |f: &mut Fixture| f
+            .request
+            .within_deadline =
+            false);
         for position in 0..BASE.role.flags.len() {
             for bad in [Some(true), None] {
-                case!(DataRoleUnverified, |f: &mut Fixture| f.role.flags[position] = bad);
+                case!(DataRoleUnverified, |f: &mut Fixture| f.role.flags
+                    [position] = bad);
             }
         }
         assert_eq!(cases, 59);
@@ -1622,8 +1685,12 @@ mod archive_review_probe_contract {
         }
         assert!(strict_source_binding(&BASE));
         cases += 1;
-        check!(false, |f: &mut Fixture| f.role.provider_bound_to_held_root = false);
-        check!(false, |f: &mut Fixture| f.role.provider_path_allowed = false);
+        check!(false, |f: &mut Fixture| f
+            .role
+            .provider_bound_to_held_root =
+            false);
+        check!(false, |f: &mut Fixture| f.role.provider_path_allowed =
+            false);
         check!(false, |f: &mut Fixture| {
             f.role.partition_before = None;
             f.role.partition_after = None;
@@ -1644,7 +1711,8 @@ mod archive_review_probe_contract {
             f.directories.expected_parent_id = Some(0);
             f.directories.observed_parent_id = Some(0);
         });
-        check!(false, |f: &mut Fixture| f.directories.observed_parent_id = Some(999));
+        check!(false, |f: &mut Fixture| f.directories.observed_parent_id =
+            Some(999));
         assert_eq!(cases, 9);
     }
 }
