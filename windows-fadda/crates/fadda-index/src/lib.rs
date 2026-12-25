@@ -303,6 +303,108 @@ impl PersistentIndex {
         Ok(())
     }
 
+    /// Test-only exact v6 buffer construction, without file write/flush/fsync.
+    /// Kept byte-for-byte with the pinned save_atomic prefix for pure attribution.
+    #[cfg(test)]
+    fn encode_index_for_pure_fixture(&self) -> Vec<u8> {
+        let order = self.topological_order();
+        let mut frn_to_idx: FxHashMap<u64, u32> =
+            FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
+        for (i, &frn) in order.iter().enumerate() {
+            frn_to_idx.insert(frn, i as u32);
+        }
+
+        let mut buf = Vec::with_capacity(64 + order.len() * 96);
+        buf.extend_from_slice(INDEX_MAGIC);
+        buf.extend_from_slice(&self.schema_version.to_le_bytes());
+        buf.extend_from_slice(&self.volume_serial.to_le_bytes());
+        buf.extend_from_slice(&self.usn_journal_id.to_le_bytes());
+        buf.extend_from_slice(&self.last_usn.to_le_bytes());
+        buf.extend_from_slice(&self.model_sha_prefix);
+        buf.push(self.base_scan_mode as u8);
+        buf.extend_from_slice(&self.mft_total_records.to_le_bytes());
+        buf.extend_from_slice(&(order.len() as u32).to_le_bytes());
+
+        for (i, &frn) in order.iter().enumerate() {
+            let n = &self.nodes[&frn];
+            let parent_idx = if n.parent_frn != n.frn {
+                match frn_to_idx.get(&n.parent_frn) {
+                    Some(&pidx) if (pidx as usize) < i && !n.name.is_empty() => pidx,
+                    _ => u32::MAX,
+                }
+            } else {
+                u32::MAX
+            };
+
+            buf.extend_from_slice(&n.frn.to_le_bytes());
+            buf.extend_from_slice(&n.parent_frn.to_le_bytes());
+            buf.extend_from_slice(&parent_idx.to_le_bytes());
+            buf.extend_from_slice(&n.own_bytes.to_le_bytes());
+            buf.extend_from_slice(&n.own_files.to_le_bytes());
+            buf.extend_from_slice(&n.subtree_bytes.to_le_bytes());
+            buf.extend_from_slice(&n.subtree_files.to_le_bytes());
+            buf.extend_from_slice(&n.newest_mtime_secs.to_le_bytes());
+            buf.extend_from_slice(&n.oldest_mtime_secs.to_le_bytes());
+
+            // Sparse ext_hist: 2-byte mask + only non-zero u32 buckets
+            let mut ext_mask: u16 = 0;
+            for (b, &cnt) in n.ext_hist.iter().enumerate() {
+                if cnt != 0 {
+                    ext_mask |= 1u16 << b;
+                }
+            }
+            buf.extend_from_slice(&ext_mask.to_le_bytes());
+            for &cnt in &n.ext_hist {
+                if cnt != 0 {
+                    buf.extend_from_slice(&cnt.to_le_bytes());
+                }
+            }
+
+            let has_cai = n
+                .cached_ai
+                .map(|c| (c.flags & CachedAiVerdict::FLAG_VALID) != 0)
+                .unwrap_or(false);
+            let flags = (if n.has_cache_tag {
+                NODE_FLAG_CACHE_TAG
+            } else {
+                0
+            }) | (if n.has_executables {
+                NODE_FLAG_EXECUTABLES
+            } else {
+                0
+            }) | (if has_cai { NODE_FLAG_HAS_CACHED_AI } else { 0 });
+            buf.push(flags);
+
+            if has_cai {
+                let cai = n.cached_ai.unwrap();
+                buf.extend_from_slice(&cai.mtime_secs.to_le_bytes());
+                buf.extend_from_slice(&cai.subtree_bytes.to_le_bytes());
+                buf.push(cai.top_class);
+                buf.push(cai.flags);
+                buf.extend_from_slice(&cai.junk_conf_bp.to_le_bytes());
+                buf.extend_from_slice(&cai.veto_conf_bp.to_le_bytes());
+                buf.extend_from_slice(&cai.top_conf_bp.to_le_bytes());
+            }
+
+            let nb = n.name.as_bytes();
+            let nlen = nb.len().min(u16::MAX as usize);
+            buf.extend_from_slice(&(nlen as u16).to_le_bytes());
+            buf.extend_from_slice(&nb[..nlen]);
+
+            if parent_idx == u32::MAX {
+                let pb = n.full_path.to_string_lossy();
+                let pbytes = pb.as_bytes();
+                let plen = pbytes.len().min(u16::MAX as usize);
+                buf.extend_from_slice(&(plen as u16).to_le_bytes());
+                buf.extend_from_slice(&pbytes[..plen]);
+            }
+        }
+
+        let checksum = crc32c(&buf);
+        buf.extend_from_slice(&checksum.to_le_bytes());
+        buf
+    }
+
     /// Load and verify magic, schema version, and CRC32C. Fails closed on ANY corruption.
     /// Uses zero-copy memory mapping (`MapViewOfFile`) on Windows with `fs::read` fallback.
     pub fn load_verified(path: &Path) -> Result<Self, String> {

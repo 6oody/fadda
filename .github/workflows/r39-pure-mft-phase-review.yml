@@ -1,0 +1,114 @@
+name: Reviewed pure MFT builder phase attribution
+
+on:
+  push:
+    branches:
+      - dot/fadda-pure-mft-phase-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  pure-mft-phases:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact baseline and test-only phase changes
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-pure-mft-phase-review-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed pure phase context refused'
+          }
+          $head=(& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not event-bound' }
+          $parent=(& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') {
+            throw 'Reviewed pure phase baseline changed'
+          }
+          $expected=@('.github/workflows/r39-pure-mft-phase-review.yml',
+              'windows-fadda/crates/fadda-index/src/mft.rs','windows-fadda/crates/fadda-index/src/lib.rs')
+          $changed=@(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unexpected changes outside pure attribution harness'
+          }
+          $mft=(& git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/mft.rs' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $mft -cne 'c0b48c8dfed62091bcff3df180da057acb29ac26') { throw 'Shared R39 MFT baseline changed' }
+          $idx=(& git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/lib.rs' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $idx -cne '9719b92c50032483976e9aec083d4d081c782d19') { throw 'Shared R39 index baseline changed' }
+          $lock=(& git rev-parse 'HEAD:windows-fadda/Cargo.lock' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $lock -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Pinned dependency lock changed' }
+          # Check the test-only serialization prefix against exact actual writer
+          # body before its first file operation, not a fabricated surrogate.
+          $lib=Get-Content -LiteralPath './crates/fadda-index/src/lib.rs' -Raw
+          $i=$lib.IndexOf('        let order = self.topological_order();',$lib.IndexOf('    pub fn save_atomic('))
+          $j=$lib.IndexOf('        let tmp = path.with_extension("db.tmp");',$i)
+          $prefix=$lib.Substring($i,$j-$i).TrimEnd()
+          $testStart=$lib.IndexOf('    fn encode_index_for_pure_fixture(')
+          $testEnd=$lib.IndexOf('    /// Load and verify magic',$testStart)
+          $testBody=$lib.Substring($testStart,$testEnd-$testStart)
+          if (-not $testBody.Contains($prefix,[StringComparison]::Ordinal) -or
+              $testBody.Contains('fs::',[StringComparison]::Ordinal)) {
+            throw 'Pure encoder differs from pinned no-IO writer prefix'
+          }
+
+      - name: Run exact fabricated MFT aggregate correctness test
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
+          $test='mft::tests::parses_synthetic_mft_tree_and_aggregates_subtrees'
+          $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --lib $test -- --exact --nocapture --test-threads=1 | Out-String)
+          $exit=$LASTEXITCODE
+          $out|Write-Output
+          if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+              -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+            throw 'Named fabricated aggregate did not pass'
+          }
+
+      - name: Measure exact bounded pure parser and MFT builder attribution
+        run: |
+          $ErrorActionPreference='Stop'
+          $test='mft::tests::r39_pure_mft_builder_phase_attribution'
+          $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --lib $test -- --exact --ignored --nocapture --test-threads=1 | Out-String)
+          $exit=$LASTEXITCODE
+          $out|Write-Output
+          if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored') { throw 'Pure phase test did not pass' }
+          $prefix='R39_PURE_MFT_PHASE_JSON='
+          $lines=@($out -split "\r?\n" | Where-Object { $_.Contains($prefix,[StringComparison]::Ordinal) })
+          if ($lines.Count -ne 1) { throw 'Pure phase receipt missing' }
+          $receipt=($lines[0].Substring($lines[0].IndexOf($prefix,[StringComparison]::Ordinal)+$prefix.Length)) | ConvertFrom-Json
+          if ($receipt.manifest_sha256 -cne '850ff373f0c1fd369a91540dfe48081b2867831c6ba679590c57968f76431a31' -or
+              $receipt.records -ne 278530 -or $receipt.input_bytes -ne 285214720 -or
+              $receipt.input_cap_bytes -ne 301989888 -or $receipt.batch_records -ne 4096 -or
+              $receipt.capacity_hint -ne 278784 -or $receipt.indexed_files -ne 262144 -or
+              $receipt.indexed_dirs -ne 16386 -or $receipt.indexed_logical_bytes -ne 268435456 -or
+              $receipt.indexed_allocated_bytes -ne 1073741824 -or $receipt.encoded_len -le 0 -or
+              $receipt.warmups -ne 1 -or $receipt.samples -ne 5 -or @($receipt.rows).Count -ne 5 -or
+              $receipt.all_expected_counts_bytes_paths_and_roundtrip_equal -ne $true) {
+            throw 'Pure phase receipt mismatched planned scope'
+          }
+          $names=@('reserve_ns','parse_owned_names_and_metadata_ns','ingest_ns','finish_total_ns',
+              'metadata_ns','directory_paths_ns','file_aggregation_ns','directory_emission_ns','subtree_rollup_ns',
+              'report_ns','finish_unattributed_ns','index_buffer_encode_ns')
+          foreach ($row in $receipt.rows) {
+            foreach ($name in $names) {
+              if ($null -eq $row.$name -or $row.$name -lt 0) { throw 'Pure phase receipt missing duration' }
+            }
+          }
+          Write-Output "R39_PURE_MFT_RUN_SHA=$env:GITHUB_SHA"
+          Write-Output "R39_PURE_MFT_RUN_IMAGE=$env:ImageOS/$env:ImageVersion"
+          Write-Output "R39_PURE_MFT_RUN_CPU=$([Environment]::GetEnvironmentVariable('PROCESSOR_IDENTIFIER'))"
+          Write-Output 'R39_PURE_MFT_PHASE_ATTRIBUTION_PASS'

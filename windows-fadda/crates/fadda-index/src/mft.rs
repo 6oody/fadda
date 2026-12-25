@@ -633,6 +633,31 @@ struct DirFileAccum {
     has_executables: bool,
 }
 
+// Test-only phase attribution. The normal build has no clock calls or state.
+#[cfg(test)]
+struct PureMftPhaseClock {
+    last: Option<(&'static str, std::time::Instant)>,
+    samples: Vec<(&'static str, u128)>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static PURE_MFT_PHASE_CLOCK: std::cell::RefCell<Option<PureMftPhaseClock>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn mark_pure_mft_phase(name: &'static str) {
+    PURE_MFT_PHASE_CLOCK.with(|slot| {
+        if let Some(clock) = slot.borrow_mut().as_mut() {
+            let now = std::time::Instant::now();
+            if let Some((previous, started)) = clock.last.replace((name, now)) {
+                clock.samples.push((previous, now.duration_since(started).as_nanos()));
+            }
+        }
+    });
+}
+
 impl MftIndexBuilder {
     pub fn new(root_prefix: &Path) -> Self {
         Self::with_capacity_hint(root_prefix, 1_000_000)
@@ -768,6 +793,8 @@ impl MftIndexBuilder {
         volume_used_bytes: u64,
         volume_free_bytes: u64,
     ) -> (PersistentIndex, ScanCompletenessReport) {
+        #[cfg(test)]
+        mark_pure_mft_phase("metadata");
         let mut idx = PersistentIndex::new(volume_serial, usn_journal_id, last_usn);
         idx.base_scan_mode = ScanMode::MftDirect;
         idx.mft_total_records = mft_total_records;
@@ -819,6 +846,8 @@ impl MftIndexBuilder {
             }
         }
 
+        #[cfg(test)]
+        mark_pure_mft_phase("directory_paths");
         // 2. Memoized directory path resolution from root (#5).
         //    Reparse-point directories (junctions/symlinks) are skipped to prevent loops/double-counting
         //    and counted explicitly in `reparse_junctions_skipped`.
@@ -886,6 +915,8 @@ impl MftIndexBuilder {
             }
         }
 
+        #[cfg(test)]
+        mark_pure_mft_phase("file_aggregation");
         // 3. Merge extension records into base files and accumulate per-directory stats + completeness counters.
         let mut file_stats: FxHashMap<u64, DirFileAccum> =
             FxHashMap::with_capacity_and_hasher(self.dirs.len(), Default::default());
@@ -1028,6 +1059,8 @@ impl MftIndexBuilder {
         crate::smart::compact_tracked_files(&mut tracked_files);
         idx.indexed_files = tracked_files;
 
+        #[cfg(test)]
+        mark_pure_mft_phase("directory_emission");
         // 4. Emit DirAggregate for every reachable directory and sum non-resident $INDEX_ALLOCATION
         //    Pre-size idx.nodes and move owned PathBuf/String out of `resolved` and `self.dirs`
         //    to eliminate ~440k heap clones on a 221k-directory volume.
@@ -1125,8 +1158,12 @@ impl MftIndexBuilder {
             );
         }
 
+        #[cfg(test)]
+        mark_pure_mft_phase("subtree_rollup");
         idx.recompute_subtrees();
 
+        #[cfg(test)]
+        mark_pure_mft_phase("report");
         let mut report = ScanCompletenessReport {
             scan_mode: ScanMode::MftDirect,
             base_index_mode: ScanMode::MftDirect,
@@ -1173,6 +1210,8 @@ impl MftIndexBuilder {
             volume_free_bytes,
         );
 
+        #[cfg(test)]
+        mark_pure_mft_phase("done");
         (idx, report)
     }
 
@@ -1867,6 +1906,306 @@ mod tests {
 
         rec[pos..pos + 4].copy_from_slice(&ATTR_END.to_le_bytes());
         rec
+    }
+
+    #[test]
+    #[ignore = "bounded pure in-memory MFT phase attribution; explicit opt-in only"]
+    fn r39_pure_mft_builder_phase_attribution() {
+        use std::fmt::Write as _;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const GROUPS: u64 = 16_384;
+        const FILES_PER_GROUP: u64 = 16;
+        const FILES: u64 = GROUPS * FILES_PER_GROUP;
+        const DIRS: u64 = GROUPS + 2;
+        const RECORDS: usize = (FILES + DIRS) as usize;
+        const RECORD_BYTES: usize = 1024;
+        const INPUT_CAP: usize = 288 * 1024 * 1024;
+        const BATCH: usize = 4096;
+        const CAPACITY_HINT: usize = 278_784;
+        const MTIME: u64 = 1_700_000_000;
+        const GROUP_BYTES: u64 = FILES_PER_GROUP * 1024;
+        const TOTAL_LOGICAL: u64 = FILES * 1024;
+        const TOTAL_ALLOCATED: u64 = FILES * 4096;
+        const MANIFEST_SHA256: &str =
+            "850ff373f0c1fd369a91540dfe48081b2867831c6ba679590c57968f76431a31";
+        const SAMPLES: usize = 5;
+        let fixture_bytes = RECORDS.checked_mul(RECORD_BYTES).expect("bounded fixture size");
+        assert_eq!(fixture_bytes, 285_214_720);
+        assert!(fixture_bytes <= INPUT_CAP);
+
+        // Only generated, already fixed-up records and a fictional root. No
+        // raw handles, external data, file paths to open, or actual disk I/O.
+        let root = Path::new("synthetic-root");
+        let root_frn = (5u64 << 48) | 5;
+        let synthetic_frn = (1u64 << 48) | 16;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(fixture_bytes)
+            .expect("bounded generated record buffer");
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(RECORDS).expect("bounded fixture IDs");
+        let mut manifest = String::new();
+        let mut push = |id: u64,
+                        parent: u64,
+                        seq: u16,
+                        parent_seq: u16,
+                        is_dir: bool,
+                        name: &str,
+                        logical: u64| {
+            let parent_frn = (u64::from(parent_seq) << 48) | parent;
+            let mut record =
+                make_synthetic_mft_record(seq, is_dir, parent_frn, name, logical, MTIME);
+            assert!(apply_usa_fixup(&mut record, 512));
+            assert_eq!(record.len(), RECORD_BYTES);
+            bytes.extend_from_slice(&record);
+            ids.push(id);
+            let kind = if is_dir { "D" } else { "F" };
+            let allocated = if is_dir { 0 } else { logical.div_ceil(4096) * 4096 };
+            writeln!(
+                &mut manifest,
+                "{id}|{parent}|{seq}|{parent_seq}|{kind}|{name}|{logical}|{allocated}|{MTIME}"
+            )
+            .unwrap();
+        };
+        push(5, 5, 5, 5, true, "root", 0);
+        push(16, 5, 1, 5, true, "synthetic", 0);
+        for group in 0..GROUPS {
+            push(17 + group, 16, 1, 1, true, &format!("group-{group:04}"), 0);
+        }
+        for group in 0..GROUPS {
+            for file in 0..FILES_PER_GROUP {
+                let id = 17 + GROUPS + group * FILES_PER_GROUP + file;
+                push(id, 17 + group, 1, 1, false, &format!("item-{file:02}.bin"), 1024);
+            }
+        }
+        drop(push);
+        assert_eq!(bytes.len(), fixture_bytes);
+        assert_eq!(ids.len(), RECORDS);
+        let manifest_digest = fadda_core::sha256_hex(manifest.as_bytes());
+        assert_eq!(manifest_digest, MANIFEST_SHA256);
+        drop(manifest);
+        // Digest generated immutable byte buffer outside measured phases.
+        let generated_record_sha256 = fadda_core::sha256_hex(&bytes);
+
+        // Independent expected index semantics; called outside all timers on
+        // both freshly built and decoded serialized index.
+        let verify_index = |index: &PersistentIndex| {
+            assert_eq!(index.nodes.len(), DIRS as usize);
+            assert_eq!(index.base_scan_mode, ScanMode::MftDirect);
+            assert_eq!(index.volume_serial, 0xAABB);
+            assert_eq!(index.usn_journal_id, 99);
+            assert_eq!(index.last_usn, 1234);
+            assert_eq!(index.mft_total_records, RECORDS as u64);
+            assert!(index.indexed_files.is_empty());
+            let root_node = &index.nodes[&root_frn];
+            let synthetic_node = &index.nodes[&synthetic_frn];
+            assert_eq!(root_node.name, "");
+            assert_eq!(root_node.parent_frn, root_frn);
+            assert_eq!(root_node.full_path.as_path(), root);
+            assert_eq!(synthetic_node.name, "synthetic");
+            assert_eq!(synthetic_node.parent_frn, root_frn);
+            let synthetic_path = root.join("synthetic");
+            assert_eq!(synthetic_node.full_path, synthetic_path);
+            for node in [root_node, synthetic_node] {
+                assert_eq!(node.own_files, 0);
+                assert_eq!(node.own_bytes, 0);
+                assert_eq!(node.subtree_files, FILES as u32);
+                assert_eq!(node.subtree_bytes, TOTAL_LOGICAL);
+            }
+            for group in 0..GROUPS {
+                let frn = (1u64 << 48) | (17 + group);
+                let node = &index.nodes[&frn];
+                let name = format!("group-{group:04}");
+                assert_eq!(node.parent_frn, synthetic_frn);
+                assert_eq!(node.name, name);
+                assert_eq!(node.full_path, synthetic_path.join(name));
+                assert_eq!(node.own_bytes, GROUP_BYTES);
+                assert_eq!(node.subtree_bytes, GROUP_BYTES);
+                assert_eq!(node.own_files, FILES_PER_GROUP as u32);
+                assert_eq!(node.subtree_files, FILES_PER_GROUP as u32);
+                assert_eq!(node.newest_mtime_secs, MTIME);
+                assert_eq!(node.oldest_mtime_secs, MTIME);
+                assert_eq!(node.ext_hist[0], FILES_PER_GROUP as u32);
+                assert!(node.ext_hist[1..].iter().all(|&n| n == 0));
+                assert!(!node.has_cache_tag && !node.has_executables && !node.dirty);
+                assert!(node.cached_ai.is_none());
+            }
+        };
+        struct Sample {
+            row: String,
+            encoded_sha256: String,
+            encoded_len: usize,
+            report_sha256: String,
+        }
+        let sample = || -> Sample {
+            let reserve_start = Instant::now();
+            let mut builder = MftIndexBuilder::with_capacity_hint(root, CAPACITY_HINT);
+            let reserve_ns = reserve_start.elapsed().as_nanos();
+
+            // Split parser/owned-name allocation from builder ingestion with
+            // bounded 4,096-kind batches; differs from production streaming,
+            // but avoids timing per record and avoids full parsed-record storage.
+            let mut parsed = Vec::with_capacity(BATCH);
+            let mut parse_ns = 0u128;
+            let mut ingest_ns = 0u128;
+            for (batch_index, id_batch) in ids.chunks(BATCH).enumerate() {
+                let offset = batch_index * BATCH * RECORD_BYTES;
+                let batch_bytes = &bytes[offset..offset + id_batch.len() * RECORD_BYTES];
+                let started = Instant::now();
+                for (id, record) in id_batch.iter().zip(batch_bytes.chunks_exact(RECORD_BYTES)) {
+                    parsed.push(parse_mft_record_full_with_cluster(
+                        black_box(record),
+                        *id,
+                        4096,
+                    ));
+                }
+                parse_ns += started.elapsed().as_nanos();
+                let started = Instant::now();
+                for kind in parsed.drain(..) {
+                    builder.ingest_kind(black_box(kind));
+                }
+                ingest_ns += started.elapsed().as_nanos();
+            }
+            assert!(parsed.is_empty());
+
+            PURE_MFT_PHASE_CLOCK.with(|slot| {
+                assert!(slot
+                    .borrow_mut()
+                    .replace(PureMftPhaseClock {
+                        last: None,
+                        samples: Vec::with_capacity(6),
+                    })
+                    .is_none());
+            });
+            let finish_start = Instant::now();
+            let (index, report) = builder.finish_with_report(
+                0xAABB,
+                99,
+                1234,
+                RECORDS as u64,
+                RECORDS as u64,
+                2 * TOTAL_ALLOCATED,
+                TOTAL_ALLOCATED,
+                TOTAL_ALLOCATED,
+            );
+            let finish_total_ns = finish_start.elapsed().as_nanos();
+            let clock = PURE_MFT_PHASE_CLOCK.with(|slot| slot.borrow_mut().take().unwrap());
+            assert_eq!(clock.last.unwrap().0, "done");
+            let labels: Vec<_> = clock.samples.iter().map(|&(name, _)| name).collect();
+            assert_eq!(
+                labels,
+                [
+                    "metadata",
+                    "directory_paths",
+                    "file_aggregation",
+                    "directory_emission",
+                    "subtree_rollup",
+                    "report"
+                ]
+            );
+            let parts: Vec<_> = clock.samples.iter().map(|&(_, ns)| ns).collect();
+            let phase_sum: u128 = parts.iter().sum();
+            assert!(phase_sum <= finish_total_ns);
+
+            // Pinned save_atomic byte-buffer prefix only; never open a file.
+            let encode_start = Instant::now();
+            let encoded = black_box(index.encode_index_for_pure_fixture());
+            let encode_ns = encode_start.elapsed().as_nanos();
+
+            // Exact counts/bytes/path/accounting and encoded CRC roundtrip
+            // outside timers. Repeated encoded/report digests must agree.
+            verify_index(&index);
+            assert_eq!(report.indexed_files, FILES);
+            assert_eq!(report.indexed_dirs, DIRS);
+            assert_eq!(report.indexed_logical_bytes, TOTAL_LOGICAL);
+            assert_eq!(report.indexed_allocated_bytes, TOTAL_ALLOCATED);
+            assert_eq!(report.mft_total_records, RECORDS as u64);
+            assert_eq!(report.mft_records_read, RECORDS as u64);
+            assert_eq!(report.mft_in_use_records, RECORDS as u64);
+            assert_eq!(report.mft_corrupt_or_bad_usa_records, 0);
+            assert_eq!(report.mft_unused_records, 0);
+            assert_eq!(report.mft_extension_records, 0);
+            assert_eq!(report.orphan_records_count, 0);
+            assert_eq!(report.reparse_junctions_skipped, 0);
+            assert_eq!(report.cloud_placeholders_skipped, 0);
+            assert_eq!(report.hardlink_extra_names_deduped, 0);
+            assert_eq!(report.ads_stream_count, 0);
+            assert_eq!(report.ads_bytes, 0);
+            let decoded = PersistentIndex::parse_verified_slice(&encoded).unwrap();
+            verify_index(&decoded);
+            let encoded_sha256 = fadda_core::sha256_hex(&encoded);
+            let report_sha256 = fadda_core::sha256_hex(report.to_json().as_bytes());
+            Sample {
+                row: format!(
+                    concat!(
+                        "{{\"reserve_ns\":{},\"parse_owned_names_and_metadata_ns\":{},",
+                        "\"ingest_ns\":{},\"finish_total_ns\":{},\"metadata_ns\":{},",
+                        "\"directory_paths_ns\":{},\"file_aggregation_ns\":{},",
+                        "\"directory_emission_ns\":{},\"subtree_rollup_ns\":{},",
+                        "\"report_ns\":{},\"finish_unattributed_ns\":{},",
+                        "\"index_buffer_encode_ns\":{}}}"
+                    ),
+                    reserve_ns,
+                    parse_ns,
+                    ingest_ns,
+                    finish_total_ns,
+                    parts[0],
+                    parts[1],
+                    parts[2],
+                    parts[3],
+                    parts[4],
+                    parts[5],
+                    finish_total_ns - phase_sum,
+                    encode_ns
+                ),
+                encoded_sha256,
+                encoded_len: encoded.len(),
+                report_sha256,
+            }
+        };
+
+        // One untimed cohort warmup (timers still collected but excluded),
+        // five fixed measured samples; no post hoc sample discard.
+        let warmup = sample();
+        let mut rows = Vec::with_capacity(SAMPLES);
+        for _ in 0..SAMPLES {
+            let measured = sample();
+            assert_eq!(measured.encoded_sha256, warmup.encoded_sha256);
+            assert_eq!(measured.encoded_len, warmup.encoded_len);
+            assert_eq!(measured.report_sha256, warmup.report_sha256);
+            rows.push(measured.row);
+        }
+        println!(
+            concat!(
+                "R39_PURE_MFT_PHASE_JSON={{\"manifest_sha256\":\"{}\",",
+                "\"generated_record_sha256\":\"{}\",\"records\":{},\"input_bytes\":{},",
+                "\"input_cap_bytes\":{},\"batch_records\":{},\"capacity_hint\":{},",
+                "\"indexed_files\":{},\"indexed_dirs\":{},\"indexed_logical_bytes\":{},",
+                "\"indexed_allocated_bytes\":{},\"encoded_sha256\":\"{}\",\"encoded_len\":{},",
+                "\"report_sha256\":\"{}\",\"warmups\":1,\"samples\":{},",
+                "\"all_expected_counts_bytes_paths_and_roundtrip_equal\":true,",
+                "\"scope\":\"fabricated fixed-up metadata, pure parser/build/encode, no raw read or file IO\",",
+                "\"rows\":[{}]}}"
+            ),
+            manifest_digest,
+            generated_record_sha256,
+            RECORDS,
+            fixture_bytes,
+            INPUT_CAP,
+            BATCH,
+            CAPACITY_HINT,
+            FILES,
+            DIRS,
+            TOTAL_LOGICAL,
+            TOTAL_ALLOCATED,
+            warmup.encoded_sha256,
+            warmup.encoded_len,
+            warmup.report_sha256,
+            SAMPLES,
+            rows.join(",")
+        );
     }
 
     fn make_extension_data_record(base_idx: u64, file_size: u64, alloc_size: u64) -> Vec<u8> {
