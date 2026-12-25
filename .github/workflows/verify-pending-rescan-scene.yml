@@ -1,4 +1,4 @@
-name: Frozen pending rescan scene freshness acceptance
+name: Pending rescan scene freshness and receipt regressions
 
 on:
   push:
@@ -40,17 +40,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
           rustc --version --verbose
           if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
-      - name: Execute frozen pure native pending-rescan scene
+      - name: Compile non-test UI
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = 'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current'
-          $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $name -- --exact --nocapture 2>&1)
-          $code = $LASTEXITCODE
-          $output | ForEach-Object { Write-Output $_ }
-          $log = $output -join "`n"
-          if ($log -notmatch '(?m)^running 1 test\s*$' -or $log -notmatch '(?m)^PENDING_RESCAN_ACCEPTANCE ') {
-            throw 'Frozen pending-rescan fixture did not execute'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test UI compile failed' }
+          Write-Output 'Verified non-test UI check'
+      - name: Execute only named pure scene and synthetic timing receipt regressions
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
           }
-          if ($code -ne 0) { throw 'Pending rescan freshness acceptance failed; preserve baseline' }
-          if ($log -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) { throw 'Missing exact pass' }
-          Write-Output "Verified exact test: $name"
+          Invoke-ExactTest 'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current'
+          Invoke-ExactTest 'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage'
+          Invoke-ExactTest 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup'
+          Invoke-ExactTest 'layout::tests::cleaner_surfaces_summary_notices_and_undo_only_when_quarantine_exists'
+          Invoke-ExactTest 'layout::tests::cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage'
+          Invoke-ExactTest 'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls'
+          Invoke-ExactTest 'layout::tests::smart_observation_only_result_explains_why_there_is_no_quarantine_action'
+          Invoke-ExactTest 'win_d2d::tests::first_review_timing_private_trace_boundaries'

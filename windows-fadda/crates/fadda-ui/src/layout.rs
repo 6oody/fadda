@@ -2292,9 +2292,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y += list_h + 14.0;
     }
 
-    // 2. Hero action card
+    // 2. Hero action card. A pending Analyze can retain an older receipt in
+    // state, but it must not present that receipt as current progress.
+    let analyze_pending = state.pending_clean_scan_drive().is_some();
     let mut extra_notices: Vec<(StatusTone, String)> = Vec::new();
-    if let Some(ref sum) = state.summary {
+    if let Some(sum) = state.summary.as_ref().filter(|_| !analyze_pending) {
         if sum.low_disk_notice_ar.is_some() {
             extra_notices.push((
                 StatusTone::Warning,
@@ -2486,7 +2488,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         UiAction::RunAnalyze,
     );
 
-    if !state.analyzed_items.is_empty()
+    if !analyze_pending
+        && !state.analyzed_items.is_empty()
         && state.pending_clean.is_none()
         && state.cleaner_subtab == CleanerSubTab::Safe
     {
@@ -2616,7 +2619,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     // 3. Explicit duplicate verification is available without running a disk scan.
     {
-        let smart_count = state.inventory.as_ref().map(|i| i.smart_findings.len());
+        let smart_count = state.inventory.as_ref().filter(|_| !analyze_pending)
+            .map(|i| i.smart_findings.len());
         let subbar = Rect::new(x, y, w, 46.0);
         b.card(subbar);
         let gap = 8.0;
@@ -2628,7 +2632,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
             let active = state.cleaner_subtab == *sub;
             let lbl = match sub {
-                CleanerSubTab::Safe if state.summary.is_some() => {
+                CleanerSubTab::Safe if !analyze_pending && state.summary.is_some() => {
                     format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
                 }
                 CleanerSubTab::Smart => smart_count.map_or_else(
@@ -2659,6 +2663,12 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     if state.cleaner_subtab == CleanerSubTab::Duplicates {
         return build_cleaner_duplicates_panel(b, state, x, y, w);
+    }
+
+    // Keep the independent Duplicate Review available, while old analysis
+    // rows and indexed totals are not shown as a new scan's result.
+    if analyze_pending {
+        return y;
     }
 
     if state.summary.is_some() && state.cleaner_subtab == CleanerSubTab::Smart {
