@@ -1,0 +1,151 @@
+name: RDP persistent bitmap Review gate and historical corpora
+on:
+  push:
+    branches: [dot/fadda-rdp-bitmap-review-only-20261225]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated snapshot
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'd5e91ef2489218837ca33885f087a4051129e66b') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'af1d4312fa001368d348647840a86c6499825f2d') { throw 'Proof source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Focused fixture pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs').Trim() -cne 'd975b2aa70a5db2e4b012e169acf2e3ed04455eb') { throw 'RDP focused fixture pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/third_evidence_frozen.rs').Trim() -cne 'f5ae3e91f6c22528a54039e92f6540ae4e5fe46d') { throw 'Frozen third corpus pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lexical_heldout.rs').Trim() -cne '0be0184529f5d1a9d8f62b15be93b55d323e90cc') { throw 'Frozen fourth corpus pin mismatch' }
+      - name: Exact installed MSVC toolchain and focused pure tests
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed compiler unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:RUSTC=$rustc
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Locked native compile failed' }
+          Write-Output 'RDP_BITMAP_NATIVE_CHECK_OK'
+          $tests=@(
+            'rdp_bitmap_review_regression::rdp_bitmap_same_path_cannot_prove_reconnect_retention_or_bandwidth_cost',
+            'rdp_bitmap_review_regression::rdp_bitmap_old_id_and_current_scope_refuse_mock_reverify_before_guard',
+            'rdp_bitmap_review_regression::rdp_bitmap_winning_scope_refuses_stale_prematch_and_preserves_vetoes',
+            'rdp_bitmap_review_regression::rdp_bitmap_unrelated_controls_and_earlier_rule_win_unchanged',
+            'rdp_bitmap_review_regression::rdp_bitmap_exact_winning_scope_copy_acknowledges_persistence_and_cost',
+            'cargo_cache_review_regression::cargo_download_same_path_cannot_prove_retention_or_offline_availability',
+            'cargo_cache_review_regression::cargo_download_old_id_and_current_scope_refuse_mock_reverify_before_guard',
+            'cargo_cache_review_regression::cargo_download_winning_scope_refuses_stale_prematch_and_preserves_vetoes',
+            'cargo_cache_review_regression::cargo_download_unrelated_controls_and_earlier_rule_win_unchanged',
+            'cargo_cache_review_regression::cargo_download_exact_legacy_winning_scope_copy_acknowledges_offline_retention',
+            'tests::reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag',
+            'tests::browser_http_and_gpu_cache_rules_keep_their_existing_ids',
+            'gpucache_review_regression::gpucache_unrelated_rule_controls_and_prior_review_fences_remain'
+          )
+          $passed=0
+          $failed=0
+          foreach($name in $tests) {
+            $output=@(& $cargo test --locked --target x86_64-pc-windows-msvc -p fadda-proof --lib $name -- --exact --nocapture 2>&1)
+            $code=$LASTEXITCODE
+            $output | Write-Output
+            $str=$output | Out-String
+            $nonzero=($str -match 'running 1 test')
+            if ($code -eq 0 -and $nonzero -and $str -match '1 passed; 0 failed;') {
+              $passed+=1
+              Write-Output "RDP_BITMAP_SELECTOR_OK $name"
+            } else {
+              $failed+=1
+              Write-Output "RDP_BITMAP_SELECTOR_RED $name code=$code nonzero=$nonzero"
+            }
+          }
+          Write-Output "RDP_BITMAP_TEST_CENSUS passed=$passed failed=$failed required=13"
+          if ($passed+$failed -ne 13 -or $failed -ne 0) { throw 'One or more exact selectors failed; preserve red' }
+  frozen:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated snapshot
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'd5e91ef2489218837ca33885f087a4051129e66b') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'af1d4312fa001368d348647840a86c6499825f2d') { throw 'Proof source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Focused fixture pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs').Trim() -cne 'd975b2aa70a5db2e4b012e169acf2e3ed04455eb') { throw 'RDP focused fixture pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/third_evidence_frozen.rs').Trim() -cne 'f5ae3e91f6c22528a54039e92f6540ae4e5fe46d') { throw 'Frozen third corpus pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lexical_heldout.rs').Trim() -cne '0be0184529f5d1a9d8f62b15be93b55d323e90cc') { throw 'Frozen fourth corpus pin mismatch' }
+      - name: Exact installed MSVC toolchain and unchanged labeled corpora
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed compiler unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:RUSTC=$rustc
+          $env:CARGO_TERM_COLOR='never'
+          $tests=@(
+            'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations',
+            'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations',
+            'third_evidence_frozen::synthetic_cleanup_third_evidence_corpus_has_no_unsafe_safe',
+            'lexical_heldout::fourth_predeclared_lexical_groundtruth'
+          )
+          $passed=0
+          $failed=0
+          foreach($name in $tests) {
+            $output=@(& $cargo test --locked --target x86_64-pc-windows-msvc -p fadda-proof --lib $name -- --exact --nocapture 2>&1)
+            $code=$LASTEXITCODE
+            $output | Write-Output
+            $str=$output | Out-String
+            $nonzero=($str -match 'running 1 test')
+            if ($code -eq 0 -and $nonzero -and $str -match '1 passed; 0 failed;') {
+              $passed+=1
+              Write-Output "RDP_BITMAP_SELECTOR_OK $name"
+            } else {
+              $failed+=1
+              Write-Output "RDP_BITMAP_SELECTOR_RED $name code=$code nonzero=$nonzero"
+            }
+          }
+          Write-Output "RDP_BITMAP_TEST_CENSUS passed=$passed failed=$failed required=4"
+          if ($passed+$failed -ne 4 -or $failed -ne 0) { throw 'One or more exact selectors failed; preserve red' }
