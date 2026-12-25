@@ -590,7 +590,7 @@ impl PersistentIndex {
             std::time::Instant::now()
         });
         smart::compact_tracked_files(&mut stats.tracked_files);
-        idx.indexed_files = stats.tracked_files;
+        idx.indexed_files = std::mem::take(&mut stats.tracked_files);
         idx.recompute_subtrees();
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         if let Some(mut probe) = stats.ci_profile.take() {
@@ -613,32 +613,14 @@ impl PersistentIndex {
             eff_scan
         };
 
-        let mut report = ScanCompletenessReport {
-            scan_mode: ScanMode::WalkFallback,
-            base_index_mode: ScanMode::WalkFallback,
-            filesystem_type: fs_type,
-            target_root: root.to_string_lossy().into_owned(),
+        let mut report = walk_observed_report(
+            &stats,
+            fs_type,
+            root.to_string_lossy().into_owned(),
             mft_fallback_reason,
-            timestamp_unix: 0,
-            index_schema_version: idx.schema_version,
-            index_db_bytes: 0,
-            indexed_dirs: idx.nodes.len() as u64,
-            indexed_files: stats.indexed_files,
-            indexed_logical_bytes: stats.indexed_logical_bytes,
-            indexed_allocated_bytes: 0,
-            ntfs_metadata_files: 0,
-            ntfs_metadata: Default::default(),
-            reparse_junctions_skipped: stats.reparse_junctions_skipped,
-            cloud_placeholders_skipped: stats.cloud_placeholders_skipped,
-            cloud_placeholder_logical_bytes: stats.cloud_placeholder_logical_bytes,
-            hardlink_extra_names_deduped: stats.hardlink_extra_names_deduped,
-            permission_denied_dirs: stats.permission_denied_dirs,
-            walk_directory_iteration_errors: Some(stats.directory_iteration_errors),
-            pagefile_bytes: stats.pagefile_bytes,
-            hiberfil_bytes: stats.hiberfil_bytes,
-            swapfile_bytes: stats.swapfile_bytes,
-            ..Default::default()
-        };
+            idx.schema_version,
+            idx.nodes.len() as u64,
+        );
         report.record_volume_baselines_detailed(
             eff_scan.sampling_method,
             eff_scan.total_bytes,
@@ -1234,6 +1216,43 @@ struct WalkStats {
     ci_profile: Option<ci_walk_profile::WalkTiming>,
 }
 
+// Pure report construction from the observed Walk counters.
+fn walk_observed_report(
+    stats: &WalkStats,
+    filesystem_type: String,
+    target_root: String,
+    mft_fallback_reason: Option<String>,
+    index_schema_version: u32,
+    indexed_dirs: u64,
+) -> ScanCompletenessReport {
+    ScanCompletenessReport {
+        scan_mode: ScanMode::WalkFallback,
+        base_index_mode: ScanMode::WalkFallback,
+        filesystem_type,
+        target_root,
+        mft_fallback_reason,
+        timestamp_unix: 0,
+        index_schema_version,
+        index_db_bytes: 0,
+        indexed_dirs,
+        indexed_files: stats.indexed_files,
+        indexed_logical_bytes: stats.indexed_logical_bytes,
+        indexed_allocated_bytes: 0,
+        ntfs_metadata_files: 0,
+        ntfs_metadata: Default::default(),
+        reparse_junctions_skipped: stats.reparse_junctions_skipped,
+        cloud_placeholders_skipped: stats.cloud_placeholders_skipped,
+        cloud_placeholder_logical_bytes: stats.cloud_placeholder_logical_bytes,
+        hardlink_extra_names_deduped: stats.hardlink_extra_names_deduped,
+        permission_denied_dirs: stats.permission_denied_dirs,
+        walk_directory_iteration_errors: Some(stats.directory_iteration_errors),
+        pagefile_bytes: stats.pagefile_bytes,
+        hiberfil_bytes: stats.hiberfil_bytes,
+        swapfile_bytes: stats.swapfile_bytes,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 impl WalkStats {
     fn witnessed_accepted_file(&mut self, path: &Path, logical_len: u64) {
@@ -1257,6 +1276,22 @@ fn observed_walk_entry<T>(entry: io::Result<T>, stats: &mut Option<&mut WalkStat
             if let Some(st) = stats.as_deref_mut() {
                 st.directory_iteration_errors = st.directory_iteration_errors.saturating_add(1);
                 #[cfg(test)]
+                st.witnessed_input_errors(1);
+            }
+            None
+        }
+    }
+}
+
+// Preserve existing acceptance and witness behavior; the pure result seam
+// allows testing an unavailable entry without an actual metadata lookup.
+#[inline]
+fn observed_walk_metadata<T>(result: io::Result<T>, _stats: &mut Option<&mut WalkStats>) -> Option<T> {
+    match result {
+        Ok(entry) => Some(entry),
+        Err(_) => {
+            #[cfg(test)]
+            if let Some(st) = _stats.as_deref_mut() {
                 st.witnessed_input_errors(1);
             }
             None
@@ -1426,20 +1461,14 @@ fn stat_single_dir_tracked(
         let meta = if single.is_some() {
             None
         } else {
-            let meta = match ci_measure_walk!(
+            let result = ci_measure_walk!(
                 stats.as_deref_mut(),
                 path_metadata,
                 ci_walk_profile::FILE_SAMPLE_STRIDE,
                 fs::symlink_metadata(&open_child)
-            ) {
-                Ok(m) => m,
-                Err(_) => {
-                    #[cfg(test)]
-                    if let Some(st) = stats.as_deref_mut() {
-                        st.witnessed_input_errors(1);
-                    }
-                    continue;
-                }
+            );
+            let Some(meta) = observed_walk_metadata(result, &mut stats) else {
+                continue;
             };
             if is_cloud_placeholder_meta(&meta) {
                 if let Some(st) = stats.as_deref_mut() {
@@ -1753,6 +1782,53 @@ fn projected_regular(info: ByHandleFileInfo, expected_volume: u32) -> Option<Reg
 mod tests {
     use super::*;
     use fadda_core::{AiSuggestion, FolderClass};
+
+
+    #[test]
+    fn frozen_walk_metadata_failure_is_not_successful_empty_root() {
+        let empty = WalkStats::default();
+        let mut unavailable = WalkStats::default();
+        let mut success_control = WalkStats::default();
+        assert_eq!(observed_walk_metadata(Ok(42u64), &mut Some(&mut success_control)), Some(42));
+        assert_eq!(observed_walk_metadata::<u64>(
+            Err(io::ErrorKind::PermissionDenied.into()), &mut Some(&mut unavailable)), None);
+
+        let make = |stats: &WalkStats| {
+            let mut rep = walk_observed_report(stats, "exFAT".into(), "synthetic-root".into(),
+                None, INDEX_SCHEMA_VERSION, 1);
+            rep.record_volume_baselines(8192, 4096, 4096, 4096, 4096);
+            rep
+        };
+        let clean = make(&empty);
+        let failure = make(&unavailable);
+        assert_eq!(clean.indexed_dirs, 1);
+        assert_eq!(failure.indexed_dirs, 1);
+        assert_eq!(clean.indexed_files, 0);
+        assert_eq!(failure.indexed_files, 0);
+        assert_eq!(clean.indexed_logical_bytes, 0);
+        assert_eq!(failure.indexed_logical_bytes, 0);
+        assert_eq!(failure.permission_denied_dirs, 0);
+        assert_eq!(failure.walk_directory_iteration_errors, Some(0));
+        let clean_status = clean.arabic_status_line();
+        let failure = ScanCompletenessReport::from_json(&failure.to_json()).unwrap();
+        let fault_status = failure.arabic_status_line();
+        let cli = failure.format_cli_report();
+        let cli_walk: Vec<_> = cli.lines().filter(|line| line.contains("Walk directory iteration errors")
+            || line.contains("Walk entry metadata errors") || line.contains("Allocation basis")).collect();
+        println!("WALK_METADATA_FROZEN clean={clean_status:?} fault={fault_status:?} cli={cli_walk:?}");
+        println!("WALK_METADATA_ACCEPTANCE empty_partial={} fault_partial={} cli_partial={} fault_ratio={}",
+            clean_status.starts_with("فحص جزئي"), fault_status.starts_with("فحص جزئي"),
+            cli.contains("walk coverage is partial"), fault_status.contains('%'));
+        assert!(!clean_status.starts_with("فحص جزئي"));
+        assert!(clean_status.contains("0 ملف"));
+        assert!(clean_status.contains("التخصيص غير مقاس"));
+        assert!(fault_status.starts_with("فحص جزئي"), "entry metadata failure not accounted");
+        assert!(fault_status.contains("ملفات مرصودة: 0"));
+        assert!(fault_status.contains("التخصيص غير مقاس"));
+        assert!(!fault_status.contains('%'));
+        assert!(cli.contains("walk coverage is partial"));
+        assert!(cli.contains("Allocation basis: unavailable"));
+    }
 
     #[test]
     fn walk_iteration_error_preserves_observed_entries_and_not_open_failure_count() {
