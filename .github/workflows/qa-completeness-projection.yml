@@ -1,0 +1,46 @@
+name: QA completeness projection (synthetic only)
+
+on:
+  push:
+    branches:
+      - "dot/fadda-completeness-share-review-20261225"
+
+permissions:
+  contents: read
+
+jobs:
+  projection:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Verify pinned native Windows target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = rustc -vV
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') {
+            throw 'Expected the native x64 Windows MSVC host'
+          }
+          cargo -V
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to identify Cargo' }
+      - name: Run five pure canonical projection tests
+        run: cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc completeness_share::tests::
+      - name: Check existing completeness serializer and walk count regressions
+        shell: pwsh
+        run: |
+          cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc types::tests::completeness_report_json_roundtrip_and_baseline_drift -- --exact
+          if ($LASTEXITCODE -ne 0) { throw 'Existing serializer regression failed' }
+          cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc types::tests::walk_iteration_error_receipts_distinguish_unknown_zero_and_partial -- --exact
+          if ($LASTEXITCODE -ne 0) { throw 'Existing walk count regression failed' }
+      - name: Compile-check native CLI without invoking it
+        run: cargo check --locked -p fadda-cli --bin fadda --target x86_64-pc-windows-msvc
