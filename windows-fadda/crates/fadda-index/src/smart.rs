@@ -1433,3 +1433,7 @@ mod tests {
             .any(|f| f.category == SmartFileCategory::LogOrDump));
     }
 }
+
+#[cfg(test)]
+#[path = "smart_top120_synthetic_release.rs"]
+mod smart_top120_synthetic_release;
