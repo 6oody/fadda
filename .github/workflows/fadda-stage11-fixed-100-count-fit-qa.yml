@@ -1,0 +1,118 @@
+name: Stage11 standalone fixed 100 percent count-fit precheck
+on:
+  push:
+    branches: ["dot/fadda-stage11-fixed-100-count-fit-qa-20261225"]
+permissions:
+  contents: read
+jobs:
+  fixed-label-precheck:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify exact isolated snapshot and unchanged source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only 'b9096cc6fd66743b8689fe4a1f0eb93aaf43728a' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage11_fixed_100_count_fit_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage11-fixed-100-count-fit-qa.yml') { throw 'Unexpected product or prior fixture diff' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '97072891cb76769f7d69a8542b17875ddaeab859') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source/fixture pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs').Trim() -cne '20f15d635bab4105d2d066585f4e98988a8b2c18') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs' }
+          if ((git rev-parse 'HEAD:.github/workflows/fadda-stage11-selected-subtab-role-review.yml').Trim() -cne 'd1d7c948ea81ecde26d9da40d0a81e085cd9526d') { throw 'Source/fixture pin mismatch: .github/workflows/fadda-stage11-selected-subtab-role-review.yml' }
+      - name: Select exact official Rust x64 MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Exact native synthetic label domains and prior product scene regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TERM_COLOR = 'never'
+          $groups = @(
+            @{ Filter = 'stage11_actual_source_fixed_label_geometry_and_static_fit'; Harness = 'stage11_fixed_100_count_fit_qa' },
+            @{ Filter = 'stage11_actual_fixed_100_finite_count_domains_and_fallback'; Harness = 'stage11_fixed_100_count_fit_qa' },
+            @{ Filter = 'stage11_selected_subtab_actual_role_and_invariance_receipt'; Harness = 'stage11_selected_subtab_role_qa' },
+            @{ Filter = 'layout::tests::compact_transfer_marks_open_archive_without_marking_focused_receive_active' },
+            @{ Filter = 'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen' }
+          )
+          $total = 0
+          foreach ($group in $groups) {
+            $arguments = @('test','--locked','-p','fadda-ui')
+            if ($group.Harness) { $arguments += @('--test',$group.Harness) } else { $arguments += '--lib' }
+            $arguments += @('--target','x86_64-pc-windows-msvc',$group.Filter,'--','--exact','--nocapture')
+            $output = & cargo @arguments 2>&1
+            $exitCode = $LASTEXITCODE
+            $summary = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^test result: ok\.\s+1 passed; 0 failed; 0 ignored;' })
+            if ($exitCode -ne 0 -or $summary.Count -ne 1) {
+              $output | Write-Output
+              throw "Selected fit test failed or count differs: $($group.Filter)"
+            }
+            foreach ($line in $output) {
+              if ([string]$line -match '^STAGE11_(FIXED_|ROLE_SCENES_PASS)') { Write-Output ([string]$line) }
+            }
+            $total += 1
+            Write-Output ("RECEIPT {0}: 1 passed; 0 failed; 0 ignored" -f $group.Filter)
+          }
+          if ($total -ne 5) { throw "Expected 5 tests; observed $total" }
+          Write-Output "SELECTED_TEST_RECEIPT: $total passed; 0 failed; 0 ignored"
+  format:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify exact isolated snapshot and unchanged source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only 'b9096cc6fd66743b8689fe4a1f0eb93aaf43728a' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/stage11_fixed_100_count_fit_qa.rs' -or $paths -notcontains '.github/workflows/fadda-stage11-fixed-100-count-fit-qa.yml') { throw 'Unexpected product or prior fixture diff' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '97072891cb76769f7d69a8542b17875ddaeab859') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source/fixture pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs').Trim() -cne '20f15d635bab4105d2d066585f4e98988a8b2c18') { throw 'Source/fixture pin mismatch: windows-fadda/crates/fadda-ui/tests/stage11_selected_subtab_role_qa.rs' }
+          if ((git rev-parse 'HEAD:.github/workflows/fadda-stage11-selected-subtab-role-review.yml').Trim() -cne 'd1d7c948ea81ecde26d9da40d0a81e085cd9526d') { throw 'Source/fixture pin mismatch: .github/workflows/fadda-stage11-selected-subtab-role-review.yml' }
+      - name: Select exact official Rust x64 MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Check formatting of the new standalone fixture only
+        shell: pwsh
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-ui/tests/stage11_fixed_100_count_fit_qa.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting difference' }
