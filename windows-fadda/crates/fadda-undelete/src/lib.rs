@@ -905,11 +905,7 @@ fn png_container_boundary(cluster: &[u8], max_cap: u64) -> Option<u64> {
             }
             b"IEND" => {
                 let (color, _) = header?;
-                return if length == 0
-                    && saw_idat
-                    && nonempty_idat
-                    && (color != 3 || saw_palette)
-                {
+                return if length == 0 && saw_idat && nonempty_idat && (color != 3 || saw_palette) {
                     u64::try_from(end).ok()
                 } else {
                     None
@@ -3212,11 +3208,17 @@ mod tests {
                     if sig.ext == "png"
                         && sig.estimated_size == expected_len
                         && sha256_hex(&bytes[..sig.estimated_size as usize]) == expected_sha => {}
-                Some(sig) => mismatches.push(format!("{label}: {} length {} vs {expected_len}", sig.ext, sig.estimated_size)),
+                Some(sig) => mismatches.push(format!(
+                    "{label}: {} length {} vs {expected_len}",
+                    sig.ext, sig.estimated_size
+                )),
                 None => mismatches.push(format!("{label}: missing expected {expected_len}")),
             }
         }
-        assert!(mismatches.is_empty(), "PNG_POSITIVE_BOUNDARY: {mismatches:?}");
+        assert!(
+            mismatches.is_empty(),
+            "PNG_POSITIVE_BOUNDARY: {mismatches:?}"
+        );
     }
 
     #[test]
@@ -3383,10 +3385,16 @@ mod tests {
         for (label, hex, len, fill, cap) in cases {
             let bytes = png_test_cluster(hex, len, fill);
             if let Some(sig) = detect_cluster_signature(&bytes, cap) {
-                incorrectly_offered.push(format!("{label}: {} length {}", sig.ext, sig.estimated_size));
+                incorrectly_offered.push(format!(
+                    "{label}: {} length {}",
+                    sig.ext, sig.estimated_size
+                ));
             }
         }
-        assert!(incorrectly_offered.is_empty(), "PNG_NEGATIVE_BOUNDARY: {incorrectly_offered:?}");
+        assert!(
+            incorrectly_offered.is_empty(),
+            "PNG_NEGATIVE_BOUNDARY: {incorrectly_offered:?}"
+        );
     }
 
     #[test]
@@ -3459,13 +3467,26 @@ mod tests {
         let (mut volume, geom, _, _) = build_synthetic_ntfs_volume();
         // Pure memory fixture: put malformed zlib in a known free cluster.
         volume[42 * TEST_CLUSTER..43 * TEST_CLUSTER].copy_from_slice(&bytes);
-        let reader = SliceVolumeReader { data: &volume, geom };
+        let reader = SliceVolumeReader {
+            data: &volume,
+            geom,
+        };
         let report = deep_scan_carve(&reader, "X", 64, 100).unwrap();
-        let row = report.files.iter().find(|row| row.id == "carve-X-42").unwrap();
+        let row = report
+            .files
+            .iter()
+            .find(|row| row.id == "carve-X-42")
+            .unwrap();
         // This models and documents CURRENT known admission limitation.
         assert_eq!(row.recoverability, Recoverability::Recoverable);
         assert_eq!(row.original_path, None);
-        assert_eq!(row.payload, PayloadLocation::CarvedSpan { cluster_offset: 42, byte_length: 61 });
+        assert_eq!(
+            row.payload,
+            PayloadLocation::CarvedSpan {
+                cluster_offset: 42,
+                byte_length: 61
+            }
+        );
         let admission_only = with_recovery_admission(row, Path::new(r"G:\Synthetic"), |_, _| Ok(1));
         assert_eq!(admission_only.unwrap(), 1); // closure only; no read or save
     }
@@ -3487,21 +3508,55 @@ mod tests {
         volume[25 * TEST_CLUSTER..26 * TEST_CLUSTER].copy_from_slice(&good);
         volume[42 * TEST_CLUSTER..43 * TEST_CLUSTER].copy_from_slice(&good);
         volume[43 * TEST_CLUSTER..44 * TEST_CLUSTER].copy_from_slice(&bad);
-        let reader = MftAuditReader { data: &volume, geom, reads: Default::default() };
+        let reader = MftAuditReader {
+            data: &volume,
+            geom,
+            reads: Default::default(),
+        };
         let report = deep_scan_carve(&reader, "X", 64, 100).unwrap();
-        let png: Vec<_> = report.files.iter().filter(|row| row.extension == "png").collect();
-        let observed: Vec<_> = png.iter().map(|row| (row.id.as_str(), row.size_bytes)).collect();
+        let png: Vec<_> = report
+            .files
+            .iter()
+            .filter(|row| row.extension == "png")
+            .collect();
+        let observed: Vec<_> = png
+            .iter()
+            .map(|row| (row.id.as_str(), row.size_bytes))
+            .collect();
         assert_eq!(observed, vec![("carve-X-42", 108)], "PNG_SCAN_BOUNDARY");
         let row = png[0];
-        assert_eq!(row.payload, PayloadLocation::CarvedSpan { cluster_offset: 42, byte_length: 108 });
+        assert_eq!(
+            row.payload,
+            PayloadLocation::CarvedSpan {
+                cluster_offset: 42,
+                byte_length: 108
+            }
+        );
         assert_eq!(row.original_path, None);
         assert_eq!(row.total_clusters, 1);
         assert_eq!(report.records_or_clusters_scanned, 64);
-        assert_eq!(sha256_hex(&good[..108]), "c2bdd320db529875ae0805be801e36127c6ec943914add5e018f589f07a431cd");
+        assert_eq!(
+            sha256_hex(&good[..108]),
+            "c2bdd320db529875ae0805be801e36127c6ec943914add5e018f589f07a431cd"
+        );
         let reads = reader.reads.borrow();
-        assert!(!reads.iter().any(|&(off, _)| off == (25 * TEST_CLUSTER) as u64));
-        assert_eq!(reads.iter().filter(|&&(off, len)| off == (42 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER).count(), 1);
-        assert_eq!(reads.iter().filter(|&&(off, len)| off == (43 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER).count(), 1);
+        assert!(!reads
+            .iter()
+            .any(|&(off, _)| off == (25 * TEST_CLUSTER) as u64));
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|&&(off, len)| off == (42 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER)
+                .count(),
+            1
+        );
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|&&(off, len)| off == (43 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -3512,7 +3567,10 @@ mod tests {
                     "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000006504c5445ff000000ff00d2",
                     "87ef710000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
                 ));
-        assert_eq!(sha256_hex(&good), "d3ea7bc307dccf19a8662ea0a5bb6b21f466f2c9413ea1c9f360d23cf2f4503a");
+        assert_eq!(
+            sha256_hex(&good),
+            "d3ea7bc307dccf19a8662ea0a5bb6b21f466f2c9413ea1c9f360d23cf2f4503a"
+        );
         let matched = detect_cluster_signature(&good, good.len() as u64).unwrap();
         assert_eq!(matched.estimated_size, 88);
         let negatives = [

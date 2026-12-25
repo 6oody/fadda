@@ -18,10 +18,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify exact parent and PNG-only source scope
+      - name: Verify exact parent and formatter-only source scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '87a5baca30b63c374ec2c8fd83ee22e25ff253ec') {throw 'Wrong exact parent'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4d566c12eb9e72a46f7a74b81bb35d19eb5367b8') {throw 'Wrong exact parent'}
           $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','.github/workflows/fadda-deep-png-structure-pure.yml')
           $changed=@(git diff --name-only HEAD^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected scope'}
