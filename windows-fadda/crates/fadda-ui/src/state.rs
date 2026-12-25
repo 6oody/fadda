@@ -3,6 +3,10 @@
 //! All disk, MFT, USN, registry, move, and undelete work runs on a dedicated worker thread
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
+pub use crate::archive_source_review::{
+    ArchiveSourcePathIssue, ArchiveSourcePathObservation, ArchiveSourcePaths,
+};
+use crate::archive_source_review::{unresolved_rows, ArchiveSourcePathReview};
 use crate::batch_scan::ScanCancel;
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
@@ -610,6 +614,9 @@ pub enum WorkerCmd {
     },
     // Phase 2: Transfer suite commands
     LoadTransferHub,
+    ReviewArchiveSourcePaths {
+        request_id: u64,
+    },
     CreatePersonalBackup(String),
     RestoreBackup {
         archive_path: PathBuf,
@@ -713,6 +720,10 @@ pub enum WorkerEvent {
         backups: Vec<BackupArchiveSummary>,
         keys: Vec<DiscoveredProductKey>,
     },
+    ArchiveSourcePathsReviewed {
+        request_id: u64,
+        rows: ArchiveSourcePaths,
+    },
     BackupDone {
         result: Result<BackupOutcome, String>,
         backups: Vec<BackupArchiveSummary>,
@@ -785,7 +796,7 @@ pub fn spawn_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, false, |event, _, _| event, None)
+    spawn_worker_with(backend, notify_ui, false, |event, _, _| event, None, None)
 }
 
 // Counted restore details stay coupled to their exact event without changing
@@ -826,6 +837,7 @@ where
             }
         },
         Some(DesktopWorkerMessage::InventoryReturned),
+        Some(crate::archive_source_review::observe_native_archive_source_paths),
     )
 }
 
@@ -835,6 +847,7 @@ fn spawn_worker_with<F, T, Pack>(
     include_write_prefix: bool,
     pack: Pack,
     pack_phase: Option<fn(InventoryReturnedNotice) -> T>,
+    archive_source_probe: Option<fn() -> ArchiveSourcePaths>,
 ) -> (Sender<WorkerCmd>, Receiver<T>)
 where
     F: Fn() + Send + 'static,
@@ -1091,6 +1104,13 @@ where
                     let keys = backend.discover_product_keys();
                     Some(WorkerEvent::TransferHubLoaded { backups, keys })
                 }
+                WorkerCmd::ReviewArchiveSourcePaths { request_id } => {
+                    let rows = match archive_source_probe {
+                        Some(probe) => probe(),
+                        None => unresolved_rows(ArchiveSourcePathIssue::ProviderUnavailable),
+                    };
+                    Some(WorkerEvent::ArchiveSourcePathsReviewed { request_id, rows })
+                }
                 WorkerCmd::CreatePersonalBackup(target_drive) => {
                     let result = backend.create_personal_backup(&target_drive);
                     let backups = backend.list_backups();
@@ -1304,6 +1324,7 @@ pub struct AppState {
     pub transfer_loaded: bool,
     pub transfer_busy: bool,
     archive_confirmed_target: Option<String>,
+    archive_source_path_review: ArchiveSourcePathReview,
     archive_refresh_in_flight: bool,
     archive_refresh_notice: Option<StatusBanner>,
     // A list-bearing reply was received. An empty vector does not prove folder readability.
@@ -1402,6 +1423,7 @@ impl AppState {
             transfer_loaded: false,
             transfer_busy: false,
             archive_confirmed_target: None,
+            archive_source_path_review: ArchiveSourcePathReview::default(),
             archive_refresh_in_flight: false,
             archive_refresh_notice: None,
             archive_list_received: false,
@@ -1460,6 +1482,10 @@ impl AppState {
         }
         if self.tab == ActiveTab::Undelete && tab != ActiveTab::Undelete {
             self.clear_undelete_preview();
+        }
+        let archive_view = (ActiveTab::Transfer, TransferSubTab::BackupRestore);
+        if (self.tab, self.transfer_subtab) == archive_view && (tab, transfer_subtab) != archive_view {
+            self.archive_source_path_review.retire();
         }
         let keys_view = (ActiveTab::Transfer, TransferSubTab::ProductKeys);
         if (self.tab, self.transfer_subtab) == keys_view && (tab, transfer_subtab) != keys_view {
@@ -1603,6 +1629,46 @@ impl AppState {
         self.tab == ActiveTab::Transfer
             && !self.transfer_busy
             && (self.transfer_subtab != TransferSubTab::BackupRestore || !self.drives_busy)
+    }
+
+    pub(crate) fn can_request_archive_source_paths(&self) -> bool {
+        self.tab == ActiveTab::Transfer
+            && self.transfer_subtab == TransferSubTab::BackupRestore
+            && !self.is_any_busy()
+            && !self.archive_source_path_review.pending()
+    }
+
+    pub(crate) fn archive_source_review_started(&self) -> bool {
+        self.archive_source_path_review.started()
+    }
+
+    pub(crate) fn archive_source_review_pending(&self) -> bool {
+        self.archive_source_path_review.pending()
+    }
+
+    pub(crate) fn archive_source_path_rows(&self) -> Option<&ArchiveSourcePaths> {
+        self.archive_source_path_review.rows()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn request_archive_source_paths(&mut self, tx: &Sender<WorkerCmd>) {
+        if !self.can_request_archive_source_paths() {
+            return;
+        }
+        let Some(request_id) = self.archive_source_path_review.begin() else {
+            return;
+        };
+        if tx
+            .send(WorkerCmd::ReviewArchiveSourcePaths { request_id })
+            .is_err()
+        {
+            self.archive_source_path_review.fail_pending();
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn note_archive_source_review_disconnect(&mut self) -> bool {
+        self.archive_source_path_review.fail_pending()
     }
 
     pub(crate) fn archive_refresh_pending(&self) -> bool {
@@ -2494,6 +2560,9 @@ impl AppState {
                 self.archive_list_request = ArchiveListRequest::Idle;
                 self.backups = backups;
                 self.product_keys = keys;
+            }
+            WorkerEvent::ArchiveSourcePathsReviewed { request_id, rows } => {
+                self.archive_source_path_review.accept(request_id, rows);
             }
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
@@ -3390,8 +3459,40 @@ mod tests {
 
         // Commands reach the actual worker via an in-memory channel. The fake
         // backend has no filesystem or network implementation.
+        fn fake_source_paths() -> ArchiveSourcePaths {
+            [
+                ArchiveSourcePathObservation::ResolvedPathOnly(r"D:\Synthetic\مستندات".into()),
+                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+                ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
+            ]
+        }
+        let (mock_tx, mock_rx) = spawn_worker_with(
+            Box::new(ArchiveOnly),
+            || {},
+            false,
+            |event, _, _| event,
+            None,
+            Some(fake_source_paths),
+        );
+        mock_tx
+            .send(WorkerCmd::ReviewArchiveSourcePaths { request_id: 42 })
+            .unwrap();
+        assert!(matches!(
+            mock_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            WorkerEvent::ArchiveSourcePathsReviewed { request_id: 42, rows }
+                if rows == fake_source_paths()
+        ));
+        drop(mock_tx);
+
         let (tx, rx) = spawn_worker(Box::new(ArchiveOnly), || {});
         let next = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        tx.send(WorkerCmd::ReviewArchiveSourcePaths { request_id: 43 })
+            .unwrap();
+        assert!(matches!(
+            next(),
+            WorkerEvent::ArchiveSourcePathsReviewed { request_id: 43, rows }
+                if rows == unresolved_rows(ArchiveSourcePathIssue::ProviderUnavailable)
+        ));
         tx.send(WorkerCmd::StartLanReceive {
             pin: String::new(),
             target_drive: String::new(),
@@ -3645,6 +3746,92 @@ mod tests {
         state.request_archive_operation(&tx, None, "G");
         assert!(matches!(rx.try_recv(), Ok(WorkerCmd::RefreshDrives)));
         assert!(matches!(rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn archive_source_path_review_rejects_stale_request_and_never_approves_create() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Home;
+        let (tx, rx) = mpsc::channel();
+        let rows = [
+            ArchiveSourcePathObservation::ResolvedPathOnly(r"D:\Synthetic\مستندات".into()),
+            ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+            ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
+        ];
+        state.request_archive_source_paths(&tx);
+        assert!(!state.archive_source_review_started());
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::BackupRestore);
+        state.transfer_busy = true;
+        state.request_archive_source_paths(&tx);
+        assert!(!state.archive_source_review_started());
+        state.transfer_busy = false;
+        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("G")], false);
+        state.request_archive_source_paths(&tx);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id: first }) = rx.try_recv() else {
+            panic!("review should enqueue only the read-only command");
+        };
+        assert!(state.archive_source_review_pending());
+        assert!(!state.can_request_archive_source_paths());
+        state.request_archive_source_paths(&tx);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id: first + 1,
+            rows: rows.clone(),
+        });
+        assert!(state.archive_source_review_pending());
+        assert!(state.archive_source_path_rows().is_none());
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id: first,
+            rows: rows.clone(),
+        });
+        assert_eq!(state.archive_source_path_rows(), Some(&rows));
+        assert!(!state.archive_source_review_pending());
+        assert_eq!(state.archive_reviewed_target(), None);
+        state.request_archive_operation(&tx, None, "G");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        state.request_archive_source_paths(&tx);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id: second }) = rx.try_recv() else {
+            panic!("refresh should enqueue only the read-only command");
+        };
+        assert!(second > first && state.archive_source_path_rows().is_none());
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id: second,
+            rows: rows.clone(),
+        });
+        assert!(!state.archive_source_review_started());
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::BackupRestore);
+        state.request_archive_source_paths(&tx);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id: third }) = rx.try_recv() else {
+            panic!("new visit should receive a fresh generation");
+        };
+        assert!(third > second);
+        assert!(state.note_archive_source_review_disconnect());
+        assert!(!state.note_archive_source_review_disconnect());
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id: third,
+            rows,
+        });
+        assert!(state.archive_source_review_started());
+        assert!(!state.archive_source_review_pending());
+        assert!(state.archive_source_path_rows().is_none());
+
+        let (closed, receiver) = mpsc::channel();
+        drop(receiver);
+        state.request_archive_source_paths(&closed);
+        assert!(state.archive_source_review_started());
+        assert!(!state.archive_source_review_pending());
+        assert!(state.archive_source_path_rows().is_none());
+        // Existing destination confirmation and old Create dispatch remain separate.
+        state.confirm_archive_destination("G");
+        state.request_archive_operation(&tx, None, "G");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerCmd::CreatePersonalBackup(target)) if target == "G"
+        ));
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 
