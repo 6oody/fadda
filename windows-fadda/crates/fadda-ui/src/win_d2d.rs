@@ -7537,11 +7537,10 @@ mod tests {
 
     #[test]
     fn compact_archive_list_visibility_caveats_fit_native_text_after_rows() {
-        const EMPTY: &str =
-            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء.";
-        const ROWS: &str = "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود.";
+        const EMPTY: &str = "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
+        const ROWS: &str = "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود.";
         const FILTER: &str =
-            "القائمة بتعرض ملفات بامتداد faddabak اللي فضّي قدر يقرا بياناتها الأولية بس. راجع المجلد والامتداد.";
+            "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.";
         let mut st = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
         st.tab = ActiveTab::Transfer;
         st.appmove_target_drive = "H".into();
@@ -7564,20 +7563,31 @@ mod tests {
             } else {
                 vec![]
             };
-            st.apply_event(WorkerEvent::TransferHubLoaded { backups, keys: vec![] });
+            st.apply_event(WorkerEvent::TransferHubLoaded {
+                backups,
+                keys: vec![],
+            });
             let note = if nonempty { ROWS } else { EMPTY };
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 st.theme = theme;
                 for (w, h) in [(640.0, 460.0), (800.0, 500.0), (1060.0, 720.0)] {
                     st.set_current_scroll(0.0);
                     let top = build_scene(&st, w, h, None, None);
-                    let rect = top.cmds.iter().find_map(|cmd| match cmd {
-                        DrawCmd::Text { text, rect, .. } if text == note => Some(*rect),
-                        _ => None,
-                    }).expect("settled list visibility note");
+                    let rect = top
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == note => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("settled list visibility note");
                     st.set_current_scroll((rect.y - 16.0).clamp(0.0, top.max_scroll));
                     let scene = build_scene(&st, w, h, None, None);
-                    assert_receipt_text_fits(&scene, "archive listing coverage caveat", &[(note, true), (FILTER, true)]);
+                    assert_receipt_text_fits(
+                        &scene,
+                        "archive listing coverage caveat",
+                        &[(note, true), (FILTER, true)],
+                    );
                 }
             }
         }

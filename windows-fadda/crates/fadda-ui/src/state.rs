@@ -1764,9 +1764,9 @@ impl AppState {
             return None;
         }
         Some(if self.backups.is_empty() {
-            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء."
+            "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء."
         } else {
-            "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود."
+            "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود."
         })
     }
 
@@ -3660,9 +3660,8 @@ mod tests {
 
     #[test]
     fn archive_list_visibility_caveat_requires_current_settled_list_reply() {
-        const EMPTY: &str =
-            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء.";
-        const ROWS: &str = "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود.";
+        const EMPTY: &str = "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
+        const ROWS: &str = "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود.";
         let mut st = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
         st.tab = ActiveTab::Transfer;
         assert!(st.displayed_archive_list_visibility_caveat().is_none());

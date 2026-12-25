@@ -5054,7 +5054,6 @@ fn build_archive_handoff_guidance(b: &mut Builder<'_>, x: f32, y: f32, w: f32) -
     card.bottom() + 12.0
 }
 
-
 const ARCHIVE_SOURCE_PREVIEW_LIMIT: &str =
     "المراجعة بتعرض مسارات ويندوز المسجلة فقط، مش قائمة الملفات اللي هتدخل النسخة ولا موافقة على النسخ.";
 const ARCHIVE_SOURCE_PREVIEW_AVAILABILITY: &str =
@@ -5799,7 +5798,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     true,
                 );
                 b.text(
-                    "القائمة بتعرض ملفات بامتداد faddabak اللي فضّي قدر يقرا بياناتها الأولية بس. راجع المجلد والامتداد.",
+                    "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.",
                     right_line(rows_bottom + 6.0 + caveat_row_h, caveat_row_h),
                     12.0,
                     TextWeight::Regular,
@@ -10497,15 +10496,20 @@ mod tests {
         state.set_current_scroll(0.0);
         let (tx, rx) = std::sync::mpsc::channel();
         state.request_archive_source_paths(&tx);
-        let Ok(crate::state::WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
+        let Ok(crate::state::WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv()
+        else {
             panic!("expected synthetic source review request");
         };
         const THIRD: &str = r"K:\Synthetic\صور";
         state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
             request_id,
             rows: [
-                crate::state::ArchiveSourcePathObservation::ResolvedPathOnly(r"C:\Synthetic\Docs".into()),
-                crate::state::ArchiveSourcePathObservation::Unresolved(crate::state::ArchiveSourcePathIssue::LookupFailed),
+                crate::state::ArchiveSourcePathObservation::ResolvedPathOnly(
+                    r"C:\Synthetic\Docs".into(),
+                ),
+                crate::state::ArchiveSourcePathObservation::Unresolved(
+                    crate::state::ArchiveSourcePathIssue::LookupFailed,
+                ),
                 crate::state::ArchiveSourcePathObservation::ResolvedPathOnly(THIRD.into()),
             ],
         });
@@ -10647,11 +10651,10 @@ mod tests {
 
     #[test]
     fn archive_visibility_caveat_follows_settled_rows_without_moving_restore_action() {
-        const EMPTY: &str =
-            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء.";
-        const ROWS: &str = "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود.";
+        const EMPTY: &str = "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
+        const ROWS: &str = "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود.";
         const FILTER: &str =
-            "القائمة بتعرض ملفات بامتداد faddabak اللي فضّي قدر يقرا بياناتها الأولية بس. راجع المجلد والامتداد.";
+            "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.";
         let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.appmove_target_drive = "H".into();
@@ -10705,7 +10708,12 @@ mod tests {
         state.confirm_archive_destination("H");
         let action = UiAction::RestoreBackup(listed.clone(), "H".into());
         let top = build(&state);
-        let button = top.hits.iter().find(|hit| hit.action == action).unwrap().rect;
+        let button = top
+            .hits
+            .iter()
+            .find(|hit| hit.action == action)
+            .unwrap()
+            .rect;
         assert_eq!((button.w, button.h), (118.0, 32.0));
         assert_eq!(top.content_viewport.intersect(button), Some(button));
         let listing = find(&top, &listed.to_string_lossy()).unwrap();
@@ -10719,9 +10727,20 @@ mod tests {
         let filter = find(&scrolled, FILTER).unwrap();
         assert_eq!(scrolled.content_viewport.intersect(note), Some(note));
         assert_eq!(scrolled.content_viewport.intersect(filter), Some(filter));
-        let footer = Rect::new(note.x - 16.0, note.y - 6.0, note.w + 32.0, filter.bottom() - note.y + 12.0);
-        assert!(scrolled.hits.iter().all(|hit| hit.rect.intersect(footer).is_none()));
-        assert!(scrolled.keyboard_targets.iter().all(|hit| hit.rect.intersect(footer).is_none()));
+        let footer = Rect::new(
+            note.x - 16.0,
+            note.y - 6.0,
+            note.w + 32.0,
+            filter.bottom() - note.y + 12.0,
+        );
+        assert!(scrolled
+            .hits
+            .iter()
+            .all(|hit| hit.rect.intersect(footer).is_none()));
+        assert!(scrolled
+            .keyboard_targets
+            .iter()
+            .all(|hit| hit.rect.intersect(footer).is_none()));
         state.set_current_scroll(0.0);
 
         state.note_transfer_hub_send(true);
