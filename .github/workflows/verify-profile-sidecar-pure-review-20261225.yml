@@ -1,0 +1,136 @@
+name: Verify pure portable profile sidecar contract
+
+on:
+  push:
+    branches:
+      - dot/fadda-profile-sidecar-pure-review-20261225
+    paths:
+      - .github/workflows/verify-profile-sidecar-pure-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/tests/portable_profile_sidecar_contract.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_SIDECAR_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_SIDECAR_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-profile-sidecar-pure-review-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_SIDECAR_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_SIDECAR_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'PROFILE_SIDECAR_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full mover crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_SIDECAR_CARGO clippy --offline --locked -p fadda-mover --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full mover Clippy failed' }
+          Write-Host 'PROFILE_SIDECAR_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile only pure review test harness
+        run: |
+          & $env:FADDA_SIDECAR_CARGO test --offline --locked -p fadda-mover --test portable_profile_sidecar_contract --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure model harness compile failed' }
+      - name: Require all 41 exact named pure Rust tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'declared_profile_roundtrip_exact_bytes_and_manual_only',
+            'synthetic_profile_roundtrip_never_import_or_reinstall',
+            'unicode_filename_and_opaque_non_utf8_payload_preserved',
+            'valid_literal_replacement_character_is_not_invalid_utf8',
+            'sidecar_does_not_embed_opaque_payload_or_plain_filename',
+            'same_length_payload_change_rejected',
+            'truncated_payload_rejected',
+            'extra_payload_byte_rejected',
+            'encode_rejects_same_length_candidate_change',
+            'encode_rejects_candidate_length_change',
+            'recomputed_pair_only_proves_new_bytes_not_authenticity',
+            'outer_invalid_utf8_rejected',
+            'outer_utf8_bom_non_ascii_rejected',
+            'outer_valid_unicode_not_canonical_ascii_rejected',
+            'sidecar_size_bound_checked_before_utf8',
+            'all_required_fields_missing_are_rejected',
+            'all_duplicate_known_fields_rejected',
+            'unknown_field_rejected',
+            'noncanonical_field_order_rejected',
+            'missing_terminal_lf_rejected',
+            'blank_line_rejected',
+            'crlf_is_not_canonical_rejected',
+            'extra_equals_and_whitespace_rejected',
+            'future_schema_rejected',
+            'future_version_rejected',
+            'wrong_app_rejected',
+            'executable_type_rejected',
+            'invalid_provenance_rejected',
+            'changed_provenance_cannot_gain_manual_semantics',
+            'all_manual_and_non_claim_semantics_escalations_rejected',
+            'synthetic_cannot_be_promoted_to_real_import',
+            'malformed_length_names_and_bounds_rejected',
+            'declared_length_mismatch_before_payload_copy',
+            'digest_wrong_shape_rejected',
+            'valid_shape_wrong_digest_rejected',
+            'filename_hex_odd_uppercase_and_nonhex_rejected',
+            'filename_decoded_invalid_utf8_rejected',
+            'filename_hex_bound_without_large_payload',
+            'decoded_pathlike_or_wrong_type_refused_by_real_profile_contract',
+            'existing_profile_leaf_length_guard_reused',
+            'known_digest_vector_and_canonical_length_in_sidecar'
+          )
+          if ($names.Count -ne 41 -or @($names | Sort-Object -Unique).Count -ne 41) { throw 'Named gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_SIDECAR_CARGO test --offline --locked -p fadda-mover --test portable_profile_sidecar_contract --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out')) { throw 'Exact pure planning test failed' }
+            Write-Host "NAMED_PROFILE_SIDECAR_TEST_PASS=$name"
+          }
+          Write-Host 'PROFILE_SIDECAR_ALL_41_NAMED_PASS test_only=true no_runtime_export=true no_archive_io=true no_install_or_transport=true'
+      - name: Require native mover Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_SIDECAR_CARGO fmt -p fadda-mover -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Mover Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'PROFILE_SIDECAR_FORMAT_CHECK_PASS scope=fadda-mover'
