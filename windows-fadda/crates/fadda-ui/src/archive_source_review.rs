@@ -2,9 +2,7 @@
 //! This observes path strings only: no filesystem, count, identity, consent,
 //! source inclusion, or destination authority is inferred from the result.
 
-use crate::archive_path_reader::{
-    compact_summary, ArchivePathCommand, ArchivePathRow, PathReader,
-};
+use crate::archive_path_reader::{compact_summary, ArchivePathCommand, ArchivePathRow, PathReader};
 use std::fmt;
 
 pub(crate) const ARCHIVE_SOURCE_LABELS: [&str; 3] = ["المستندات", "سطح المكتب", "الصور"];
@@ -276,7 +274,10 @@ impl ArchiveSourcePathReview {
         if self.received_generation() != Some(request_id) {
             return false;
         }
-        let Some(raw) = self.rows().and_then(|rows| rows[row.index()].display_path()) else {
+        let Some(raw) = self
+            .rows()
+            .and_then(|rows| rows[row.index()].display_path())
+        else {
             return false;
         };
         if command == ArchivePathCommand::Open {
@@ -314,14 +315,21 @@ impl ArchiveSourcePathReview {
                 else {
                     return false;
                 };
-                self.viewer = Some(ArchivePathViewer { request_id, row, reader });
+                self.viewer = Some(ArchivePathViewer {
+                    request_id,
+                    row,
+                    reader,
+                });
                 true
             }
             ArchivePathCommand::Close => {
                 self.viewer = None;
                 true
             }
-            _ => self.viewer.as_mut().is_some_and(|viewer| viewer.reader.go(command)),
+            _ => self
+                .viewer
+                .as_mut()
+                .is_some_and(|viewer| viewer.reader.go(command)),
         }
     }
 
@@ -352,7 +360,10 @@ impl ArchiveSourcePathReview {
             return false;
         }
         self.viewer = None;
-        self.phase = ReviewPhase::Received { request_id: id, rows };
+        self.phase = ReviewPhase::Received {
+            request_id: id,
+            rows,
+        };
         true
     }
 
