@@ -1,0 +1,144 @@
+name: Verify test-only WinGet fixed-leaf local capability model
+
+on:
+  push:
+    branches:
+      - dot/fadda-winget-local-leaf-capability-model-20261225
+    paths:
+      - .github/workflows/verify-winget-local-leaf-capability-model-20261225.yml
+      - windows-fadda/crates/fadda-ui/src/winget_local_leaf_capability_model.rs
+      - windows-fadda/crates/fadda-ui/src/lib.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require exact isolated fixture path and unchanged product baseline
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'bde20f73cbd3ab219ba72ccf6871ac90b848eb52'
+          $head = & git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'BLOCKED: checkout head mismatch' }
+          & git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'BLOCKED: fixture base mismatch' }
+          $expected = @('.github/workflows/verify-winget-local-leaf-capability-model-20261225.yml','windows-fadda/crates/fadda-ui/src/lib.rs','windows-fadda/crates/fadda-ui/src/winget_local_leaf_capability_model.rs') | Sort-Object
+          $actual = @(& git diff --name-only $base HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 3 -or @(Compare-Object $expected $actual).Count -ne 0) {
+            throw 'BLOCKED: exact three fixture paths required'
+          }
+          $unchanged = @{
+            'windows-fadda/crates/fadda-ui/src/winget_manifest_ingest_fixture.rs' = '61764d12319538adf7a342bfa1c13418c6f79980'
+            '.github/workflows/verify-winget-manifest-ingest-owned-fixture-20261225.yml' = 'd009f0d20ce6b192b0a980e18a112b6e3c56a0ad'
+            'windows-fadda/Cargo.lock' = 'f3fb8c045820e8485ea12449016668944ee365ef'
+            'windows-fadda/crates/fadda-ui/Cargo.toml' = 'b46adcdcdb071394bbc764ab958b8674e0ac0799'
+            'windows-fadda/crates/fadda-ui/src/state.rs' = '0238fb96faf86c4315509a3c6df1c5766f2df133'
+            'windows-fadda/crates/fadda-ui/src/layout.rs' = '82e6708f2b66d55ac25c89e5a5489e531caff026'
+            'windows-fadda/crates/fadda-ui/src/win_d2d.rs' = '8600f2922d80fd597a13f65d017008f2bea8889c'
+            'windows-fadda/crates/fadda-ui/src/winget_review_pane.rs' = 'a680eccced0dafe8949d569de08904c5c34dd422'
+            'windows-fadda/crates/fadda-mover/src/winget_review.rs' = '1399c641d55c3d3cba966a17d50c1f8c1fea1ae1'
+            'windows-fadda/crates/fadda-mover/src/profile_handoff/sidecar.rs' = '4f98a9d812067cca5bd7a205a35ae9a8061ef0b9'
+            'windows-fadda/crates/fadda-mover/src/backup.rs' = '53c994b26055d09aa967fe724395546b8e5b767f'
+            'windows-fadda/crates/fadda-cli/src/main.rs' = 'bda79eba5e3bf230d9deffb35970172fd92403ad'
+            'windows-fadda/crates/fadda-core/src/types.rs' = '89974a569c30f3064e0e12d6657dbb590fc5d561'
+            'windows-fadda/crates/fadda-index/src/lib.rs' = 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8'
+            'windows-fadda/crates/fadda-index/src/smart.rs' = '415aa87326d8fc34a097ad7a5a67eb6afca57297'
+            'windows-fadda/crates/fadda-usn/src/lib.rs' = '849c08e68dcbbc5dbfdacbb2eaffb88f84b498de'
+          }
+          foreach ($pair in $unchanged.GetEnumerator()) {
+            $blob = & git rev-parse ("HEAD:" + $pair.Key)
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $pair.Value) { throw 'BLOCKED: product or lock source mismatch' }
+          }
+          Write-Host 'LOCAL_LEAF_CAPABILITY_SOURCE_SCOPE_PASS three_paths=true existing_owned_fixture_unchanged=true product_and_lock_unchanged=true'
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-winget-local-leaf-capability-model-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_WINGET_REVIEW_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'WINGET_REVIEW_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full UI crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO clippy --offline --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full UI Clippy failed' }
+          Write-Host 'WINGET_REVIEW_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile full UI unit harness (no runtime app)
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure UI model harness compile failed' }
+      - name: Require exact private synthetic local leaf model tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'winget_local_leaf_capability_model::root_capability_refuses_unissued_system_remote_alias_or_unreviewed',
+            'winget_local_leaf_capability_model::current_explicit_enabled_control_and_serial_are_required',
+            'winget_local_leaf_capability_model::fixed_direct_leaf_and_current_metadata_before_handle_acceptance',
+            'winget_local_leaf_capability_model::bound_leaf_and_explicit_review_confirmation_required',
+            'winget_local_leaf_capability_model::candidate_cancel_rebinds_prior_plan_and_preserves_newer_focus',
+            'winget_local_leaf_capability_model::clear_leave_revoke_and_read_cancel_refuse_late_capture',
+            'winget_local_leaf_capability_model::capture_mismatch_retired_before_real_pure_parser',
+            'winget_local_leaf_capability_model::exact_current_bound_bytes_only_yield_declarations',
+            'winget_local_leaf_capability_model::malformed_capture_refused_by_real_pure_parser_no_prior_plan',
+            'winget_local_leaf_capability_model::exhaustion_and_no_modeled_provider_or_old_worker_authority'
+          )
+          if ($names.Count -ne 10 -or @($names | Sort-Object -Unique).Count -ne 10) { throw 'Named pure model gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact private capability model test failed' }
+            Write-Host "LOCAL_LEAF_CAPABILITY_NAMED_PASS=$name"
+          }
+          Write-Host 'LOCAL_LEAF_CAPABILITY_ALL_10_PASS synthetic_ids_only=true no_os_root_provider_or_actual_io=true production_route_hidden=true'
+      - name: Require native UI Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO fmt -p fadda-ui -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'UI Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'WINGET_REVIEW_FORMAT_CHECK_PASS scope=fadda-ui'
