@@ -6,7 +6,7 @@
 use crate::batch_scan::ScanCancel;
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
-use crate::inventory_progress::{InventoryObservation, InventoryProgress};
+use crate::inventory_progress::{InventoryObservation, InventoryProgress, InventoryReturnedNotice, InventoryReturnedOnce};
 #[cfg(test)]
 use crate::inventory_progress::InventoryProgressMessage;
 use crate::profile_advisory::{
@@ -109,6 +109,14 @@ pub trait DesktopGuiBackend: Send {
     fn storage_root_display(&self) -> String;
     fn has_quarantine_items(&self) -> bool;
     fn on_analyze(&mut self, drive_letter: &str) -> (UiSummary, Vec<AnalyzedItem>);
+    /// Optional selected-acquisition phase. Default backends do not invent it.
+    fn on_analyze_with_inventory_returned(
+        &mut self,
+        drive_letter: &str,
+        _returned: &mut dyn FnMut(),
+    ) -> (UiSummary, Vec<AnalyzedItem>) {
+        self.on_analyze(drive_letter)
+    }
     fn on_delete_safe(&mut self, selection: &CleanupSelection) -> ActionResult;
     fn on_undo(&mut self) -> ActionResult;
     fn settings(&mut self) -> &mut FaddaSettings;
@@ -775,17 +783,20 @@ pub fn spawn_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, false, |event, _, _| event)
+    spawn_worker_with(backend, notify_ui, false, |event, _, _| event, None)
 }
 
 // Counted restore details stay coupled to their exact event without changing
 // the public WorkerEvent enum or the public spawn_worker's receiver type.
 #[cfg(windows)]
-pub(crate) struct DesktopWorkerMessage {
-    pub(crate) event: WorkerEvent,
-    pub(crate) archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
-    pub(crate) archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
-    pub(crate) analyze_ready_at: Option<std::time::Instant>,
+pub(crate) enum DesktopWorkerMessage {
+    Event {
+        event: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        analyze_ready_at: Option<std::time::Instant>,
+    },
+    InventoryReturned(InventoryReturnedNotice),
 }
 
 #[cfg(windows)]
@@ -805,13 +816,14 @@ where
             let analyze_ready_at = (capture_review_timing
                 && matches!(&event, WorkerEvent::Analyzed { .. }))
             .then(std::time::Instant::now);
-            DesktopWorkerMessage {
+            DesktopWorkerMessage::Event {
                 event,
                 archive_written_prefix,
                 archive_stop_evidence,
                 analyze_ready_at,
             }
         },
+        Some(DesktopWorkerMessage::InventoryReturned),
     )
 }
 
@@ -820,6 +832,7 @@ fn spawn_worker_with<F, T, Pack>(
     notify_ui: F,
     include_write_prefix: bool,
     pack: Pack,
+    pack_phase: Option<fn(InventoryReturnedNotice) -> T>,
 ) -> (Sender<WorkerCmd>, Receiver<T>)
 where
     F: Fn() + Send + 'static,
@@ -871,7 +884,18 @@ where
                     }))
                 }
                 WorkerCmd::Analyze { drive, scan_id } => {
-                    let (summary, mut items) = backend.on_analyze(&drive);
+                    let (summary, mut items) = if let Some(pack_phase) = pack_phase {
+                        let mut phase = InventoryReturnedOnce::new(scan_id, &drive);
+                        backend.on_analyze_with_inventory_returned(&drive, &mut || {
+                            if let Some(notice) = phase.take() {
+                                if evt_tx.send(pack_phase(notice)).is_ok() {
+                                    notify_ui();
+                                }
+                            }
+                        })
+                    } else {
+                        backend.on_analyze(&drive)
+                    };
                     let inventory = backend.last_drive_inventory();
                     items.retain(|i| matches!(i.tier, VerdictTier::Safe));
                     items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
@@ -1892,7 +1916,6 @@ impl AppState {
             .is_ok()
         {
             // The queue received the request; it does not tell us when analysis starts.
-            #[cfg(test)]
             self.inventory_progress.begin(scan_id, &drive);
             self.cleaner_analyze_pending = Some((scan_id, drive));
         } else {
@@ -1932,6 +1955,14 @@ impl AppState {
     #[cfg(any(windows, test))]
     pub(crate) fn retire_inventory_progress(&mut self) -> bool {
         self.inventory_progress.retire()
+    }
+
+    /// Apply only the read-only native phase; completion and selection are untouched.
+    #[cfg(any(windows, test))]
+    pub(crate) fn apply_inventory_returned(&mut self, message: InventoryReturnedNotice) -> bool {
+        let Some((scan_id, drive)) = self.pending_inventory_progress_scope() else { return false; };
+        if !message.matches_scope(scan_id, drive) { return false; }
+        self.inventory_progress.accept_returned(message)
     }
 
     // Synthetic message seam only; deliberately not connected to the worker
@@ -4005,6 +4036,92 @@ mod tests {
         assert!(st.completed_clean_scan.is_none());
     }
 
+
+
+    #[cfg(windows)]
+    #[test]
+    fn native_inventory_returned_message_is_current_and_never_a_final_receipt() {
+        use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
+        let drive = |letter: &str| NativeDriveInfo {
+            letter: letter.into(), label: "Synthetic".into(), drive_type: "SSD".into(),
+            filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048,
+            used_bytes: 2048, is_system_drive: false,
+        };
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.apply_event(WorkerEvent::Initialized {
+            drives: vec![drive("G"), drive("H")], has_quarantine: false,
+            settings: FaddaSettings::default(),
+        });
+        let (tx, cmd_rx) = std::sync::mpsc::channel();
+        let (evt_tx, evt_rx) = std::sync::mpsc::channel::<DesktopWorkerMessage>();
+        let result = |scan_id, letter: &str| WorkerEvent::Analyzed {
+            drive: letter.into(), scan_id,
+            summary: UiSummary::from_items(&[], 1, false, None, None, None),
+            items: vec![], inventory: None, has_quarantine: false,
+        };
+        assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(0, "G")));
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { drive: letter, scan_id: first } = cmd_rx.try_recv().unwrap() else {
+            panic!("inert Analyze request missing");
+        };
+        assert_eq!(letter, "G");
+        assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(first, "H")));
+        let mut once = InventoryReturnedOnce::new(first, &letter);
+        evt_tx.send(DesktopWorkerMessage::InventoryReturned(once.take().unwrap())).unwrap();
+        assert!(once.take().is_none());
+        let DesktopWorkerMessage::InventoryReturned(notice) = evt_rx.try_recv().unwrap() else {
+            panic!("phase must remain a separate native envelope variant");
+        };
+        assert!(state.apply_inventory_returned(notice.clone()));
+        assert_eq!(state.pending_inventory_observation(), Some(&InventoryObservation::Returned {
+            coverage: InventoryCoverage::Unknown,
+        }));
+        assert!(!state.apply_inventory_returned(notice.clone()));
+        assert!(state.cleaner_busy);
+        assert!(state.completed_clean_scan.is_none() && state.summary.is_none() && state.inventory.is_none());
+        assert!(state.selected_safe_paths.is_empty());
+        state.begin_safe_preview();
+        assert!(state.pending_clean.is_none());
+        state.apply_event(result(first, "G"));
+        assert_eq!(state.completed_clean_scan, Some(first));
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_returned(notice.clone()));
+
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        drop(closed_rx);
+        state.submit_clean_scan(&closed_tx);
+        let failed = state.clean_scan_id;
+        assert!(!state.cleaner_busy);
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(failed, "G")));
+
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id: second, .. } = cmd_rx.try_recv().unwrap() else {
+            panic!("missing inert Analyze");
+        };
+        assert!(!state.apply_inventory_returned(notice));
+        let second_phase = InventoryReturnedNotice::new(second, "G");
+        assert!(state.apply_inventory_returned(second_phase.clone()));
+        // Simulated observational retirement only; no actual selected-Analyze cancellation.
+        assert!(state.retire_inventory_progress());
+        assert!(state.cleaner_busy && state.pending_clean_scan_drive() == Some("G"));
+        assert!(!state.apply_inventory_returned(second_phase));
+        assert!(state.completed_clean_scan.is_none());
+        state.apply_event(result(second, "G"));
+
+        state.submit_clean_scan(&tx);
+        let WorkerCmd::Analyze { scan_id: lost, .. } = cmd_rx.try_recv().unwrap() else {
+            panic!("missing inert Analyze");
+        };
+        let lost_phase = InventoryReturnedNotice::new(lost, "G");
+        assert!(state.apply_inventory_returned(lost_phase.clone()));
+        state.apply_event(WorkerEvent::Drives(vec![drive("H")]));
+        assert!(state.pending_inventory_observation().is_none());
+        assert!(!state.apply_inventory_returned(lost_phase));
+        state.apply_event(result(lost, "G"));
+        assert!(state.completed_clean_scan.is_none() && state.selected_safe_paths.is_empty());
+        println!("INVENTORY_PHASE_NATIVE_CHANNEL phase_only_variant=true current_request_bound=true duplicate_wrong_stale_refused=true final_failed_enqueue_retired_drive_loss_refused=true no_result_or_selection_before_final=true no_worker_executed=true");
+    }
 
     #[test]
     fn inventory_progress_lifecycle_retires_on_terminal_new_failed_enqueue_and_drive_loss() {

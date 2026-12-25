@@ -1,20 +1,20 @@
-//! Staged read-only InventoryReturned progress contract.
+//! Read-only phase marker for a selected Analyze acquisition attempt.
 //!
-//! No worker/backend/provider emission is enabled. Observation events and their
-//! acceptance are test-only until a truthful live source and message transport
-//! are independently verified. A progress latch never owns action state.
+//! Production messages carry only epoch and requested drive, never counts or
+//! completion/action evidence. Counted observations remain synthetic test-only.
+//! A progress latch never owns action state.
 
-#[allow(dead_code)] // Dormant until a verified producer is explicitly integrated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InventoryCoverage {
     Unknown,
+    #[cfg(test)]
     Partial,
 }
 
-#[allow(dead_code)] // Non-test renderer is compiled; no runtime construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InventoryObservation {
     Returned { coverage: InventoryCoverage },
+    #[cfg(test)]
     Counted {
         coverage: InventoryCoverage,
         observed_files: u64,
@@ -25,8 +25,41 @@ pub(crate) enum InventoryObservation {
 impl InventoryObservation {
     pub(crate) fn coverage(self) -> InventoryCoverage {
         match self {
-            Self::Returned { coverage } | Self::Counted { coverage, .. } => coverage,
+            Self::Returned { coverage } => coverage,
+            #[cfg(test)]
+            Self::Counted { coverage, .. } => coverage,
         }
+    }
+}
+
+/// An acquisition attempt returned for this exact requested Analyze.
+/// No counts, physical-volume identity, coverage, or authorization fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InventoryReturnedNotice {
+    scan_id: u64,
+    drive: String,
+}
+
+impl InventoryReturnedNotice {
+    pub(crate) fn new(scan_id: u64, drive: &str) -> Self {
+        Self { scan_id, drive: drive.into() }
+    }
+
+    pub(crate) fn matches_scope(&self, scan_id: u64, drive: &str) -> bool {
+        self.scan_id == scan_id && self.drive.eq_ignore_ascii_case(drive)
+    }
+}
+
+/// A native worker command may publish the phase at most once.
+pub(crate) struct InventoryReturnedOnce(Option<InventoryReturnedNotice>);
+
+impl InventoryReturnedOnce {
+    pub(crate) fn new(scan_id: u64, drive: &str) -> Self {
+        Self(Some(InventoryReturnedNotice::new(scan_id, drive)))
+    }
+
+    pub(crate) fn take(&mut self) -> Option<InventoryReturnedNotice> {
+        self.0.take()
     }
 }
 
@@ -75,7 +108,6 @@ pub(crate) struct InventoryProgress {
 }
 
 impl InventoryProgress {
-    #[cfg(test)]
     pub(crate) fn begin(&mut self, scan_id: u64, drive: &str) {
         self.pending = Some(PendingInventory { scan_id, drive: drive.into(), observation: None });
     }
@@ -92,14 +124,19 @@ impl InventoryProgress {
             .and(pending.observation.as_ref())
     }
 
-    #[cfg(test)]
-    pub(crate) fn accept(&mut self, message: InventoryProgressMessage) -> bool {
+    pub(crate) fn accept_returned(&mut self, message: InventoryReturnedNotice) -> bool {
+        self.accept_observation(message.scan_id, &message.drive,
+            InventoryObservation::Returned { coverage: InventoryCoverage::Unknown })
+    }
+
+    fn accept_observation(&mut self, scan_id: u64, drive: &str, observation: InventoryObservation) -> bool {
         let Some(pending) = self.pending.as_mut() else { return false; };
-        if message.scan_id != pending.scan_id || !message.drive.eq_ignore_ascii_case(&pending.drive) {
+        if scan_id != pending.scan_id || !drive.eq_ignore_ascii_case(&pending.drive) {
             return false;
         }
-        let admissible = match (pending.observation, message.observation) {
+        let admissible = match (pending.observation, observation) {
             (None, InventoryObservation::Returned { .. }) => true,
+            #[cfg(test)]
             (Some(InventoryObservation::Returned { coverage: before }),
                 InventoryObservation::Counted { coverage: after, .. }) =>
                     !(before == InventoryCoverage::Partial && after == InventoryCoverage::Unknown),
@@ -107,14 +144,45 @@ impl InventoryProgress {
             _ => false,
         };
         if !admissible { return false; }
-        pending.observation = Some(message.observation);
+        pending.observation = Some(observation);
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accept(&mut self, message: InventoryProgressMessage) -> bool {
+        self.accept_observation(message.scan_id, &message.drive, message.observation)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn native_phase_notice_is_one_shot_scope_bound_and_never_counted() {
+        let mut once = InventoryReturnedOnce::new(41, "G");
+        let notice = once.take().unwrap();
+        assert!(notice.matches_scope(41, "g"));
+        assert!(!notice.matches_scope(40, "G"));
+        assert!(!notice.matches_scope(41, "H"));
+        assert!(once.take().is_none());
+        let mut progress = InventoryProgress::default();
+        assert!(!progress.accept_returned(notice.clone()));
+        progress.begin(41, "G");
+        assert!(progress.accept_returned(notice.clone()));
+        assert_eq!(progress.current(41, "G"), Some(&InventoryObservation::Returned {
+            coverage: InventoryCoverage::Unknown,
+        }));
+        assert!(!progress.accept_returned(notice.clone()));
+        progress.begin(42, "G");
+        assert!(!progress.accept_returned(notice));
+        let new = InventoryReturnedNotice::new(42, "G");
+        assert!(progress.accept_returned(new.clone()));
+        assert!(progress.retire());
+        assert!(!progress.accept_returned(new));
+        println!("INVENTORY_PHASE_NOTICE one_shot=true request_scope_bound=true unknown_coverage=true no_counts=true duplicate_stale_retired_refused=true");
+    }
 
     #[test]
     fn typed_progress_accepts_only_current_ordered_observations_and_retires() {

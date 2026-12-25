@@ -2933,9 +2933,17 @@ fn build_inventory_returned_progress_card(
     observation: InventoryObservation,
 ) -> f32 {
     let p = b.p;
-    let mut rows = match observation {
-        InventoryObservation::Returned { .. } =>
-            vec!["محاولة الحصر رجعت. العدد والحجم المنطقي لسه مش متاحين.".into()],
+    let mut rows: Vec<String> = match observation {
+        InventoryObservation::Returned { coverage } => vec![
+            match coverage {
+                InventoryCoverage::Unknown =>
+                    "مرحلة جمع البيانات الأولية رجعت؛ التغطية لسه غير مؤكدة".into(),
+                #[cfg(test)]
+                InventoryCoverage::Partial => "مرحلة جمع البيانات الأولية رجعت؛ التغطية جزئية.".into(),
+            },
+            "العدد والحجم المنطقي لسه مش متاحين.".into(),
+        ],
+        #[cfg(test)]
         InventoryObservation::Counted { observed_files, observed_logical_bytes, .. } => vec![
             format!("ملفات مرصودة في الفهرس: {observed_files}"),
             format!("حجم منطقي مرصود: {observed_logical_bytes} بايت"),
@@ -2943,6 +2951,7 @@ fn build_inventory_returned_progress_card(
     };
     rows.push(match observation.coverage() {
         InventoryCoverage::Unknown => "تغطية الحصر غير معروفة.".into(),
+        #[cfg(test)]
         InventoryCoverage::Partial => "تغطية الحصر جزئية.".into(),
     });
     rows.push("مش ترشيحات تنظيف، والمساحة القابلة للتحرير مش مقاسة.".into());
@@ -7408,7 +7417,7 @@ mod tests {
 
     #[test]
     fn inventory_returned_scene_is_read_only_epoch_bound_and_never_invents_zero_or_safe_results() {
-        use crate::inventory_progress::{InventoryCoverage, InventoryProgressMessage};
+        use crate::inventory_progress::{InventoryCoverage, InventoryProgressMessage, InventoryReturnedNotice};
         use crate::state::{WorkerCmd, WorkerEvent};
         use crate::UiSummary;
         use fadda_core::{drives::NativeDriveInfo, AnalyzedItem, FaddaSettings, NetRefVerdict, VerdictTier};
@@ -7466,13 +7475,12 @@ mod tests {
             assert!(!has(&scene, "الحصر الأولي • للعرض فقط"));
             no_action(&scene);
         }
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            prior, "G", InventoryCoverage::Unknown)));
-        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
-            scan_id, "G", InventoryCoverage::Unknown)));
+        assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(prior, "G")));
+        assert!(state.apply_inventory_returned(InventoryReturnedNotice::new(scan_id, "G")));
         for width in [640.0, 1100.0] {
             let scene = build_scene(&state, width, 900.0, None, None);
             assert!(has(&scene, "الحصر الأولي • للعرض فقط"));
+            assert!(has(&scene, "مرحلة جمع البيانات الأولية رجعت؛ التغطية لسه غير مؤكدة"));
             assert!(has(&scene, "العدد والحجم المنطقي لسه مش متاحين."));
             assert!(has(&scene, "تغطية الحصر غير معروفة."));
             assert!(!has(&scene, "ملفات مرصودة في الفهرس:"));
