@@ -46,7 +46,7 @@ jobs:
             throw "Formatting must be committed before validation"
           }
       - name: Lint integrated UI, mover, and CLI
-        run: cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda-undelete -p fadda --all-targets -- -D warnings
+        run: cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda-undelete -p fadda -p fadda-core --all-targets -- -D warnings
       - name: Require all exact UI, mover, and CLI regressions
         shell: pwsh
         run: |
@@ -110,6 +110,13 @@ jobs:
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'no_g_home::tests::information_only_copy_discloses_disabled_tasks'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_preserves_error_stage_and_exact_existing_message'
           Invoke-ExactTest 'fadda' @('--bin','fadda') 'tests::engine_startup_passes_the_resolved_workspace_to_bootstrap_once'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_full_current_writer_roundtrip_all_modes'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_preserves_null_zero_and_exact_u64'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_drops_private_strings_and_extra_metrics'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_rejects_noncanonical_and_legacy_documents'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'completeness_share::tests::canonical_projection_missing_utf8_and_size_fail_closed'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::completeness_report_json_roundtrip_and_baseline_drift'
+          Invoke-ExactTest 'fadda-core' @('--lib') 'types::tests::walk_iteration_error_receipts_distinguish_unknown_zero_and_partial'
       - name: Verify the single approved owned hosted Archive publication fixture
         shell: pwsh
         run: |
@@ -174,3 +181,7 @@ jobs:
           Write-Output "Owned VHDX NTFS fixture attached as G; disk=$($disk.Number)"
       - name: Full mover unit suite (default, no ignored tests)
         run: cargo test --locked -p fadda-mover --lib
+      - name: Full core unit suite on verified owned G fixture (default, no ignored tests)
+        env:
+          FADDA_CI_EXPECT_DRIVE: "G"
+        run: cargo test --locked -p fadda-core --lib

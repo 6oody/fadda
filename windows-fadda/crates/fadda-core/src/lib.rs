@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod completeness_share;
 pub mod crypto;
 pub mod drives;
 pub mod storage;
