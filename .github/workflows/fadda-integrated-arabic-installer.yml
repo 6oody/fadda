@@ -1,0 +1,34 @@
+name: Integrated Arabic and default-English installer compile QA
+on:
+  push:
+    branches:
+      - dot/fadda-integrated-arabic-installer-v2-20261225
+permissions:
+  contents: read
+jobs:
+  frozen-integrated-arabic-english-installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 7f528b1f7a804b47fdabebfacb7e50d1cf7a4026
+          path: candidate
+          persist-credentials: false
+      - name: Install exact previously verified Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned hosted Rust toolchain unavailable' }
+      - name: Verify official installed locale and compile private bilingual installer
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.101.0'
+        run: ../../gate/windows-fadda/scripts/qa_integrated_arabic_installer.ps1
