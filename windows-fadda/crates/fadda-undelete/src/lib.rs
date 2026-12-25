@@ -802,6 +802,128 @@ struct SignatureMatch {
     estimated_size: u64,
 }
 
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1A\n";
+
+fn png_chunk_crc(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+/// Return the structural endpoint of a PNG within the current bounded cluster.
+/// Chunk framing, CRCs and critical-chunk order are checked, not the compressed
+/// image stream or provenance. This does not establish successful image decoding.
+fn png_container_boundary(cluster: &[u8], max_cap: u64) -> Option<u64> {
+    let cap = cluster
+        .len()
+        .min(usize::try_from(max_cap).unwrap_or(usize::MAX));
+    let bytes = &cluster[..cap];
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return None;
+    }
+
+    let mut cursor = PNG_SIGNATURE.len();
+    let mut header = None;
+    let mut saw_palette = false;
+    let mut saw_idat = false;
+    let mut nonempty_idat = false;
+    let mut ended_idat = false;
+    loop {
+        let initial = bytes.get(cursor..cursor.checked_add(8)?)?;
+        let length = u32::from_be_bytes(initial[..4].try_into().ok()?);
+        if length > 0x7fff_ffff {
+            return None;
+        }
+        let length = usize::try_from(length).ok()?;
+        let end = cursor.checked_add(12)?.checked_add(length)?;
+        let chunk = bytes.get(cursor..end)?;
+        let kind = &chunk[4..8];
+        let data = &chunk[8..chunk.len() - 4];
+        let expected_crc = u32::from_be_bytes(chunk[chunk.len() - 4..].try_into().ok()?);
+        if !kind.iter().all(u8::is_ascii_alphabetic)
+            || kind[2].is_ascii_lowercase()
+            || png_chunk_crc(&chunk[4..chunk.len() - 4]) != expected_crc
+            || (header.is_none() && kind != b"IHDR")
+        {
+            return None;
+        }
+
+        match kind {
+            b"IHDR" => {
+                if header.is_some() || cursor != PNG_SIGNATURE.len() || length != 13 {
+                    return None;
+                }
+                let width = u32::from_be_bytes(data[..4].try_into().ok()?);
+                let height = u32::from_be_bytes(data[4..8].try_into().ok()?);
+                let depth = data[8];
+                let color = data[9];
+                let legal_depth = match color {
+                    0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
+                    2 | 4 | 6 => matches!(depth, 8 | 16),
+                    3 => matches!(depth, 1 | 2 | 4 | 8),
+                    _ => false,
+                };
+                if width == 0
+                    || width > 0x7fff_ffff
+                    || height == 0
+                    || height > 0x7fff_ffff
+                    || !legal_depth
+                    || data[10] != 0
+                    || data[11] != 0
+                    || !matches!(data[12], 0 | 1)
+                {
+                    return None;
+                }
+                header = Some((color, depth));
+            }
+            b"PLTE" => {
+                let (color, depth) = header?;
+                if saw_palette
+                    || saw_idat
+                    || matches!(color, 0 | 4)
+                    || length == 0
+                    || length > 768
+                    || !length.is_multiple_of(3)
+                    || (color == 3 && length / 3 > (1usize << depth))
+                {
+                    return None;
+                }
+                saw_palette = true;
+            }
+            b"IDAT" => {
+                let (color, _) = header?;
+                if ended_idat || (color == 3 && !saw_palette) {
+                    return None;
+                }
+                saw_idat = true;
+                nonempty_idat |= length != 0;
+            }
+            b"IEND" => {
+                let (color, _) = header?;
+                return if length == 0 && saw_idat && nonempty_idat && (color != 3 || saw_palette) {
+                    u64::try_from(end).ok()
+                } else {
+                    None
+                };
+            }
+            _ => {
+                // Unknown critical chunk types are not structurally qualified.
+                // Ancillary chunks are bounded and CRC-checked but not decoded.
+                if kind[0].is_ascii_uppercase() {
+                    return None;
+                }
+                ended_idat |= saw_idat;
+            }
+        }
+        cursor = end;
+    }
+}
+
 fn detect_cluster_signature(cluster: &[u8], max_cap: u64) -> Option<SignatureMatch> {
     if cluster.len() < 16 {
         return None;
@@ -816,14 +938,12 @@ fn detect_cluster_signature(cluster: &[u8], max_cap: u64) -> Option<SignatureMat
             estimated_size: end.min(max_cap),
         });
     }
-    // PNG: 89 50 4E 47 0D 0A 1A 0A ... IEND + 4-byte CRC
-    if cluster.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-        let end = find_subslice(cluster, b"IEND")
-            .map(|i| (i + 8) as u64)
-            .unwrap_or(cluster.len() as u64);
-        return Some(SignatureMatch {
+    // PNG candidates require a bounded, structurally complete chunk stream.
+    // A malformed PNG must not fall through to the generic signature table.
+    if cluster.starts_with(PNG_SIGNATURE) {
+        return png_container_boundary(cluster, max_cap).map(|estimated_size| SignatureMatch {
             ext: "png",
-            estimated_size: end.min(max_cap),
+            estimated_size,
         });
     }
     // PDF: %PDF- ... %%EOF
@@ -2090,8 +2210,10 @@ mod tests {
         vol[41 * TEST_CLUSTER..41 * TEST_CLUSTER + pdf.len()].copy_from_slice(pdf);
 
         // Unallocated cluster 42: Carved PNG
-        let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
-        png.extend_from_slice(b"IEND\xAE\x42\x60\x82");
+        let png = png_test_bytes(concat!(
+            "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+            "0011223300ae0067783b2eaa0000000049454e44ae426082",
+        ));
         vol[42 * TEST_CLUSTER..42 * TEST_CLUSTER + png.len()].copy_from_slice(&png);
 
         let geom = NtfsGeometry {
@@ -2983,5 +3105,525 @@ mod tests {
 
         assert!(error.contains("لم نجد اسمًا متاحًا"), "{error}");
         assert_eq!(count, 1000);
+    }
+
+    // Generated independent PNG fixtures: exact wire bytes and SHA-256 oracles,
+    // not encoded by the detector. No reader except in-memory SliceVolumeReader.
+    fn png_test_bytes(hex: &str) -> Vec<u8> {
+        assert_eq!(hex.len() % 2, 0);
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn png_test_cluster(hex: &str, len: usize, fill: u8) -> Vec<u8> {
+        let mut bytes = png_test_bytes(hex);
+        assert!(bytes.len() <= len);
+        bytes.resize(len, fill);
+        bytes
+    }
+
+    #[test]
+    fn deep_png_exact_boundaries_and_digests_for_five_valid_cases() {
+        let cases = [
+            (
+                "plain-valid",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+                72u64,
+                "5e54f017f96ed9503a11c82604264b35c732b4fb2eab144fb589ddfb90d0b177",
+            ),
+            (
+                "embedded-IEND-in-valid-tEXt",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000001874455874436f6d6d656e74",
+                    "0049454e442d696e736964652d64617461be0567ad0000000f494441547801010400fbff0011223300ae0067783b2eaa",
+                    "0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+                108u64,
+                "c2bdd320db529875ae0805be801e36127c6ec943914add5e018f589f07a431cd",
+            ),
+            (
+                "consecutive-IDAT-split",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000449444154780101045b1cf0",
+                    "1b0000000b4944415400fbff0011223300ae0067a0b630e70000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+                84u64,
+                "fb4c322fcf6da966679834f16a33a4af3303c7c44e7331692ebcb9ccfbc57d29",
+            ),
+            (
+                "end-exactly-cap512",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de000001ac74455874436f6d6d656e74",
+                    "005151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "51515151515151515151515151515151515151515151515151515151515151515151515151b235cbe40000000f494441",
+                    "547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                512usize,
+                0x8du8,
+                512u64,
+                512u64,
+                "32d972355e1ff3bd242a77ad64ab2391dd489fd2f7589e31801e9b4bb15a7f93",
+            ),
+            (
+                "complete-with-neighbor-sentinel",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x5au8,
+                4096u64,
+                72u64,
+                "5e54f017f96ed9503a11c82604264b35c732b4fb2eab144fb589ddfb90d0b177",
+            ),
+        ];
+        let mut mismatches = Vec::new();
+        for (label, hex, len, fill, cap, expected_len, expected_sha) in cases {
+            let bytes = png_test_cluster(hex, len, fill);
+            // Check independent original bytes first, then the returned endpoint.
+            assert_eq!(sha256_hex(&bytes[..expected_len as usize]), expected_sha);
+            match detect_cluster_signature(&bytes, cap) {
+                Some(sig)
+                    if sig.ext == "png"
+                        && sig.estimated_size == expected_len
+                        && sha256_hex(&bytes[..sig.estimated_size as usize]) == expected_sha => {}
+                Some(sig) => mismatches.push(format!(
+                    "{label}: {} length {} vs {expected_len}",
+                    sig.ext, sig.estimated_size
+                )),
+                None => mismatches.push(format!("{label}: missing expected {expected_len}")),
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "PNG_POSITIVE_BOUNDARY: {mismatches:?}"
+        );
+    }
+
+    #[test]
+    fn deep_png_refuses_sixteen_bad_or_incomplete_cluster_cases() {
+        let cases = [
+            (
+                "signature-only",
+                "89504e470d0a1a0a",
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "old-fake-IEND-only",
+                "89504e470d0a1a0a0000000049454e44ae426082",
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "missing-IEND",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "IEND-one-byte-short",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de000001ad74455874436f6d6d656e74",
+                    "005151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+                    "515151515151515151515151515151515151515151515151515151515151515151515151515169bb9d450000000f4944",
+                    "41547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae4260",
+                ),
+                512usize,
+                0x8du8,
+                512u64,
+            ),
+            (
+                "cap-before-real-end",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                71u64,
+            ),
+            (
+                "body-CRC-corrupt",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801000400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "IEND-CRC-corrupt",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426083",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "nonzero-IEND-length",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000149454e44074f7eda42",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "missing-IDAT",
+                "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000049454e44ae426082",
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "missing-IHDR",
+                "89504e470d0a1a0a0000000f494441547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae426082",
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "duplicate-IHDR",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000d4948445200000001000000",
+                    "010802000000907753de0000000f494441547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae4260",
+                    "82",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "zero-width-IHDR",
+                concat!(
+                    "89504e470d0a1a0a0000000d49484452000000000000000108020000007fb538e00000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "unknown-critical",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de00000001414243440103629f5c0000",
+                    "000f494441547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "nonconsecutive-IDAT",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000449444154780101045b1cf0",
+                    "1b0000001874455874436f6d6d656e740049454e442d696e736964652d64617461be0567ad0000000b4944415400fbff",
+                    "0011223300ae0067a0b630e70000000049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "oversize-chunk",
+                "89504e470d0a1a0a800000004948445200000000",
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+            (
+                "zero-total-IDAT",
+                concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de000000004944415435af061e000000",
+                    "0049454e44ae426082",
+                ),
+                4096usize,
+                0x8du8,
+                4096u64,
+            ),
+        ];
+        let mut incorrectly_offered = Vec::new();
+        for (label, hex, len, fill, cap) in cases {
+            let bytes = png_test_cluster(hex, len, fill);
+            if let Some(sig) = detect_cluster_signature(&bytes, cap) {
+                incorrectly_offered.push(format!(
+                    "{label}: {} length {}",
+                    sig.ext, sig.estimated_size
+                ));
+            }
+        }
+        assert!(
+            incorrectly_offered.is_empty(),
+            "PNG_NEGATIVE_BOUNDARY: {incorrectly_offered:?}"
+        );
+    }
+
+    #[test]
+    fn deep_png_prior_owned_valid_1820_byte_fixture_remains_exact() {
+        let bytes = png_test_cluster(
+            concat!(
+                "89504e470d0a1a0a0000000d49484452000000180000001808020000006f15aaaf000006e349444154780101d80627f9",
+                "001133551c525827715b32905e3daf6148ce6453ed675e0c6a692b6d744a707f69738a887695a779a0c67cabe57fb604",
+                "82c12385cc4288d7618be2808eed9f91f8be9403dd970efc9a00243a6c2f596f3a787245977550b6785bd57b66f47e71",
+                "13817c328487518792708a9d8f8da8ae90b3cd93beec96c90b99d42a9cdf499fea68a2f587a500a6a80bc5ab16e4ae21",
+                "03b1003741834260864d7f89589e8c63bd8f6edc9279fb95841a988f399b9a589ea577a1b096a4bbb5a7c6d4aad1f3ad",
+                "dc12b0e731b3f250b6fd6fb9088ebc13adbf1eccc229ebc5340ac8004a489a55679d6086a06ba5a376c4a681e3a98c02",
+                "ac9721afa240b2ad5fb5b87eb8c39dbbcebcbed9dbc1e4fac4ef19c7fa38ca0557cd1076d01b95d326b4d631d3d93cf2",
+                "dc4711df005d4fb1686eb4738db77eacba89cbbd94eac09f09c3aa28c6b547c9c066cccb85cfd6a4d2e1c3d5ece2d8f7",
+                "01db0220de0d3fe1185ee4237de72e9cea39bbed44daf04ff9f35a18f6007056c87b75cb8694ce91b3d19cd2d4a7f1d7",
+                "b210dabd2fddc84ee0d36de3de8ce6e9abe9f4caecffe9ef0a08f21527f52046f82b65fb3684fe41a3014cc20457e107",
+                "62000a6d1f0d00835ddf8e7ce2999be5a4bae8afd9ebbaf8eec517f1d036f4db55f7e674faf193fdfcb20007d10312f0",
+                "061d0f09282e0c334d0f3e6c12498b1554aa185fc91b6ae81e750721802624009664f6a183f9aca2fcb7c1ffc2e002cd",
+                "ff05d81e08e33d0bee5c0ef97b11049a140fb9171ad81a25f71d3016203b35234654265173295c922c67b12f72d0327d",
+                "ef35880e38932d3b00a96b0db48a10bfa913cac816d5e719e0061ceb251ff644220163250c822817a12b22c02e2ddf31",
+                "38fe34431d374e3c3a595b3d647a406f99437ab84685d74990f64c9b154fa6345200bc7224c79127d2b02addcf2de8ee",
+                "30f30d33fe2c36094b39146a3c1f893f2aa84235c74540e6484b054b56244e6143516c625477815782a05a8dbf5d98de",
+                "60a3fd63ae1c66b93b6900cf793bda983ee5b741f0d644fbf54706144a11334d1c52502771533290563daf5948ce5c53",
+                "ed5f5e0c62692b65744a687f696b8a886e95a771a0c674abe577b6047ac1237dcc428000e28052ed9f55f8be5803dd5b",
+                "0efc5e191b61243a642f59673a786a45976d50b6705bd57366f4767113797c327c87517f9270829d8f85a8ae88b3cd8b",
+                "beec8ec90b91d42a94df499700f5876900a66c0bc56f16e4722103752c227837417b42607e4d7f81589e8463bd876edc",
+                "8a79fb8d841a908f39939a5896a57799b0969cbbb59fc6d4a2d1f3a5dc12a8e731abf250ae00088e8013ad831ecc8629",
+                "eb89340a8c3f298f4a48925567956086986ba59b76c49e81e3a18c02a49721a7a240aaad5fadb87eb0c39db3cebcb6d9",
+                "dbb9e4fabcef19bffa38c20557c5001b959726b49a31d39d3cf2a04711a35230a65d4fa9686eac738daf7eacb289cbb5",
+                "94eab89f09bbaa28beb547c1c066c4cb85c7d6a4cae1c3cdece2d0f701d30220d60d3fd9185edc002e9cae39bbb144da",
+                "b44ff9b75a18ba6537bd7056c07b75c38694c691b3c99cd2cca7f1cfb210d2bd2fd5c84ed8d36ddbde8cdee9abe1f4ca",
+                "e4ffe9e70a08ea1527ed2046f02b65f30041a3c54cc2c857e1cb6200ce6d1fd1783ed4835dd78e7cda999bdda4bae0af",
+                "d9e3baf8e6c517e9d036ecdb55efe674f2f193f5fcb2f807d1fb12f0fe1d0f01282e04334d073e6c0a0054aadc5fc9df",
+                "6ae8e27507e58026e88b45eb9664eea183f1aca2f4b7c1f7c2e0facdfffdd81e00e33d03ee5c06f97b09049a0c0fb90f",
+                "1ad81225f7153016183b351b46541e5173210067b1f372d0f67deff9880efc932dff9e4c02a96b05b48a08bfa90bcac8",
+                "0ed5e711e00614eb2517f6441a01631d0c822017a12322c0262ddf2938fe2c431d2f4e3c32595b35647a38007ab80a85",
+                "d70d90f6109b1513a63416b15319bc721cc7911fd2b022ddcf25e8ee28f30d2bfe2c2e094b31146a341f89372aa83a35",
+                "c73d40e6404b05435624466143496c624c77814f008dbf2198de24a3fd27ae1c2ab93b2dc45a30cf7933da9836e5b739",
+                "f0d63cfbf53f0614421133451c524827714b32904e3daf5148ce5453ed575e0c5a692b5d744a607f69638a886600a0c6",
+                "38abe53bb6043ec12341cc4244d76147e2804aed9f4df8be5003dd530efc56191b59243a5c2f595f3a786245976550b6",
+                "685bd56b66f46e7113717c327487517792707a9d8f7d00b3cd4fbeec52c90b55d42a58df495bea685ef5876100a6640b",
+                "c56716e46a21036d2c22703741734260764d7f79589e7c63bd7f6edc8279fb85841a888f398b9a588ea57791b0969400",
+                "c6d466d1f369dc126ce7316ff25072fd6f75088e7813ad7b1ecc7e29eb81340a843f29874a488a55678d6086906ba593",
+                "76c49681e3998c029c97219fa240a2ad5fa5b87ea8c39daba9a75caee556512e0000000049454e44ae426082",
+            ),
+            TEST_CLUSTER,
+            0x8d,
+        );
+        let sig = detect_cluster_signature(&bytes, TEST_CLUSTER as u64).expect("known valid PNG");
+        assert_eq!(sig.ext, "png");
+        assert_eq!(sig.estimated_size, 1820);
+        assert_eq!(
+            sha256_hex(&bytes[..1820]),
+            "dcef7a00d06baac8b81bc3c317abf3484d25b68786c9727344d3ea813436a630"
+        );
+    }
+
+    #[test]
+    fn deep_png_structural_boundary_is_not_a_decoded_image_or_original_proof() {
+        // All chunk CRCs and endpoint are valid, but these four IDAT bytes do
+        // not constitute a complete zlib stream. Preserve this explicit gap:
+        // structural validation alone is not image decoding or provenance.
+        let bytes = png_test_cluster(concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de000000044944415478010000456a05",
+                    "430000000049454e44ae426082",
+                ), TEST_CLUSTER, 0x8d);
+        let sig = detect_cluster_signature(&bytes, TEST_CLUSTER as u64)
+            .expect("structural-only endpoint; image data is deliberately invalid");
+        assert_eq!(sig.estimated_size, 61);
+        let (mut volume, geom, _, _) = build_synthetic_ntfs_volume();
+        // Pure memory fixture: put malformed zlib in a known free cluster.
+        volume[42 * TEST_CLUSTER..43 * TEST_CLUSTER].copy_from_slice(&bytes);
+        let reader = SliceVolumeReader {
+            data: &volume,
+            geom,
+        };
+        let report = deep_scan_carve(&reader, "X", 64, 100).unwrap();
+        let row = report
+            .files
+            .iter()
+            .find(|row| row.id == "carve-X-42")
+            .unwrap();
+        // This models and documents CURRENT known admission limitation.
+        assert_eq!(row.recoverability, Recoverability::Recoverable);
+        assert_eq!(row.original_path, None);
+        assert_eq!(
+            row.payload,
+            PayloadLocation::CarvedSpan {
+                cluster_offset: 42,
+                byte_length: 61
+            }
+        );
+        let admission_only = with_recovery_admission(row, Path::new(r"G:\Synthetic"), |_, _| Ok(1));
+        assert_eq!(admission_only.unwrap(), 1); // closure only; no read or save
+    }
+
+    #[test]
+    fn deep_png_actual_pure_scan_preserves_free_boundary_and_omits_structurally_invalid() {
+        let (mut volume, geom, _, _) = build_synthetic_ntfs_volume();
+        let good = png_test_cluster(concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000001874455874436f6d6d656e74",
+                    "0049454e442d696e736964652d64617461be0567ad0000000f494441547801010400fbff0011223300ae0067783b2eaa",
+                    "0000000049454e44ae426082",
+                ), TEST_CLUSTER, 0x8d);
+        let bad = png_test_cluster(concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426083",
+                ), TEST_CLUSTER, 0x8d);
+        // Exact in-memory geometry: 25 allocated; 42/43 free. A valid
+        // allocated PNG must be excluded irrespective of header and CRC.
+        volume[25 * TEST_CLUSTER..26 * TEST_CLUSTER].copy_from_slice(&good);
+        volume[42 * TEST_CLUSTER..43 * TEST_CLUSTER].copy_from_slice(&good);
+        volume[43 * TEST_CLUSTER..44 * TEST_CLUSTER].copy_from_slice(&bad);
+        let reader = MftAuditReader {
+            data: &volume,
+            geom,
+            reads: Default::default(),
+        };
+        let report = deep_scan_carve(&reader, "X", 64, 100).unwrap();
+        let png: Vec<_> = report
+            .files
+            .iter()
+            .filter(|row| row.extension == "png")
+            .collect();
+        let observed: Vec<_> = png
+            .iter()
+            .map(|row| (row.id.as_str(), row.size_bytes))
+            .collect();
+        assert_eq!(observed, vec![("carve-X-42", 108)], "PNG_SCAN_BOUNDARY");
+        let row = png[0];
+        assert_eq!(
+            row.payload,
+            PayloadLocation::CarvedSpan {
+                cluster_offset: 42,
+                byte_length: 108
+            }
+        );
+        assert_eq!(row.original_path, None);
+        assert_eq!(row.total_clusters, 1);
+        assert_eq!(report.records_or_clusters_scanned, 64);
+        assert_eq!(
+            sha256_hex(&good[..108]),
+            "c2bdd320db529875ae0805be801e36127c6ec943914add5e018f589f07a431cd"
+        );
+        let reads = reader.reads.borrow();
+        assert!(!reads
+            .iter()
+            .any(|&(off, _)| off == (25 * TEST_CLUSTER) as u64));
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|&&(off, len)| off == (42 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER)
+                .count(),
+            1
+        );
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|&&(off, len)| off == (43 * TEST_CLUSTER) as u64 && len == TEST_CLUSTER)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn deep_png_palette_and_ihdr_structural_controls() {
+        // Independently generated indexed PNG: 1×1, depth 1, two RGB palette
+        // entries; stored-zlib filtered row [0, 0x80] selects palette index 1.
+        let good = png_test_bytes(concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000006504c5445ff000000ff00d2",
+                    "87ef710000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
+                ));
+        assert_eq!(
+            sha256_hex(&good),
+            "d3ea7bc307dccf19a8662ea0a5bb6b21f466f2c9413ea1c9f360d23cf2f4503a"
+        );
+        let matched = detect_cluster_signature(&good, good.len() as u64).unwrap();
+        assert_eq!(matched.estimated_size, 88);
+        let negatives = [
+            ("indexed-no-palette", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca0000000d494441547801010200fdff",
+                    "008000820081c36e25e00000000049454e44ae426082",
+                )),
+            ("indexed-late-palette", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca0000000d494441547801010200fdff",
+                    "008000820081c36e25e000000006504c5445ff000000ff00d287ef710000000049454e44ae426082",
+                )),
+            ("indexed-duplicate-palette", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000006504c5445ff000000ff00d2",
+                    "87ef7100000006504c5445ff000000ff00d287ef710000000d494441547801010200fdff008000820081c36e25e00000",
+                    "000049454e44ae426082",
+                )),
+            ("indexed-palette-exceeds-bit-depth", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001010300000025db56ca00000009504c5445ff000000ff0000",
+                    "00ff2d4acd8a0000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
+                )),
+            ("palette-forbidden-grayscale", concat!(
+                    "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b5500000006504c5445ff000000ff00d2",
+                    "87ef710000000d494441547801010200fdff008000820081c36e25e00000000049454e44ae426082",
+                )),
+            ("illegal-rgb-depth", concat!(
+                    "89504e470d0a1a0a0000000d49484452000000010000000104020000005587bedf0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("unknown-compression", concat!(
+                    "89504e470d0a1a0a0000000d494844520000000100000001080201000091b539e90000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("unknown-filter", concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000100896c629f0000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("invalid-interlace", concat!(
+                    "89504e470d0a1a0a0000000d49484452000000010000000108020000027e7932f20000000f494441547801010400fbff",
+                    "0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+            ("reserved-chunk-type-bit", concat!(
+                    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de00000001746578540135ba270d0000",
+                    "000f494441547801010400fbff0011223300ae0067783b2eaa0000000049454e44ae426082",
+                )),
+        ];
+        for (label, hex) in negatives {
+            let bytes = png_test_cluster(hex, TEST_CLUSTER, 0x8d);
+            assert!(
+                detect_cluster_signature(&bytes, TEST_CLUSTER as u64).is_none(),
+                "{label}"
+            );
+        }
+        assert!(detect_cluster_signature(&good, 0).is_none());
+        assert!(detect_cluster_signature(&good, 7).is_none());
     }
 }

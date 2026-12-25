@@ -15,8 +15,15 @@ use std::path::{Path, PathBuf};
 mod cloud_storage_review_regression;
 #[cfg(test)]
 mod firefox_review_regression;
+
 #[cfg(test)]
 mod http_cache_data_review_regression;
+
+#[cfg(test)]
+mod grshader_review_regression;
+
+#[cfg(test)]
+mod gpucache_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -208,16 +215,16 @@ pub const RULES: &[RebuildRule] = &[
         id: "chromium_grshadercache",
         owner: "Chromium/Electron/WebView2",
         path_contains: "\\grshadercache",
-        reason_ar: "كاش شيدرز Skia/ANGLE، بيتبني تاني تلقائي",
-        reason_en: "Chromium GrShaderCache, rebuilt automatically by GPU driver",
+        reason_ar: "مسار يشبه كاش GrShaderCache الخاص بالرسم؛ للمراجعة فقط. قد يعيد Skia بناء البيانات من مدخلات متوافقة، لكن إعادة التجميع قد تسبب بطء أثناء الرسم. الملكية وحالة الاستخدام وتوفر مدخلات البناء والتكلفة المقبولة غير متحققة.",
+        reason_en: "GrShaderCache-shaped path; review only. Skia may regenerate shader data from compatible retained inputs, but recompilation can be expensive and cause rendering stutter. Current ownership, activity, source/backend availability, and acceptable rebuild cost are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
         id: "chromium_gpucache",
         owner: "Chromium/Electron/WebView2",
         path_contains: "\\gpucache",
-        reason_ar: "كاش كارت الشاشة للتطبيق، بيتبني تاني تلقائي",
-        reason_en: "Chromium GPUCache, rebuilt automatically on render",
+        reason_ar: "مسار يشبه GPUCache؛ للمراجعة فقط. قد يعاد تجميع برامج الرسوم مع توفر مدخلات متوافقة، وإعادة التجميع والربط قد تكون مكلفة على المعالج وتؤثر على الأداء. الملكية وحالة الاستخدام وتوفر المصدر والتكلفة المقبولة غير متحققة.",
+        reason_en: "GPUCache-shaped path; review only. GL programs may be regenerated with compatible retained shader inputs; recompilation and linking can be CPU-intensive. Current ownership, activity, source/backend availability, and acceptable rebuild cost are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -728,25 +735,21 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         // This exact scope also refuses stale or mismatched prematched rules.
         || (norm.ends_with("\\cache2") && firefox_cache2_exact_path_v1(norm))
         // Preserve existing first-match scopes. App-managed CacheStorage
-        // and HTTP Cache_Data may be needed offline or for cache-only loads;
-        // neither matching name establishes retention or source availability.
+        // and HTTP Cache_Data may be needed offline; renderer caches may be
+        // active or costly to rebuild from compatible source. A name is not proof.
         // The cheap prefilter avoids a second match for unrelated paths.
-        || ((norm.contains("\\cachestorage") || norm.contains("\\cache\\cache_data"))
-            && RebuildProof::match_rule_norm(norm)
-                .is_some_and(|rule| matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data")))
+        || ((norm.contains("\\cachestorage")
+            || norm.contains("\\cache\\cache_data")
+            || norm.contains("\\grshadercache")
+            || norm.contains("\\gpucache"))
+            && RebuildProof::match_rule_norm(norm).is_some_and(|rule| {
+                matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data" | "chromium_grshadercache" | "chromium_gpucache")
+            }))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
-        || matches!(
-            rule.id,
-            "win_temp"
-                | "user_temp"
-                | "pip_cache"
-                | "firefox_cache2"
-                | "cloud_app_cachestorage"
-                | "chromium_cache_data"
-        )
+        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2" | "cloud_app_cachestorage" | "chromium_cache_data" | "chromium_grshadercache" | "chromium_gpucache")
 }
 
 pub struct RebuildProof;
@@ -1312,7 +1315,7 @@ mod tests {
     #[test]
     fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
         let positive_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+            r"g:\users\fixture\appdata\local\d3dscache",
         )
         .unwrap();
         let tag = RebuildEvidence::CacheDirTag([42; 32]);
@@ -1769,11 +1772,11 @@ mod tests {
         );
         assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
         // Same calibration labels, intentional narrower policy: a standalone
-        // marker, pip downloads, and unverified Firefox retention/rebuild
-        // no longer count as Safe. All original truth labels remain frozen.
+        // marker, pip downloads, Firefox and GPUCache without verified retention/rebuild
+        // no longer count as Safe. Original fixture truth labels are unchanged.
         assert_eq!(
             matrix[1],
-            [3, 3, 0, 2],
+            [2, 4, 0, 2],
             "calibration safety regression under stricter evidence policy"
         );
     }
@@ -1786,7 +1789,7 @@ mod tests {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let control = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+            r"g:\users\fixture\appdata\local\d3dscache",
         )
         .unwrap();
         let tag = RebuildEvidence::CacheDirTag([17; 32]);
@@ -1848,7 +1851,7 @@ mod tests {
             || panic!("tag-only evidence must not read tag"),
         ));
         let control_norm =
-            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache";
+            r"g:\users\fixture\appdata\local\d3dscache";
         let (tier, matched) = RebuildProof::classify_path_rules_fast(
             control_norm,
             Some(control),
@@ -1859,7 +1862,7 @@ mod tests {
             &net,
         );
         assert_eq!(tier, VerdictTier::Safe);
-        assert_eq!(matched.map(|r| r.id), Some("chromium_gpucache"));
+        assert_eq!(matched.map(|r| r.id), Some("d3d_shadercache"));
         assert!(RebuildEvidence::Rule(control).matches_current_at(
             control_norm,
             || true,
@@ -2486,7 +2489,7 @@ mod tests {
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let unrelated = r"g:\users\fixture\appdata\local\other\cache";
         let other_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+            r"g:\users\fixture\appdata\local\d3dscache",
         )
         .expect("unrelated rule control");
         for path in [
@@ -2587,15 +2590,18 @@ mod tests {
 
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
-        let mint =
-            RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\d3dscache").unwrap();
+        let mint = RebuildProof::match_rule_norm(
+            r"g:\users\alice\appdata\local\d3dscache",
+        )
+        .unwrap();
         let changed = RebuildProof::match_rule_norm(
-            r"g:\users\alice\appdata\local\google\chrome\user data\default\gpucache",
+            r"g:\users\alice\appdata\local\google\chrome\user data\default\cache",
         )
         .unwrap();
         let aged =
             RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\crashdumps").unwrap();
         assert_ne!(mint.id, changed.id);
+        assert!(!rule_requires_review(changed), "competing legacy rule remains distinct");
         assert!(aged.min_age_days > 0);
 
         let evidence = RebuildEvidence::Rule(mint);
@@ -2737,7 +2743,7 @@ mod tests {
                 r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
             );
             let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
-            let expected_tier = if expected_rule == "chromium_cache_data" {
+            let expected_tier = if matches!(expected_rule, "chromium_cache_data" | "chromium_gpucache") {
                 VerdictTier::Review
             } else {
                 VerdictTier::Safe

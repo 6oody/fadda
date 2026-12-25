@@ -151,7 +151,7 @@ fn same_lexical_inputs_cannot_establish_current_firefox_retention_or_rebuild() {
 #[test]
 fn old_firefox_evidence_and_current_root_refuse_reverification_before_callbacks() {
     let current = RebuildProof::match_rule_norm(ROOT).unwrap();
-    let competing = RebuildProof::match_rule_norm(GPU).unwrap();
+    let competing = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
     assert_eq!(current.id, LEGACY_FIREFOX.id);
     let guards = Cell::new(0);
     let tags = Cell::new(0);
@@ -182,7 +182,7 @@ fn old_firefox_evidence_and_current_root_refuse_reverification_before_callbacks(
 #[test]
 fn firefox_root_review_gate_refuses_stale_or_missing_prematch_and_vetoes() {
     let current = RebuildProof::match_rule_norm(ROOT).unwrap();
-    let competing = RebuildProof::match_rule_norm(GPU).unwrap();
+    let competing = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\d3dscache").unwrap();
     let strong = ai(FolderClass::Cache, 0.999, 0.0, false);
     let default = net(NetRefLabel::Unknown);
     let mut rejected = 0;
@@ -276,7 +276,7 @@ fn ordinary_other_rule_controls_remain_exact_legacy_tiers() {
     let strong = ai(FolderClass::Cache, 0.999, 0.0, false);
     let default = net(NetRefLabel::Unknown);
     let controls = [
-        (GPU, Some("chromium_gpucache"), VerdictTier::Safe),
+        (GPU, Some("chromium_gpucache"), VerdictTier::Review),
         (
             r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
             Some("chrome_cache"),
@@ -322,7 +322,7 @@ fn ordinary_other_rule_controls_remain_exact_legacy_tiers() {
         );
         assert_eq!((actual, matched.map(|r| r.id)), (tier, id), "{path}");
     }
-    println!("FIREFOX_OTHER_CONTROLS controls=8 legacy_other_safe=3 other_review=2 lookalike_protected=3 no_global_accuracy_claim=true");
+    println!("FIREFOX_OTHER_CONTROLS controls=8 legacy_other_safe=2 other_review=3 gpucache_control_now_review=true lookalike_protected=3 no_global_accuracy_claim=true");
 }
 
 #[test]
