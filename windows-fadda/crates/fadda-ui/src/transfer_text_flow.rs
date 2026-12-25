@@ -251,11 +251,15 @@ impl TransferTextRole {
             DuplicateAction => (13.0, 1.0, TextWeight::SemiBold, true, TextAlign::Center),
             RecoveryPageTitle => (22.0, 0.5, TextWeight::Bold, true, TextAlign::Right),
             RecoveryHeading => (14.0, 0.8, TextWeight::SemiBold, true, TextAlign::Right),
-            RecoveryScope | RecoveryEvidence => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            RecoveryScope | RecoveryEvidence => {
+                (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
             RecoveryStatus => (12.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             RecoverySourceLetter => (12.5, 1.0, TextWeight::SemiBold, false, TextAlign::Center),
             RecoveryName => (13.0, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
-            RecoveryPath | RecoveryOrderedPath => (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left),
+            RecoveryPath | RecoveryOrderedPath => {
+                (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left)
+            }
             RecoveryExactBytes => (12.5, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
             RecoverySampleLine => (10.5, 1.0, TextWeight::Regular, false, TextAlign::Left),
             RecoveryAction => (13.0, 1.0, TextWeight::SemiBold, true, TextAlign::Center),
@@ -768,21 +772,64 @@ mod tests {
         for (i, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
             let scale = TextScale::from_percent(percent).unwrap();
             for (role, sizes, rtl, align) in [
-                (RecoveryPageTitle, [220,275,358,220], true, TextAlign::Right),
-                (RecoveryHeading, [140,196,280,140], true, TextAlign::Right),
-                (RecoveryScope, [120,180,270,120], true, TextAlign::Right),
-                (RecoveryStatus, [125,188,281,125], true, TextAlign::Right),
-                (RecoverySourceLetter, [125,188,281,125], false, TextAlign::Center),
-                (RecoveryName, [130,195,293,130], false, TextAlign::Left),
-                (RecoveryPath, [115,173,259,115], false, TextAlign::Left),
-                (RecoveryOrderedPath, [115,173,259,115], false, TextAlign::Left),
-                (RecoveryExactBytes, [125,188,281,125], false, TextAlign::Left),
-                (RecoveryEvidence, [120,180,270,120], true, TextAlign::Right),
-                (RecoverySampleLine, [105,158,236,105], false, TextAlign::Left),
-                (RecoveryAction, [130,195,293,130], true, TextAlign::Center),
+                (
+                    RecoveryPageTitle,
+                    [220, 275, 358, 220],
+                    true,
+                    TextAlign::Right,
+                ),
+                (
+                    RecoveryHeading,
+                    [140, 196, 280, 140],
+                    true,
+                    TextAlign::Right,
+                ),
+                (RecoveryScope, [120, 180, 270, 120], true, TextAlign::Right),
+                (RecoveryStatus, [125, 188, 281, 125], true, TextAlign::Right),
+                (
+                    RecoverySourceLetter,
+                    [125, 188, 281, 125],
+                    false,
+                    TextAlign::Center,
+                ),
+                (RecoveryName, [130, 195, 293, 130], false, TextAlign::Left),
+                (RecoveryPath, [115, 173, 259, 115], false, TextAlign::Left),
+                (
+                    RecoveryOrderedPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextAlign::Left,
+                ),
+                (
+                    RecoveryExactBytes,
+                    [125, 188, 281, 125],
+                    false,
+                    TextAlign::Left,
+                ),
+                (
+                    RecoveryEvidence,
+                    [120, 180, 270, 120],
+                    true,
+                    TextAlign::Right,
+                ),
+                (
+                    RecoverySampleLine,
+                    [105, 158, 236, 105],
+                    false,
+                    TextAlign::Left,
+                ),
+                (
+                    RecoveryAction,
+                    [130, 195, 293, 130],
+                    true,
+                    TextAlign::Center,
+                ),
             ] {
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths, style.rtl, style.align, style.full_wrap), (sizes[i],rtl,align,true));
+                let style = role.style(scale);
+                assert_eq!(
+                    (style.size_tenths, style.rtl, style.align, style.full_wrap),
+                    (sizes[i], rtl, align, true)
+                );
             }
         }
     }

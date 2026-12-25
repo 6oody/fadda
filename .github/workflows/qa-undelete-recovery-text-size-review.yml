@@ -30,9 +30,6 @@ jobs:
           $version = rustc -vV
           $version | Write-Output
           if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
-      - name: Collect formatting diagnostics before synthetic execution
-        continue-on-error: true
-        run: rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs crates/fadda-ui/src/win_d2d.rs crates/fadda-ui/src/transfer_text_flow.rs crates/fadda-ui/src/state.rs
       - name: Execute nineteen pure measured roles and share/path tests
         run: |
           cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc transfer_text_flow::tests::
