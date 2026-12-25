@@ -13,6 +13,8 @@ mod smart_review_display;
 #[cfg(any(windows, test))]
 mod startup_placement;
 pub mod state;
+#[cfg(all(test, windows))]
+mod wic_png_decode_fixture;
 #[cfg(windows)]
 mod win_d2d;
 

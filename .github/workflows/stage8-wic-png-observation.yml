@@ -1,0 +1,115 @@
+name: Stage8 fixed synthetic in-memory WIC PNG observations
+on:
+  push:
+    branches: [dot/fadda-stage8-wic-png-observation-20261225]
+permissions:
+  contents: read
+jobs:
+  bounded-native-tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and test-only scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '46235745e5e34b22bf79c7c6cd1433de08b9cbd9') {throw 'Wrong exact stage8 parent'}
+          $allowed=@('windows-fadda/crates/fadda-ui/src/lib.rs','windows-fadda/crates/fadda-ui/src/wic_png_decode_fixture.rs','.github/workflows/stage8-wic-png-observation.yml')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 3) {throw 'Unexpected source scope'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/Cargo.toml).Trim() -cne 'b46adcdcdb071394bbc764ab958b8674e0ac0799') {throw 'UI manifest changed'}
+          if ((git rev-parse HEAD:windows-fadda/Cargo.lock).Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') {throw 'Dependency lock changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne 'cd1ed8356d44a72ae90260e4397728b3c51449ee') {throw 'Recovery engine changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-cli/src/main.rs).Trim() -cne '45fd14eed4063b4aabb4ef61cd2ea0eac6cca20b') {throw 'CLI changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/src/state.rs).Trim() -cne 'cb496997cc4dabe14b8072837101bb4ad571da44') {throw 'UI state changed'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs).Trim() -cne '793f23379febb7c874f4aa17e36b5c975a523f6f') {throw 'UI native runtime changed'}
+          $registration=@(git diff --unified=0 HEAD^ HEAD -- crates/fadda-ui/src/lib.rs | Where-Object {$_ -match '^\+' -and $_ -notmatch '^\+\+\+'})
+          if ($registration.Count -ne 2 -or $registration[0] -cne '+#[cfg(all(test, windows))]' -or $registration[1] -cne '+mod wic_png_decode_fixture;') {throw 'Registration not test-only'}
+          $removed=@(git diff --unified=0 HEAD^ HEAD -- crates/fadda-ui/src/lib.rs | Where-Object {$_ -match '^-' -and $_ -notmatch '^---'})
+          if ($removed.Count -ne 0) {throw 'Unexpected existing source removal'}
+          Write-Output 'SCOPE_OK existing Windows 0.58 locked features; test-only source'
+      - name: Stable Rust x64 MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy, rustfmt
+      - name: Check test-only module formatting before any WIC invocation
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-ui/src/wic_png_decode_fixture.rs
+          if ($LASTEXITCODE -ne 0) {
+            rustfmt --edition 2021 crates/fadda-ui/src/wic_png_decode_fixture.rs
+            if ($LASTEXITCODE -ne 0) {throw 'Formatter failed'}
+            Write-Output 'WIC_EXACT_FMT_DIFF_START'
+            git diff -- crates/fadda-ui/src/wic_png_decode_fixture.rs
+            Write-Output 'WIC_EXACT_FMT_DIFF_END'
+            exit 1
+          }
+          exit 0
+      - name: Compile and lint only existing locked graph
+        run: cargo clippy --locked -p fadda-ui --lib --tests -- -D warnings
+      - name: Build exact test executable, run five fixed names in isolated children
+        run: |
+          $ErrorActionPreference='Stop'
+          $build=@(cargo test --locked -p fadda-ui --lib --no-run --message-format=json 2>&1)
+          $code=$LASTEXITCODE
+          $artifacts=@()
+          foreach ($entry in $build) {
+            $line=$entry.ToString()
+            try {$item=ConvertFrom-Json -InputObject $line -ErrorAction Stop} catch {Write-Output $line;continue}
+            if ($item.reason -ceq 'compiler-message' -and $item.message.rendered) {Write-Output $item.message.rendered}
+            if ($item.reason -ceq 'compiler-artifact' -and $item.target.name -ceq 'fadda_ui' -and $item.target.kind -ccontains 'lib' -and $item.profile.test -eq $true -and $item.executable) {
+              $artifacts+=@($item)
+            }
+          }
+          if ($code -ne 0 -or $artifacts.Count -ne 1) {throw 'Expected one actual fadda_ui library test artifact'}
+          $root=[IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'target\debug\deps'))+[IO.Path]::DirectorySeparatorChar
+          $exe=[IO.Path]::GetFullPath([string]$artifacts[0].executable)
+          if (-not $exe.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -or -not $exe.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) {throw 'Unexpected test artifact scope'}
+          $exeItem=Get-Item -LiteralPath $exe
+          if ($exeItem.PSIsContainer -or ($exeItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Not ordinary expected test executable'}
+          $cases=@(
+            @{name='wic_png_decode_fixture::exact_preflight_and_non_native_negative_controls';receipt='WIC_PREFLIGHT_ONLY four exact admissions nine pure refusals'},
+            @{name='wic_png_decode_fixture::valid_one_full_rgb_observation';receipt='WIC_FULL_RGB_MATCH ValidOne bytes=3'},
+            @{name='wic_png_decode_fixture::embedded_one_full_rgb_observation';receipt='WIC_FULL_RGB_MATCH EmbeddedOne bytes=3'},
+            @{name='wic_png_decode_fixture::valid_twenty_four_full_rgb_observation';receipt='WIC_FULL_RGB_MATCH ValidTwentyFour bytes=1728'},
+            @{name='wic_png_decode_fixture::bad_zlib_observation_not_original_proof';receipt='WIC_BAD_ZLIB_CALL_ERROR decoder_call:'}
+          )
+          foreach ($case in $cases) {
+            $psi=[Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName=$exe
+            $psi.UseShellExecute=$false
+            $psi.RedirectStandardOutput=$true
+            $psi.RedirectStandardError=$true
+            foreach($argument in @('--exact',$case.name,'--nocapture','--test-threads=1')) {$psi.ArgumentList.Add([string]$argument)}
+            $process=[Diagnostics.Process]::new()
+            $process.StartInfo=$psi
+            try {
+              if (-not $process.Start()) {throw 'Test child failed to start'}
+              $outTask=$process.StandardOutput.ReadToEndAsync()
+              $errTask=$process.StandardError.ReadToEndAsync()
+              if (-not $process.WaitForExit(10000)) {
+                $process.Kill()
+                $process.WaitForExit()
+                Write-Output "WIC_FIXED_CHILD_DEADLINE $($case.name)"
+                throw 'Exact 10s child deadline; no retry'
+              }
+              $out=$outTask.GetAwaiter().GetResult()
+              $err=$errTask.GetAwaiter().GetResult()
+              Write-Output $out
+              Write-Output $err
+              if ($process.ExitCode -ne 0 -or $out -notmatch 'running 1 test' -or $out -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored' -or -not $out.Contains($case.receipt)) {
+                throw "Exact observation stopped: $($case.name)"
+              }
+              Write-Output "NAMED_10S_CHILD_PASS $($case.name)"
+            } finally {$process.Dispose()}
+          }
+          Write-Output 'WIC_FIXTURE_OBSERVATIONS_COMPLETE; no strict zlib/original proof'
