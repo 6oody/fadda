@@ -72,13 +72,17 @@ jobs:
           if (-not [string]::Equals($temp.TrimEnd('\'), $env:RUNNER_TEMP.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'BLOCKED: runner temp is not normalized' }
           $p = Get-Item -LiteralPath $temp
           while ($p) {
-            if (-not $p.PSIsContainer -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'BLOCKED: runner temp ancestor not ordinary' }
+            # Requery the same ancestor; Parent is a .NET DirectoryInfo and
+            # does not reliably retain PowerShell provider-added metadata.
+            $p = Get-Item -LiteralPath $p.FullName
+            if (-not $p.PSIsContainer -or $p -isnot [IO.DirectoryInfo] -or -not $p.Exists -or -not ($p.Attributes -band [IO.FileAttributes]::Directory) -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'BLOCKED: runner temp ancestor type/attributes not ordinary' }
             $p = $p.Parent
           }
+          Write-Host 'DIRECT_BUILD_ANCESTOR_GATE_PASS directory=true nonreparse=true requery=true'
           $build = Join-Path $temp ('fadda-jq-direct-compile-' + [Guid]::NewGuid().ToString('N'))
           if (Test-Path -LiteralPath $build) { throw 'BLOCKED: build root must be absent' }
           $created = New-Item -ItemType Directory -Path $build -ErrorAction Stop
-          if (-not $created.PSIsContainer -or ($created.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $created.Parent.FullName -ne $temp.TrimEnd('\')) { throw 'BLOCKED: build root not fresh owned ordinary child' }
+          if (-not $created.PSIsContainer -or $created -isnot [IO.DirectoryInfo] -or -not $created.Exists -or -not ($created.Attributes -band [IO.FileAttributes]::Directory) -or ($created.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $created.Parent.FullName -ne $temp.TrimEnd('\')) { throw 'BLOCKED: build root not fresh owned ordinary child' }
           $core = Join-Path $build 'libfadda_core.rlib'
           $guard = Join-Path $build 'libfadda_guard.rlib'
           $mover = Join-Path $build 'libfadda_mover.rlib'
