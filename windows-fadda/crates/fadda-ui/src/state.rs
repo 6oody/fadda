@@ -3,10 +3,10 @@
 //! All disk, MFT, USN, registry, move, and undelete work runs on a dedicated worker thread
 //! so the Win32 + Direct2D UI thread stays 100% responsive and idles at 0% CPU.
 
+use crate::archive_source_review::{unresolved_rows, ArchiveSourcePathReview};
 pub use crate::archive_source_review::{
     ArchiveSourcePathIssue, ArchiveSourcePathObservation, ArchiveSourcePaths,
 };
-use crate::archive_source_review::{unresolved_rows, ArchiveSourcePathReview};
 use crate::batch_scan::ScanCancel;
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
@@ -1484,7 +1484,9 @@ impl AppState {
             self.clear_undelete_preview();
         }
         let archive_view = (ActiveTab::Transfer, TransferSubTab::BackupRestore);
-        if (self.tab, self.transfer_subtab) == archive_view && (tab, transfer_subtab) != archive_view {
+        if (self.tab, self.transfer_subtab) == archive_view
+            && (tab, transfer_subtab) != archive_view
+        {
             self.archive_source_path_review.retire();
         }
         let keys_view = (ActiveTab::Transfer, TransferSubTab::ProductKeys);
@@ -3767,7 +3769,10 @@ mod tests {
         state.request_archive_source_paths(&tx);
         assert!(!state.archive_source_review_started());
         state.transfer_busy = false;
-        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("G")], false);
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
         state.request_archive_source_paths(&tx);
         let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id: first }) = rx.try_recv() else {
             panic!("review should enqueue only the read-only command");
