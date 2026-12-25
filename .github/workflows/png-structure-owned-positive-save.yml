@@ -1,0 +1,57 @@
+name: One owned NTFS exact known PNG synthetic positive save
+on:
+  push:
+    branches: [dot/fadda-png-structure-owned-positive-save-20261225]
+permissions:
+  contents: read
+jobs:
+  owned-known-png-one-save:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify one exact first-attempt owned fixture scope and pure-green product
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {throw 'First attempt hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'a7f55c7eb99ba75f20b8ce65678e965a9210d021') {throw 'Exact pure-green product required'}
+          $allowed=@('.github/workflows/png-structure-owned-positive-save.yml','docs/wayfinder/png-structure-owned-positive-save.md','windows-fadda/scripts/png_structure_owned_positive_save.ps1','windows-fadda/scripts/recovery_owned_fixture_guard.ps1')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Product source changed'}}
+          if (@(git status --porcelain --untracked-files=no).Count -ne 0) {throw 'Tracked snapshot not clean'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne 'cd1ed8356d44a72ae90260e4397728b3c51449ee') {throw 'PNG product differs'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-cli/src/main.rs).Trim() -cne '45fd14eed4063b4aabb4ef61cd2ea0eac6cca20b') {throw 'Packaged CLI differs'}
+          if ((git rev-parse HEAD:windows-fadda/scripts/recovery_owned_fixture_guard.ps1).Trim() -cne 'fd7047f9214ce965e2120dcbb0edc4bef72bd800') {throw 'Ownership guard differs'}
+          if ((git rev-parse HEAD:windows-fadda/scripts/png_structure_owned_positive_save.ps1).Trim() -cne 'a6908d9e31dcc1acbe04d93cae93f133d632870e') {throw 'Inert preflight verified script differs'}
+          Write-Output 'INTEGRATED_SOURCE_SHA=a7f55c7eb99ba75f20b8ce65678e965a9210d021'
+      - name: Require all exact inert guard cases before any provisioning
+        run: |
+          $out=@(& pwsh -NoProfile -File scripts/png_structure_owned_positive_save.ps1 -SelfTest 2>&1)
+          $code=$LASTEXITCODE
+          $out | ForEach-Object {Write-Output $_}
+          if ($code -ne 0 -or $out -cnotcontains 'OWNED_PROVISION_GUARD_CASES=29' -or $out -cnotcontains 'OWNED_DEEP_FIXTURE_CASES=28' -or $out -cnotcontains 'OWNED_BUILD_SOURCE_CASES=14' -or $out -cnotcontains 'OWNED_REVIEW_NO_OUTPUT_CASES=6' -or $out -cnotcontains 'OWNED_PNG_EXACT_SAVE_GUARD_CASES=72') {throw 'Exact inert tests did not execute and pass'}
+          if ($out -ccontains 'OWNED_PACKAGED_DEEP_PNG_EXACT_KNOWN_SAVE_PASS' -or $out -ccontains 'DEEP_PREDECLARED_PLAN') {throw 'Unexpected actual product/fixture receipt in inert step'}
+      - name: Stable Rust x64 MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build fresh exact integrated executable
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustc -Vv
+          if (Test-Path -LiteralPath 'target') {throw 'Fresh target build required'}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir target -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath 'target/x86_64-pc-windows-msvc/release/fadda.exe' -PathType Leaf)) {throw 'Exact release build unavailable'}
+      - name: One owned exact generated PNG positive save acceptance
+        run: |
+          & pwsh -NoProfile -File scripts/png_structure_owned_positive_save.ps1 -Acceptance -RunnerEnvironment $env:RUNNER_ENVIRONMENT
+          if ($LASTEXITCODE -ne 0) {throw 'Exact owned known PNG save did not qualify; stop, no retry'}
