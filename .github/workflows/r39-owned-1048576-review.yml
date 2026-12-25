@@ -1,0 +1,105 @@
+name: R39 reviewed owned 1,048,576-file synthetic benchmark
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-1048576-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed-owned-scale:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact scale checkout and pure scope guards
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-1048576-review-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed scale context unavailable'
+          }
+          $head = (& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not bound to event commit' }
+          $parent = (& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne 'ebd364e65f472c93a04dd765e51837e79b943e33') {
+            throw 'Checkout not directly based on successful reviewed owned 262,144-file benchmark'
+          }
+          $expected = @(
+            '.github/workflows/r39-owned-1048576-review.yml',
+            'windows-fadda/scripts/bench_windows_ci.ps1',
+            'windows-fadda/scripts/assert_r39_review_deadline.ps1'
+          )
+          $changed = @(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unexpected changes outside reviewed scale benchmark harness'
+          }
+          # The original reviewed identity predicate must remain byte-identical.
+          $identityHash = (& git rev-parse 'HEAD:windows-fadda/scripts/assert_r39_owned_perf_scope.ps1' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $identityHash -cne '5e8ae9dbc8633585927eb734f93ead13ecce89c2') {
+            throw 'Reviewed identity guard changed; no fixture provisioned'
+          }
+          $joinedHash = (& git rev-parse 'HEAD:windows-fadda/scripts/test_r39_multi_source_scope_gate.ps1' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $joinedHash -cne '6012fd6b425d39f606658782a343da41bf7e6c32') {
+            throw 'Synthetic joined-scope gate changed; no fixture provisioned'
+          }
+          if ([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('abc'))) -cne
+              'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+            throw 'Manifest hash capability unavailable; no fixture provisioned'
+          }
+          foreach ($script in @('./scripts/bench_windows_ci.ps1', './scripts/assert_r39_owned_perf_scope.ps1',
+              './scripts/test_r39_multi_source_scope_gate.ps1', './scripts/assert_r39_review_deadline.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $script).Path,
+                [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -ne 0) {
+              $errors | ForEach-Object { Write-Output $_.Message }
+              throw 'Reviewed scale benchmark script parse failed; no fixture provisioned'
+            }
+          }
+          $output = @(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $output | Write-Output
+          if ($output -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13') {
+            throw 'Missing pure identity guard receipt; no fixture provisioned'
+          }
+          $multi = @(& './scripts/test_r39_multi_source_scope_gate.ps1')
+          $multi | Write-Output
+          if ($multi -cnotcontains 'R39_SYNTHETIC_JOINED_SCOPE_CASE_COUNT=13') {
+            throw 'Missing synthetic joined-scope fixture receipt; no fixture provisioned'
+          }
+          $deadline = @(& './scripts/assert_r39_review_deadline.ps1' -SelfTest)
+          $deadline | Write-Output
+          if ($deadline -cnotcontains 'R39_REVIEW_DEADLINE_CASE_COUNT=11') {
+            throw 'Missing predeclared deadline fixture receipt; no fixture provisioned'
+          }
+
+      - name: Build unchanged pinned release fadda.exe
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain installation failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed; no fixture provisioned' }
+
+      - name: Measure bounded single owned 1,048,576-file NTFS source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_windows_ci.ps1' -RunnerEnvironment '${{ runner.environment }}' -VerifyOwnedRepeatBenchmark | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_OWNED_REPEAT_REVIEW_PASS') {
+            throw 'Reviewed owned scale receipt missing or unqualified'
+          }

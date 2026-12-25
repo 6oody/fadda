@@ -30,8 +30,8 @@ if ($VerifyOwnedRepeatBenchmark) {
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
         $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
         $env:GITHUB_EVENT_NAME -cne 'push' -or
-        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-262144-review-20261225' -or
-        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-262144-review.yml@$env:GITHUB_REF" -or
+        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-1048576-review-20261225' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-1048576-review.yml@$env:GITHUB_REF" -or
         $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
         $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
         throw 'Invalid reviewed ordinary benchmark workflow context'
@@ -40,8 +40,8 @@ if ($VerifyOwnedRepeatBenchmark) {
     $reviewHead = (& git -C $checkout rev-parse HEAD | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $reviewHead -cne $env:GITHUB_SHA) { throw 'Reviewed benchmark checkout changed' }
     $reviewParent = (& git -C $checkout rev-parse 'HEAD^' | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne '5e2c9ed9d890fe62c6479ad54ec18e0de4d1e201') {
-        throw 'Reviewed scale benchmark must be directly based on the verified owned 65,536-file review'
+    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne 'ebd364e65f472c93a04dd765e51837e79b943e33') {
+        throw 'Reviewed scale benchmark must be directly based on the verified owned 262,144-file review'
     }
     foreach ($name in @('FADDA_DATA_DIR', 'FADDA_CAPTURE_ANALYZE_METRICS', 'FADDA_CAPTURE_USN_FIXTURE',
         'FADDA_CI_WALK_PROFILE', 'FADDA_CI_WALK_GUID', 'FADDA_CI_WALK_VARIANT', 'FADDA_CI_WALK_REPEAT_SLOT')) {
@@ -51,8 +51,8 @@ if ($VerifyOwnedRepeatBenchmark) {
         throw 'G: is already occupied; no reviewed benchmark image provisioned'
     }
     # Preflight only the local non-system runner-temp backing volume, not a
-    # user or system drive. The two dynamic images have a combined 4352 MiB
-    # maximum; keep a conservative >=12 GiB available before any image.
+    # user or system drive. The two dynamic images have a combined 16640 MiB
+    # maximum; keep a conservative >=48 GiB available before any image.
     $reviewTemp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
     $reviewTempRoot = [IO.Path]::GetPathRoot($reviewTemp.FullName)
     if (-not $reviewTemp.PSIsContainer -or ($reviewTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -62,11 +62,19 @@ if ($VerifyOwnedRepeatBenchmark) {
     }
     $reviewDriveInfo = [IO.DriveInfo]::new($reviewTempRoot)
     if (-not $reviewDriveInfo.IsReady -or $reviewDriveInfo.DriveType -ne [IO.DriveType]::Fixed -or
-        $reviewDriveInfo.AvailableFreeSpace -lt 12GB) {
+        $reviewDriveInfo.AvailableFreeSpace -lt 48GB) {
         throw 'Reviewed scale runner-temp space preflight failed'
     }
     $reviewTempFreeBytes = $reviewDriveInfo.AvailableFreeSpace
     . (Join-Path $PSScriptRoot 'assert_r39_owned_perf_scope.ps1')
+    . (Join-Path $PSScriptRoot 'assert_r39_review_deadline.ps1')
+    # This larger predeclared fixture must fit the existing hosted job cap.
+    # No new benchmark scope is substituted if the deadline is exceeded.
+    $script:reviewStageClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:reviewSetupElapsedMs = $null
+    function Assert-ReviewedPerfBudget([switch]$Setup, [switch]$BeforeChild) {
+        Assert-R39ReviewDeadline $script:reviewStageClock.Elapsed.TotalSeconds -Setup:$Setup -BeforeChild:$BeforeChild
+    }
 }
 
 # Existing phase opt-in plus ordinary scale50k selects one A receipt; no profiler is allowed.
@@ -271,7 +279,7 @@ if ($VerifyOwnedRepeatBenchmark -and ((Test-Path -LiteralPath $work) -or (Test-P
 }
 [void][IO.Directory]::CreateDirectory($work)
 
-$groups = if ($VerifyOwnedRepeatBenchmark) { 16384 } else { 512 }
+$groups = if ($VerifyOwnedRepeatBenchmark) { 65536 } else { 512 }
 $filesPerGroup = 16
 $payload = [byte[]]::new(1024)
 $payload[0] = 97
@@ -296,7 +304,7 @@ $report = [ordered]@{
     cpu = [Environment]::GetEnvironmentVariable('PROCESSOR_IDENTIFIER')
     logical_processors = [Environment]::ProcessorCount
     fixture = if ($VerifyOwnedRepeatBenchmark) {
-        'NTFS VHDX; 16384 directories of 16 synthetic files at 1024 bytes each'
+        'NTFS VHDX; 65536 directories of 16 synthetic files at 1024 bytes each'
     } else {
         'NTFS VHDX; 512 directories of 16 synthetic files at 1024 bytes each'
     }
@@ -378,13 +386,17 @@ try {
     if (Test-Path 'G:\') { throw 'G: is already in use; benchmark did not touch it' }
     $largeAcceptance = $VerifyUsnMutations -and $UsnMutationProfile -eq 'large'
     $dataMiB = if ($largeAcceptance) { 512 } else { 256 }
-    $scanMiB = if ($largeAcceptance) { 2048 } elseif ($VerifyOwnedRepeatBenchmark) { 4096 } else { 512 }
+    $scanMiB = if ($largeAcceptance) { 2048 } elseif ($VerifyOwnedRepeatBenchmark) { 16384 } else { 512 }
+    if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfBudget -Setup }
     $data = New-DisposableNtfsVolume $dataImage $dataMiB 'FaddaPerfCache' 'G'
+    if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfBudget -Setup }
     if ($data.DriveLetter -ne 'G') { throw 'Benchmark cache is not on verified G:' }
     $scan = New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan'
+    if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfBudget -Setup }
     if ($scan.DriveLetter -eq $data.DriveLetter) { throw 'Scan and cache volumes must be distinct' }
     if ($VerifyOwnedRepeatBenchmark) {
         function Assert-OwnedReviewedPerfVolumes {
+            Assert-ReviewedPerfBudget
             $liveCache = Get-VerifiedFixtureVolume $dataImage 'FaddaPerfCache'
             $liveSource = Get-VerifiedFixtureVolume $scanImage 'FaddaPerfScan'
             Assert-R39ReviewedPerfPair $data $scan $liveCache $liveSource $env:SystemDrive
@@ -427,8 +439,10 @@ try {
     if ($VerifyOwnedRepeatBenchmark) {
         Assert-OwnedReviewedPerfVolumes
         if (Test-Path -LiteralPath $fixture) { throw 'Refusing to reuse seed fixture subtree' }
+        Assert-ReviewedPerfBudget -Setup
     }
     for ($group = 0; $group -lt $groups; $group++) {
+        if ($VerifyOwnedRepeatBenchmark -and $group % 128 -eq 0) { Assert-ReviewedPerfBudget -Setup }
         $dir = Join-Path $fixture ('group-{0:D4}' -f $group)
         [void][IO.Directory]::CreateDirectory($dir)
         for ($file = 0; $file -lt $filesPerGroup; $file++) {
@@ -437,6 +451,7 @@ try {
     }
 
     if ($VerifyOwnedRepeatBenchmark) {
+        Assert-ReviewedPerfBudget -Setup
         Assert-OwnedReviewedPerfVolumes
         # Deterministic manifest of the generated subtree only. Match actual
         # enumerated names case-sensitively and actual logical lengths; do
@@ -448,6 +463,7 @@ try {
         }
         $expectedManifest = [Text.StringBuilder]::new()
         for ($g = 0; $g -lt $groups; $g++) {
+            if ($g % 128 -eq 0) { Assert-ReviewedPerfBudget -Setup }
             $groupName = 'group-{0:D4}' -f $g
             for ($f = 0; $f -lt $filesPerGroup; $f++) {
                 $fileName = 'item-{0:D2}.bin' -f $f
@@ -456,10 +472,12 @@ try {
             }
         }
         $reviewSeedManifestSha256 = Get-ManifestDigest $expectedManifest
-        if ($reviewSeedManifestSha256 -cne '5AB5225FAAD2E8D27F3D561E6F8B489A559410C57E973FD6DA494B3509726297') {
+        if ($reviewSeedManifestSha256 -cne '294D81A917A54B1F6F19543019FA2F861CC91E9A06DB5D8DE802B45CF686071B') {
             throw 'Reviewed deterministic seed manifest plan did not match'
         }
-        function Assert-ReviewedPerfSeed {
+        Assert-ReviewedPerfBudget -Setup
+        function Assert-ReviewedPerfSeed([switch]$InitialSetup) {
+            Assert-ReviewedPerfBudget -Setup:$InitialSetup
             Assert-OwnedReviewedPerfVolumes
             $rootInfo = [IO.DirectoryInfo]::new($fixture)
             if (-not $rootInfo.Exists -or ($rootInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -472,6 +490,7 @@ try {
             if ($groupNames.Count -ne $groups) { throw 'Reviewed seed directory count did not match' }
             $observedManifest = [Text.StringBuilder]::new()
             for ($g = 0; $g -lt $groups; $g++) {
+                if ($g % 128 -eq 0) { Assert-ReviewedPerfBudget -Setup:$InitialSetup }
                 $groupName = 'group-{0:D4}' -f $g
                 if (-not $groupNames.Remove($groupName)) { throw 'Reviewed seed directory name did not match' }
                 $dir = Join-Path $fixture $groupName
@@ -501,6 +520,7 @@ try {
                 throw 'Reviewed seed manifest did not match'
             }
             Assert-OwnedReviewedPerfVolumes
+            Assert-ReviewedPerfBudget -Setup:$InitialSetup
             $script:reviewWitnessChecks++
         }
     }
@@ -511,7 +531,10 @@ try {
         if ($current.DriveLetter -ne $scan.DriveLetter -or $current.UniqueId -ne $scan.UniqueId) {
             throw 'Synthetic volume identity changed before launch'
         }
-        if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfSeed }
+        if ($VerifyOwnedRepeatBenchmark) {
+            Assert-ReviewedPerfSeed -InitialSetup:($run -eq 1)
+            if ($run -eq 1) { $script:reviewSetupElapsedMs = $script:reviewStageClock.ElapsedMilliseconds }
+        }
         # Never parse a previous invocation's outputs after a failure.
         foreach ($oldReport in @($reportPath, $telemetryPath)) {
             if (Test-Path -LiteralPath $oldReport) {
@@ -526,7 +549,10 @@ try {
                 if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
             }
         }
-        if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
+        if ($VerifyOwnedRepeatBenchmark) {
+            Assert-OwnedReviewedPerfVolumes
+            Assert-ReviewedPerfBudget -BeforeChild
+        }
         $wall = [Diagnostics.Stopwatch]::StartNew()
         $p = Start-Process -FilePath $exe -ArgumentList @('--analyze', $scanRoot) -PassThru
         try {
@@ -670,10 +696,15 @@ try {
             commit_sha = $env:GITHUB_SHA
             run_id = $env:GITHUB_RUN_ID
             run_attempt = $env:GITHUB_RUN_ATTEMPT
-            scope = 'one owned disposable NTFS VHDX; 262144 generated names with 1024 logical bytes each'
-            source_image_mib = 4096
+            scope = 'one owned disposable NTFS VHDX; 1048576 generated names with 1024 logical bytes each'
+            source_image_mib = 16384
             cache_image_mib = 256
             runner_temp_available_bytes_at_preflight = $reviewTempFreeBytes
+            setup_deadline_seconds = 420
+            stage_deadline_seconds = 1080
+            before_child_reserve_seconds = 130
+            setup_elapsed_ms = $script:reviewSetupElapsedMs
+            guarded_stage_elapsed_ms = $script:reviewStageClock.ElapsedMilliseconds
             seed_name_length_manifest_sha256 = $reviewSeedManifestSha256
             volume_pair_rechecks = $script:reviewGuardChecks
             seed_name_length_witness_checks = $script:reviewWitnessChecks
