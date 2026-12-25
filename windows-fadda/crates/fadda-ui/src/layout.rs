@@ -959,9 +959,11 @@ pub fn build_scene(
 ) -> Scene {
     let scroll = state.current_scroll();
     let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
-    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
-        // A scope change or resize can shrink the page. Render and hit-test from the
-        // same clamped geometry immediately, even when the animation timer is idle.
+    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner)
+        && scroll > scene.max_scroll
+    {
+        // A scope change, compact Cleaner grid or resize can shrink the page.
+        // Render and hit-test from the same clamped geometry immediately.
         build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll)
     } else {
         scene
@@ -2655,15 +2657,34 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             .as_ref()
             .filter(|i| !analyze_pending && i.file_candidates_recorded())
             .map(|i| i.visible_smart_findings().count());
-        let subbar = Rect::new(x, y, w, 46.0);
+        let safe_count = if !analyze_pending && state.summary.is_some() {
+            state.analyzed_items.len()
+        } else {
+            0
+        };
+        let largest_count = safe_count.max(smart_count.unwrap_or(0));
+        // Conservative fixed-label boxes: native 100% count fit was checked
+        // exhaustively through 9 (four columns) and 9999 (two columns).
+        // Keep the full count in a wider one-column fallback above that range.
+        let columns = if w >= 532.0 && largest_count <= 9 {
+            4
+        } else if largest_count <= 9999 {
+            2
+        } else {
+            1
+        };
+        let rows = CleanerSubTab::ALL.len().div_ceil(columns);
+        let subbar = Rect::new(x, y, w, 46.0 * rows as f32);
         b.card(subbar);
         let gap = 8.0;
-        let tabs = CleanerSubTab::ALL.len() as f32;
-        let btn_w = (w - 20.0 - gap * (tabs - 1.0)) / tabs;
+        let cols = columns as f32;
+        let btn_w = (w - 20.0 - gap * (cols - 1.0)) / cols;
         for (idx, sub) in CleanerSubTab::ALL.iter().enumerate() {
-            // RTL right-to-left placement
-            let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
-            let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+            // RTL row-major: right then left, followed by the next row.
+            let col = (idx % columns) as f32;
+            let row = (idx / columns) as f32;
+            let bx = subbar.right() - 10.0 - (col + 1.0) * btn_w - col * gap;
+            let brect = Rect::new(bx, subbar.y + 6.0 + row * 46.0, btn_w, 34.0);
             let active = state.cleaner_subtab == *sub;
             let lbl = match sub {
                 CleanerSubTab::Safe if !analyze_pending && state.summary.is_some() => {
@@ -2692,7 +2713,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 UiAction::SetCleanerSubTab(*sub),
             );
         }
-        y += 58.0;
+        y += subbar.h + 12.0;
     }
 
     if state.cleaner_subtab == CleanerSubTab::Duplicates {
@@ -12368,6 +12389,322 @@ mod tests {
             .is_none());
         assert!(apply_duplicate_retention_local(&mut state, &fresh).is_some());
         println!("LOCAL_RETENTION_SCENE three_viewports=true exact_ordinal_path_geometry_and_reveal=true repeat_and_stale_keys_refused=true only_local_dispatch=true busy_confirm_other_subtab_refused=true independent_smart_safe_unchanged=true navigation_retires_intent_not_report=true no_worker_picker_or_live_render=true");
+    }
+
+    fn cleaner_count_grid_fixture(safe_count: usize, smart_count: usize) -> AppState {
+        // Bounded synthetic metadata only; no actual files, folders, scans or workers.
+        assert!(safe_count <= 10000 && smart_count <= 10000);
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        let seed = state.analyzed_items[0].clone();
+        state.analyzed_items = (0..safe_count)
+            .map(|i| fadda_core::AnalyzedItem {
+                path: PathBuf::from(format!(r"C:\Fixture\grid-safe-{i}")),
+                ..seed.clone()
+            })
+            .collect();
+        state.summary = Some(crate::UiSummary::from_items(
+            &state.analyzed_items,
+            1,
+            false,
+            None,
+            None,
+            None,
+        ));
+        state.completed_clean_scan = Some(17);
+        state.selected_safe_paths.clear();
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            drive_letter: state.cleaner_drive.clone(),
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: smart_count,
+            },
+            smart_findings: (0..smart_count)
+                .map(|i| {
+                    smart_layout_finding(
+                        &format!("grid-smart-{i}"),
+                        SmartFileCategory::ObservationOnly,
+                        1,
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        });
+        state
+    }
+
+    fn cleaner_count_grid_rects(
+        scene: &Scene,
+        state: &AppState,
+        safe_count: usize,
+        smart_count: usize,
+    ) -> Vec<Rect> {
+        let palette = Palette::for_theme(state.theme);
+        CleanerSubTab::ALL
+            .iter()
+            .map(|sub| {
+                let label = match sub {
+                    CleanerSubTab::Safe => format!("{} ({safe_count})", sub.label_ar()),
+                    CleanerSubTab::Smart => format!("{} ({smart_count})", sub.label_ar()),
+                    _ => sub.label_ar().to_owned(),
+                };
+                let active = state.cleaner_subtab == *sub;
+                let matches: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            size,
+                            weight: TextWeight::SemiBold,
+                            rtl: true,
+                            align: TextAlign::Center,
+                            valign: VAlign::Center,
+                            wrap: false,
+                            color,
+                        } if *text == label && *size == 13.0 && rect.h == 34.0 => {
+                            Some((*rect, *color))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(matches.len(), 1, "exact current fixed label: {label}");
+                let (label_rect, ink) = matches[0];
+                assert_eq!(ink, if active { Color::WHITE } else { palette.ink });
+                let button = Rect::new(
+                    label_rect.x - 8.0,
+                    label_rect.y,
+                    label_rect.w + 16.0,
+                    label_rect.h,
+                );
+                let fills: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect {
+                            rect,
+                            radius,
+                            color,
+                        } if *rect == button && *radius == 9.0 => Some(*color),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    fills,
+                    [if active {
+                        palette.accent_fill
+                    } else {
+                        palette.ghost_bg
+                    }]
+                );
+                assert_eq!(
+                    scene
+                        .keyboard_target(&UiAction::SetCleanerSubTab(*sub))
+                        .unwrap()
+                        .rect,
+                    button
+                );
+                button
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cleaner_count_grid_actual_fixed_label_geometry_rtl_order_and_caps() {
+        let mut cases = 0;
+        for (safe, smart, compact_columns, normal_columns) in [
+            (0, 0, 2, 4),
+            (4, 4, 2, 4),
+            (9, 9, 2, 4),
+            (10, 0, 2, 2),
+            (0, 10, 2, 2),
+            (9999, 0, 2, 2),
+            (0, 9999, 2, 2),
+            (10000, 0, 1, 1),
+            (0, 10000, 1, 1),
+        ] {
+            let mut state = cleaner_count_grid_fixture(safe, smart);
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for width in [640.0_f32, 819.0, 820.0, 1060.0] {
+                    let (columns, min_label_width) = if width < 820.0 {
+                        (
+                            compact_columns,
+                            if compact_columns == 1 { 316.0 } else { 146.0 },
+                        )
+                    } else {
+                        (
+                            normal_columns,
+                            match normal_columns {
+                                4 => 106.0,
+                                2 => 146.0,
+                                _ => 316.0,
+                            },
+                        )
+                    };
+                    let rows = 4 / columns;
+                    let vp_w = width - SIDEBAR_WIDTH;
+                    let w = (vp_w - CONTENT_PAD_X * 2.0).clamp(320.0, CONTENT_MAX_WIDTH);
+                    let x = ((vp_w - w) * 0.5).max(CONTENT_PAD_X);
+                    let btn_w = (w - 20.0 - 8.0 * (columns as f32 - 1.0)) / columns as f32;
+                    assert!(btn_w - 16.0 >= min_label_width);
+                    for sub in CleanerSubTab::ALL {
+                        state.cleaner_subtab = sub;
+                        state.set_current_scroll(0.0);
+                        let top = build_scene(&state, width, 460.0, None, None);
+                        let rects = cleaner_count_grid_rects(&top, &state, safe, smart);
+                        let panel = Rect::new(x, rects[0].y - 6.0, w, 46.0 * rows as f32);
+                        assert!(top.cmds.iter().any(|cmd| matches!(
+                            cmd,
+                            DrawCmd::FillRoundedRect { rect, radius, .. }
+                                if *rect == panel && *radius == 12.0
+                        )));
+                        for (i, rect) in rects.iter().enumerate() {
+                            let col = (i % columns) as f32;
+                            let row = (i / columns) as f32;
+                            assert_eq!(
+                                *rect,
+                                Rect::new(
+                                    panel.right() - 10.0 - (col + 1.0) * btn_w - col * 8.0,
+                                    panel.y + 6.0 + row * 46.0,
+                                    btn_w,
+                                    34.0,
+                                )
+                            );
+                            assert_eq!(panel.intersect(*rect), Some(*rect));
+                            assert!(rects.iter().take(i).all(|prior| prior.intersect(*rect).is_none()));
+                            if columns == 4 {
+                                // Exact existing one-row formula, not a redesigned normal strip.
+                                let old_w = (w - 20.0 - 8.0 * 3.0) / 4.0;
+                                let old_x = panel.right() - 10.0 - (i as f32 + 1.0) * old_w
+                                    - i as f32 * 8.0;
+                                assert_eq!(*rect, Rect::new(old_x, panel.y + 6.0, old_w, 34.0));
+                            }
+                        }
+                        let offset = (panel.bottom() + 8.0 - top.content_viewport.bottom())
+                            .clamp(0.0, top.max_scroll);
+                        state.set_current_scroll(offset);
+                        let shown = build_scene(&state, width, 460.0, None, None);
+                        let visible = cleaner_count_grid_rects(&shown, &state, safe, smart);
+                        assert_eq!(
+                            shown.content_viewport.intersect(Rect::new(
+                                panel.x,
+                                panel.y - offset,
+                                panel.w,
+                                panel.h,
+                            )),
+                            Some(Rect::new(panel.x, panel.y - offset, panel.w, panel.h))
+                        );
+                        let order: Vec<_> = shown
+                            .keyboard_targets
+                            .iter()
+                            .filter_map(|target| match target.action {
+                                UiAction::SetCleanerSubTab(tab) => Some(tab),
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(order, CleanerSubTab::ALL);
+                        for (i, rect) in visible.iter().enumerate() {
+                            let action = UiAction::SetCleanerSubTab(CleanerSubTab::ALL[i]);
+                            assert_eq!(shown.content_viewport.intersect(*rect), Some(*rect));
+                            let hit = shown.hits.iter().find(|h| h.action == action).unwrap();
+                            assert_eq!(hit.rect, *rect);
+                            assert_eq!(
+                                shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+                                Some(&action)
+                            );
+                            assert_eq!(shown.keyboard_activation(&action, false), Some(action.clone()));
+                            assert_eq!(shown.keyboard_activation(&action, true), None);
+                        }
+                        if sub == CleanerSubTab::Safe {
+                            let count = shown
+                                .keyboard_targets
+                                .iter()
+                                .filter(|h| matches!(h.action, UiAction::ToggleSafeItem(_)))
+                                .count();
+                            assert_eq!(count, safe.min(40));
+                            assert_eq!(
+                                shown.keyboard_target(&UiAction::SafePageNext).is_some(),
+                                safe > 40
+                            );
+                            assert!(shown.keyboard_target(&UiAction::RequestConfirmClean).is_none());
+                        }
+                        if sub == CleanerSubTab::Smart {
+                            let count = shown
+                                .cmds
+                                .iter()
+                                .filter(|c| matches!(c, DrawCmd::Text { text, .. } if text.starts_with("grid-smart-")))
+                                .count();
+                            assert_eq!(count, smart.min(150));
+                            assert!(!shown.hits.iter().any(|h| smart_layout_action(&h.action)));
+                            assert!(!shown.keyboard_targets.iter().any(|h| smart_layout_action(&h.action)));
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 288);
+        println!("CLEANER_FIXED_GRID_SCENES cases={cases} actual_fixed_labels_rtl_order_hits_caps=true");
+    }
+
+    #[test]
+    fn cleaner_count_grid_reflow_shifts_only_downstream_and_clamps_collapsed_scroll() {
+        let mut four = cleaner_count_grid_fixture(9, 0);
+        let mut two = cleaner_count_grid_fixture(10, 0);
+        let mut one = cleaner_count_grid_fixture(10000, 0);
+        for state in [&mut four, &mut two, &mut one] {
+            state.cleaner_subtab = CleanerSubTab::Duplicates;
+        }
+        let a = build_scene(&four, 820.0, 3000.0, None, None);
+        let b = build_scene(&two, 820.0, 3000.0, None, None);
+        let c = build_scene(&one, 820.0, 3000.0, None, None);
+        let strip_y = cleaner_count_grid_rects(&a, &four, 9, 0)[0].y - 6.0;
+        let above = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .filter(|h| h.rect.bottom() <= strip_y)
+                .map(|h| (h.action.clone(), h.rect))
+                .collect::<Vec<_>>()
+        };
+        let above_four = above(&a);
+        assert!(!above_four.is_empty());
+        assert_eq!(above_four, above(&b));
+        assert_eq!(above_four, above(&c));
+        assert_eq!(b.content_height - a.content_height, 46.0);
+        assert_eq!(c.content_height - a.content_height, 138.0);
+        let picker = UiAction::PickDuplicateFiles;
+        let base = a.keyboard_target(&picker).unwrap().rect;
+        for (scene, delta) in [(&b, 46.0), (&c, 138.0)] {
+            let moved = scene.keyboard_target(&picker).unwrap().rect;
+            assert_eq!(moved, Rect::new(base.x, base.y + delta, base.w, base.h));
+            assert_eq!(
+                scene.hit_test(moved.x + moved.w * 0.5, moved.y + moved.h * 0.5),
+                Some(&picker)
+            );
+        }
+
+        // A count collapse on the same viewport must use current clamped
+        // geometry before pointer/focus review, not the previous tall extent.
+        let tall = build_scene(&one, 820.0, 460.0, None, None);
+        let stale = tall.max_scroll;
+        four.set_current_scroll(stale);
+        let raw = build_scene_at_scroll(&four, 820.0, 460.0, None, None, stale);
+        assert!(stale > raw.max_scroll);
+        let clamped = build_scene(&four, 820.0, 460.0, None, None);
+        let canonical = build_scene_at_scroll(&four, 820.0, 460.0, None, None, raw.max_scroll);
+        assert_eq!(clamped.scroll_offset, raw.max_scroll);
+        assert_eq!(format!("{clamped:?}"), format!("{canonical:?}"));
+        // Pure layout does not mutate the host's actual scroll state.
+        assert_eq!(four.current_scroll(), stale);
+        for valid in [0.0, raw.max_scroll * 0.5, raw.max_scroll] {
+            four.set_current_scroll(valid);
+            let same = build_scene(&four, 820.0, 460.0, None, None);
+            let direct = build_scene_at_scroll(&four, 820.0, 460.0, None, None, valid);
+            assert_eq!(format!("{same:?}"), format!("{direct:?}"));
+        }
+        println!("CLEANER_FIXED_GRID_DOWNSTREAM deltas=46,138 normal_valid_scroll_exact=true stale_clamped_exact=true");
     }
 
     fn smart_layout_finding(

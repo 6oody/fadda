@@ -1,0 +1,162 @@
+name: Stage12 Cleaner-only fixed count-aware grid QA
+on:
+  push:
+    branches: ["dot/fadda-stage12-cleaner-fixed-grid-review-20261225"]
+permissions:
+  contents: read
+jobs:
+  exact-native-tests:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify isolated snapshot and unchanged host and product sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only 'ba55513817acd4442080d50318e2e2b758c6a76b' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/layout.rs' -or $paths -notcontains '.github/workflows/fadda-stage12-cleaner-fixed-grid-review.yml') { throw 'Unexpected product or prior fixture diff' }
+          if ((git rev-parse 'ba55513817acd4442080d50318e2e2b758c6a76b:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Original layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'afb5dc791f08d9f729e1d8614da03101e8f66c8d') { throw 'Candidate layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'e66af2e2d05a7497f5f7dea038f8aad8d5d27b1c') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml').Trim() -cne '7f8c9a87c0483f20c353886ced10fb91b65103ca') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml' }
+          if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml').Trim() -cne 'aac5ecbb0328cce6fffcba1407c8e7e629553d7d') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unchanged source pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.toml').Trim() -cne '1af92a2bbffc3813c2d5ef1ecd8e770234261f8e') { throw 'Unchanged source pin mismatch: windows-fadda/Cargo.toml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/Cargo.toml').Trim() -cne 'b46adcdcdb071394bbc764ab958b8674e0ac0799') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/Cargo.toml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/Cargo.toml').Trim() -cne 'c244a12c66af0f79993faed30e7dba15f73da777') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-cli/Cargo.toml' }
+      - name: Select exact official Rust x64 MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Exact current compact Cleaner geometry and old read-only/synthetic regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TERM_COLOR = 'never'
+          $selectors = @(
+            'layout::tests::cleaner_count_grid_actual_fixed_label_geometry_rtl_order_and_caps',
+            'layout::tests::cleaner_count_grid_reflow_shifts_only_downstream_and_clamps_collapsed_scroll',
+            'layout::tests::palette_accent_ink_and_white_label_fills_meet_normal_text_contrast',
+            'layout::tests::cleaner_renders_contrasting_labels_at_rest_hover_and_press',
+            'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage',
+            'layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current',
+            'layout::tests::compact_safe_confirm_focus_mark_contrasts_after_cancel_in_both_themes',
+            'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls',
+            'layout::tests::cleaner_tree_back_keyboard_target_matches_the_current_pointer_control',
+            'layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill',
+            'layout::tests::revealing_duplicate_entry_keeps_the_subtab_and_picker_visible',
+            'layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes',
+            'layout::tests::smart_observation_only_result_explains_why_there_is_no_quarantine_action',
+            'layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls',
+            'layout::tests::smart_badge_distinguishes_no_inventory_from_verified_zero',
+            'layout::tests::cleaner_keyboard_finds_offscreen_rows_and_never_activates_hidden_or_held_keys',
+            'win_d2d::tests::native_pointer_sync_home_navigation_and_focus_scroll_retire_only_old_geometry',
+            'win_d2d::tests::native_pointer_sync_mock_modal_republication_is_retired_after_action',
+            'win_d2d::tests::native_pointer_sync_transfer_keyboard_bypass_retires_old_view',
+            'win_d2d::tests::native_pointer_sync_scroll_burst_keeps_only_inert_extent_until_paint',
+            'win_d2d::tests::native_pointer_sync_drag_metrics_and_capture_loss_never_publish_hits_mid_drag',
+            'win_d2d::tests::native_pointer_sync_escape_retires_only_when_pending_move_is_removed',
+            'win_d2d::tests::recovery_folder_keyboard_cancel_returns_to_the_current_picker_without_work',
+            'win_d2d::tests::duplicate_dialog_return_restores_only_eligible_keyboard_origin',
+            'win_d2d::tests::native_pointer_frame_retires_resize_async_and_failed_publication',
+            'win_d2d::tests::native_pointer_frame_retires_old_cleanup_request_after_typed_analyze',
+            'win_d2d::tests::native_pointer_paint_scene_rebuilds_after_scroll_clamp_before_focus_overlay',
+            'win_d2d::tests::first_review_timing_private_trace_boundaries',
+            'win_d2d::tests::first_review_timing_native_duplicate_association',
+            'win_d2d::tests::home_focus_survives_synthetic_background_completions',
+            'win_d2d::tests::overview_static_timer_polls_events_without_timer_only_redraws',
+            'win_d2d::tests::transfer_keyboard_switches_views_without_loading_or_listening',
+            'win_d2d::tests::native_archive_destination_loss_cannot_enqueue_stale_action',
+            'win_d2d::tests::recovery_preview_reveals_card_restores_latest_row_and_retires_scope',
+            'win_d2d::tests::native_duplicate_local_retention_text_and_row_reveal_at_default_scale',
+            'state::tests::counted_archive_other_stop_projection_preserves_prior_count',
+            'state::tests::archive_restore_failure_uses_typed_conflict_not_message_words',
+            'state::tests::native_inventory_returned_message_is_current_and_never_a_final_receipt',
+            'state::tests::duplicate_retention_intent_retires_only_local_plan_on_possible_mutation_receipts',
+            'layout::tests::compact_transfer_marks_open_archive_without_marking_focused_receive_active',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen'
+          )
+          $total = 0
+          foreach ($selector in $selectors) {
+            $output = & cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $selector -- --exact --nocapture 2>&1
+            $exitCode = $LASTEXITCODE
+            $summary = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^test result: ok\.\s+1 passed; 0 failed; 0 ignored;' })
+            if ($exitCode -ne 0 -or $summary.Count -ne 1) {
+              $output | Write-Output
+              throw "Selected compact Cleaner test failed or count differs: $selector"
+            }
+            foreach ($line in $output) {
+              if ([string]$line -match '^CLEANER_FIXED_GRID_') { Write-Output ([string]$line) }
+            }
+            $total += 1
+            Write-Output ("RECEIPT {0}: 1 passed; 0 failed; 0 ignored" -f $selector)
+          }
+          if ($total -ne 41) { throw "Expected 41 tests; observed $total" }
+          Write-Output "SELECTED_TEST_RECEIPT: $total passed; 0 failed; 0 ignored"
+      - name: Compile-check native CLI without running it
+        shell: pwsh
+        run: cargo check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+  format:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify isolated snapshot and unchanged host and product sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected snapshot' }
+          $paths = @(git -C .. diff --name-only 'ba55513817acd4442080d50318e2e2b758c6a76b' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/layout.rs' -or $paths -notcontains '.github/workflows/fadda-stage12-cleaner-fixed-grid-review.yml') { throw 'Unexpected product or prior fixture diff' }
+          if ((git rev-parse 'ba55513817acd4442080d50318e2e2b758c6a76b:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2ea8a6a76193df4c341ed968b21991bb2bf5cd2c') { throw 'Original layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'afb5dc791f08d9f729e1d8614da03101e8f66c8d') { throw 'Candidate layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'e66af2e2d05a7497f5f7dea038f8aad8d5d27b1c') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml').Trim() -cne '7f8c9a87c0483f20c353886ced10fb91b65103ca') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml' }
+          if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml').Trim() -cne 'aac5ecbb0328cce6fffcba1407c8e7e629553d7d') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '9d647854842c5d2011d8f8339bcd331299672281') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unchanged source pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.toml').Trim() -cne '1af92a2bbffc3813c2d5ef1ecd8e770234261f8e') { throw 'Unchanged source pin mismatch: windows-fadda/Cargo.toml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/Cargo.toml').Trim() -cne 'b46adcdcdb071394bbc764ab958b8674e0ac0799') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/Cargo.toml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/Cargo.toml').Trim() -cne 'c244a12c66af0f79993faed30e7dba15f73da777') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-cli/Cargo.toml' }
+      - name: Select exact official Rust x64 MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          $version = rustc -Vv
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Check formatting of exact changed layout source
+        shell: pwsh
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting difference' }
