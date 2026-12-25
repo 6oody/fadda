@@ -1,0 +1,68 @@
+name: Tree disclosure navigation cue formatter correction (isolated QA)
+on:
+  push:
+    branches: [dot/fadda-tree-disclosure-chevron-fmt-20261225]
+permissions:
+  contents: read
+jobs:
+  targeted-ui:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated hosted snapshot
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-tree-disclosure-chevron-fmt-20261225') { throw 'Unexpected branch' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '74ab2076e9b58da2c2070d4bdea26406b7111fd2') { throw 'Unexpected commit or parent' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '3332f1002f295e204de5390afab93e3f550e51bb') { throw 'Unexpected base layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '25a719ccc4faa9e23fdb130e79c0edfc9fe97196') { throw 'Unexpected candidate layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '14db25fcca592ec4160fd565a218fc30c34b34be') { throw 'Unexpected UI state' }
+          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
+          $expectedPaths = @('.github/workflows/fadda-tree-disclosure-chevron-fmt-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs') | Sort-Object
+          if (($paths -join "`n") -cne ($expectedPaths -join "`n")) { throw 'Unexpected changed path set' }
+          Write-Output 'VERIFIED_ISOLATED_PRESENTATION_ONLY'
+      - name: Use pinned official Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Verify formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+      - name: Locked Windows UI compile
+        run: |
+          cargo check --locked -p fadda-ui --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+      - name: Exact inert scene regressions
+        run: |
+          $names = @(
+            'layout::tests::cleaner_tree_disclosure_cue_matches_existing_drill_hit',
+            'layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy',
+            'layout::tests::cleaner_tree_back_keyboard_target_matches_the_current_pointer_control',
+            'layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions',
+            'layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill',
+            'layout::tests::cleaner_tree_discloses_display_cap_without_faking_unavailable_counts'
+          )
+          foreach ($name in $names) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $results = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $status = $LASTEXITCODE
+            $results | ForEach-Object { Write-Output $_ }
+            $text = $results -join "`n"
+            if ($status -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact nonzero test failed: $name" }
+            Write-Output "NAMED_TEST_PASS $name"
+          }
+          Write-Output 'EXPECTED_NAMED_CASES=6'
+          Write-Output 'ACTUAL_SCAN_OR_WORKER_LAUNCH=not_attempted'

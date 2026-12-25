@@ -3946,7 +3946,8 @@ fn build_cleaner_tree_panel(
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
         let drill_act = UiAction::DrillTreeNode(node.frn, node.name.clone());
-        if node.is_dir && b.is_hovered(&drill_act) {
+        let can_drill = node.is_dir && node.frn > 0;
+        if can_drill && b.is_hovered(&drill_act) {
             b.fill_rounded(
                 Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
                 8.0,
@@ -3954,10 +3955,12 @@ fn build_cleaner_tree_panel(
             );
         }
 
-        // Rightmost folder/file badge
+        // Use a disclosure cue only where the existing row supports navigation.
         let icon_rect = Rect::new(row_rect.right() - 40.0, ry + 15.0, 24.0, 24.0);
         b.cmds.push(DrawCmd::Icon {
-            kind: if node.is_dir {
+            kind: if can_drill {
+                IconKind::ChevronLeft
+            } else if node.is_dir {
                 IconKind::Folder
             } else {
                 IconKind::Cleaner
@@ -4042,7 +4045,7 @@ fn build_cleaner_tree_panel(
             }
         }
 
-        if node.is_dir && node.frn > 0 {
+        if can_drill {
             let hit = Rect::new(mid_x, ry, row_rect.right() - mid_x, row_h);
             b.push_hit(hit, drill_act);
         }
@@ -11513,6 +11516,92 @@ mod tests {
                 } else {
                     assert!(fills.is_empty());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_tree_disclosure_cue_matches_existing_drill_hit() {
+        use fadda_core::TreeNodeSummary;
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tree_nodes = [
+            ("fixture-folder", 10, true),
+            ("fixture-file", 11, false),
+            ("fixture-observed-folder", 0, true),
+        ]
+        .into_iter()
+        .map(|(name, frn, is_dir)| TreeNodeSummary {
+            frn,
+            parent_frn: 5,
+            name: name.into(),
+            full_path: PathBuf::from(name),
+            size_bytes: 8192,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir,
+            mtime_secs: 0,
+        })
+        .collect();
+        state.tree_tracked_count = Some(3);
+        let drill = UiAction::DrillTreeNode(10, "fixture-folder".into());
+        let unavailable = UiAction::DrillTreeNode(0, "fixture-observed-folder".into());
+        for (w, first_y) in [(352.0, 126.0), (532.0, 108.0)] {
+            let p = Palette::for_theme(state.theme);
+            for hovered in [None, Some(&drill), Some(&unavailable)] {
+                let mut b = Builder::new(p, hovered, None);
+                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+                for (index, kind) in [IconKind::ChevronLeft, IconKind::Cleaner, IconKind::Folder]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let row_y = first_y + index as f32 * 54.0;
+                    let rect = Rect::new(w - 42.0, row_y + 15.0, 24.0, 24.0);
+                    let icons: Vec<_> = b
+                        .cmds
+                        .iter()
+                        .filter_map(|cmd| match cmd {
+                            DrawCmd::Icon {
+                                kind, rect: actual, ..
+                            } if *actual == rect => Some(*kind),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(icons, vec![kind]);
+                    let quarantine =
+                        UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
+                    assert_eq!(
+                        b.hits
+                            .iter()
+                            .find(|hit| hit.action == quarantine)
+                            .map(|hit| hit.rect),
+                        Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
+                    );
+                }
+
+                // Only the valid folder has the existing drill region.
+                let drill_hits: Vec<_> = b
+                    .hits
+                    .iter()
+                    .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
+                    .map(|hit| (&hit.action, hit.rect))
+                    .collect();
+                assert_eq!(
+                    drill_hits,
+                    vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
+                );
+                let hover_rect = Rect::new(6.0, first_y + 2.0, w - 12.0, 50.0);
+                let invalid_hover_rect = Rect::new(6.0, first_y + 110.0, w - 12.0, 50.0);
+                let painted = |rect| {
+                    b.cmds.iter().any(|cmd| {
+                        matches!(
+                            cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
+                                if *actual == rect && *color == p.card_alt
+                        )
+                    })
+                };
+                assert_eq!(painted(hover_rect), hovered == Some(&drill));
+                assert!(!painted(invalid_hover_rect));
             }
         }
     }
