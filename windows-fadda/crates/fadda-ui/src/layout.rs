@@ -3371,7 +3371,13 @@ fn build_cleaner_smart_panel(
     b.text(
         SMART_REVIEW_ORDER_AR,
         Rect::new(x + 12.0, y, w - 24.0, basis_h),
-        11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
     );
     y += basis_h + 4.0;
     let row_h = 62.0;
@@ -3423,7 +3429,10 @@ fn build_cleaner_smart_panel(
             12.5,
             TextWeight::Bold,
             p.ink,
-            !matches!(display.size, crate::smart_review_display::ReviewSize::RecordedLogical(_)),
+            !matches!(
+                display.size,
+                crate::smart_review_display::ReviewSize::RecordedLogical(_)
+            ),
             TextAlign::Left,
             VAlign::Center,
             false,
@@ -3431,7 +3440,13 @@ fn build_cleaner_smart_panel(
         b.text(
             display.size.caption_ar(),
             Rect::new(row_rect.x + 14.0, ry + 32.0, 86.0, 20.0),
-            11.0, TextWeight::Regular, p.muted, true, TextAlign::Left, VAlign::Center, false,
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
         );
         // Category hints are not safety, age, match or ownership evidence.
         b.badge(
@@ -11702,42 +11717,87 @@ mod tests {
         let zero = smart_layout_finding("zero-recorded", ObservationOnly, 0);
         let expected = vec![max, duplicate, leftover, installer, system, cache, zero];
         state.selected_smart_ids.extend([
-            expected[0].id.clone(), expected[1].id.clone(), expected[3].id.clone(), expected[6].id.clone(),
+            expected[0].id.clone(),
+            expected[1].id.clone(),
+            expected[3].id.clone(),
+            expected[6].id.clone(),
         ]);
         state.inventory = Some(fadda_core::DriveInventoryReport {
-            smart_findings: expected.clone(), ..Default::default()
+            smart_findings: expected.clone(),
+            ..Default::default()
         });
         let before_selection = state.selected_smart_ids.clone();
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             let mut b = Builder::new(Palette::for_theme(theme), None, None);
             build_cleaner_smart_panel(&mut b, &state, 30.0, 20.0, 532.0);
-            let texts: Vec<&str> = b.cmds.iter().filter_map(|cmd| match cmd {
-                DrawCmd::Text { text, .. } => Some(text.as_str()), _ => None,
-            }).collect();
-            let displayed_rows: Vec<&str> = texts.iter().copied().filter(|text|
-                expected.iter().any(|row| row.name == *text)).collect();
-            assert_eq!(displayed_rows, expected.iter().map(|row| row.name.as_str()).collect::<Vec<_>>());
+            let texts: Vec<&str> = b
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let displayed_rows: Vec<&str> = texts
+                .iter()
+                .copied()
+                .filter(|text| expected.iter().any(|row| row.name == *text))
+                .collect();
+            assert_eq!(
+                displayed_rows,
+                expected
+                    .iter()
+                    .map(|row| row.name.as_str())
+                    .collect::<Vec<_>>()
+            );
             assert!(texts.contains(&SMART_REVIEW_ORDER_AR));
             for text in [
-                "تطابق غير مؤكد", "بقايا محتملة", "تثبيت محتمل", "فئة نظام محتملة",
-                "كاش / مؤقت محتمل", "حذفها يلغي خيار الرجوع.", "صفر مسجّل", "عند الحد",
+                "تطابق غير مؤكد",
+                "بقايا محتملة",
+                "تثبيت محتمل",
+                "فئة نظام محتملة",
+                "كاش / مؤقت محتمل",
+                "حذفها يلغي خيار الرجوع.",
+                "صفر مسجّل",
+                "عند الحد",
                 "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي",
                 "حجر المختار (1 • 7.0 MB)",
             ] {
                 assert!(texts.contains(&text), "missing {text}");
             }
-            assert_eq!(texts.iter().filter(|&&text| text == "منطقي مسجّل").count(), 5);
+            assert_eq!(
+                texts.iter().filter(|&&text| text == "منطقي مسجّل").count(),
+                5
+            );
             assert_eq!(texts.iter().filter(|&&text| text == "غير مؤكد").count(), 2);
-            for unsupported in ["نسخة مكررة", "بقايا برنامج ممسوح", "ملف تثبيت قديم"] {
+            for unsupported in ["نسخة مكررة", "بقايا برنامج ممسوح", "ملف تثبيت قديم"]
+            {
                 assert!(!texts.contains(&unsupported));
             }
-            let row_actions: Vec<_> = b.hits.iter().filter_map(|hit| match &hit.action {
-                UiAction::ToggleSmartFinding(id) => Some(id.as_str()), _ => None,
-            }).collect();
-            assert_eq!(row_actions, expected.iter().filter(|row| row.offers_manual_quarantine())
-                .map(|row| row.id.as_str()).collect::<Vec<_>>());
-            assert!(b.hits.iter().any(|hit| hit.action == UiAction::ToggleSmartSelectAll));
-            assert!(b.hits.iter().any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+            let row_actions: Vec<_> = b
+                .hits
+                .iter()
+                .filter_map(|hit| match &hit.action {
+                    UiAction::ToggleSmartFinding(id) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                row_actions,
+                expected
+                    .iter()
+                    .filter(|row| row.offers_manual_quarantine())
+                    .map(|row| row.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+            assert!(b
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::ToggleSmartSelectAll));
+            assert!(b
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
             assert_eq!(state.selected_smart_ids, before_selection);
             assert_eq!(state.inventory.as_ref().unwrap().smart_findings, expected);
         }

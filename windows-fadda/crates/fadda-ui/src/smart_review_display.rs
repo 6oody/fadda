@@ -3,8 +3,8 @@
 //! provenance. Never interpret a category label, age, or size as action authority.
 //! The producer's existing order/cap and all action gates remain unchanged.
 
-use fadda_core::{SmartFileCategory, SmartFinding};
 use crate::state::format_bytes_human;
+use fadda_core::{SmartFileCategory, SmartFinding};
 
 pub(crate) const SMART_REVIEW_ORDER_AR: &str =
     "الترتيب حسب الحجم المنطقي المسجّل، مش أولوية حذف أو مساحة مستردّة. الاحتفاظ والحاجة للنت غير مقاسين.";
@@ -111,9 +111,13 @@ mod tests {
             id: "synthetic".into(),
             path: PathBuf::from(r"G:\Fixture\App\Cache"),
             name: "Cache".into(),
-            size_bytes, file_count: 1, age_days, category,
+            size_bytes,
+            file_count: 1,
+            age_days,
+            category,
             reason_ar: "سبب غير مثبت مستقلًا".into(),
-            is_dir: false, selected: false,
+            is_dir: false,
+            selected: false,
         }
     }
 
@@ -135,13 +139,20 @@ mod tests {
             let original = finding(category, 8 * 1024 * 1024, 0);
             let projection = ReviewDisplay::of(&original);
             assert_eq!(projection.hint.label_ar(), label);
-            assert_eq!(projection.size, ReviewSize::RecordedLogical(8 * 1024 * 1024));
+            assert_eq!(
+                projection.size,
+                ReviewSize::RecordedLogical(8 * 1024 * 1024)
+            );
             // Same lexical record can describe both retained and disposable data.
             // Independent true facts are NOT available to this presentation.
             for (path, age, reason) in [
                 (r"G:\Fixture\App\Cache", 0, "retained material, synthetic"),
                 (r"G:\Fixture\App\Cache", 0, "rebuildable output, synthetic"),
-                (r"G:\Fixture\Downloads\Windows.old", 180, "personal, synthetic"),
+                (
+                    r"G:\Fixture\Downloads\Windows.old",
+                    180,
+                    "personal, synthetic",
+                ),
                 (r"G:\Fixture\Photos\Temp", 1, "activity unknown, synthetic"),
             ] {
                 let mut hypothetical = original.clone();
@@ -151,10 +162,16 @@ mod tests {
                 hypothetical.reason_ar = reason.into();
                 hypothetical.selected = true;
                 assert_eq!(ReviewDisplay::of(&hypothetical), projection);
-                assert_eq!(hypothetical.offers_manual_quarantine(), original.offers_manual_quarantine());
+                assert_eq!(
+                    hypothetical.offers_manual_quarantine(),
+                    original.offers_manual_quarantine()
+                );
             }
             assert_eq!(ReviewDisplay::of(&original), projection);
-            assert_eq!(original.offers_manual_quarantine(), !matches!(category, DuplicateCopy | ObservationOnly));
+            assert_eq!(
+                original.offers_manual_quarantine(),
+                !matches!(category, DuplicateCopy | ObservationOnly)
+            );
         }
         assert!(SMART_REVIEW_ORDER_AR.contains("مش أولوية حذف"));
         assert!(SMART_REVIEW_ORDER_AR.contains("مساحة مستردّة"));
