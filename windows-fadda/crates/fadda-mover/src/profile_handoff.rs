@@ -10,6 +10,14 @@
 use fadda_core::crypto::sha256_hex;
 use std::fmt;
 
+mod sidecar;
+pub use self::sidecar::{
+    decode_portable_profile_sidecar, encode_portable_profile_sidecar, PortableProfileAppDeclaration,
+    PortableProfileManualReinstall, PortableProfileSidecarDescription, PortableProfileSidecarError,
+    PortableProfileSidecarScope, MAX_PORTABLE_PROFILE_SIDECAR_BYTES,
+    PORTABLE_PROFILE_SIDECAR_VERSION,
+};
+
 /// Prototype admission limit, not a statement about the VS Code format's maximum size.
 pub const MAX_PORTABLE_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -62,6 +70,25 @@ pub struct PortableProfileManifest {
 }
 
 impl PortableProfileManifest {
+    // Shared private constructor for opaque owned packages and borrowed
+    // sidecar verification. No file I/O, no payload copy, no provenance attestation.
+    fn from_opaque_slice(
+        declared_file_name: &str,
+        payload: &[u8],
+        provenance: ProfileProvenance,
+    ) -> Result<Self, ProfilePackageError> {
+        if !is_declared_profile_leaf(declared_file_name) {
+            return Err(ProfilePackageError::InvalidDeclaredFileName);
+        }
+        validate_payload_len(payload.len())?;
+        Ok(Self {
+            declared_file_name: declared_file_name.to_owned(),
+            logical_bytes: payload.len(),
+            sha256: sha256_hex(payload),
+            provenance,
+        })
+    }
+
     pub fn declared_file_name(&self) -> &str {
         &self.declared_file_name
     }
@@ -142,16 +169,8 @@ impl PortableProfilePackage {
         payload: Vec<u8>,
         provenance: ProfileProvenance,
     ) -> Result<Self, ProfilePackageError> {
-        if !is_declared_profile_leaf(declared_file_name) {
-            return Err(ProfilePackageError::InvalidDeclaredFileName);
-        }
-        validate_payload_len(payload.len())?;
-        let manifest = PortableProfileManifest {
-            declared_file_name: declared_file_name.to_owned(),
-            logical_bytes: payload.len(),
-            sha256: sha256_hex(&payload),
-            provenance,
-        };
+        let manifest =
+            PortableProfileManifest::from_opaque_slice(declared_file_name, &payload, provenance)?;
         Ok(Self { manifest, payload })
     }
 
