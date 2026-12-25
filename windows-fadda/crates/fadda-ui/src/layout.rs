@@ -3015,6 +3015,30 @@ fn build_cleaner_duplicates_panel(
                 };
                 b.status_banner(Rect::new(x, y, w, 62.0), &banner);
                 y += 74.0;
+                b.text(
+                    "المساحة اللي ممكن تتحرّر مش محسوبة.",
+                    Rect::new(x + 12.0, y, w - 24.0, 26.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    true,
+                );
+                y += 28.0;
+                b.text(
+                    "الأسماء المختلفة لنفس الملف مش نسخ منفصلة.",
+                    Rect::new(x + 12.0, y, w - 24.0, 26.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    true,
+                );
+                y += 28.0;
                 for group in &result.groups {
                     let numbers = group
                         .input_numbers
@@ -10924,6 +10948,16 @@ mod tests {
         assert!(b.cmds.iter().any(|cmd| matches!(
             cmd,
             DrawCmd::Text { text, .. } if text.contains("حجم البيانات الأساسية لكل ملف:")
+        )));
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text == "المساحة اللي ممكن تتحرّر مش محسوبة."
+        )));
+        assert!(b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, rtl: true, .. }
+                if text == "الأسماء المختلفة لنفس الملف مش نسخ منفصلة."
         )));
         assert_eq!(b.hits.len(), 2);
         assert!(b.hits.iter().all(|h| matches!(

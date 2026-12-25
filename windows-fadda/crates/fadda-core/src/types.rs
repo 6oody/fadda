@@ -1279,11 +1279,16 @@ pub struct DuplicateScanCoverage {
     pub limit_reached: bool,
 }
 
-/// File contents confirmed equal by matching whole-file SHA-256 digests at scan time.
+/// Main file data confirmed equal by matching full data-stream SHA-256 digests.
+/// Other streams, file metadata and physical allocation are not compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateGroup {
     pub sha256_hex: String,
+    /// Logical main-stream length per matched path.
     pub file_size: u64,
+    /// Legacy extra matching logical path bytes (file_size * (paths.len() - 1)).
+    /// Not reclaimable space, physical allocation, or evidence of distinct file
+    /// identities. Explicit Duplicate Review rejects repeated identities upstream.
     pub wasted_bytes: u64,
     pub paths: Vec<PathBuf>,
 }

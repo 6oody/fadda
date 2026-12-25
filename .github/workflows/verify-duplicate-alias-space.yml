@@ -1,0 +1,68 @@
+name: Verify duplicate alias and logical-space review contract
+
+on:
+  push:
+    branches:
+      - dot/fadda-duplicate-alias-space-review-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  duplicate-alias-space:
+    if: github.ref == 'refs/heads/dot/fadda-duplicate-alias-space-review-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile non-test explicit duplicate verifier and native UI
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test verifier compile failed' }
+          Write-Output 'Verified non-test verifier check'
+      - name: Execute only named in-memory duplicate fixtures
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Crate, [string[]]$Target, [string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p $Crate @Target $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'fadda-index' @('--lib') 'smart::tests::pure_duplicate_digest_grouping_keeps_main_stream_and_logical_bytes_distinct'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'verify_duplicates::windows::tests::synthetic_identity_admission_and_review_projection_do_not_count_aliases_as_copies'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::exact_inputs_are_frozen_and_superseded_reports_are_discarded'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::invalidation_clears_pending_and_drops_a_late_result'
