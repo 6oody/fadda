@@ -5138,207 +5138,605 @@ fn measured_recovery_cap_is_scope_limited_and_keeps_original_ids() {
     assert!(!state.selected_undelete_ids.contains("fixture-250"));
 }
 
-
-pub(super) fn synthetic_appmove_state()->AppState{
-    use crate::state::{archive_test_drive,AppSubTab};
-    use fadda_mover::{AppSizeOrigin,AppUsageStatus,DetectedApp,PersonalFolderInfo};
-    let mut state=AppState::new("synthetic".into(),false,false,false);
-    state.tab=ActiveTab::AppMove;
-    state.app_subtab=AppSubTab::Move;
-    state.apps_loaded=true;
-    let mut g=archive_test_drive("G");g.total_bytes=2_000_000_000;g.free_bytes=7654321;
-    state.apply_drives(vec![archive_test_drive("C"),archive_test_drive("D"),g],true);
-    state.appmove_target_drive="G".into();
-    let make=|id:&str,name:&str,path:&str,drive:&str,size,origin|DetectedApp{
-        id:id.into(),name:name.into(),publisher:"Synthetic Publisher".into(),version:"1.2".into(),category:"Synthetic Category".into(),
-        drive_letter:drive.into(),original_drive_letter:drive.into(),install_path:PathBuf::from(path),size_bytes:size,size_origin:origin,file_count:14,
-        is_movable:true,block_reason_ar:None,is_moved:false,moved_to_path:None,moved_at:None,junction_active:false,is_running:false,
-        last_used_days:Some(45),usage_status:AppUsageStatus::RarelyUsed,usage_source:"Synthetic Usage".into(),
-        uninstall_cmd:Some("COMMAND_SECRET_SENTINEL_UNINSTALL".into()),repair_cmd:Some("COMMAND_SECRET_SENTINEL_REPAIR".into()),
+pub(super) fn synthetic_appmove_state() -> AppState {
+    use crate::state::{archive_test_drive, AppSubTab};
+    use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp, PersonalFolderInfo};
+    let mut state = AppState::new("synthetic".into(), false, false, false);
+    state.tab = ActiveTab::AppMove;
+    state.app_subtab = AppSubTab::Move;
+    state.apps_loaded = true;
+    let mut g = archive_test_drive("G");
+    g.total_bytes = 2_000_000_000;
+    g.free_bytes = 7654321;
+    state.apply_drives(
+        vec![archive_test_drive("C"), archive_test_drive("D"), g],
+        true,
+    );
+    state.appmove_target_drive = "G".into();
+    let make = |id: &str, name: &str, path: &str, drive: &str, size, origin| DetectedApp {
+        id: id.into(),
+        name: name.into(),
+        publisher: "Synthetic Publisher".into(),
+        version: "1.2".into(),
+        category: "Synthetic Category".into(),
+        drive_letter: drive.into(),
+        original_drive_letter: drive.into(),
+        install_path: PathBuf::from(path),
+        size_bytes: size,
+        size_origin: origin,
+        file_count: 14,
+        is_movable: true,
+        block_reason_ar: None,
+        is_moved: false,
+        moved_to_path: None,
+        moved_at: None,
+        junction_active: false,
+        is_running: false,
+        last_used_days: Some(45),
+        usage_status: AppUsageStatus::RarelyUsed,
+        usage_source: "Synthetic Usage".into(),
+        uninstall_cmd: Some("COMMAND_SECRET_SENTINEL_UNINSTALL".into()),
+        repair_cmd: Some("COMMAND_SECRET_SENTINEL_REPAIR".into()),
     };
-    let mut moved=make("moved","Recorded Studio",r"C:\Synthetic\Old Studio","G",456789,AppSizeOrigin::MoveRecord);
-    moved.original_drive_letter="C".into();moved.is_moved=true;moved.moved_to_path=Some(PathBuf::from(r"G:\FaddaApps\Recorded Studio"));moved.junction_active=true;
-    moved.usage_status=AppUsageStatus::UnusedRecommendRemove;moved.last_used_days=Some(135);
-    let mut broken=moved.clone();broken.id="broken".into();broken.name="Missing Link".into();broken.install_path=PathBuf::from(r"C:\Synthetic\Missing Link");
-    broken.moved_to_path=None;broken.junction_active=false;
-    let mut unknown=make("unknown","Unknown Size",r"C:\Synthetic\Unknown Size","C",987654321,AppSizeOrigin::Unavailable);
-    unknown.usage_status=AppUsageStatus::Unknown;unknown.last_used_days=None;unknown.usage_source.clear();
-    state.apps=vec![
-        make("studio","Studio",r"C:\Synthetic\ليلى\مريم\Studio","C",1234567,AppSizeOrigin::ObservedFolder),
-        make("studio-pro","Studio Pro",r"D:\Synthetic\مشروع\Studio Pro","D",0,AppSizeOrigin::InstallerEstimate),
-        unknown,moved,broken,
-        make("same","Same Drive",r"G:\Synthetic\Same Drive","G",420,AppSizeOrigin::ObservedFolder),
-        make("unsafe-name","Studio: Variant",r"C:\Synthetic\Variant","C",321,AppSizeOrigin::ObservedFolder),
+    let mut moved = make(
+        "moved",
+        "Recorded Studio",
+        r"C:\Synthetic\Old Studio",
+        "G",
+        456789,
+        AppSizeOrigin::MoveRecord,
+    );
+    moved.original_drive_letter = "C".into();
+    moved.is_moved = true;
+    moved.moved_to_path = Some(PathBuf::from(r"G:\FaddaApps\Recorded Studio"));
+    moved.junction_active = true;
+    moved.usage_status = AppUsageStatus::UnusedRecommendRemove;
+    moved.last_used_days = Some(135);
+    let mut broken = moved.clone();
+    broken.id = "broken".into();
+    broken.name = "Missing Link".into();
+    broken.install_path = PathBuf::from(r"C:\Synthetic\Missing Link");
+    broken.moved_to_path = None;
+    broken.junction_active = false;
+    let mut unknown = make(
+        "unknown",
+        "Unknown Size",
+        r"C:\Synthetic\Unknown Size",
+        "C",
+        987654321,
+        AppSizeOrigin::Unavailable,
+    );
+    unknown.usage_status = AppUsageStatus::Unknown;
+    unknown.last_used_days = None;
+    unknown.usage_source.clear();
+    state.apps = vec![
+        make(
+            "studio",
+            "Studio",
+            r"C:\Synthetic\ليلى\مريم\Studio",
+            "C",
+            1234567,
+            AppSizeOrigin::ObservedFolder,
+        ),
+        make(
+            "studio-pro",
+            "Studio Pro",
+            r"D:\Synthetic\مشروع\Studio Pro",
+            "D",
+            0,
+            AppSizeOrigin::InstallerEstimate,
+        ),
+        unknown,
+        moved,
+        broken,
+        make(
+            "same",
+            "Same Drive",
+            r"G:\Synthetic\Same Drive",
+            "G",
+            420,
+            AppSizeOrigin::ObservedFolder,
+        ),
+        make(
+            "unsafe-name",
+            "Studio: Variant",
+            r"C:\Synthetic\Variant",
+            "C",
+            321,
+            AppSizeOrigin::ObservedFolder,
+        ),
     ];
-    state.all_apps=state.apps.clone();
-    state.personal_folders=vec![
-        PersonalFolderInfo{id:"docs".into(),name_ar:"مستندات صناعية".into(),reg_value_name:"REG_KEY_SENTINEL".into(),current_path:PathBuf::from(r"C:\Synthetic\ليلى\Documents"),drive_letter:"C".into(),size_bytes:1234,file_count:2,is_moved:false},
-        PersonalFolderInfo{id:"other".into(),name_ar:"مجلد مرصود خارج النظام".into(),reg_value_name:"REG_KEY_SENTINEL".into(),current_path:PathBuf::from(r"D:\Synthetic\Other"),drive_letter:"D".into(),size_bytes:0,file_count:0,is_moved:true},
+    state.all_apps = state.apps.clone();
+    state.personal_folders = vec![
+        PersonalFolderInfo {
+            id: "docs".into(),
+            name_ar: "مستندات صناعية".into(),
+            reg_value_name: "REG_KEY_SENTINEL".into(),
+            current_path: PathBuf::from(r"C:\Synthetic\ليلى\Documents"),
+            drive_letter: "C".into(),
+            size_bytes: 1234,
+            file_count: 2,
+            is_moved: false,
+        },
+        PersonalFolderInfo {
+            id: "other".into(),
+            name_ar: "مجلد مرصود خارج النظام".into(),
+            reg_value_name: "REG_KEY_SENTINEL".into(),
+            current_path: PathBuf::from(r"D:\Synthetic\Other"),
+            drive_letter: "D".into(),
+            size_bytes: 0,
+            file_count: 0,
+            is_moved: true,
+        },
     ];
     state
 }
 
 #[test]
-fn measured_appmove_original_target_size_provenance_and_readonly_subtabs_are_reachable(){
-    use crate::state::{AppSubTab,ThemeMode};
+fn measured_appmove_original_target_size_provenance_and_readonly_subtabs_are_reachable() {
+    use crate::state::{AppSubTab, ThemeMode};
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let mut ready=synthetic_appmove_state();
-    ready.pending_move_idx=Some(1);
-    ready.appmove_status=Some(StatusBanner{tone:StatusTone::Info,text:"آخر رسالة صناعية من المحرك".into()});
-    let mut unknown=ready.clone();let g=unknown.drives.iter_mut().find(|d|d.letter=="G").unwrap();g.total_bytes=0;g.free_bytes=999999999;unknown.pending_move_idx=None;unknown.appmove_status=None;
-    let mut wrong=ready.clone();wrong.appmove_target_drive="D".into();
-    let mut missing=ready.clone();missing.drives.clear();missing.drives_loaded=false;missing.drives_busy=true;
-    let mut busy=ready.clone();busy.apps_busy=true;
-    let mut unloaded=ready.clone();unloaded.apps_loaded=false;
-    let mut usage=ready.clone();usage.app_subtab=AppSubTab::UnusedAndManage;usage.pending_move_idx=None;
-    let mut folders=ready.clone();folders.app_subtab=AppSubTab::PersonalFolders;folders.pending_move_idx=None;
-    let mut empty=ready.clone();empty.apps.clear();empty.pending_move_idx=None;
-    for(name,mut state,review,wanted)in[
-        ("ready",ready,true,vec!["بين أقراص الكمبيوتر ده، مش ترحيل برامج لجهاز تاني","NTFS Directory Junction","لا يثبت حفظ بيانات NTFS الإضافية والصلاحيات","7654321 B","1234567 B","0 B","حجم منطقي حسب تقدير المُثبّت","الحجم غير متاح (مش صفرًا معروفًا)","حجم منطقي من سجل النقل","لوحظ Reparse Point","لم تُرصد علامة إعادة توجيه","البرنامج على نفس الحرف المختار؛ ليس سجل نقل","الاسم النهائي لمجلد الوجهة غير متاح","آخر رسالة صناعية من المحرك",r"C:\Synthetic\ليلى\مريم\Studio",r"D:\Synthetic\مشروع\Studio Pro",r"G:\FaddaApps\Recorded Studio",r"G:\FaddaApps\Studio Pro","٣. مراجعة البرنامج والوجهة — قراءة فقط","تنفيذ النقل غير متاح"]),
-        ("unknown_capacity",unknown,true,vec!["المساحة المتاحة على الوجهة غير معروفة","الحجم غير متاح (مش صفرًا معروفًا)"]),
-        ("wrong_target",wrong,false,vec!["الحرف المختار مش وجهة مسموحة للنقل","المراجعة السابقة خارج نطاق القائمة"]),
-        ("missing_census",missing,false,vec!["قائمة الأقراص الحالية غير مؤكّدة","المراجعة السابقة خارج نطاق القائمة"]),
-        ("busy",busy,false,vec!["القائمة والمراجعة السابقة مخفية","إلغاء المراجعة المحلية لا يوقف طلبًا جاريًا"]),
-        ("unloaded",unloaded,false,vec!["قائمة البرامج والمجلدات لسه ما وصلتش"]),
-        ("usage",usage,false,vec!["مراجعة مؤشرات الاستخدام","غياب السجل ليس دليلًا","آخر استخدام مرصود قديم","الاستخدام غير محدد","حجم منطقي حسب تقدير المُثبّت"]),
-        ("folders",folders,false,vec!["المجلدات الشخصية ومواقعها الحالية",r"C:\Synthetic\ليلى\Documents",r"G:\FaddaUserFolders\Documents","ورد صفر في الجرد؛ لا يثبت أن المجلد فارغ","ليس سجل نقل مؤكدًا"]),
-        ("empty",empty,false,vec!["مفيش برامج متاحة للنقل في القائمة دي"]),
-    ]{
-        let mut allowed=AppSubTab::ALL.into_iter().map(SetAppSubTab).collect::<Vec<_>>();
-        if !state.apps_busy&&state.drives_loaded&&!state.drives_busy{
-            allowed.extend(["C","D","G"].into_iter().map(|d|SelectAppMoveTarget(d.into())));
+    let (_com, mut native, wic) = headless();
+    let mut ready = synthetic_appmove_state();
+    ready.pending_move_idx = Some(1);
+    ready.appmove_status = Some(StatusBanner {
+        tone: StatusTone::Info,
+        text: "آخر رسالة صناعية من المحرك".into(),
+    });
+    let mut unknown = ready.clone();
+    let g = unknown.drives.iter_mut().find(|d| d.letter == "G").unwrap();
+    g.total_bytes = 0;
+    g.free_bytes = 999999999;
+    unknown.pending_move_idx = None;
+    unknown.appmove_status = None;
+    let mut wrong = ready.clone();
+    wrong.appmove_target_drive = "D".into();
+    let mut missing = ready.clone();
+    missing.drives.clear();
+    missing.drives_loaded = false;
+    missing.drives_busy = true;
+    let mut busy = ready.clone();
+    busy.apps_busy = true;
+    let mut unloaded = ready.clone();
+    unloaded.apps_loaded = false;
+    let mut usage = ready.clone();
+    usage.app_subtab = AppSubTab::UnusedAndManage;
+    usage.pending_move_idx = None;
+    let mut folders = ready.clone();
+    folders.app_subtab = AppSubTab::PersonalFolders;
+    folders.pending_move_idx = None;
+    let mut empty = ready.clone();
+    empty.apps.clear();
+    empty.pending_move_idx = None;
+    for (name, mut state, review, wanted) in [
+        (
+            "ready",
+            ready,
+            true,
+            vec![
+                "بين أقراص الكمبيوتر ده، مش ترحيل برامج لجهاز تاني",
+                "NTFS Directory Junction",
+                "لا يثبت حفظ بيانات NTFS الإضافية والصلاحيات",
+                "7654321 B",
+                "1234567 B",
+                "0 B",
+                "حجم منطقي حسب تقدير المُثبّت",
+                "الحجم غير متاح (مش صفرًا معروفًا)",
+                "حجم منطقي من سجل النقل",
+                "لوحظ Reparse Point",
+                "لم تُرصد علامة إعادة توجيه",
+                "البرنامج على نفس الحرف المختار؛ ليس سجل نقل",
+                "الاسم النهائي لمجلد الوجهة غير متاح",
+                "آخر رسالة صناعية من المحرك",
+                r"C:\Synthetic\ليلى\مريم\Studio",
+                r"D:\Synthetic\مشروع\Studio Pro",
+                r"G:\FaddaApps\Recorded Studio",
+                r"G:\FaddaApps\Studio Pro",
+                "٣. مراجعة البرنامج والوجهة — قراءة فقط",
+                "تنفيذ النقل غير متاح",
+            ],
+        ),
+        (
+            "unknown_capacity",
+            unknown,
+            true,
+            vec![
+                "المساحة المتاحة على الوجهة غير معروفة",
+                "الحجم غير متاح (مش صفرًا معروفًا)",
+            ],
+        ),
+        (
+            "wrong_target",
+            wrong,
+            false,
+            vec![
+                "الحرف المختار مش وجهة مسموحة للنقل",
+                "المراجعة السابقة خارج نطاق القائمة",
+            ],
+        ),
+        (
+            "missing_census",
+            missing,
+            false,
+            vec![
+                "قائمة الأقراص الحالية غير مؤكّدة",
+                "المراجعة السابقة خارج نطاق القائمة",
+            ],
+        ),
+        (
+            "busy",
+            busy,
+            false,
+            vec![
+                "القائمة والمراجعة السابقة مخفية",
+                "إلغاء المراجعة المحلية لا يوقف طلبًا جاريًا",
+            ],
+        ),
+        (
+            "unloaded",
+            unloaded,
+            false,
+            vec!["قائمة البرامج والمجلدات لسه ما وصلتش"],
+        ),
+        (
+            "usage",
+            usage,
+            false,
+            vec![
+                "مراجعة مؤشرات الاستخدام",
+                "غياب السجل ليس دليلًا",
+                "آخر استخدام مرصود قديم",
+                "الاستخدام غير محدد",
+                "حجم منطقي حسب تقدير المُثبّت",
+            ],
+        ),
+        (
+            "folders",
+            folders,
+            false,
+            vec![
+                "المجلدات الشخصية ومواقعها الحالية",
+                r"C:\Synthetic\ليلى\Documents",
+                r"G:\FaddaUserFolders\Documents",
+                "ورد صفر في الجرد؛ لا يثبت أن المجلد فارغ",
+                "ليس سجل نقل مؤكدًا",
+            ],
+        ),
+        (
+            "empty",
+            empty,
+            false,
+            vec!["مفيش برامج متاحة للنقل في القائمة دي"],
+        ),
+    ] {
+        let mut allowed = AppSubTab::ALL
+            .into_iter()
+            .map(SetAppSubTab)
+            .collect::<Vec<_>>();
+        if !state.apps_busy && state.drives_loaded && !state.drives_busy {
+            allowed.extend(
+                ["C", "D", "G"]
+                    .into_iter()
+                    .map(|d| SelectAppMoveTarget(d.into())),
+            );
         }
-        if review{allowed.extend([RequestMoveApp(0),RequestMoveApp(1),RequestMoveApp(2)]);}
-        if state.pending_move_idx.is_some()&&state.app_subtab==AppSubTab::Move{allowed.push(CancelMoveApp);}
-        for(width,height,theme)in[(820.0,560.0,ThemeMode::Light),(640.0,460.0,ThemeMode::Dark)]{
-            state.theme=theme;state.set_current_scroll(0.0);
-            assert_default_scene_exact(&mut native,&state,width,height);
-            for percent in [150.0,225.0]{
-                let scale=TextScale::from_percent(percent).unwrap();
-                let mut offset=0.0;
-                let mut words=vec![false;wanted.len()];let mut seen=Vec::new();
-                let mut rail=None;
-                let mut ordered=false;
-                loop{
+        if review {
+            allowed.extend([RequestMoveApp(0), RequestMoveApp(1), RequestMoveApp(2)]);
+        }
+        if state.pending_move_idx.is_some() && state.app_subtab == AppSubTab::Move {
+            allowed.push(CancelMoveApp);
+        }
+        for (width, height, theme) in [
+            (820.0, 560.0, ThemeMode::Light),
+            (640.0, 460.0, ThemeMode::Dark),
+        ] {
+            state.theme = theme;
+            state.set_current_scroll(0.0);
+            assert_default_scene_exact(&mut native, &state, width, height);
+            for percent in [150.0, 225.0] {
+                let scale = TextScale::from_percent(percent).unwrap();
+                let mut offset = 0.0;
+                let mut words = vec![false; wanted.len()];
+                let mut seen = Vec::new();
+                let mut rail = None;
+                let mut ordered = false;
+                loop {
                     state.set_current_scroll(offset);
-                    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,width,height,None,None,Some(scale),false,51.0,None);
-                    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-                    let scene=&frame.scene;
-                    assert_eq!(*rail.get_or_insert(scene.sidebar.as_ref().unwrap().scroll_offset),scene.sidebar.as_ref().unwrap().scroll_offset);
+                    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                        &mut native,
+                        &state,
+                        width,
+                        height,
+                        None,
+                        None,
+                        Some(scale),
+                        false,
+                        51.0,
+                        None,
+                    );
+                    render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs)
+                        .unwrap();
+                    let scene = &frame.scene;
+                    assert_eq!(
+                        *rail.get_or_insert(scene.sidebar.as_ref().unwrap().scroll_offset),
+                        scene.sidebar.as_ref().unwrap().scroll_offset
+                    );
                     assert!(content_keyboard_order(scene).is_empty()); // original AppMove has no scoped keyboard controls.
-                    let cmds=transfer_content_commands(scene);
-                    assert!(cmds.iter().all(|cmd|!matches!(cmd,DrawCmd::Text{..})),"unmeasured {name} {percent} {width}");
-                    assert!(!scene.hits.iter().any(|hit|matches!(hit.action,ConfirmMoveApp(_)|RestoreApp(_)|MovePersonalFolder(_)|UninstallApp(_)|RepairApp(_)|RefreshApps|ElevateAdmin)));
-                    for cmd in cmds{
-                        if let DrawCmd::MeasuredTransferText{text,rect,style,..}=cmd{
-                            let run=matching_run(&frame.runs,text,*rect,*style).expect("complete AppMove text");
-                            assert!(style.full_wrap&&run.utf16_count==text.encode_utf16().count());
-                            assert!(!text.contains("COMMAND_SECRET_SENTINEL")&&!text.contains("REG_KEY_SENTINEL")&&!text.contains("987654321")&&!text.contains("999999999"));
-                            if matches!(run.role,TransferTextRole::AppMoveName|TransferTextRole::AppMovePath|TransferTextRole::AppMoveOrderedPath|TransferTextRole::AppMoveDrive|TransferTextRole::AppMoveExactBytes){
+                    let cmds = transfer_content_commands(scene);
+                    assert!(
+                        cmds.iter().all(|cmd| !matches!(cmd, DrawCmd::Text { .. })),
+                        "unmeasured {name} {percent} {width}"
+                    );
+                    assert!(!scene.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        ConfirmMoveApp(_)
+                            | RestoreApp(_)
+                            | MovePersonalFolder(_)
+                            | UninstallApp(_)
+                            | RepairApp(_)
+                            | RefreshApps
+                            | ElevateAdmin
+                    )));
+                    for cmd in cmds {
+                        if let DrawCmd::MeasuredTransferText {
+                            text, rect, style, ..
+                        } = cmd
+                        {
+                            let run = matching_run(&frame.runs, text, *rect, *style)
+                                .expect("complete AppMove text");
+                            assert!(
+                                style.full_wrap && run.utf16_count == text.encode_utf16().count()
+                            );
+                            assert!(
+                                !text.contains("COMMAND_SECRET_SENTINEL")
+                                    && !text.contains("REG_KEY_SENTINEL")
+                                    && !text.contains("987654321")
+                                    && !text.contains("999999999")
+                            );
+                            if matches!(
+                                run.role,
+                                TransferTextRole::AppMoveName
+                                    | TransferTextRole::AppMovePath
+                                    | TransferTextRole::AppMoveOrderedPath
+                                    | TransferTextRole::AppMoveDrive
+                                    | TransferTextRole::AppMoveExactBytes
+                            ) {
                                 assert!(!style.rtl);
                             }
-                            if run.role==TransferTextRole::AppMoveOrderedPath{assert!(run.line_count>=text.lines().count() as u32);}
-                            if name=="busy"||name=="unloaded"{assert!(!text.contains("Studio Pro")&&!text.contains("1234567 B"));}
-                            if name=="ready"{assert!(!text.contains(r"G:\FaddaApps\Studio: Variant")&&text!=r"G:\FaddaApps\Studio");}
-                            if cleaner_contains_exact(scene.content_viewport,*rect){
-                                for(i,want)in wanted.iter().enumerate(){words[i]|=text.contains(*want);}
-                                if name=="ready"{
-                                    ordered|=run.role==TransferTextRole::AppMoveOrderedPath&&text==&crate::transfer_text_flow::ordered_path_display(r"C:\Synthetic\ليلى\مريم\Studio").unwrap();
+                            if run.role == TransferTextRole::AppMoveOrderedPath {
+                                assert!(run.line_count >= text.lines().count() as u32);
+                            }
+                            if name == "busy" || name == "unloaded" {
+                                assert!(
+                                    !text.contains("Studio Pro") && !text.contains("1234567 B")
+                                );
+                            }
+                            if name == "ready" {
+                                assert!(
+                                    !text.contains(r"G:\FaddaApps\Studio: Variant")
+                                        && text != r"G:\FaddaApps\Studio"
+                                );
+                            }
+                            if cleaner_contains_exact(scene.content_viewport, *rect) {
+                                for (i, want) in wanted.iter().enumerate() {
+                                    words[i] |= text.contains(*want);
+                                }
+                                if name == "ready" {
+                                    ordered |= run.role == TransferTextRole::AppMoveOrderedPath
+                                        && text
+                                            == &crate::transfer_text_flow::ordered_path_display(
+                                                r"C:\Synthetic\ليلى\مريم\Studio",
+                                            )
+                                            .unwrap();
                                 }
                             }
                         }
                     }
-                    for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
-                        assert!(allowed.contains(&hit.action),"{name} {:?}",hit.action);
-                        assert!(cleaner_contains_exact(scene.content_viewport,hit.rect));
-                        if let RequestMoveApp(index)=&hit.action{
-                            assert!(scene.appmove_review_matches(&state,*index));
+                    for hit in scene
+                        .hits
+                        .iter()
+                        .filter(|h| scene.content_viewport.intersect(h.rect).is_some())
+                    {
+                        assert!(allowed.contains(&hit.action), "{name} {:?}", hit.action);
+                        assert!(cleaner_contains_exact(scene.content_viewport, hit.rect));
+                        if let RequestMoveApp(index) = &hit.action {
+                            assert!(scene.appmove_review_matches(&state, *index));
                         }
-                        if !seen.contains(&hit.action){seen.push(hit.action.clone());}
+                        if !seen.contains(&hit.action) {
+                            seen.push(hit.action.clone());
+                        }
                     }
-                    if offset==scene.max_scroll{break;}
-                    offset=(offset+115.0).min(scene.max_scroll);
+                    if offset == scene.max_scroll {
+                        break;
+                    }
+                    offset = (offset + 115.0).min(scene.max_scroll);
                 }
-                assert!(words.iter().all(|v|*v),"{name} {width} {percent} {words:?}");
-                if name=="ready"{assert!(ordered);}
-                assert!(allowed.iter().all(|a|seen.contains(a)),"{name} {width} {percent} {seen:?}");
+                assert!(
+                    words.iter().all(|v| *v),
+                    "{name} {width} {percent} {words:?}"
+                );
+                if name == "ready" {
+                    assert!(ordered);
+                }
+                assert!(
+                    allowed.iter().all(|a| seen.contains(a)),
+                    "{name} {width} {percent} {seen:?}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn measured_appmove_failed_roles_stale_and_ambiguous_identity_withhold_review(){
+fn measured_appmove_failed_roles_stale_and_ambiguous_identity_withhold_review() {
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let scale=TextScale::from_percent(225.0).unwrap();
-    let mut state=synthetic_appmove_state();
-    for(role,stale)in[
-        (Some(TransferTextRole::AppMoveScope),false),(Some(TransferTextRole::AppMovePath),false),
-        (Some(TransferTextRole::AppMoveName),false),(Some(TransferTextRole::AppMoveStatus),false),
-        (Some(TransferTextRole::AppMoveAction),false),(None,true)
-    ]{
-        let mut offset=0.0;let mut fallback=false;
-        loop{
+    let (_com, mut native, wic) = headless();
+    let scale = TextScale::from_percent(225.0).unwrap();
+    let mut state = synthetic_appmove_state();
+    for (role, stale) in [
+        (Some(TransferTextRole::AppMoveScope), false),
+        (Some(TransferTextRole::AppMovePath), false),
+        (Some(TransferTextRole::AppMoveName), false),
+        (Some(TransferTextRole::AppMoveStatus), false),
+        (Some(TransferTextRole::AppMoveAction), false),
+        (None, true),
+    ] {
+        let mut offset = 0.0;
+        let mut fallback = false;
+        loop {
             state.set_current_scroll(offset);
-            let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),stale,0.0,role);
-            render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-            let scene=&frame.scene;
-            assert!(!scene.hits.iter().any(|h|matches!(h.action,RequestMoveApp(_)|ConfirmMoveApp(_)|RestoreApp(_))));
-            if stale||role==Some(TransferTextRole::AppMoveScope)||role==Some(TransferTextRole::AppMoveStatus){assert!(!scene.hits.iter().any(|h|matches!(h.action,SelectAppMoveTarget(_))));}
-            fallback|=transfer_content_commands(scene).iter().any(|cmd|match cmd{
-                DrawCmd::Text{text,rect,..}|DrawCmd::MeasuredTransferText{text,rect,..}=>text.contains("غير متاح")&&scene.content_viewport.intersect(*rect).is_some(),
-                _=>false,
-            });
-            if offset==scene.max_scroll{break;}
-            offset=(offset+125.0).min(scene.max_scroll);
+            let frame = NativeTransferFrame::build_with_sidebar_scroll(
+                &mut native,
+                &state,
+                640.0,
+                460.0,
+                None,
+                None,
+                Some(scale),
+                stale,
+                0.0,
+                role,
+            );
+            render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+            let scene = &frame.scene;
+            assert!(!scene.hits.iter().any(|h| matches!(
+                h.action,
+                RequestMoveApp(_) | ConfirmMoveApp(_) | RestoreApp(_)
+            )));
+            if stale
+                || role == Some(TransferTextRole::AppMoveScope)
+                || role == Some(TransferTextRole::AppMoveStatus)
+            {
+                assert!(!scene
+                    .hits
+                    .iter()
+                    .any(|h| matches!(h.action, SelectAppMoveTarget(_))));
+            }
+            fallback |= transfer_content_commands(scene)
+                .iter()
+                .any(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. }
+                    | DrawCmd::MeasuredTransferText { text, rect, .. } => {
+                        text.contains("غير متاح")
+                            && scene.content_viewport.intersect(*rect).is_some()
+                    }
+                    _ => false,
+                });
+            if offset == scene.max_scroll {
+                break;
+            }
+            offset = (offset + 125.0).min(scene.max_scroll);
         }
-        assert!(fallback,"{role:?} {stale}");
+        assert!(fallback, "{role:?} {stale}");
     }
     // Duplicate ID or same case-insensitive path, inconsistent original
     // drive and running status never get review authority.
-    let mut same_id=state.apps[0].clone();same_id.install_path=PathBuf::from(r"C:\Synthetic\Different");
+    let mut same_id = state.apps[0].clone();
+    same_id.install_path = PathBuf::from(r"C:\Synthetic\Different");
     state.apps.push(same_id);
-    let mut same_path=state.apps[1].clone();same_path.id="duplicate-path".into();same_path.install_path=PathBuf::from(r"d:\synthetic\مشروع\studio pro");
+    let mut same_path = state.apps[1].clone();
+    same_path.id = "duplicate-path".into();
+    same_path.install_path = PathBuf::from(r"d:\synthetic\مشروع\studio pro");
     state.apps.push(same_path);
-    state.apps[2].original_drive_letter="D".into();
-    let mut offset=0.0;let mut seen=false;
-    loop{
+    state.apps[2].original_drive_letter = "D".into();
+    let mut offset = 0.0;
+    let mut seen = false;
+    loop {
         state.set_current_scroll(offset);
-        let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,640.0,460.0,None,None,Some(scale),false,0.0,None);
-        render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-        let scene=&frame.scene;
-        assert!(!scene.hits.iter().any(|h|matches!(h.action,RequestMoveApp(_))));
+        let frame = NativeTransferFrame::build_with_sidebar_scroll(
+            &mut native,
+            &state,
+            640.0,
+            460.0,
+            None,
+            None,
+            Some(scale),
+            false,
+            0.0,
+            None,
+        );
+        render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+        let scene = &frame.scene;
+        assert!(!scene
+            .hits
+            .iter()
+            .any(|h| matches!(h.action, RequestMoveApp(_))));
         seen|=transfer_content_commands(scene).iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}if text.contains("هوية البرنامج أو مسار المصدر غير مؤكّدين")&&scene.content_viewport.intersect(*rect).is_some()));
-        if offset==scene.max_scroll{break;}
-        offset=(offset+125.0).min(scene.max_scroll);
+        if offset == scene.max_scroll {
+            break;
+        }
+        offset = (offset + 125.0).min(scene.max_scroll);
     }
     assert!(seen);
 }
 
 #[test]
-fn measured_appmove_display_cap_and_current_index_identity_are_exact(){
+fn measured_appmove_display_cap_and_current_index_identity_are_exact() {
     use UiAction::*;
-    let (_com,mut native,wic)=headless();
-    let scale=TextScale::from_percent(150.0).unwrap();
-    let mut state=synthetic_appmove_state();
-    let template=state.apps[0].clone();
-    state.apps=(0..201).map(|i|fadda_mover::DetectedApp{
-        id:format!("fixture-{i}"),name:format!("fixture-{i}"),install_path:PathBuf::from(format!(r"C:\Synthetic\fixture-{i}")),..template.clone()
-    }).collect();
-    let frame=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,820.0,560.0,None,None,Some(scale),false,0.0,None);
-    render_prepared_app_scene(&mut native,&wic,&frame.scene,&frame.runs).unwrap();
-    let cmds=transfer_content_commands(&frame.scene);
+    let (_com, mut native, wic) = headless();
+    let scale = TextScale::from_percent(150.0).unwrap();
+    let mut state = synthetic_appmove_state();
+    let template = state.apps[0].clone();
+    state.apps = (0..201)
+        .map(|i| fadda_mover::DetectedApp {
+            id: format!("fixture-{i}"),
+            name: format!("fixture-{i}"),
+            install_path: PathBuf::from(format!(r"C:\Synthetic\fixture-{i}")),
+            ..template.clone()
+        })
+        .collect();
+    let frame = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        820.0,
+        560.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    render_prepared_app_scene(&mut native, &wic, &frame.scene, &frame.runs).unwrap();
+    let cmds = transfer_content_commands(&frame.scene);
     assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("المعروض: 200 من 201 عنصر")&&text.contains("حد العرض"))));
-    assert!(!cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("fixture-200"))));
-    let rect=cmds.iter().find_map(|cmd|match cmd{DrawCmd::MeasuredTransferText{text,rect,..}if text=="راجع النقل: fixture-199"=>Some(*rect),_=>None}).unwrap();
-    state.set_current_scroll((frame.scene.scroll_offset+rect.y-24.0).clamp(0.0,frame.scene.max_scroll));
-    let last=NativeTransferFrame::build_with_sidebar_scroll(&mut native,&state,820.0,560.0,None,None,Some(scale),false,0.0,None);
-    render_prepared_app_scene(&mut native,&wic,&last.scene,&last.runs).unwrap();
-    assert!(last.scene.appmove_review_matches(&state,199));
-    assert!(!last.scene.appmove_review_matches(&state,200));
-    state.apps[199].size_bytes+=1;
-    assert!(!last.scene.appmove_review_matches(&state,199));
-    assert!(!last.scene.hits.iter().any(|h|matches!(h.action,RequestMoveApp(200)|ConfirmMoveApp(_))));
+    assert!(!cmds.iter().any(
+        |cmd| matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("fixture-200"))
+    ));
+    let rect = cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::MeasuredTransferText { text, rect, .. }
+                if text == "راجع النقل: fixture-199" =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .unwrap();
+    state.set_current_scroll(
+        (frame.scene.scroll_offset + rect.y - 24.0).clamp(0.0, frame.scene.max_scroll),
+    );
+    let last = NativeTransferFrame::build_with_sidebar_scroll(
+        &mut native,
+        &state,
+        820.0,
+        560.0,
+        None,
+        None,
+        Some(scale),
+        false,
+        0.0,
+        None,
+    );
+    render_prepared_app_scene(&mut native, &wic, &last.scene, &last.runs).unwrap();
+    assert!(last.scene.appmove_review_matches(&state, 199));
+    assert!(!last.scene.appmove_review_matches(&state, 200));
+    state.apps[199].size_bytes += 1;
+    assert!(!last.scene.appmove_review_matches(&state, 199));
+    assert!(!last
+        .scene
+        .hits
+        .iter()
+        .any(|h| matches!(h.action, RequestMoveApp(200) | ConfirmMoveApp(_))));
 }

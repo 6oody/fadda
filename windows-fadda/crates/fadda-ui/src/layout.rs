@@ -426,21 +426,62 @@ struct AppMoveReviewBinding {
 }
 
 impl AppMoveReviewBinding {
-    fn current(&self,state:&AppState,index:usize)->bool {
-        if self.index!=index||state.tab!=ActiveTab::AppMove||state.app_subtab!=AppSubTab::Move
-            ||state.apps_busy||!state.apps_loaded||state.drives_busy||!state.drives_loaded
-            ||self.target_drive!=state.appmove_target_drive
-            ||state.drives.iter().filter(|d|d.letter.eq_ignore_ascii_case(&self.target_drive)).take(2).count()!=1{
+    fn current(&self, state: &AppState, index: usize) -> bool {
+        if self.index != index
+            || state.tab != ActiveTab::AppMove
+            || state.app_subtab != AppSubTab::Move
+            || state.apps_busy
+            || !state.apps_loaded
+            || state.drives_busy
+            || !state.drives_loaded
+            || self.target_drive != state.appmove_target_drive
+            || state
+                .drives
+                .iter()
+                .filter(|d| d.letter.eq_ignore_ascii_case(&self.target_drive))
+                .take(2)
+                .count()
+                != 1
+        {
             return false;
         }
-        let Some(app)=state.apps.get(index)else{return false;};
-        app.id==self.id&&app.name==self.name&&app.install_path==self.path
-            &&app.drive_letter==self.source_drive&&app.original_drive_letter.eq_ignore_ascii_case(&self.source_drive)
-            &&app.size_origin==self.size_origin&&app.size_bytes==self.size_bytes&&app.file_count==self.file_count
-            &&app.is_movable&&!app.is_moved&&!app.is_running
-            &&state.apps.iter().filter(|a|a.id==self.id).take(2).count()==1
-            &&state.apps.iter().filter(|a|a.install_path.to_str().zip(self.path.to_str()).is_some_and(|(a,b)|a.eq_ignore_ascii_case(b))).take(2).count()==1
-            &&appmove_literal_proposal(&self.name,&self.source_drive,&self.target_drive).is_some()
+        let Some(app) = state.apps.get(index) else {
+            return false;
+        };
+        app.id == self.id
+            && app.name == self.name
+            && app.install_path == self.path
+            && app.drive_letter == self.source_drive
+            && app
+                .original_drive_letter
+                .eq_ignore_ascii_case(&self.source_drive)
+            && app.size_origin == self.size_origin
+            && app.size_bytes == self.size_bytes
+            && app.file_count == self.file_count
+            && app.is_movable
+            && !app.is_moved
+            && !app.is_running
+            && state
+                .apps
+                .iter()
+                .filter(|a| a.id == self.id)
+                .take(2)
+                .count()
+                == 1
+            && state
+                .apps
+                .iter()
+                .filter(|a| {
+                    a.install_path
+                        .to_str()
+                        .zip(self.path.to_str())
+                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                })
+                .take(2)
+                .count()
+                == 1
+            && appmove_literal_proposal(&self.name, &self.source_drive, &self.target_drive)
+                .is_some()
     }
 }
 
@@ -659,15 +700,25 @@ impl Scene {
     }
 
     /// A pointer index alone cannot bind an app identity after list replacement.
-    pub(crate) fn appmove_review_matches(&self,state:&AppState,index:usize)->bool {
-        self.hits.iter().any(|hit|hit.action==UiAction::RequestMoveApp(index))
-            &&self.appmove_review_bindings.iter().any(|binding|binding.current(state,index))
+    pub(crate) fn appmove_review_matches(&self, state: &AppState, index: usize) -> bool {
+        self.hits
+            .iter()
+            .any(|hit| hit.action == UiAction::RequestMoveApp(index))
+            && self
+                .appmove_review_bindings
+                .iter()
+                .any(|binding| binding.current(state, index))
     }
 
-    pub(crate) fn reveal_appmove_review(&self,index:usize)->Option<f32>{
-        let(current,rect)=self.appmove_review_anchor.as_ref()?;
-        if *current!=index{return None;}
-        Some((self.scroll_offset+rect.y-self.content_viewport.y-8.0).clamp(0.0,self.max_scroll))
+    pub(crate) fn reveal_appmove_review(&self, index: usize) -> Option<f32> {
+        let (current, rect) = self.appmove_review_anchor.as_ref()?;
+        if *current != index {
+            return None;
+        }
+        Some(
+            (self.scroll_offset + rect.y - self.content_viewport.y - 8.0)
+                .clamp(0.0, self.max_scroll),
+        )
     }
 
     /// Keyboard activation requires a current, enabled target fully inside the viewport.
@@ -1409,8 +1460,8 @@ fn build_scene_at_scroll<'a>(
             y = next;
             b.recovery_scope_ok &= ok;
         } else if b.transfer_measure.is_some() && state.tab == ActiveTab::AppMove {
-            let (next,ok)=appmove_status_card(&mut b,col_x,y,col_w,gb);
-            y=next;
+            let (next, ok) = appmove_status_card(&mut b, col_x, y, col_w, gb);
+            y = next;
             b.appmove_scope_ok &= ok;
         } else {
             b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
@@ -2054,7 +2105,7 @@ fn build_measured_sidebar(
             p.muted,
             None,
         )
-    } else if matches!(state.tab,ActiveTab::Undelete|ActiveTab::AppMove) {
+    } else if matches!(state.tab, ActiveTab::Undelete | ActiveTab::AppMove) {
         (
             "مراجعة فقط • لا طلب صلاحيات في عرض النص المكبّر",
             None,
@@ -7043,310 +7094,921 @@ fn build_cleaner_tree_panel(
     y + card.h + 12.0
 }
 
-
-fn appmove_status_card(b:&mut Builder<'_>,x:f32,y:f32,w:f32,status:&StatusBanner)->(f32,bool){
-    let Some((style,height))=cleaner_measure(b,TransferTextRole::AppMoveStatus,&status.text,w-28.0)else{
-        return(cleaner_unavailable(b,x,y,w),false);
+fn appmove_status_card(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    status: &StatusBanner,
+) -> (f32, bool) {
+    let Some((style, height)) =
+        cleaner_measure(b, TransferTextRole::AppMoveStatus, &status.text, w - 28.0)
+    else {
+        return (cleaner_unavailable(b, x, y, w), false);
     };
-    let rect=Rect::new(x,y,w,height+12.0);
-    let(bg,fg)=b.p.tone_colors(status.tone);
-    b.fill_rounded(rect,10.0,bg);
-    b.stroke_rounded(rect,10.0,1.0,Color{a:0.35,..fg});
-    cleaner_run(b,&status.text,Rect::new(x+14.0,y+6.0,w-28.0,height),style,fg);
-    (rect.bottom()+12.0,true)
+    let rect = Rect::new(x, y, w, height + 12.0);
+    let (bg, fg) = b.p.tone_colors(status.tone);
+    b.fill_rounded(rect, 10.0, bg);
+    b.stroke_rounded(rect, 10.0, 1.0, Color { a: 0.35, ..fg });
+    cleaner_run(
+        b,
+        &status.text,
+        Rect::new(x + 14.0, y + 6.0, w - 28.0, height),
+        style,
+        fg,
+    );
+    (rect.bottom() + 12.0, true)
 }
 
-fn appmove_path_rows(label:&str,path:Option<&str>,p:Palette)->Vec<(TransferTextRole,String,Color)>{
+fn appmove_path_rows(
+    label: &str,
+    path: Option<&str>,
+    p: Palette,
+) -> Vec<(TransferTextRole, String, Color)> {
     use TransferTextRole::*;
-    let mut rows=vec![(AppMoveHeading,label.into(),p.ink)];
-    if let Some(raw)=path.filter(|s|!s.is_empty()){
-        rows.push((AppMovePath,path_display(raw),p.ink));
-        if let Some(order)=ordered_path_display(raw).filter(|s|s.contains('\n')){
-            rows.push((AppMoveEvidence,"مكونات المسار بالترتيب من الجذر:".into(),p.muted));
-            rows.push((AppMoveOrderedPath,order,p.muted));
+    let mut rows = vec![(AppMoveHeading, label.into(), p.ink)];
+    if let Some(raw) = path.filter(|s| !s.is_empty()) {
+        rows.push((AppMovePath, path_display(raw), p.ink));
+        if let Some(order) = ordered_path_display(raw).filter(|s| s.contains('\n')) {
+            rows.push((
+                AppMoveEvidence,
+                "مكونات المسار بالترتيب من الجذر:".into(),
+                p.muted,
+            ));
+            rows.push((AppMoveOrderedPath, order, p.muted));
         }
-    }else{rows.push((AppMoveStatus,"المسار غير متاح للعرض بدقة.".into(),p.warning_fg));}
+    } else {
+        rows.push((
+            AppMoveStatus,
+            "المسار غير متاح للعرض بدقة.".into(),
+            p.warning_fg,
+        ));
+    }
     rows
 }
 
-fn appmove_size_rows(app:&DetectedApp,p:Palette)->Vec<(TransferTextRole,String,Color)>{
+fn appmove_size_rows(app: &DetectedApp, p: Palette) -> Vec<(TransferTextRole, String, Color)> {
     use TransferTextRole::*;
-    if app.size_origin==AppSizeOrigin::Unavailable{
-        return vec![(AppMoveStatus,"الحجم غير متاح (مش صفرًا معروفًا)".into(),p.muted)];
+    if app.size_origin == AppSizeOrigin::Unavailable {
+        return vec![(
+            AppMoveStatus,
+            "الحجم غير متاح (مش صفرًا معروفًا)".into(),
+            p.muted,
+        )];
     }
-    let label=match app.size_origin{
-        AppSizeOrigin::ObservedFolder=>"حجم منطقي مرصود بالمجلد؛ قد يكون الجرد ناقصًا.",
-        AppSizeOrigin::InstallerEstimate=>"حجم منطقي حسب تقدير المُثبّت؛ ليس قياسًا حاليًا.",
-        AppSizeOrigin::MoveRecord=>"حجم منطقي من سجل النقل؛ ليس قياسًا حاليًا.",
-        AppSizeOrigin::Unavailable=>unreachable!(),
+    let label = match app.size_origin {
+        AppSizeOrigin::ObservedFolder => "حجم منطقي مرصود بالمجلد؛ قد يكون الجرد ناقصًا.",
+        AppSizeOrigin::InstallerEstimate => "حجم منطقي حسب تقدير المُثبّت؛ ليس قياسًا حاليًا.",
+        AppSizeOrigin::MoveRecord => "حجم منطقي من سجل النقل؛ ليس قياسًا حاليًا.",
+        AppSizeOrigin::Unavailable => unreachable!(),
     };
     vec![
-        (AppMoveEvidence,label.into(),p.muted),
-        (AppMoveExactBytes,format!("{} B • {}",app.size_bytes,format_bytes_human(app.size_bytes)),p.ink),
-        (AppMoveEvidence,"التخصيص والمساحة القابلة للتحرير غير مقاسين.".into(),p.muted),
+        (AppMoveEvidence, label.into(), p.muted),
+        (
+            AppMoveExactBytes,
+            format!(
+                "{} B • {}",
+                app.size_bytes,
+                format_bytes_human(app.size_bytes)
+            ),
+            p.ink,
+        ),
+        (
+            AppMoveEvidence,
+            "التخصيص والمساحة القابلة للتحرير غير مقاسين.".into(),
+            p.muted,
+        ),
     ]
 }
 
-fn appmove_identity_rows(app:&DetectedApp,p:Palette)->Vec<(TransferTextRole,String,Color)>{
+fn appmove_identity_rows(app: &DetectedApp, p: Palette) -> Vec<(TransferTextRole, String, Color)> {
     use TransferTextRole::*;
-    let mut rows=vec![(AppMoveName,if app.name.trim().is_empty(){"اسم غير متاح".into()}else{path_display(&app.name)},p.ink)];
-    if !app.publisher.is_empty(){
-        rows.push((AppMoveEvidence,"الناشر حسب الجرد:".into(),p.muted));
-        rows.push((AppMoveName,path_display(&app.publisher),p.ink));
+    let mut rows = vec![(
+        AppMoveName,
+        if app.name.trim().is_empty() {
+            "اسم غير متاح".into()
+        } else {
+            path_display(&app.name)
+        },
+        p.ink,
+    )];
+    if !app.publisher.is_empty() {
+        rows.push((AppMoveEvidence, "الناشر حسب الجرد:".into(), p.muted));
+        rows.push((AppMoveName, path_display(&app.publisher), p.ink));
     }
-    if !app.version.is_empty(){
-        rows.push((AppMoveEvidence,"الإصدار حسب الجرد:".into(),p.muted));
-        rows.push((AppMoveName,path_display(&app.version),p.ink));
+    if !app.version.is_empty() {
+        rows.push((AppMoveEvidence, "الإصدار حسب الجرد:".into(), p.muted));
+        rows.push((AppMoveName, path_display(&app.version), p.ink));
     }
-    if !app.category.is_empty(){
-        rows.push((AppMoveEvidence,"التصنيف حسب القائمة:".into(),p.muted));
-        rows.push((AppMoveName,path_display(&app.category),p.muted));
+    if !app.category.is_empty() {
+        rows.push((AppMoveEvidence, "التصنيف حسب القائمة:".into(), p.muted));
+        rows.push((AppMoveName, path_display(&app.category), p.muted));
     }
-    rows.extend(appmove_path_rows(if app.is_moved{"مسار التثبيت الأصلي كما في سجل النقل"}else{"مسار التثبيت كما ظهر في القائمة"},app.install_path.to_str(),p));
-    rows.push((AppMoveEvidence,if app.is_moved{"حرف المصدر الأصلي المسجّل".into()}else{"حرف المصدر كما في القائمة".into()},p.muted));
-    rows.push((AppMoveDrive,format!("{}:",if app.is_moved{&app.original_drive_letter}else{&app.drive_letter}),p.ink));
-    rows.extend(appmove_size_rows(app,p));
-    if app.is_moved{
-        rows.push((AppMoveStatus,"مسجّل نقل سابق؛ مش دليل على تشغيل البرنامج أو الترخيص.".into(),p.ink));
-        rows.extend(appmove_path_rows("الوجهة كما وردت في سجل النقل (مش تحقق حالي)",app.moved_to_path.as_ref().and_then(|path|path.to_str()),p));
-        rows.push((AppMoveEvidence,"حرف الوجهة المسجّل".into(),p.muted));
-        rows.push((AppMoveDrive,format!("{}:",app.drive_letter),p.ink));
+    rows.extend(appmove_path_rows(
+        if app.is_moved {
+            "مسار التثبيت الأصلي كما في سجل النقل"
+        } else {
+            "مسار التثبيت كما ظهر في القائمة"
+        },
+        app.install_path.to_str(),
+        p,
+    ));
+    rows.push((
+        AppMoveEvidence,
+        if app.is_moved {
+            "حرف المصدر الأصلي المسجّل".into()
+        } else {
+            "حرف المصدر كما في القائمة".into()
+        },
+        p.muted,
+    ));
+    rows.push((
+        AppMoveDrive,
+        format!(
+            "{}:",
+            if app.is_moved {
+                &app.original_drive_letter
+            } else {
+                &app.drive_letter
+            }
+        ),
+        p.ink,
+    ));
+    rows.extend(appmove_size_rows(app, p));
+    if app.is_moved {
+        rows.push((
+            AppMoveStatus,
+            "مسجّل نقل سابق؛ مش دليل على تشغيل البرنامج أو الترخيص.".into(),
+            p.ink,
+        ));
+        rows.extend(appmove_path_rows(
+            "الوجهة كما وردت في سجل النقل (مش تحقق حالي)",
+            app.moved_to_path.as_ref().and_then(|path| path.to_str()),
+            p,
+        ));
+        rows.push((AppMoveEvidence, "حرف الوجهة المسجّل".into(), p.muted));
+        rows.push((AppMoveDrive, format!("{}:", app.drive_letter), p.ink));
         // Inventory's junction_active is merely is_reparse_point_path(orig).
         // Do not upgrade this observation to a verified junction or correct target.
-        rows.push((AppMoveEvidence,if app.junction_active{
-            "لوحظ Reparse Point في المسار الأصلي في الجرد. النوع والوجهة وصحة التشغيل غير مؤكّدة."
-        }else{"لم تُرصد علامة إعادة توجيه في الجرد؛ السجل وحده لا يثبت وجود الوصلة."}.into(),p.warning_fg));
+        rows.push((
+            AppMoveEvidence,
+            if app.junction_active {
+                "لوحظ Reparse Point في المسار الأصلي في الجرد. النوع والوجهة وصحة التشغيل غير مؤكّدة."
+            } else {
+                "لم تُرصد علامة إعادة توجيه في الجرد؛ السجل وحده لا يثبت وجود الوصلة."
+            }
+            .into(),
+            p.warning_fg,
+        ));
     }
     rows
 }
 
-fn appmove_selected_target(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,enabled:bool)->(f32,bool){
+fn appmove_selected_target(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    enabled: bool,
+) -> (f32, bool) {
     use TransferTextRole::*;
-    let p=b.p;
-    let(next,title_ok)=cleaner_heading(b,x,y,w,AppMoveHeading,"١. حرف وجهة النقل المقترح",p.ink);y=next;
+    let p = b.p;
+    let (next, title_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveHeading,
+        "١. حرف وجهة النقل المقترح",
+        p.ink,
+    );
+    y = next;
     let(next,policy_ok)=cleaner_heading(b,x,y,w,AppMoveScope,
-        "سياسة النقل هنا تسمح بالوجهة G: فقط. الحرف لا يثبت هوية القرص أو توفره للكتابة. اختيار الوجهة لا ينقل أي شيء ولا يؤكد صلاحيتها.",p.muted);y=next;
-    let loaded=state.drives_loaded&&!state.drives_busy;
-    let valid_letter=|s:&str|s.len()==1&&s.as_bytes()[0].is_ascii_alphabetic();
-    let current=state.drives.iter().filter(|d|valid_letter(&d.letter)&&d.letter.eq_ignore_ascii_case(&state.appmove_target_drive)).collect::<Vec<_>>();
-    let unique=current.len()==1&&loaded;
-    let(next,selected_ok)=cleaner_heading(b,x,y,w,AppMoveDrive,&format!("{}:",state.appmove_target_drive),p.ink);y=next;
-    let(next,status_ok)=cleaner_heading(b,x,y,w,AppMoveStatus,
-        if !loaded{"قائمة الأقراص الحالية غير مؤكّدة."}
-        else if !unique{"حرف الوجهة غير ظاهر بشكل منفرد في آخر قائمة."}
-        else if !state.appmove_target_drive.eq_ignore_ascii_case("G"){"الحرف المختار مش وجهة مسموحة للنقل."}
-        else{"الحرف G ظاهر في آخر قائمة؛ لا يثبت هوية أو صلاحية القرص."},if unique{p.muted}else{p.warning_fg});y=next;
-    let mut capacity_ok=true;
-    if unique{
-        let d=current[0];
-        if d.total_bytes==0||d.free_bytes>d.total_bytes{
-            let(next,ok)=cleaner_heading(b,x,y,w,AppMoveStatus,"المساحة المتاحة على الوجهة غير معروفة.",p.muted);y=next;capacity_ok&=ok;
-        }else{
-            let(next,ok)=cleaner_heading(b,x,y,w,AppMoveEvidence,"المتاح المبلّغ عنه على الوجهة (ليس ضمانًا للنقل)",p.muted);y=next;capacity_ok&=ok;
-            let(next,ok)=cleaner_heading(b,x,y,w,AppMoveExactBytes,&format!("{} B • {}",d.free_bytes,format_bytes_human(d.free_bytes)),p.ink);y=next;capacity_ok&=ok;
+        "سياسة النقل هنا تسمح بالوجهة G: فقط. الحرف لا يثبت هوية القرص أو توفره للكتابة. اختيار الوجهة لا ينقل أي شيء ولا يؤكد صلاحيتها.",p.muted);
+    y = next;
+    let loaded = state.drives_loaded && !state.drives_busy;
+    let valid_letter = |s: &str| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic();
+    let current = state
+        .drives
+        .iter()
+        .filter(|d| {
+            valid_letter(&d.letter) && d.letter.eq_ignore_ascii_case(&state.appmove_target_drive)
+        })
+        .collect::<Vec<_>>();
+    let unique = current.len() == 1 && loaded;
+    let (next, selected_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveDrive,
+        &format!("{}:", state.appmove_target_drive),
+        p.ink,
+    );
+    y = next;
+    let (next, status_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveStatus,
+        if !loaded {
+            "قائمة الأقراص الحالية غير مؤكّدة."
+        } else if !unique {
+            "حرف الوجهة غير ظاهر بشكل منفرد في آخر قائمة."
+        } else if !state.appmove_target_drive.eq_ignore_ascii_case("G") {
+            "الحرف المختار مش وجهة مسموحة للنقل."
+        } else {
+            "الحرف G ظاهر في آخر قائمة؛ لا يثبت هوية أو صلاحية القرص."
+        },
+        if unique { p.muted } else { p.warning_fg },
+    );
+    y = next;
+    let mut capacity_ok = true;
+    if unique {
+        let d = current[0];
+        if d.total_bytes == 0 || d.free_bytes > d.total_bytes {
+            let (next, ok) = cleaner_heading(
+                b,
+                x,
+                y,
+                w,
+                AppMoveStatus,
+                "المساحة المتاحة على الوجهة غير معروفة.",
+                p.muted,
+            );
+            y = next;
+            capacity_ok &= ok;
+        } else {
+            let (next, ok) = cleaner_heading(
+                b,
+                x,
+                y,
+                w,
+                AppMoveEvidence,
+                "المتاح المبلّغ عنه على الوجهة (ليس ضمانًا للنقل)",
+                p.muted,
+            );
+            y = next;
+            capacity_ok &= ok;
+            let (next, ok) = cleaner_heading(
+                b,
+                x,
+                y,
+                w,
+                AppMoveExactBytes,
+                &format!("{} B • {}", d.free_bytes, format_bytes_human(d.free_bytes)),
+                p.ink,
+            );
+            y = next;
+            capacity_ok &= ok;
         }
     }
-    let ready=enabled&&title_ok&&policy_ok&&selected_ok&&status_ok&&capacity_ok;
-    let mut seen=std::collections::BTreeSet::new();
-    for d in &state.drives{
-        if !valid_letter(&d.letter)||!seen.insert(d.letter.to_ascii_uppercase()){continue;}
-        let active=d.letter.eq_ignore_ascii_case(&state.appmove_target_drive);
-        let distinct=state.drives.iter().filter(|other|other.letter.eq_ignore_ascii_case(&d.letter)).take(2).count()==1;
-        let marker_ok=if active{
-            let(next,ok)=cleaner_heading(b,x,y,w,AppMoveEvidence,"حرف الوجهة المختار في القائمة",p.ink);y=next;ok
-        }else{true};
-        y=recovery_action(b,x,y,w,AppMoveDrive,&format!("{}:",d.letter),UiAction::SelectAppMoveTarget(d.letter.clone()),ready&&loaded&&!state.apps_busy&&distinct&&marker_ok,active).0;
+    let ready = enabled && title_ok && policy_ok && selected_ok && status_ok && capacity_ok;
+    let mut seen = std::collections::BTreeSet::new();
+    for d in &state.drives {
+        if !valid_letter(&d.letter) || !seen.insert(d.letter.to_ascii_uppercase()) {
+            continue;
+        }
+        let active = d.letter.eq_ignore_ascii_case(&state.appmove_target_drive);
+        let distinct = state
+            .drives
+            .iter()
+            .filter(|other| other.letter.eq_ignore_ascii_case(&d.letter))
+            .take(2)
+            .count()
+            == 1;
+        let marker_ok = if active {
+            let (next, ok) = cleaner_heading(
+                b,
+                x,
+                y,
+                w,
+                AppMoveEvidence,
+                "حرف الوجهة المختار في القائمة",
+                p.ink,
+            );
+            y = next;
+            ok
+        } else {
+            true
+        };
+        y = recovery_action(
+            b,
+            x,
+            y,
+            w,
+            AppMoveDrive,
+            &format!("{}:", d.letter),
+            UiAction::SelectAppMoveTarget(d.letter.clone()),
+            ready && loaded && !state.apps_busy && distinct && marker_ok,
+            active,
+        )
+        .0;
     }
-    (y,ready&&unique&&!state.apps_busy&&state.appmove_target_drive.eq_ignore_ascii_case("G"))
+    (
+        y,
+        ready && unique && !state.apps_busy && state.appmove_target_drive.eq_ignore_ascii_case("G"),
+    )
 }
 
-fn appmove_cancel_review(b:&mut Builder<'_>,x:f32,y:f32,w:f32,enabled:bool)->f32{
-    recovery_action(b,x,y,w,TransferTextRole::AppMoveAction,"إلغاء المراجعة المحلية",UiAction::CancelMoveApp,enabled,false).0
+fn appmove_cancel_review(b: &mut Builder<'_>, x: f32, y: f32, w: f32, enabled: bool) -> f32 {
+    recovery_action(
+        b,
+        x,
+        y,
+        w,
+        TransferTextRole::AppMoveAction,
+        "إلغاء المراجعة المحلية",
+        UiAction::CancelMoveApp,
+        enabled,
+        false,
+    )
+    .0
 }
 
-fn build_measured_appmove_review(b:&mut Builder<'_>,state:&AppState,app:&DetectedApp,index:usize,target:&str,x:f32,mut y:f32,w:f32,enabled:bool)->f32{
+fn build_measured_appmove_review(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    app: &DetectedApp,
+    index: usize,
+    target: &str,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    enabled: bool,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let start=y;
-    let(next,title_ok)=cleaner_heading(b,x,y,w,AppMoveHeading,"٣. مراجعة البرنامج والوجهة — قراءة فقط",p.ink);y=next;
-    let(next,name_ok)=cleaner_heading(b,x,y,w,AppMoveName,&path_display(&app.name),p.ink);y=next;
-    if title_ok&&name_ok{b.appmove_review_anchor=Some((index,Rect::new(x,start,w,y-start)));}
-    let mut rows=appmove_path_rows("المصدر كما ظهر في القائمة، مش تحقق من وجوده",app.install_path.to_str(),p);
-    rows.push((AppMoveEvidence,"حرف المصدر".into(),p.muted));
-    rows.push((AppMoveDrive,format!("{}:",app.drive_letter),p.ink));
-    rows.extend(appmove_path_rows("المسار الاسمي المقترح للوجهة (مش مسار مؤكد)",Some(target),p));
-    rows.push((AppMoveEvidence,"حرف الوجهة المقترح".into(),p.muted));
-    rows.push((AppMoveDrive,format!("{}:",state.appmove_target_drive),p.ink));
-    rows.extend(appmove_size_rows(app,p));
+    let p = b.p;
+    let start = y;
+    let (next, title_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveHeading,
+        "٣. مراجعة البرنامج والوجهة — قراءة فقط",
+        p.ink,
+    );
+    y = next;
+    let (next, name_ok) = cleaner_heading(b, x, y, w, AppMoveName, &path_display(&app.name), p.ink);
+    y = next;
+    if title_ok && name_ok {
+        b.appmove_review_anchor = Some((index, Rect::new(x, start, w, y - start)));
+    }
+    let mut rows = appmove_path_rows(
+        "المصدر كما ظهر في القائمة، مش تحقق من وجوده",
+        app.install_path.to_str(),
+        p,
+    );
+    rows.push((AppMoveEvidence, "حرف المصدر".into(), p.muted));
+    rows.push((AppMoveDrive, format!("{}:", app.drive_letter), p.ink));
+    rows.extend(appmove_path_rows(
+        "المسار الاسمي المقترح للوجهة (مش مسار مؤكد)",
+        Some(target),
+        p,
+    ));
+    rows.push((AppMoveEvidence, "حرف الوجهة المقترح".into(), p.muted));
+    rows.push((
+        AppMoveDrive,
+        format!("{}:", state.appmove_target_drive),
+        p.ink,
+    ));
+    rows.extend(appmove_size_rows(app, p));
     rows.push((AppMoveStatus,"لا نختبر وجود المسار أو خلوّه أو أهلية النقل هنا. تنفيذ النقل غير متاح، ويلزم اختيار ومراجعة جديدة قبل أي عملية مستقبلية.".into(),p.warning_fg));
-    y=cleaner_stacked_card(b,x,y,w,&rows,false).0;
-    appmove_cancel_review(b,x,y,w,enabled)
+    y = cleaner_stacked_card(b, x, y, w, &rows, false).0;
+    appmove_cancel_review(b, x, y, w, enabled)
 }
 
-fn build_measured_appmove_tab(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+fn build_measured_appmove_tab(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let fresh=b.transfer_measure.as_ref().is_some_and(|ctx|ctx.allow_safety_actions);
-    let(next,title_ok)=cleaner_heading(b,x,y,w,AppMovePageTitle,"نقل داخل الجهاز",p.ink);y=next;
+    let p = b.p;
+    let fresh = b
+        .transfer_measure
+        .as_ref()
+        .is_some_and(|ctx| ctx.allow_safety_actions);
+    let (next, title_ok) = cleaner_heading(b, x, y, w, AppMovePageTitle, "نقل داخل الجهاز", p.ink);
+    y = next;
     let(next,scope_ok)=cleaner_heading(b,x,y,w,AppMoveScope,
-        "بين أقراص الكمبيوتر ده، مش ترحيل برامج لجهاز تاني. المراجعة هنا فقط؛ تحديث الجرد والنقل والاستعادة والإزالة والإصلاح غير متاحين في عرض النص المكبّر.",p.muted);y=next;
+        "بين أقراص الكمبيوتر ده، مش ترحيل برامج لجهاز تاني. المراجعة هنا فقط؛ تحديث الجرد والنقل والاستعادة والإزالة والإصلاح غير متاحين في عرض النص المكبّر.",p.muted);
+    y = next;
     let(next,limitation_ok)=cleaner_heading(b,x,y,w,AppMoveScope,
-        "النقل المحلي يعتمد على NTFS Directory Junction. الجرد أو سجل النقل لا يثبت حفظ بيانات NTFS الإضافية والصلاحيات، أو عمل البرنامج وترخيصه، أو المساحة المحررة.",p.muted);y=next;
-    let common=fresh&&title_ok&&scope_ok&&limitation_ok&&b.appmove_scope_ok;
-    if !fresh{y=cleaner_heading(b,x,y,w,AppMoveStatus,"حجم النص غير مؤكّد. التحكم في المراجعة غير متاح مؤقتًا.",p.warning_fg).0;}
-    for sub in AppSubTab::ALL{
-        let active=state.app_subtab==sub;
-        let label=match sub{AppSubTab::Move=>"نقل البرامج",AppSubTab::UnusedAndManage=>"استخدام البرامج",AppSubTab::PersonalFolders=>"مجلداتك"};
-        let caption=if active{format!("{label} • التبويب الحالي")}else{label.into()};
-        y=recovery_action(b,x,y,w,AppMoveAction,&caption,UiAction::SetAppSubTab(sub),common,active).0;
+        "النقل المحلي يعتمد على NTFS Directory Junction. الجرد أو سجل النقل لا يثبت حفظ بيانات NTFS الإضافية والصلاحيات، أو عمل البرنامج وترخيصه، أو المساحة المحررة.",p.muted);
+    y = next;
+    let common = fresh && title_ok && scope_ok && limitation_ok && b.appmove_scope_ok;
+    if !fresh {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveStatus,
+            "حجم النص غير مؤكّد. التحكم في المراجعة غير متاح مؤقتًا.",
+            p.warning_fg,
+        )
+        .0;
     }
-    let(next,target_ok)=appmove_selected_target(b,state,x,y,w,common);y=next;
-    if state.apps_busy{
+    for sub in AppSubTab::ALL {
+        let active = state.app_subtab == sub;
+        let label = match sub {
+            AppSubTab::Move => "نقل البرامج",
+            AppSubTab::UnusedAndManage => "استخدام البرامج",
+            AppSubTab::PersonalFolders => "مجلداتك",
+        };
+        let caption = if active {
+            format!("{label} • التبويب الحالي")
+        } else {
+            label.into()
+        };
+        y = recovery_action(
+            b,
+            x,
+            y,
+            w,
+            AppMoveAction,
+            &caption,
+            UiAction::SetAppSubTab(sub),
+            common,
+            active,
+        )
+        .0;
+    }
+    let (next, target_ok) = appmove_selected_target(b, state, x, y, w, common);
+    y = next;
+    if state.apps_busy {
         y=cleaner_heading(b,x,y,w,AppMoveStatus,"عملية أو تجهيز قائمة قيد المعالجة؛ القائمة والمراجعة السابقة مخفية. نوع الطلب ونتيجته لسه غير مؤكّدين هنا.",p.muted).0;
-        if state.pending_move_idx.is_some(){
-            y=cleaner_heading(b,x,y,w,AppMoveEvidence,"إلغاء المراجعة المحلية لا يوقف طلبًا جاريًا.",p.muted).0;
-            y=appmove_cancel_review(b,x,y,w,common);
+        if state.pending_move_idx.is_some() {
+            y = cleaner_heading(
+                b,
+                x,
+                y,
+                w,
+                AppMoveEvidence,
+                "إلغاء المراجعة المحلية لا يوقف طلبًا جاريًا.",
+                p.muted,
+            )
+            .0;
+            y = appmove_cancel_review(b, x, y, w, common);
         }
         return y;
     }
-    let mut status_ok=true;
-    if let Some(status)=&state.appmove_status{
-        y=cleaner_heading(b,x,y,w,AppMoveEvidence,"آخر رسالة وصلت من المحرك (ليست إثباتًا للتشغيل أو تحرير المساحة):",p.muted).0;
-        let(next,ok)=appmove_status_card(b,x,y,w,status);y=next;status_ok&=ok;
+    let mut status_ok = true;
+    if let Some(status) = &state.appmove_status {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveEvidence,
+            "آخر رسالة وصلت من المحرك (ليست إثباتًا للتشغيل أو تحرير المساحة):",
+            p.muted,
+        )
+        .0;
+        let (next, ok) = appmove_status_card(b, x, y, w, status);
+        y = next;
+        status_ok &= ok;
     }
-    if !state.apps_loaded{
-        y=cleaner_heading(b,x,y,w,AppMoveStatus,"قائمة البرامج والمجلدات لسه ما وصلتش. لا تبدأ عملية اكتشاف من عرض النص المكبّر.",p.muted).0;
-        if state.pending_move_idx.is_some(){y=appmove_cancel_review(b,x,y,w,common);}
+    if !state.apps_loaded {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveStatus,
+            "قائمة البرامج والمجلدات لسه ما وصلتش. لا تبدأ عملية اكتشاف من عرض النص المكبّر.",
+            p.muted,
+        )
+        .0;
+        if state.pending_move_idx.is_some() {
+            y = appmove_cancel_review(b, x, y, w, common);
+        }
         return y;
     }
-    match state.app_subtab{
-        AppSubTab::UnusedAndManage=>return build_measured_app_usage(b,state,x,y,w),
-        AppSubTab::PersonalFolders=>return build_measured_personal_folders(b,state,x,y,w,target_ok),
-        AppSubTab::Move=>{}
-    }
-    let(next,list_ok)=cleaner_heading(b,x,y,w,AppMoveHeading,"٢. البرامج المتاحة في القائمة للمراجعة",p.ink);y=next;
-    const CAP:usize=200;
-    let count=state.apps.len().min(CAP);
-    let(next,count_ok)=cleaner_heading(b,x,y,w,AppMoveStatus,
-        &format!("المعروض: {count} من {} عنصر في القائمة التي وصلت{}",state.apps.len(),if state.apps.len()>CAP{" (حد العرض)"}else{""}),p.muted);y=next;
-    if count==0{
-        y=cleaner_heading(b,x,y,w,AppMoveStatus,"مفيش برامج متاحة للنقل في القائمة دي؛ مش دليل على عدم وجود برامج بالجهاز.",p.muted).0;
-    }
-    let mut ids=state.apps.iter().take(CAP).map(|a|(a.id.as_str(),0usize)).collect::<std::collections::BTreeMap<_,_>>();
-    let mut paths=state.apps.iter().take(CAP).filter_map(|a|a.install_path.to_str().map(|s|(s.to_ascii_lowercase(),0usize))).collect::<std::collections::BTreeMap<_,_>>();
-    for a in &state.apps{
-        if let Some(n)=ids.get_mut(a.id.as_str()){*n=(*n+1).min(2);}
-        if let Some(n)=a.install_path.to_str().and_then(|s|paths.get_mut(&s.to_ascii_lowercase())){*n=(*n+1).min(2);}
-    }
-    let mut pending_rendered=false;
-    for(index,app)in state.apps.iter().take(CAP).enumerate(){
-        let selected=state.pending_move_idx==Some(index);
-        let proposed=appmove_literal_proposal(&app.name,&app.drive_letter,&state.appmove_target_drive);
-        let path_ok=app.install_path.to_str().is_some_and(|raw|appmove_literal_drive(raw).is_some_and(|d|d.eq_ignore_ascii_case(&app.drive_letter))
-            &&app.original_drive_letter.eq_ignore_ascii_case(&app.drive_letter)
-            &&paths.get(&raw.to_ascii_lowercase())==Some(&1));
-        let identity_ok=!app.id.is_empty()&&ids.get(app.id.as_str())==Some(&1)&&path_ok;
-        let review_ok=identity_ok&&app.is_movable&&!app.is_moved&&!app.is_running&&proposed.is_some()&&
-            state.appmove_target_drive.eq_ignore_ascii_case("G")&&!app.drive_letter.eq_ignore_ascii_case(&state.appmove_target_drive);
-        let mut rows=appmove_identity_rows(app,p);
-        if !app.is_moved{
-            let reason=if app.drive_letter.eq_ignore_ascii_case(&state.appmove_target_drive){"البرنامج على نفس الحرف المختار؛ ليس سجل نقل."}
-                else if !app.is_movable{"القائمة لا تصنّف هذا البرنامج مرشّحًا للنقل."}
-                else if app.is_running{"البرنامج مرصود كقيد التشغيل في القائمة."}
-                else if !identity_ok{"هوية البرنامج أو مسار المصدر غير مؤكّدين بشكل منفرد."}
-                else if !state.appmove_target_drive.eq_ignore_ascii_case("G"){"الحرف المختار غير مسموح للنقل."}
-                else if proposed.is_none(){"الاسم النهائي لمجلد الوجهة غير متاح كاسم حرفي مطابق؛ لا نعرض مسارًا غير مؤكّد."}
-                else if !target_ok{"الوجهة لم تُثبت في القائمة الحالية بما يسمح بمراجعة الاختيار."}
-                else{"مرشّح للمراجعة فقط، وليس إذنًا للنقل."};
-            rows.push((AppMoveStatus,reason.into(),p.muted));
-            if let Some(reason)=&app.block_reason_ar{rows.push((AppMoveEvidence,reason.clone(),p.warning_fg));}
-        }else{
-            rows.push((AppMoveStatus,"استعادة البرنامج غير متاحة في عرض النص المكبّر.".into(),p.warning_fg));
+    match state.app_subtab {
+        AppSubTab::UnusedAndManage => return build_measured_app_usage(b, state, x, y, w),
+        AppSubTab::PersonalFolders => {
+            return build_measured_personal_folders(b, state, x, y, w, target_ok)
         }
-        if selected{
-            rows.push((AppMoveStatus,"البرنامج المختار للمراجعة المحلية".into(),p.accent_ink));
+        AppSubTab::Move => {}
+    }
+    let (next, list_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveHeading,
+        "٢. البرامج المتاحة في القائمة للمراجعة",
+        p.ink,
+    );
+    y = next;
+    const CAP: usize = 200;
+    let count = state.apps.len().min(CAP);
+    let (next, count_ok) = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveStatus,
+        &format!(
+            "المعروض: {count} من {} عنصر في القائمة التي وصلت{}",
+            state.apps.len(),
+            if state.apps.len() > CAP {
+                " (حد العرض)"
+            } else {
+                ""
+            }
+        ),
+        p.muted,
+    );
+    y = next;
+    if count == 0 {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveStatus,
+            "مفيش برامج متاحة للنقل في القائمة دي؛ مش دليل على عدم وجود برامج بالجهاز.",
+            p.muted,
+        )
+        .0;
+    }
+    let mut ids = state
+        .apps
+        .iter()
+        .take(CAP)
+        .map(|a| (a.id.as_str(), 0usize))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut paths = state
+        .apps
+        .iter()
+        .take(CAP)
+        .filter_map(|a| {
+            a.install_path
+                .to_str()
+                .map(|s| (s.to_ascii_lowercase(), 0usize))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for a in &state.apps {
+        if let Some(n) = ids.get_mut(a.id.as_str()) {
+            *n = (*n + 1).min(2);
         }
-        let(next,rect)=cleaner_stacked_card(b,x,y,w,&rows,selected);y=next;
-        let allowed=common&&target_ok&&status_ok&&list_ok&&count_ok&&review_ok&&rect.is_some();
-        if allowed{
-            let(next,ok)=recovery_action(b,x,y,w,AppMoveAction,&format!("راجع النقل: {}",path_display(&app.name)),UiAction::RequestMoveApp(index),true,false);y=next;
-            if ok{
-                b.appmove_review_bindings.push(AppMoveReviewBinding{index,id:app.id.clone(),name:app.name.clone(),path:app.install_path.clone(),
-                    source_drive:app.drive_letter.clone(),target_drive:state.appmove_target_drive.clone(),size_origin:app.size_origin,size_bytes:app.size_bytes,file_count:app.file_count});
+        if let Some(n) = a
+            .install_path
+            .to_str()
+            .and_then(|s| paths.get_mut(&s.to_ascii_lowercase()))
+        {
+            *n = (*n + 1).min(2);
+        }
+    }
+    let mut pending_rendered = false;
+    for (index, app) in state.apps.iter().take(CAP).enumerate() {
+        let selected = state.pending_move_idx == Some(index);
+        let proposed =
+            appmove_literal_proposal(&app.name, &app.drive_letter, &state.appmove_target_drive);
+        let path_ok = app.install_path.to_str().is_some_and(|raw| {
+            appmove_literal_drive(raw).is_some_and(|d| d.eq_ignore_ascii_case(&app.drive_letter))
+                && app
+                    .original_drive_letter
+                    .eq_ignore_ascii_case(&app.drive_letter)
+                && paths.get(&raw.to_ascii_lowercase()) == Some(&1)
+        });
+        let identity_ok = !app.id.is_empty() && ids.get(app.id.as_str()) == Some(&1) && path_ok;
+        let review_ok = identity_ok
+            && app.is_movable
+            && !app.is_moved
+            && !app.is_running
+            && proposed.is_some()
+            && state.appmove_target_drive.eq_ignore_ascii_case("G")
+            && !app
+                .drive_letter
+                .eq_ignore_ascii_case(&state.appmove_target_drive);
+        let mut rows = appmove_identity_rows(app, p);
+        if !app.is_moved {
+            let reason = if app
+                .drive_letter
+                .eq_ignore_ascii_case(&state.appmove_target_drive)
+            {
+                "البرنامج على نفس الحرف المختار؛ ليس سجل نقل."
+            } else if !app.is_movable {
+                "القائمة لا تصنّف هذا البرنامج مرشّحًا للنقل."
+            } else if app.is_running {
+                "البرنامج مرصود كقيد التشغيل في القائمة."
+            } else if !identity_ok {
+                "هوية البرنامج أو مسار المصدر غير مؤكّدين بشكل منفرد."
+            } else if !state.appmove_target_drive.eq_ignore_ascii_case("G") {
+                "الحرف المختار غير مسموح للنقل."
+            } else if proposed.is_none() {
+                "الاسم النهائي لمجلد الوجهة غير متاح كاسم حرفي مطابق؛ لا نعرض مسارًا غير مؤكّد."
+            } else if !target_ok {
+                "الوجهة لم تُثبت في القائمة الحالية بما يسمح بمراجعة الاختيار."
+            } else {
+                "مرشّح للمراجعة فقط، وليس إذنًا للنقل."
+            };
+            rows.push((AppMoveStatus, reason.into(), p.muted));
+            if let Some(reason) = &app.block_reason_ar {
+                rows.push((AppMoveEvidence, reason.clone(), p.warning_fg));
+            }
+        } else {
+            rows.push((
+                AppMoveStatus,
+                "استعادة البرنامج غير متاحة في عرض النص المكبّر.".into(),
+                p.warning_fg,
+            ));
+        }
+        if selected {
+            rows.push((
+                AppMoveStatus,
+                "البرنامج المختار للمراجعة المحلية".into(),
+                p.accent_ink,
+            ));
+        }
+        let (next, rect) = cleaner_stacked_card(b, x, y, w, &rows, selected);
+        y = next;
+        let allowed =
+            common && target_ok && status_ok && list_ok && count_ok && review_ok && rect.is_some();
+        if allowed {
+            let (next, ok) = recovery_action(
+                b,
+                x,
+                y,
+                w,
+                AppMoveAction,
+                &format!("راجع النقل: {}", path_display(&app.name)),
+                UiAction::RequestMoveApp(index),
+                true,
+                false,
+            );
+            y = next;
+            if ok {
+                b.appmove_review_bindings.push(AppMoveReviewBinding {
+                    index,
+                    id: app.id.clone(),
+                    name: app.name.clone(),
+                    path: app.install_path.clone(),
+                    source_drive: app.drive_letter.clone(),
+                    target_drive: state.appmove_target_drive.clone(),
+                    size_origin: app.size_origin,
+                    size_bytes: app.size_bytes,
+                    file_count: app.file_count,
+                });
             }
         }
-        if selected&&review_ok&&rect.is_some()&&target_ok{
-            pending_rendered=true;
-            y=build_measured_appmove_review(b,state,app,index,proposed.as_deref().unwrap(),x,y,w,common);
+        if selected && review_ok && rect.is_some() && target_ok {
+            pending_rendered = true;
+            y = build_measured_appmove_review(
+                b,
+                state,
+                app,
+                index,
+                proposed.as_deref().unwrap(),
+                x,
+                y,
+                w,
+                common,
+            );
         }
     }
-    if state.pending_move_idx.is_some()&&!pending_rendered{
-        y=cleaner_heading(b,x,y,w,AppMoveStatus,"المراجعة السابقة خارج نطاق القائمة أو لم تعد مؤكّدة. لا يوجد اختيار صالح للتنفيذ.",p.warning_fg).0;
-        y=appmove_cancel_review(b,x,y,w,common);
+    if state.pending_move_idx.is_some() && !pending_rendered {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveStatus,
+            "المراجعة السابقة خارج نطاق القائمة أو لم تعد مؤكّدة. لا يوجد اختيار صالح للتنفيذ.",
+            p.warning_fg,
+        )
+        .0;
+        y = appmove_cancel_review(b, x, y, w, common);
     }
     y
 }
 
-fn build_measured_app_usage(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+fn build_measured_app_usage(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let unused=state.all_apps.iter().filter(|a|a.usage_status.is_unused_candidate()).count();
-    y=cleaner_heading(b,x,y,w,AppMoveHeading,&format!("مراجعة مؤشرات الاستخدام: {unused} مرشح في القائمة"),p.ink).0;
+    let p = b.p;
+    let unused = state
+        .all_apps
+        .iter()
+        .filter(|a| a.usage_status.is_unused_candidate())
+        .count();
+    y = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveHeading,
+        &format!("مراجعة مؤشرات الاستخدام: {unused} مرشح في القائمة"),
+        p.ink,
+    )
+    .0;
     y=cleaner_heading(b,x,y,w,AppMoveScope,"مؤشرات استخدام من ويندوز؛ غياب السجل ليس دليلًا على أن البرنامج غير مطلوب. لا نجمع أحجامًا مجهولة أو تقديرية كمساحة تتحرر. الإزالة والإصلاح غير متاحين.",p.muted).0;
-    let rank=|status:AppUsageStatus|match status{AppUsageStatus::UnusedRecommendRemove=>0u8,AppUsageStatus::RarelyUsed=>1,AppUsageStatus::Unknown=>2,AppUsageStatus::Active=>3};
-    let mut order=(0..state.all_apps.len()).collect::<Vec<_>>();
-    order.sort_by(|&a,&c|rank(state.all_apps[a].usage_status).cmp(&rank(state.all_apps[c].usage_status)).then_with(||state.all_apps[c].size_bytes.cmp(&state.all_apps[a].size_bytes)));
-    let count=order.len().min(150);
-    y=cleaner_heading(b,x,y,w,AppMoveStatus,&format!("المعروض: {count} من {} عنصر في القائمة{}",order.len(),if order.len()>150{" (حد العرض)"}else{""}),p.muted).0;
-    for i in order.into_iter().take(count){
-        let app=&state.all_apps[i];
-        let mut rows=appmove_identity_rows(app,p);
-        rows.push((AppMoveStatus,match app.usage_status{
-            AppUsageStatus::UnusedRecommendRemove=>"آخر استخدام مرصود قديم؛ للمراجعة فقط، وليس ترشيحًا للإزالة.",
-            AppUsageStatus::RarelyUsed=>"استخدام قليل حسب السجل؛ للمراجعة فقط.",
-            AppUsageStatus::Active=>"استخدام حديث حسب السجل.",
-            AppUsageStatus::Unknown=>"الاستخدام غير محدد؛ لا نستنتج عدم الاستخدام.",
-        }.into(),p.muted));
-        rows.push((AppMoveEvidence,match app.last_used_days{
-            Some(days)if !app.usage_source.is_empty()=>format!("آخر استخدام مرصود منذ {days} يوم • {}",path_display(&app.usage_source)),
-            Some(days)=>format!("عمر التثبيت المبلّغ عنه {days} يوم؛ لا يوجد سجل تشغيل مرصود."),
-            None=>"معلومات وقت الاستخدام غير متاحة.".into(),
-        },p.muted));
-        y=cleaner_stacked_card(b,x,y,w,&rows,false).0;
+    let rank = |status: AppUsageStatus| match status {
+        AppUsageStatus::UnusedRecommendRemove => 0u8,
+        AppUsageStatus::RarelyUsed => 1,
+        AppUsageStatus::Unknown => 2,
+        AppUsageStatus::Active => 3,
+    };
+    let mut order = (0..state.all_apps.len()).collect::<Vec<_>>();
+    order.sort_by(|&a, &c| {
+        rank(state.all_apps[a].usage_status)
+            .cmp(&rank(state.all_apps[c].usage_status))
+            .then_with(|| {
+                state.all_apps[c]
+                    .size_bytes
+                    .cmp(&state.all_apps[a].size_bytes)
+            })
+    });
+    let count = order.len().min(150);
+    y = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveStatus,
+        &format!(
+            "المعروض: {count} من {} عنصر في القائمة{}",
+            order.len(),
+            if order.len() > 150 {
+                " (حد العرض)"
+            } else {
+                ""
+            }
+        ),
+        p.muted,
+    )
+    .0;
+    for i in order.into_iter().take(count) {
+        let app = &state.all_apps[i];
+        let mut rows = appmove_identity_rows(app, p);
+        rows.push((
+            AppMoveStatus,
+            match app.usage_status {
+                AppUsageStatus::UnusedRecommendRemove => {
+                    "آخر استخدام مرصود قديم؛ للمراجعة فقط، وليس ترشيحًا للإزالة."
+                }
+                AppUsageStatus::RarelyUsed => "استخدام قليل حسب السجل؛ للمراجعة فقط.",
+                AppUsageStatus::Active => "استخدام حديث حسب السجل.",
+                AppUsageStatus::Unknown => "الاستخدام غير محدد؛ لا نستنتج عدم الاستخدام.",
+            }
+            .into(),
+            p.muted,
+        ));
+        rows.push((
+            AppMoveEvidence,
+            match app.last_used_days {
+                Some(days) if !app.usage_source.is_empty() => format!(
+                    "آخر استخدام مرصود منذ {days} يوم • {}",
+                    path_display(&app.usage_source)
+                ),
+                Some(days) => format!("عمر التثبيت المبلّغ عنه {days} يوم؛ لا يوجد سجل تشغيل مرصود."),
+                None => "معلومات وقت الاستخدام غير متاحة.".into(),
+            },
+            p.muted,
+        ));
+        y = cleaner_stacked_card(b, x, y, w, &rows, false).0;
     }
-    if count==0{y=cleaner_heading(b,x,y,w,AppMoveStatus,"مفيش بيانات استخدام معروضة في القائمة.",p.muted).0;}
+    if count == 0 {
+        y = cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveStatus,
+            "مفيش بيانات استخدام معروضة في القائمة.",
+            p.muted,
+        )
+        .0;
+    }
     y
 }
 
-fn build_measured_personal_folders(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,target_ok:bool)->f32{
+fn build_measured_personal_folders(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    target_ok: bool,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    y=cleaner_heading(b,x,y,w,AppMoveHeading,"٢. المجلدات الشخصية ومواقعها الحالية",p.ink).0;
+    let p = b.p;
+    y = cleaner_heading(
+        b,
+        x,
+        y,
+        w,
+        AppMoveHeading,
+        "٢. المجلدات الشخصية ومواقعها الحالية",
+        p.ink,
+    )
+    .0;
     y=cleaner_heading(b,x,y,w,AppMoveScope,"مراجعة المسارات فقط؛ النقل الفعلي للمجلدات غير متاح. الحجم وعدد الملفات المبلّغ عنهما قد يكونان ناقصين؛ الصفر لا يثبت فراغ المجلد.",p.muted).0;
-    if state.personal_folders.is_empty(){return cleaner_heading(b,x,y,w,AppMoveStatus,"مفيش مجلدات شخصية معروضة في القائمة.",p.muted).0;}
-    for folder in &state.personal_folders{
-        let mut rows=vec![(AppMoveHeading,folder.name_ar.clone(),p.ink)];
-        rows.extend(appmove_path_rows("الموقع الحالي كما ظهر في القائمة",folder.current_path.to_str(),p));
-        rows.push((AppMoveEvidence,"حرف المجلد المبلّغ عنه".into(),p.muted));
-        rows.push((AppMoveDrive,if folder.drive_letter.is_empty(){"?".into()}else{format!("{}:",folder.drive_letter)},p.ink));
-        rows.push((AppMoveEvidence,"الحجم المنطقي المبلّغ عنه؛ لا قياس للتخصيص أو المساحة القابلة للتحرير.".into(),p.muted));
-        rows.push((AppMoveExactBytes,format!("{} B • {}",folder.size_bytes,format_bytes_human(folder.size_bytes)),p.ink));
-        rows.push((AppMoveEvidence,format!("عدد الملفات المبلّغ عنها: {}",folder.file_count),p.muted));
-        if folder.size_bytes==0||folder.file_count==0{rows.push((AppMoveStatus,"ورد صفر في الجرد؛ لا يثبت أن المجلد فارغ.".into(),p.muted));}
-        if folder.is_moved{rows.push((AppMoveEvidence,"يُشير الجرد إلى إعادة توجيه أو حرف غير C؛ ليس سجل نقل مؤكدًا.".into(),p.muted));}
-        if target_ok&&!folder.is_moved{
-            let proposed=folder.current_path.to_str().and_then(|raw|appmove_folder_literal_proposal(raw,&folder.drive_letter,&state.appmove_target_drive));
-            rows.extend(appmove_path_rows("المسار الاسمي المقترح للوجهة؛ ليس تأكيدًا",proposed.as_deref(),p));
-        }else{
-            rows.push((AppMoveEvidence,"مسار وجهة جديد غير مؤكّد هنا.".into(),p.muted));
+    if state.personal_folders.is_empty() {
+        return cleaner_heading(
+            b,
+            x,
+            y,
+            w,
+            AppMoveStatus,
+            "مفيش مجلدات شخصية معروضة في القائمة.",
+            p.muted,
+        )
+        .0;
+    }
+    for folder in &state.personal_folders {
+        let mut rows = vec![(AppMoveHeading, folder.name_ar.clone(), p.ink)];
+        rows.extend(appmove_path_rows(
+            "الموقع الحالي كما ظهر في القائمة",
+            folder.current_path.to_str(),
+            p,
+        ));
+        rows.push((AppMoveEvidence, "حرف المجلد المبلّغ عنه".into(), p.muted));
+        rows.push((
+            AppMoveDrive,
+            if folder.drive_letter.is_empty() {
+                "?".into()
+            } else {
+                format!("{}:", folder.drive_letter)
+            },
+            p.ink,
+        ));
+        rows.push((
+            AppMoveEvidence,
+            "الحجم المنطقي المبلّغ عنه؛ لا قياس للتخصيص أو المساحة القابلة للتحرير.".into(),
+            p.muted,
+        ));
+        rows.push((
+            AppMoveExactBytes,
+            format!(
+                "{} B • {}",
+                folder.size_bytes,
+                format_bytes_human(folder.size_bytes)
+            ),
+            p.ink,
+        ));
+        rows.push((
+            AppMoveEvidence,
+            format!("عدد الملفات المبلّغ عنها: {}", folder.file_count),
+            p.muted,
+        ));
+        if folder.size_bytes == 0 || folder.file_count == 0 {
+            rows.push((
+                AppMoveStatus,
+                "ورد صفر في الجرد؛ لا يثبت أن المجلد فارغ.".into(),
+                p.muted,
+            ));
         }
-        y=cleaner_stacked_card(b,x,y,w,&rows,false).0;
+        if folder.is_moved {
+            rows.push((
+                AppMoveEvidence,
+                "يُشير الجرد إلى إعادة توجيه أو حرف غير C؛ ليس سجل نقل مؤكدًا.".into(),
+                p.muted,
+            ));
+        }
+        if target_ok && !folder.is_moved {
+            let proposed = folder.current_path.to_str().and_then(|raw| {
+                appmove_folder_literal_proposal(
+                    raw,
+                    &folder.drive_letter,
+                    &state.appmove_target_drive,
+                )
+            });
+            rows.extend(appmove_path_rows(
+                "المسار الاسمي المقترح للوجهة؛ ليس تأكيدًا",
+                proposed.as_deref(),
+                p,
+            ));
+        } else {
+            rows.push((
+                AppMoveEvidence,
+                "مسار وجهة جديد غير مؤكّد هنا.".into(),
+                p.muted,
+            ));
+        }
+        y = cleaner_stacked_card(b, x, y, w, &rows, false).0;
     }
     y
 }
 
 fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
-    if b.transfer_measure.is_some(){return build_measured_appmove_tab(b,state,x,y,w);}
+    if b.transfer_measure.is_some() {
+        return build_measured_appmove_tab(b, state, x, y, w);
+    }
     let p = b.p;
     y = build_page_header(
         b,

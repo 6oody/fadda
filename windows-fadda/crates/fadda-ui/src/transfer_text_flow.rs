@@ -276,10 +276,14 @@ impl TransferTextRole {
             RecoveryAction => (13.0, 1.0, TextWeight::SemiBold, true, TextAlign::Center),
             AppMovePageTitle => (22.0, 0.5, TextWeight::Bold, true, TextAlign::Right),
             AppMoveHeading => (14.0, 0.8, TextWeight::SemiBold, true, TextAlign::Right),
-            AppMoveScope | AppMoveEvidence => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            AppMoveScope | AppMoveEvidence => {
+                (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
             AppMoveStatus => (12.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             AppMoveName => (13.5, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
-            AppMovePath | AppMoveOrderedPath => (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left),
+            AppMovePath | AppMoveOrderedPath => {
+                (11.5, 1.0, TextWeight::Regular, false, TextAlign::Left)
+            }
             AppMoveDrive => (12.5, 1.0, TextWeight::SemiBold, false, TextAlign::Center),
             AppMoveExactBytes => (12.5, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
             AppMoveAction => (13.0, 1.0, TextWeight::SemiBold, true, TextAlign::Center),
@@ -404,20 +408,30 @@ pub(crate) fn duplicate_result_matches_inputs(
 /// Display-only drive-root check. No volume identity, authority, metadata
 /// access or path normalization; used only to bind known source letters.
 pub(crate) fn appmove_literal_drive(path: &str) -> Option<&str> {
-    let b=path.as_bytes();
-    if b.len()>=4&&b[0].is_ascii_alphabetic()&&b[1]==b':'&&matches!(b[2],b'\\'|b'/'){
+    let b = path.as_bytes();
+    if b.len() >= 4 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
         Some(&path[..1])
-    }else{None}
+    } else {
+        None
+    }
 }
 
 /// Conservative lexical display subset of the existing mover's target
 /// naming rule. The backend sanitizes app names: only show a proposed
 /// leaf when that sanitizer cannot change it. No path probing or write
 /// authorization; G: is the existing policy, not proof of local identity.
-pub(crate) fn appmove_literal_proposal(name:&str,source_drive:&str,target:&str)->Option<String>{
-    if !target.eq_ignore_ascii_case("G")||source_drive.eq_ignore_ascii_case("G")
-        ||source_drive.len()!=1||!source_drive.as_bytes()[0].is_ascii_alphabetic()||name.trim()!=name
-        ||fadda_core::storage::write_guard::validate_component(name).is_err(){
+pub(crate) fn appmove_literal_proposal(
+    name: &str,
+    source_drive: &str,
+    target: &str,
+) -> Option<String> {
+    if !target.eq_ignore_ascii_case("G")
+        || source_drive.eq_ignore_ascii_case("G")
+        || source_drive.len() != 1
+        || !source_drive.as_bytes()[0].is_ascii_alphabetic()
+        || name.trim() != name
+        || fadda_core::storage::write_guard::validate_component(name).is_err()
+    {
         return None;
     }
     Some(format!(r"G:\FaddaApps\{name}"))
@@ -425,16 +439,25 @@ pub(crate) fn appmove_literal_proposal(name:&str,source_drive:&str,target:&str)-
 
 /// Personal-folder mover uses the source path leaf (not the display name).
 /// Decline ambiguous trailing separators, dot/device syntax or drive drift.
-pub(crate) fn appmove_folder_literal_proposal(path:&str,source_drive:&str,target:&str)->Option<String>{
-    if !target.eq_ignore_ascii_case("G")||source_drive.eq_ignore_ascii_case("G")
-        ||!appmove_literal_drive(path).is_some_and(|d|d.eq_ignore_ascii_case(source_drive)){
+pub(crate) fn appmove_folder_literal_proposal(
+    path: &str,
+    source_drive: &str,
+    target: &str,
+) -> Option<String> {
+    if !target.eq_ignore_ascii_case("G")
+        || source_drive.eq_ignore_ascii_case("G")
+        || !appmove_literal_drive(path).is_some_and(|d| d.eq_ignore_ascii_case(source_drive))
+    {
         return None;
     }
-    let parts=path.get(3..)?.split(['\\','/']).collect::<Vec<_>>();
-    if parts.iter().any(|part|fadda_core::storage::write_guard::validate_component(part).is_err()){
+    let parts = path.get(3..)?.split(['\\', '/']).collect::<Vec<_>>();
+    if parts
+        .iter()
+        .any(|part| fadda_core::storage::write_guard::validate_component(part).is_err())
+    {
         return None;
     }
-    Some(format!(r"G:\FaddaUserFolders\{}",parts.last()?))
+    Some(format!(r"G:\FaddaUserFolders\{}", parts.last()?))
 }
 
 /// Preserve logical path component order visually as separate paragraphs.
@@ -826,52 +849,95 @@ mod tests {
     #[test]
     fn appmove_literal_proposed_paths_keep_g_policy_and_hold_ambiguous_names() {
         for (name, source, target, expected) in [
-            ("App Pro","C","G",Some(r"G:\FaddaApps\App Pro")),
-            ("ليلى 🧪","D","g",Some(r"G:\FaddaApps\ليلى 🧪")),
-            ("App Pro","G","G",None),
-            ("App Pro","C","D",None),
-            ("App Pro","C"," G ",None),
-            ("App Pro","CC","G",None),
-            ("App Pro","?","G",None),
-            ("App:Pro","C","G",None),
-            (" App Pro","C","G",None),
-            ("App Pro.","C","G",None),
-            ("CON.txt","C","G",None),
-            ("","C","G",None),
-            ("..","C","G",None),
-        ]{assert_eq!(appmove_literal_proposal(name,source,target).as_deref(),expected);}
-        for(path,source,target,expected)in[
-            (r"C:\Users\ليلى\Documents","C","G",Some(r"G:\FaddaUserFolders\Documents")),
-            (r"D:\Synthetic\مشروع","D","G",Some(r"G:\FaddaUserFolders\مشروع")),
-            (r"D:\Synthetic\مشروع","C","G",None),
-            (r"C:\Users\ليلى\Documents\","C","G",None),
-            (r"C:\Users\..\Documents","C","G",None),
-            (r"C:\Users\CON","C","G",None),
-            (r"\\server\share\Documents","C","G",None),
-            (r"G:\Documents","G","G",None),
-            (r"C:\Users\Documents","C","D",None),
-        ]{assert_eq!(appmove_folder_literal_proposal(path,source,target).as_deref(),expected);}
+            ("App Pro", "C", "G", Some(r"G:\FaddaApps\App Pro")),
+            ("ليلى 🧪", "D", "g", Some(r"G:\FaddaApps\ليلى 🧪")),
+            ("App Pro", "G", "G", None),
+            ("App Pro", "C", "D", None),
+            ("App Pro", "C", " G ", None),
+            ("App Pro", "CC", "G", None),
+            ("App Pro", "?", "G", None),
+            ("App:Pro", "C", "G", None),
+            (" App Pro", "C", "G", None),
+            ("App Pro.", "C", "G", None),
+            ("CON.txt", "C", "G", None),
+            ("", "C", "G", None),
+            ("..", "C", "G", None),
+        ] {
+            assert_eq!(
+                appmove_literal_proposal(name, source, target).as_deref(),
+                expected
+            );
+        }
+        for (path, source, target, expected) in [
+            (
+                r"C:\Users\ليلى\Documents",
+                "C",
+                "G",
+                Some(r"G:\FaddaUserFolders\Documents"),
+            ),
+            (
+                r"D:\Synthetic\مشروع",
+                "D",
+                "G",
+                Some(r"G:\FaddaUserFolders\مشروع"),
+            ),
+            (r"D:\Synthetic\مشروع", "C", "G", None),
+            (r"C:\Users\ليلى\Documents\", "C", "G", None),
+            (r"C:\Users\..\Documents", "C", "G", None),
+            (r"C:\Users\CON", "C", "G", None),
+            (r"\\server\share\Documents", "C", "G", None),
+            (r"G:\Documents", "G", "G", None),
+            (r"C:\Users\Documents", "C", "D", None),
+        ] {
+            assert_eq!(
+                appmove_folder_literal_proposal(path, source, target).as_deref(),
+                expected
+            );
+        }
     }
 
     #[test]
     fn appmove_roles_separate_path_name_drive_size_and_scope() {
-        for (i, percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate(){
-            let scale=TextScale::from_percent(percent).unwrap();
-            for(role,sizes,rtl,align)in[
-                (AppMovePageTitle,[220,275,358,220],true,TextAlign::Right),
-                (AppMoveHeading,[140,196,280,140],true,TextAlign::Right),
-                (AppMoveScope,[120,180,270,120],true,TextAlign::Right),
-                (AppMoveStatus,[125,188,281,125],true,TextAlign::Right),
-                (AppMoveName,[135,203,304,135],false,TextAlign::Left),
-                (AppMovePath,[115,173,259,115],false,TextAlign::Left),
-                (AppMoveOrderedPath,[115,173,259,115],false,TextAlign::Left),
-                (AppMoveDrive,[125,188,281,125],false,TextAlign::Center),
-                (AppMoveExactBytes,[125,188,281,125],false,TextAlign::Left),
-                (AppMoveEvidence,[120,180,270,120],true,TextAlign::Right),
-                (AppMoveAction,[130,195,293,130],true,TextAlign::Center),
-            ]{
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths,style.rtl,style.align,style.full_wrap),(sizes[i],rtl,align,true));
+        for (i, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
+            let scale = TextScale::from_percent(percent).unwrap();
+            for (role, sizes, rtl, align) in [
+                (
+                    AppMovePageTitle,
+                    [220, 275, 358, 220],
+                    true,
+                    TextAlign::Right,
+                ),
+                (AppMoveHeading, [140, 196, 280, 140], true, TextAlign::Right),
+                (AppMoveScope, [120, 180, 270, 120], true, TextAlign::Right),
+                (AppMoveStatus, [125, 188, 281, 125], true, TextAlign::Right),
+                (AppMoveName, [135, 203, 304, 135], false, TextAlign::Left),
+                (AppMovePath, [115, 173, 259, 115], false, TextAlign::Left),
+                (
+                    AppMoveOrderedPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextAlign::Left,
+                ),
+                (AppMoveDrive, [125, 188, 281, 125], false, TextAlign::Center),
+                (
+                    AppMoveExactBytes,
+                    [125, 188, 281, 125],
+                    false,
+                    TextAlign::Left,
+                ),
+                (
+                    AppMoveEvidence,
+                    [120, 180, 270, 120],
+                    true,
+                    TextAlign::Right,
+                ),
+                (AppMoveAction, [130, 195, 293, 130], true, TextAlign::Center),
+            ] {
+                let style = role.style(scale);
+                assert_eq!(
+                    (style.size_tenths, style.rtl, style.align, style.full_wrap),
+                    (sizes[i], rtl, align, true)
+                );
             }
         }
     }
