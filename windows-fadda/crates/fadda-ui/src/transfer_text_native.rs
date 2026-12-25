@@ -315,9 +315,27 @@ impl NativeTransferFrame {
         stale: bool,
         reject_role: Option<TransferTextRole>,
     ) -> Self {
+        Self::build_with_sidebar_scroll(
+            d2d, state, width, height, hovered, pressed, scale, stale, 0.0, reject_role,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_with_sidebar_scroll(
+        d2d: &mut D2dResources,
+        state: &AppState,
+        width: f32,
+        height: f32,
+        hovered: Option<&UiAction>,
+        pressed: Option<&UiAction>,
+        scale: Option<TextScale>,
+        stale: bool,
+        sidebar_scroll: f32,
+        reject_role: Option<TransferTextRole>,
+    ) -> Self {
         let mut runs = Vec::new();
         let mut scene = if let Some(scale) = scale {
-            crate::layout::build_transfer_scene_with_measurement_policy(
+            crate::layout::build_measured_scene_with_sidebar_policy(
                 state,
                 width,
                 height,
@@ -325,6 +343,7 @@ impl NativeTransferFrame {
                 pressed,
                 scale,
                 !stale,
+                sidebar_scroll,
                 &mut |request| {
                     if reject_role == Some(request.role) {
                         return None;

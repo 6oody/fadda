@@ -12,7 +12,7 @@ use crate::state::{
     UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
 };
 use crate::transfer_text_flow::{
-    measure_safety_flow, MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale,
+    measure_safety_flow, measure_text, MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale,
     TransferTextRole, TransferTextStyle,
 };
 use fadda_core::SmartFileCategory;
@@ -401,6 +401,15 @@ pub struct ScrollbarGeometry {
     pub max_scroll: f32,
 }
 
+/// Enlarged rail scrolls independently of the existing content viewport.
+#[derive(Debug, Clone)]
+pub(crate) struct SidebarGeometry {
+    pub(crate) viewport: Rect,
+    pub(crate) scrollbar: Option<ScrollbarGeometry>,
+    pub(crate) scroll_offset: f32,
+    pub(crate) max_scroll: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -412,6 +421,7 @@ pub struct Scene {
     pub max_scroll: f32,
     pub scroll_offset: f32,
     pub scrollbar: Option<ScrollbarGeometry>,
+    pub(crate) sidebar: Option<SidebarGeometry>,
     pub cmds: Vec<DrawCmd>,
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
@@ -1067,7 +1077,7 @@ pub fn build_scene(
     pressed: Option<&UiAction>,
 ) -> Scene {
     let scroll = state.current_scroll();
-    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll, None);
+    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll, 0.0, None);
     if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
         // A scope change or resize can shrink the page. Render and hit-test from the
         // same clamped geometry immediately, even when the animation timer is idle.
@@ -1078,6 +1088,7 @@ pub fn build_scene(
             hovered,
             pressed,
             scene.max_scroll,
+            0.0,
             None,
         )
     } else {
@@ -1112,10 +1123,32 @@ pub(crate) fn build_transfer_scene_with_measurement_policy<'a>(
     allow_safety_actions: bool,
     measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
 ) -> Scene {
-    if scale == TextScale::from_percent(100.0).unwrap() || state.tab != ActiveTab::Transfer {
+    build_measured_scene_with_sidebar_policy(
+        state, width, height, hovered, pressed, scale, allow_safety_actions, 0.0, measure,
+    )
+}
+
+/// Explicit enlarged snapshot for the measured shared rail. Home content is
+/// intentionally unchanged; unreviewed application tabs still use the old scene.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_measured_scene_with_sidebar_policy<'a>(
+    state: &AppState,
+    width: f32,
+    height: f32,
+    hovered: Option<&'a UiAction>,
+    pressed: Option<&'a UiAction>,
+    scale: TextScale,
+    allow_safety_actions: bool,
+    sidebar_scroll: f32,
+    measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
+) -> Scene {
+    if scale == TextScale::from_percent(100.0).unwrap()
+        || !matches!(state.tab, ActiveTab::Transfer | ActiveTab::Home)
+    {
         return build_scene(state, width, height, hovered, pressed);
     }
     let scroll = state.current_scroll();
+    let rail_scroll = if sidebar_scroll.is_finite() { sidebar_scroll.max(0.0) } else { 0.0 };
     let scene = build_scene_at_scroll(
         state,
         width,
@@ -1123,20 +1156,23 @@ pub(crate) fn build_transfer_scene_with_measurement_policy<'a>(
         hovered,
         pressed,
         scroll,
+        rail_scroll,
         Some(TransferMeasure {
             scale,
             allow_safety_actions,
             measure: &mut *measure,
         }),
     );
-    if scroll > scene.max_scroll {
+    let rail_max = scene.sidebar.as_ref().map_or(0.0, |rail| rail.max_scroll);
+    if scroll > scene.max_scroll || rail_scroll > rail_max {
         build_scene_at_scroll(
             state,
             width,
             height,
             hovered,
             pressed,
-            scene.max_scroll,
+            scroll.clamp(0.0, scene.max_scroll),
+            rail_scroll.clamp(0.0, rail_max),
             Some(TransferMeasure {
                 scale,
                 allow_safety_actions,
@@ -1155,6 +1191,7 @@ fn build_scene_at_scroll<'a>(
     hovered: Option<&'a UiAction>,
     pressed: Option<&'a UiAction>,
     raw_scroll: f32,
+    raw_sidebar_scroll: f32,
     transfer_measure: Option<TransferMeasure<'a>>,
 ) -> Scene {
     let w = width.max(640.0);
@@ -1190,7 +1227,14 @@ fn build_scene_at_scroll<'a>(
         color: shell.border,
     });
 
-    build_sidebar(&mut b, state, sb_rect, shell);
+    let sidebar = if b.transfer_measure.is_some() {
+        Some(build_measured_sidebar(
+            &mut b, state, sb_rect, shell, raw_sidebar_scroll,
+        ))
+    } else {
+        build_sidebar(&mut b, state, sb_rect, shell);
+        None
+    };
 
     // Main content viewport (to the left of the sidebar)
     let vp_w = sb_x;
@@ -1310,6 +1354,7 @@ fn build_scene_at_scroll<'a>(
         max_scroll,
         scroll_offset: raw_scroll,
         scrollbar,
+        sidebar,
         cmds: b.cmds,
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
@@ -1581,6 +1626,192 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect, p: Palette) {
         VAlign::Center,
         false,
     );
+}
+
+/// Sidebar-only measured rows share the exact same DirectWrite preparation
+/// path as Transfer. They do not acquire keyboard authority: baseline rail
+/// navigation is pointer-only (the existing Ctrl+digit shortcuts are separate).
+struct MeasuredSidebarRow<'a> {
+    role: TransferTextRole,
+    text: &'a str,
+    icon: Option<(IconKind, Color)>,
+    fill: Option<Color>,
+    color: Color,
+    active: bool,
+    action: Option<UiAction>,
+}
+
+fn build_measured_sidebar_row(
+    b: &mut Builder<'_>,
+    p: Palette,
+    viewport: Rect,
+    x: f32,
+    y: f32,
+    w: f32,
+    row: MeasuredSidebarRow<'_>,
+) -> f32 {
+    use TransferTextRole::*;
+    let label_x = x + 10.0;
+    let label_w = w - 20.0 - if row.icon.is_some() { 34.0 } else { 0.0 };
+    let available = b.transfer_measure.as_ref().is_some_and(|ctx| ctx.allow_safety_actions);
+    let measure = |b: &mut Builder<'_>, role, text| {
+        let ctx = b.transfer_measure.as_mut()?;
+        let scale = ctx.scale;
+        measure_text(
+            SafetyText { role, text },
+            scale,
+            label_w,
+            0.0,
+            0.0,
+            &mut |request| (ctx.measure)(request),
+        ).ok().map(|placed| (placed.style, placed.rect.h))
+    };
+    let Some((style, height)) = measure(b, row.role, row.text) else {
+        let rect = Rect::new(x, y, w, 58.0);
+        b.fill_rounded(rect, 8.0, p.card_alt);
+        b.text("تعذّر عرض النص. التحكم غير متاح.",
+            Rect::new(x + 10.0, y + 8.0, w - 20.0, 42.0),
+            12.0, TextWeight::SemiBold, p.warning_fg, true,
+            TextAlign::Right, VAlign::Top, true);
+        return rect.bottom() + 6.0;
+    };
+    let marker_label = "التبويب الحالي";
+    let active_marker = if row.active {
+        let Some(marker) = measure(b, SidebarActiveMarker, marker_label) else {
+            let rect = Rect::new(x, y, w, 58.0);
+            b.fill_rounded(rect, 8.0, p.card_alt);
+            b.text("تعذّر عرض حالة التبويب. التحكم غير متاح.",
+                Rect::new(x + 10.0, y + 8.0, w - 20.0, 42.0),
+                12.0, TextWeight::SemiBold, p.warning_fg, true,
+                TextAlign::Right, VAlign::Top, true);
+            return rect.bottom() + 6.0;
+        };
+        Some(marker)
+    } else { None };
+    let marker_height = active_marker.map_or(0.0, |(_, h)| h + 2.0);
+    let row_h = (height + marker_height + 12.0).max(32.0);
+    let rect = Rect::new(x, y, w, row_h);
+    let enabled = available && row.action.is_some();
+    let color = if row.action.is_some() && !enabled { p.muted } else { row.color };
+    if let Some(fill) = row.fill {
+        b.fill_rounded(rect, 9.0, if row.action.is_some() && !enabled { p.track } else { fill });
+    }
+    let label_y = y + (row_h - height - marker_height)/2.0;
+    b.cmds.push(DrawCmd::MeasuredTransferText {
+        text: row.text.to_owned(), rect: Rect::new(label_x, label_y, label_w, height), style, color,
+    });
+    if let Some((style, marker_h)) = active_marker {
+        b.cmds.push(DrawCmd::MeasuredTransferText {
+            text: marker_label.to_owned(),
+            rect: Rect::new(label_x, label_y + height + 2.0, label_w, marker_h),
+            style, color,
+        });
+    }
+    if let Some((kind, icon_color)) = row.icon {
+        let icon_size = if row.role == SidebarBrand { 24.0 } else { 18.0 };
+        b.cmds.push(DrawCmd::Icon {
+            kind,
+            rect: Rect::new(rect.right() - 12.0 - icon_size, y + (row_h - icon_size)/2.0, icon_size, icon_size),
+            color: if row.action.is_some() && !enabled { p.muted } else { icon_color },
+        });
+    }
+    if enabled && rect.x >= viewport.x && rect.right() <= viewport.right()
+        && rect.y >= viewport.y && rect.bottom() <= viewport.bottom()
+    {
+        // Never expose a sliver of a clipped, unread label as a button.
+        b.push_pointer_hit(rect, row.action.unwrap());
+    }
+    rect.bottom() + 6.0
+}
+
+fn build_measured_sidebar(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    sb: Rect,
+    p: Palette,
+    scroll: f32,
+) -> SidebarGeometry {
+    use TransferTextRole::*;
+    let viewport = sb;
+    b.cmds.push(DrawCmd::PushClip(viewport));
+    b.clip_rect = Some(viewport);
+    // Reserve the left-hand rail scrollbar gutter; RTL label and icon order
+    // remain the same regardless of the independent content pane scroll.
+    let x = sb.x + 16.0;
+    let w = sb.w - 28.0;
+    let mut y = 12.0 - scroll;
+    y = build_measured_sidebar_row(b, p, viewport, x, y, w, MeasuredSidebarRow {
+        role: SidebarBrand, text: "فضّي", icon: Some((IconKind::BrandEmblem,p.ink)),
+        fill: Some(p.card_alt), color: p.ink, active: false, action: None,
+    });
+    y = build_measured_sidebar_row(b, p, viewport, x, y, w, MeasuredSidebarRow {
+        role: SidebarSubtitle, text: "المساحة والملفات", icon: None, fill: None,
+        color: p.muted, active: false, action: None,
+    });
+    if !b.transfer_measure.as_ref().is_some_and(|ctx| ctx.allow_safety_actions) {
+        y = build_measured_sidebar_row(b, p, viewport, x, y, w, MeasuredSidebarRow {
+            role: SidebarUnavailable, text: "حجم النص غير مؤكّد. التحكم في الشريط غير متاح مؤقتًا.",
+            icon: None, fill: Some(p.warning_bg), color: p.warning_fg, active: false, action: None,
+        });
+    }
+    for tab in ActiveTab::ALL {
+        let act = UiAction::SwitchTab(tab);
+        let active = state.tab == tab;
+        let icon = match tab {
+            ActiveTab::Home => IconKind::BrandEmblem,
+            ActiveTab::Cleaner => IconKind::Cleaner,
+            ActiveTab::AppMove => IconKind::AppMove,
+            ActiveTab::Transfer => IconKind::Folder,
+            ActiveTab::Undelete => IconKind::Undelete,
+            ActiveTab::Settings => IconKind::Settings,
+            ActiveTab::Overview => IconKind::Folder,
+        };
+        let fill = if active { Some(p.nav_active) } else if b.is_hovered(&act) { Some(p.nav_hover) } else { None };
+        y = build_measured_sidebar_row(b,p,viewport,x,y,w,MeasuredSidebarRow {
+            role: if active { SidebarActiveNav } else { SidebarNav },
+            text: tab.label_ar(), icon: Some((icon,if active { p.accent } else { p.muted })),
+            fill, color: if active { p.accent } else { p.ink }, active, action: Some(act),
+        });
+    }
+    b.cmds.push(DrawCmd::Line { x0:x, y0:y+4.0, x1:x+w, y1:y+4.0, width:1.0, color:p.hairline });
+    y += 14.0;
+    let (admin_text, icon, fill, color, action) = if state.tab == ActiveTab::Home {
+        ("اختار المهمة الأول", None, p.card_alt, p.muted, None)
+    } else if state.is_elevated {
+        ("وضع المسؤول مفعّل", Some((IconKind::Shield,p.success_fg)), p.success_bg, p.success_fg,None)
+    } else {
+        let action = UiAction::ElevateAdmin;
+        let fill = if b.is_hovered(&action) { p.warning_bg } else { p.card_alt };
+        ("تشغيل كمسؤول",Some((IconKind::Shield,p.warning_fg)),fill,p.warning_fg,Some(action))
+    };
+    y = build_measured_sidebar_row(b,p,viewport,x,y,w,MeasuredSidebarRow {
+        role: if action.is_some() { SidebarUtility } else { SidebarStatus },
+        text:admin_text,icon,fill:Some(fill),color,active:false,action,
+    });
+    let theme = UiAction::ToggleTheme;
+    let theme_fill = if b.is_hovered(&theme) { p.ghost_hover } else { p.ghost_bg };
+    y = build_measured_sidebar_row(b,p,viewport,x,y,w,MeasuredSidebarRow {
+        role: SidebarUtility,
+        text:if state.theme.is_dark() { "الوضع الفاتح" } else { "الوضع الداكن" },
+        icon:Some((if state.theme.is_dark() { IconKind::Sun } else { IconKind::Moon },p.muted)),
+        fill:Some(theme_fill),color:p.ink,active:false,action:Some(theme),
+    });
+    y = build_measured_sidebar_row(b,p,viewport,x,y,w,MeasuredSidebarRow {
+        role:SidebarVersion,text:concat!("v",env!("CARGO_PKG_VERSION")),
+        icon:None,fill:None,color:p.muted,active:false,action:None,
+    });
+    let extent = y + scroll + 12.0;
+    let max_scroll = (extent - viewport.h).max(0.0);
+    b.clip_rect = None;
+    b.cmds.push(DrawCmd::PopClip);
+    let scrollbar = if max_scroll > 1.0 {
+        let track = Rect::new(sb.x+4.0,10.0,7.0,(sb.h-20.0).max(40.0));
+        let thumb_h=(track.h*(viewport.h/extent).clamp(0.12,1.0)).max(34.0);
+        let thumb=Rect::new(track.x, track.y+(track.h-thumb_h)*scroll.clamp(0.0,max_scroll)/max_scroll, track.w,thumb_h);
+        b.fill_rounded(thumb,3.5,p.scrollbar);
+        Some(ScrollbarGeometry{track,thumb,max_scroll})
+    } else {None};
+    SidebarGeometry { viewport, scrollbar, scroll_offset: scroll, max_scroll }
 }
 
 fn build_page_header(
