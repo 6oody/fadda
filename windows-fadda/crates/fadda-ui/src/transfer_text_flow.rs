@@ -147,7 +147,9 @@ impl TransferTextRole {
             HomeDisclosureState => (11.5, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             HomeStatusNotice => (12.5, 1.0, TextWeight::Regular, true, TextAlign::Right),
             OverviewTitle => (22.0, 0.5, TextWeight::Bold, true, TextAlign::Right),
-            OverviewScope | OverviewStatus => (12.5, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            OverviewScope | OverviewStatus => {
+                (12.5, 1.0, TextWeight::Regular, true, TextAlign::Right)
+            }
             OverviewLetter => (13.0, 1.0, TextWeight::Bold, false, TextAlign::Center),
             OverviewVolumeLabel => (13.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
             OverviewVolumeStatus => (11.5, 1.0, TextWeight::Regular, true, TextAlign::Right),
@@ -552,26 +554,112 @@ mod tests {
 
     #[test]
     fn overview_roles_preserve_full_wrap_and_separate_ltr_drive_path_and_logical_value() {
-        for (i,percent) in [100.0,150.0,225.0,100.0].into_iter().enumerate(){
-            let scale=TextScale::from_percent(percent).unwrap();
-            for (role,expected,rtl,weight,align) in [
-                (OverviewTitle,[220,275,358,220],true,TextWeight::Bold,TextAlign::Right),
-                (OverviewScope,[125,188,281,125],true,TextWeight::Regular,TextAlign::Right),
-                (OverviewStatus,[125,188,281,125],true,TextWeight::Regular,TextAlign::Right),
-                (OverviewLetter,[130,195,293,130],false,TextWeight::Bold,TextAlign::Center),
-                (OverviewVolumeLabel,[130,195,293,130],true,TextWeight::SemiBold,TextAlign::Right),
-                (OverviewVolumeStatus,[115,173,259,115],true,TextWeight::Regular,TextAlign::Right),
-                (OverviewAction,[130,195,293,130],true,TextWeight::SemiBold,TextAlign::Center),
-                (OverviewAdvisoryTitle,[145,203,290,145],true,TextWeight::Bold,TextAlign::Right),
-                (OverviewAdvisoryScope,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
-                (OverviewPath,[115,173,259,115],false,TextWeight::Regular,TextAlign::Left),
-                (OverviewResultReason,[120,180,270,120],true,TextWeight::SemiBold,TextAlign::Right),
-                (OverviewLogicalLabel,[110,165,248,110],true,TextWeight::Regular,TextAlign::Right),
-                (OverviewLogicalValue,[110,165,248,110],false,TextWeight::Regular,TextAlign::Right),
+        for (i, percent) in [100.0, 150.0, 225.0, 100.0].into_iter().enumerate() {
+            let scale = TextScale::from_percent(percent).unwrap();
+            for (role, expected, rtl, weight, align) in [
+                (
+                    OverviewTitle,
+                    [220, 275, 358, 220],
+                    true,
+                    TextWeight::Bold,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewScope,
+                    [125, 188, 281, 125],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewStatus,
+                    [125, 188, 281, 125],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewLetter,
+                    [130, 195, 293, 130],
+                    false,
+                    TextWeight::Bold,
+                    TextAlign::Center,
+                ),
+                (
+                    OverviewVolumeLabel,
+                    [130, 195, 293, 130],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewVolumeStatus,
+                    [115, 173, 259, 115],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewAction,
+                    [130, 195, 293, 130],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                ),
+                (
+                    OverviewAdvisoryTitle,
+                    [145, 203, 290, 145],
+                    true,
+                    TextWeight::Bold,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewAdvisoryScope,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewPath,
+                    [115, 173, 259, 115],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Left,
+                ),
+                (
+                    OverviewResultReason,
+                    [120, 180, 270, 120],
+                    true,
+                    TextWeight::SemiBold,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewLogicalLabel,
+                    [110, 165, 248, 110],
+                    true,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
+                (
+                    OverviewLogicalValue,
+                    [110, 165, 248, 110],
+                    false,
+                    TextWeight::Regular,
+                    TextAlign::Right,
+                ),
             ] {
-                let style=role.style(scale);
-                assert_eq!((style.size_tenths,style.rtl,style.weight,style.align,style.full_wrap),
-                    (expected[i],rtl,weight,align,true));
+                let style = role.style(scale);
+                assert_eq!(
+                    (
+                        style.size_tenths,
+                        style.rtl,
+                        style.weight,
+                        style.align,
+                        style.full_wrap
+                    ),
+                    (expected[i], rtl, weight, align, true)
+                );
             }
         }
     }

@@ -502,17 +502,17 @@ impl Scene {
         let mut lower_edge = status_bottom.unwrap_or_else(|| controls.bottom());
         let view_top = self.content_viewport.y + 8.0;
         let view_bottom = self.content_viewport.bottom() - 8.0;
-        let view_height = view_bottom-view_top;
-        let mut upper_edge=controls.y;
+        let view_height = view_bottom - view_top;
+        let mut upper_edge = controls.y;
         if status_bottom.is_some() && lower_edge - upper_edge > view_height {
             // Enlarged measured status and first result may be taller than
             // the viewport *with* its controls. Anchor the status rather
             // than pretend an impossible whole band can be shown at once.
             // If even status+first row is taller, start at status and allow
             // ordinary scrolling to read the remainder.
-            if let Some(top)=self.advisory_status_top {
-                upper_edge=top;
-                lower_edge=lower_edge.min(top+view_height);
+            if let Some(top) = self.advisory_status_top {
+                upper_edge = top;
+                lower_edge = lower_edge.min(top + view_height);
             }
         }
         let delta = if upper_edge < view_top {
@@ -1171,7 +1171,10 @@ pub(crate) fn build_measured_scene_with_sidebar_policy<'a>(
     measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
 ) -> Scene {
     if scale == TextScale::from_percent(100.0).unwrap()
-        || !matches!(state.tab, ActiveTab::Transfer | ActiveTab::Home | ActiveTab::Overview)
+        || !matches!(
+            state.tab,
+            ActiveTab::Transfer | ActiveTab::Home | ActiveTab::Overview
+        )
     {
         return build_scene(state, width, height, hovered, pressed);
     }
@@ -1304,9 +1307,9 @@ fn build_scene_at_scroll<'a>(
             let (next, ok) = build_measured_home_status(&mut b, col_x, y, col_w, gb);
             y = next;
             b.home_scope_ok &= ok;
-        } else if b.transfer_measure.is_some() && state.tab==ActiveTab::Overview {
-            let (next,ok)=overview_status_card(&mut b,col_x,y,col_w,gb);
-            y=next;
+        } else if b.transfer_measure.is_some() && state.tab == ActiveTab::Overview {
+            let (next, ok) = overview_status_card(&mut b, col_x, y, col_w, gb);
+            y = next;
             b.overview_scope_ok &= ok;
         } else {
             b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
@@ -1939,8 +1942,14 @@ fn build_measured_sidebar(
     y += 14.0;
     let (admin_text, icon, fill, color, action) = if state.tab == ActiveTab::Home {
         ("اختار المهمة الأول", None, p.card_alt, p.muted, None)
-    } else if state.tab==ActiveTab::Overview {
-        ("للقراءة فقط • بدون طلب صلاحيات",None,p.card_alt,p.muted,None)
+    } else if state.tab == ActiveTab::Overview {
+        (
+            "للقراءة فقط • بدون طلب صلاحيات",
+            None,
+            p.card_alt,
+            p.muted,
+            None,
+        )
     } else if state.is_elevated {
         (
             "وضع المسؤول مفعّل",
@@ -2730,8 +2739,8 @@ fn build_home_group(b: &mut Builder<'_>, x: f32, y: f32, w: f32, rows: &[HomeRow
 }
 
 fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
-    if b.transfer_measure.is_some(){
-        return build_measured_overview_tab(b,state,x,y,w);
+    if b.transfer_measure.is_some() {
+        return build_measured_overview_tab(b, state, x, y, w);
     }
     let p = b.p;
     let overview = &state.fast_overview;
@@ -2903,267 +2912,559 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 
 // Checked enlarged Overview content. The fast census and optional logical
 // profile observation remain separate read-only workflows.
-fn overview_measure(b:&mut Builder<'_>,role:TransferTextRole,text:&str,width:f32)
-    -> Option<(TransferTextStyle,f32)> {
-    let ctx=b.transfer_measure.as_mut()?;
-    let scale=ctx.scale;
-    measure_text(SafetyText{role,text},scale,width,0.0,0.0,
-        &mut |request|(ctx.measure)(request)).ok().map(|placed|(placed.style,placed.rect.h))
+fn overview_measure(
+    b: &mut Builder<'_>,
+    role: TransferTextRole,
+    text: &str,
+    width: f32,
+) -> Option<(TransferTextStyle, f32)> {
+    let ctx = b.transfer_measure.as_mut()?;
+    let scale = ctx.scale;
+    measure_text(
+        SafetyText { role, text },
+        scale,
+        width,
+        0.0,
+        0.0,
+        &mut |request| (ctx.measure)(request),
+    )
+    .ok()
+    .map(|placed| (placed.style, placed.rect.h))
 }
 
-fn overview_run(b:&mut Builder<'_>,text:&str,rect:Rect,style:TransferTextStyle,color:Color){
-    b.cmds.push(DrawCmd::MeasuredTransferText{text:text.to_owned(),rect,style,color});
+fn overview_run(
+    b: &mut Builder<'_>,
+    text: &str,
+    rect: Rect,
+    style: TransferTextStyle,
+    color: Color,
+) {
+    b.cmds.push(DrawCmd::MeasuredTransferText {
+        text: text.to_owned(),
+        rect,
+        style,
+        color,
+    });
 }
 
-fn overview_unavailable(b:&mut Builder<'_>,x:f32,y:f32,w:f32)->f32 {
-    let p=b.p;
-    let rect=Rect::new(x,y,w,60.0);
+fn overview_unavailable(b: &mut Builder<'_>, x: f32, y: f32, w: f32) -> f32 {
+    let p = b.p;
+    let rect = Rect::new(x, y, w, 60.0);
     b.card(rect);
-    b.text("تعذّر عرض التفاصيل كاملة. التحكم المعتمد عليها غير متاح.",
-        Rect::new(x+12.0,y+8.0,w-24.0,44.0),13.0,TextWeight::SemiBold,
-        p.warning_fg,true,TextAlign::Right,VAlign::Top,true);
-    rect.bottom()+10.0
+    b.text(
+        "تعذّر عرض التفاصيل كاملة. التحكم المعتمد عليها غير متاح.",
+        Rect::new(x + 12.0, y + 8.0, w - 24.0, 44.0),
+        13.0,
+        TextWeight::SemiBold,
+        p.warning_fg,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    rect.bottom() + 10.0
 }
 
-fn overview_heading(b:&mut Builder<'_>,x:f32,y:f32,w:f32,role:TransferTextRole,text:&str,color:Color)
-    ->(f32,bool){
-    let Some((style,height))=overview_measure(b,role,text,w-24.0)
-    else{return (overview_unavailable(b,x,y,w),false);};
-    overview_run(b,text,Rect::new(x+12.0,y,w-24.0,height),style,color);
-    (y+height+8.0,true)
+fn overview_heading(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    role: TransferTextRole,
+    text: &str,
+    color: Color,
+) -> (f32, bool) {
+    let Some((style, height)) = overview_measure(b, role, text, w - 24.0) else {
+        return (overview_unavailable(b, x, y, w), false);
+    };
+    overview_run(
+        b,
+        text,
+        Rect::new(x + 12.0, y, w - 24.0, height),
+        style,
+        color,
+    );
+    (y + height + 8.0, true)
 }
 
-fn overview_status_card(b:&mut Builder<'_>,x:f32,y:f32,w:f32,status:&StatusBanner)->(f32,bool){
-    let Some((style,height))=overview_measure(b,TransferTextRole::OverviewStatus,&status.text,w-28.0)
-    else{return (overview_unavailable(b,x,y,w),false);};
-    let rect=Rect::new(x,y,w,height+12.0);
-    let (bg,fg)=b.p.tone_colors(status.tone);
-    b.fill_rounded(rect,10.0,bg);
-    b.stroke_rounded(rect,10.0,1.0,Color{a:0.35,..fg});
-    overview_run(b,&status.text,Rect::new(x+14.0,y+6.0,w-28.0,height),style,fg);
-    (rect.bottom()+12.0,true)
+fn overview_status_card(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    status: &StatusBanner,
+) -> (f32, bool) {
+    let Some((style, height)) =
+        overview_measure(b, TransferTextRole::OverviewStatus, &status.text, w - 28.0)
+    else {
+        return (overview_unavailable(b, x, y, w), false);
+    };
+    let rect = Rect::new(x, y, w, height + 12.0);
+    let (bg, fg) = b.p.tone_colors(status.tone);
+    b.fill_rounded(rect, 10.0, bg);
+    b.stroke_rounded(rect, 10.0, 1.0, Color { a: 0.35, ..fg });
+    overview_run(
+        b,
+        &status.text,
+        Rect::new(x + 14.0, y + 6.0, w - 28.0, height),
+        style,
+        fg,
+    );
+    (rect.bottom() + 12.0, true)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn overview_action(b:&mut Builder<'_>,x:f32,y:f32,w:f32,label:&str,
-    action:UiAction,enabled:bool,accent:bool)->(f32,Option<Rect>){
-    let p=b.p;
-    let Some((style,height))=overview_measure(b,TransferTextRole::OverviewAction,label,w-24.0)
-    else{return (overview_unavailable(b,x,y,w),None);};
-    let rect=Rect::new(x,y,w,(height+12.0).max(40.0));
-    let fill=if !enabled{p.track}else if accent && (b.is_hovered(&action)||b.is_pressed(&action)){p.accent_hover}
-        else if accent{p.accent}else if b.is_hovered(&action)||b.is_pressed(&action){p.ghost_hover}else{p.ghost_bg};
-    b.fill_rounded(rect,9.0,fill);
-    if !accent {b.stroke_rounded(rect,9.0,1.0,p.border);}
-    overview_run(b,label,Rect::new(x+12.0,y+(rect.h-height)/2.0,w-24.0,height),style,
-        if !enabled{p.muted}else if accent{Color::WHITE}else{p.ink});
+fn overview_action(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    action: UiAction,
+    enabled: bool,
+    accent: bool,
+) -> (f32, Option<Rect>) {
+    let p = b.p;
+    let Some((style, height)) =
+        overview_measure(b, TransferTextRole::OverviewAction, label, w - 24.0)
+    else {
+        return (overview_unavailable(b, x, y, w), None);
+    };
+    let rect = Rect::new(x, y, w, (height + 12.0).max(40.0));
+    let fill = if !enabled {
+        p.track
+    } else if accent && (b.is_hovered(&action) || b.is_pressed(&action)) {
+        p.accent_hover
+    } else if accent {
+        p.accent
+    } else if b.is_hovered(&action) || b.is_pressed(&action) {
+        p.ghost_hover
+    } else {
+        p.ghost_bg
+    };
+    b.fill_rounded(rect, 9.0, fill);
+    if !accent {
+        b.stroke_rounded(rect, 9.0, 1.0, p.border);
+    }
+    overview_run(
+        b,
+        label,
+        Rect::new(x + 12.0, y + (rect.h - height) / 2.0, w - 24.0, height),
+        style,
+        if !enabled {
+            p.muted
+        } else if accent {
+            Color::WHITE
+        } else {
+            p.ink
+        },
+    );
     // Same existing keyboard allowlist, complete pointer row only. No
     // new actions or keyboard authority are inferred from measurements.
     if enabled {
-        if scoped_keyboard_action(&action){b.keyboard_targets.push(HitRegion{rect,action:action.clone()});}
-        if b.clip_rect.is_none_or(|clip|rect.x>=clip.x&&rect.y>=clip.y&&rect.right()<=clip.right()&&rect.bottom()<=clip.bottom()){
-            b.push_pointer_hit(rect,action);
+        if scoped_keyboard_action(&action) {
+            b.keyboard_targets.push(HitRegion {
+                rect,
+                action: action.clone(),
+            });
+        }
+        if b.clip_rect.is_none_or(|clip| {
+            rect.x >= clip.x
+                && rect.y >= clip.y
+                && rect.right() <= clip.right()
+                && rect.bottom() <= clip.bottom()
+        }) {
+            b.push_pointer_hit(rect, action);
         }
     }
-    (rect.bottom()+8.0,Some(rect))
+    (rect.bottom() + 8.0, Some(rect))
 }
 
-fn overview_progress_banner(overview:&crate::fast_overview::OverviewState)->Option<StatusBanner>{
-    let counts=overview.progress_summary();
-    let progress=if overview.cancelling(){
-        Some((StatusTone::Info,"جارٍ الإيقاف بعد انتهاء طلب ويندوز الجاري"))
-    }else if overview.busy()&&counts.is_none(){
-        Some((StatusTone::Info,"بنحدد حروف الأقراص المحلية الثابتة."))
-    }else if overview.busy(){
-        Some((StatusTone::Info,"جارٍ الفحص. النتائج تظهر بعد التحقق من نهايته."))
-    }else{overview.end().map(|end|match end{
-        OverviewEnd::Complete=>(StatusTone::Info,"اكتمل التحقق من سجلات الأسماء والهويات فقط"),
-        OverviewEnd::Incomplete if counts.is_some_and(|c|c.unclassified_letters!=0)=>(StatusTone::Warning,"نطاق الفحص غير مكتمل."),
-        OverviewEnd::Incomplete=>(StatusTone::Warning,"بعض الأقراص لم تكتمل. لا يوجد إجمالي لكل الأقراص."),
-        OverviewEnd::Cancelled=>(StatusTone::Info,"توقف الفحص. تُعرض النتائج المؤكدة فقط."),
-        OverviewEnd::NoVolumes=>(StatusTone::Info,"لم يُعثر على أقراص محلية ثابتة بحروف"),
-        OverviewEnd::DiscoveryUnavailable=>(StatusTone::Warning,"تعذّر تشغيل خدمة حصر الأقراص"),
-        OverviewEnd::WorkerDisconnected=>(StatusTone::Warning,"انقطع الاتصال بخدمة الفحص. تُعرض النتائج المؤكدة فقط."),
-    })};
-    let (tone,message)=progress?;
-    let text=if let Some(counts)=counts{
-        use std::fmt::Write;
-        let mut text=format!("{message}\nأقراص تأكد فحصها: {}",counts.confirmed);
-        for (label,count) in [
-            ("قيد الفحص",counts.scanning),("في الانتظار",counts.waiting),
-            ("بلا نتيجة مؤكدة",counts.unconfirmed),("حروف مكررة",counts.duplicate_letters),
-            ("حروف لم يتحدد نوعها",counts.unclassified_letters),
-        ]{if count!=0{let _=write!(text," • {label}: {count}");}}
-        text
-    }else{message.into()};
-    Some(StatusBanner{tone,text})
-}
-
-fn overview_volume_row(b:&mut Builder<'_>,x:f32,y:f32,w:f32,row:&crate::fast_overview::VolumeRow)->f32{
-    use TransferTextRole::*;
-    let p=b.p;
-    let letter=format!("{}:",char::from(row.letter));
-    let label=row.label.as_deref().unwrap_or("قرص محلي");
-    let (status,color)=match row.status{
-        VolumeStatus::Waiting=>("في الانتظار".into(),p.muted),
-        VolumeStatus::Scanning=>("جارٍ التحقق من سجلات القرص".into(),p.accent),
-        VolumeStatus::Interrupted=>("توقف قبل اكتمال الفحص".into(),p.muted),
-        VolumeStatus::NotScanned=>("لم يُفحص".into(),p.muted),
-        VolumeStatus::Done(VolumeResult::Complete{identity_name_rows,elapsed_ms})=>(format!("{} سجل اسم وهوية • {:.2} ثانية • نهاية مؤكدة",identity_name_rows,elapsed_ms as f64/1_000.0),p.ink),
-        VolumeStatus::Done(VolumeResult::Unavailable{reason,elapsed_ms})=>(format!("غير متاح: {} • {:.2} ثانية",reason.label_ar(),elapsed_ms as f64/1_000.0),p.warning_fg),
-        VolumeStatus::Done(VolumeResult::AlreadyReported)=>("نفس وحدة تخزين قرص اكتمل عرضه بالفعل".into(),p.muted),
+fn overview_progress_banner(
+    overview: &crate::fast_overview::OverviewState,
+) -> Option<StatusBanner> {
+    let counts = overview.progress_summary();
+    let progress = if overview.cancelling() {
+        Some((StatusTone::Info, "جارٍ الإيقاف بعد انتهاء طلب ويندوز الجاري"))
+    } else if overview.busy() && counts.is_none() {
+        Some((StatusTone::Info, "بنحدد حروف الأقراص المحلية الثابتة."))
+    } else if overview.busy() {
+        Some((
+            StatusTone::Info,
+            "جارٍ الفحص. النتائج تظهر بعد التحقق من نهايته.",
+        ))
+    } else {
+        overview.end().map(|end| match end {
+            OverviewEnd::Complete => (StatusTone::Info, "اكتمل التحقق من سجلات الأسماء والهويات فقط"),
+            OverviewEnd::Incomplete if counts.is_some_and(|c| c.unclassified_letters != 0) => {
+                (StatusTone::Warning, "نطاق الفحص غير مكتمل.")
+            }
+            OverviewEnd::Incomplete => (
+                StatusTone::Warning,
+                "بعض الأقراص لم تكتمل. لا يوجد إجمالي لكل الأقراص.",
+            ),
+            OverviewEnd::Cancelled => (StatusTone::Info, "توقف الفحص. تُعرض النتائج المؤكدة فقط."),
+            OverviewEnd::NoVolumes => (StatusTone::Info, "لم يُعثر على أقراص محلية ثابتة بحروف"),
+            OverviewEnd::DiscoveryUnavailable => {
+                (StatusTone::Warning, "تعذّر تشغيل خدمة حصر الأقراص")
+            }
+            OverviewEnd::WorkerDisconnected => (
+                StatusTone::Warning,
+                "انقطع الاتصال بخدمة الفحص. تُعرض النتائج المؤكدة فقط.",
+            ),
+        })
     };
-    let body=w-24.0;
+    let (tone, message) = progress?;
+    let text = if let Some(counts) = counts {
+        use std::fmt::Write;
+        let mut text = format!("{message}\nأقراص تأكد فحصها: {}", counts.confirmed);
+        for (label, count) in [
+            ("قيد الفحص", counts.scanning),
+            ("في الانتظار", counts.waiting),
+            ("بلا نتيجة مؤكدة", counts.unconfirmed),
+            ("حروف مكررة", counts.duplicate_letters),
+            ("حروف لم يتحدد نوعها", counts.unclassified_letters),
+        ] {
+            if count != 0 {
+                let _ = write!(text, " • {label}: {count}");
+            }
+        }
+        text
+    } else {
+        message.into()
+    };
+    Some(StatusBanner { tone, text })
+}
+
+fn overview_volume_row(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    row: &crate::fast_overview::VolumeRow,
+) -> f32 {
+    use TransferTextRole::*;
+    let p = b.p;
+    let letter = format!("{}:", char::from(row.letter));
+    let label = row.label.as_deref().unwrap_or("قرص محلي");
+    let (status, color) = match row.status {
+        VolumeStatus::Waiting => ("في الانتظار".into(), p.muted),
+        VolumeStatus::Scanning => ("جارٍ التحقق من سجلات القرص".into(), p.accent),
+        VolumeStatus::Interrupted => ("توقف قبل اكتمال الفحص".into(), p.muted),
+        VolumeStatus::NotScanned => ("لم يُفحص".into(), p.muted),
+        VolumeStatus::Done(VolumeResult::Complete {
+            identity_name_rows,
+            elapsed_ms,
+        }) => (
+            format!(
+                "{} سجل اسم وهوية • {:.2} ثانية • نهاية مؤكدة",
+                identity_name_rows,
+                elapsed_ms as f64 / 1_000.0
+            ),
+            p.ink,
+        ),
+        VolumeStatus::Done(VolumeResult::Unavailable { reason, elapsed_ms }) => (
+            format!(
+                "غير متاح: {} • {:.2} ثانية",
+                reason.label_ar(),
+                elapsed_ms as f64 / 1_000.0
+            ),
+            p.warning_fg,
+        ),
+        VolumeStatus::Done(VolumeResult::AlreadyReported) => {
+            ("نفس وحدة تخزين قرص اكتمل عرضه بالفعل".into(), p.muted)
+        }
+    };
+    let body = w - 24.0;
     // A separately measured LTR drive identity; its RTL label/status are
     // not inferred from the letter or combined into a reordered paragraph.
-    let letter_w=88.0;
-    let (Some((letter_style,letter_h)),Some((label_style,label_h)),Some((status_style,status_h)))=(
-        overview_measure(b,OverviewLetter,&letter,letter_w),
-        overview_measure(b,OverviewVolumeLabel,label,body),
-        overview_measure(b,OverviewVolumeStatus,&status,body),
-    )else{return overview_unavailable(b,x,y,w);};
-    let height=letter_h+label_h+status_h+32.0;
-    let rect=Rect::new(x,y,w,height);
+    let letter_w = 88.0;
+    let (
+        Some((letter_style, letter_h)),
+        Some((label_style, label_h)),
+        Some((status_style, status_h)),
+    ) = (
+        overview_measure(b, OverviewLetter, &letter, letter_w),
+        overview_measure(b, OverviewVolumeLabel, label, body),
+        overview_measure(b, OverviewVolumeStatus, &status, body),
+    )
+    else {
+        return overview_unavailable(b, x, y, w);
+    };
+    let height = letter_h + label_h + status_h + 32.0;
+    let rect = Rect::new(x, y, w, height);
     b.card(rect);
-    let badge=Rect::new(rect.right()-12.0-letter_w,y+8.0,letter_w,letter_h);
-    b.fill_rounded(badge,7.0,p.accent_soft);
-    overview_run(b,&letter,badge,letter_style,p.accent);
-    overview_run(b,label,Rect::new(x+12.0,badge.bottom()+4.0,body,label_h),label_style,p.ink);
-    overview_run(b,&status,Rect::new(x+12.0,badge.bottom()+8.0+label_h,body,status_h),status_style,color);
+    let badge = Rect::new(rect.right() - 12.0 - letter_w, y + 8.0, letter_w, letter_h);
+    b.fill_rounded(badge, 7.0, p.accent_soft);
+    overview_run(b, &letter, badge, letter_style, p.accent);
+    overview_run(
+        b,
+        label,
+        Rect::new(x + 12.0, badge.bottom() + 4.0, body, label_h),
+        label_style,
+        p.ink,
+    );
+    overview_run(
+        b,
+        &status,
+        Rect::new(x + 12.0, badge.bottom() + 8.0 + label_h, body, status_h),
+        status_style,
+        color,
+    );
     // No volume row is actionable.
-    rect.bottom()+8.0
+    rect.bottom() + 8.0
 }
 
-fn build_measured_overview_tab(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+fn build_measured_overview_tab(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let overview=&state.fast_overview;
-    let (next,title_ok)=overview_heading(b,x,y,w,OverviewTitle,"نظرة على الأقراص",p.ink);
-    y=next;
-    let (next,paths_ok)=overview_heading(b,x,y,w,OverviewScope,"مساران منفصلان • للقراءة فقط",p.muted);
-    y=next;
+    let p = b.p;
+    let overview = &state.fast_overview;
+    let (next, title_ok) = overview_heading(b, x, y, w, OverviewTitle, "نظرة على الأقراص", p.ink);
+    y = next;
+    let (next, paths_ok) = overview_heading(
+        b,
+        x,
+        y,
+        w,
+        OverviewScope,
+        "مساران منفصلان • للقراءة فقط",
+        p.muted,
+    );
+    y = next;
     let (next,scope_ok)=overview_heading(b,x,y,w,OverviewScope,
         "فحص الأقراص المحلية الثابتة يعرض أسماء وهويات NTFS فقط. الأحجام والمساحة الفعلية وترشيحات الحذف غير متاحة.",p.muted);
-    y=next;
-    let fresh=b.transfer_measure.as_ref().is_some_and(|ctx|ctx.allow_safety_actions);
-    let common=b.overview_scope_ok&&title_ok&&paths_ok&&fresh;
-    if !fresh{
-        let status=StatusBanner{tone:StatusTone::Warning,text:"حجم النص غير مؤكّد. بدء الفحص والمراجعة غير متاح مؤقتًا.".into()};
-        y=overview_status_card(b,x,y,w,&status).0;
+    y = next;
+    let fresh = b
+        .transfer_measure
+        .as_ref()
+        .is_some_and(|ctx| ctx.allow_safety_actions);
+    let common = b.overview_scope_ok && title_ok && paths_ok && fresh;
+    if !fresh {
+        let status = StatusBanner {
+            tone: StatusTone::Warning,
+            text: "حجم النص غير مؤكّد. بدء الفحص والمراجعة غير متاح مؤقتًا.".into(),
+        };
+        y = overview_status_card(b, x, y, w, &status).0;
     }
-    let mut progress_ok=true;
-    if let Some(status)=overview_progress_banner(overview){
-        let (next,ok)=overview_status_card(b,x,y,w,&status);
-        y=next;
-        progress_ok=ok;
+    let mut progress_ok = true;
+    if let Some(status) = overview_progress_banner(overview) {
+        let (next, ok) = overview_status_card(b, x, y, w, &status);
+        y = next;
+        progress_ok = ok;
     }
-    let (label,enabled,action)=if overview.busy(){
-        ("إيقاف الفحص",!overview.cancelling(),UiAction::CancelFastOverview)
-    }else if overview.worker_disconnected(){
-        ("خدمة الفحص غير متاحة",false,UiAction::RunFastOverview)
-    }else{("افحص الأقراص",!state.profile_advisory.busy(),UiAction::RunFastOverview)};
-    y=overview_action(b,x,y,w,label,action,enabled&&common&&scope_ok&&progress_ok,true).0;
-    for row in overview.rows(){y=overview_volume_row(b,x,y,w,row);}
-    build_measured_profile_advisory(b,state,x,y+10.0,w,common)
+    let (label, enabled, action) = if overview.busy() {
+        (
+            "إيقاف الفحص",
+            !overview.cancelling(),
+            UiAction::CancelFastOverview,
+        )
+    } else if overview.worker_disconnected() {
+        ("خدمة الفحص غير متاحة", false, UiAction::RunFastOverview)
+    } else {
+        (
+            "افحص الأقراص",
+            !state.profile_advisory.busy(),
+            UiAction::RunFastOverview,
+        )
+    };
+    y = overview_action(
+        b,
+        x,
+        y,
+        w,
+        label,
+        action,
+        enabled && common && scope_ok && progress_ok,
+        true,
+    )
+    .0;
+    for row in overview.rows() {
+        y = overview_volume_row(b, x, y, w, row);
+    }
+    build_measured_profile_advisory(b, state, x, y + 10.0, w, common)
 }
 
-fn build_measured_profile_advisory(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32,common:bool)->f32{
+fn build_measured_profile_advisory(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    common: bool,
+) -> f32 {
     use TransferTextRole::*;
-    let p=b.p;
-    let view=&state.profile_advisory;
-    let step=if view.busy(){"مراجعة الحساب المختار"}else{match view.outcome(){
-        Some(Ok(_))=>"نتيجة مراجعة الحساب",
-        Some(Err(_))=>"مراجعة الحساب لم تكتمل",
-        None if view.profile().is_some()=>"ابدأ مراجعة الحساب",
-        None=>"اختار حساب للمراجعة",
-    }};
-    let (next,title_ok)=overview_heading(b,x,y,w,OverviewAdvisoryTitle,step,p.ink);
-    y=next;
+    let p = b.p;
+    let view = &state.profile_advisory;
+    let step = if view.busy() {
+        "مراجعة الحساب المختار"
+    } else {
+        match view.outcome() {
+            Some(Ok(_)) => "نتيجة مراجعة الحساب",
+            Some(Err(_)) => "مراجعة الحساب لم تكتمل",
+            None if view.profile().is_some() => "ابدأ مراجعة الحساب",
+            None => "اختار حساب للمراجعة",
+        }
+    };
+    let (next, title_ok) = overview_heading(b, x, y, w, OverviewAdvisoryTitle, step, p.ink);
+    y = next;
     let (next,scope_ok)=overview_heading(b,x,y,w,OverviewAdvisoryScope,
         "مراجعة اختيارية لحساب واحد داخل Users. هنراجع خصائص الملفات المؤقتة وكاش فايرفوكس فقط، من غير قراءة المحتوى أو الحذف.",p.muted);
-    y=next;
-    let mut path_ok=true;
-    if let Some(path)=view.profile(){
-        let displayed=path_display(&path.to_string_lossy());
-        let (next,ok)=overview_heading(b,x,y,w,OverviewPath,&displayed,p.ink);
-        y=next;
-        path_ok=ok;
+    y = next;
+    let mut path_ok = true;
+    if let Some(path) = view.profile() {
+        let displayed = path_display(&path.to_string_lossy());
+        let (next, ok) = overview_heading(b, x, y, w, OverviewPath, &displayed, p.ink);
+        y = next;
+        path_ok = ok;
     }
-    let enabled=common&&title_ok&&scope_ok&&path_ok;
-    let (next,pick_rect)=overview_action(b,x,y,w,"اختار مجلّد الحساب",UiAction::PickAdvisoryProfile,enabled&&!view.busy(),false);
-    y=next;
-    let (label,action_ok,action)=if view.busy(){
-        ("إيقاف المراجعة",!view.cancelling(),UiAction::CancelProfileAdvisory)
-    }else{("ابدأ المراجعة",view.profile().is_some()&&!state.fast_overview.busy(),UiAction::RunProfileAdvisory)};
-    let (next,run_rect)=overview_action(b,x,y,w,label,action,enabled&&action_ok,true);
-    y=next;
-    if let (Some(pick),Some(run))=(pick_rect,run_rect){
-        b.advisory_controls=Some(Rect::new(x,pick.y,w,run.bottom()-pick.y));
+    let enabled = common && title_ok && scope_ok && path_ok;
+    let (next, pick_rect) = overview_action(
+        b,
+        x,
+        y,
+        w,
+        "اختار مجلّد الحساب",
+        UiAction::PickAdvisoryProfile,
+        enabled && !view.busy(),
+        false,
+    );
+    y = next;
+    let (label, action_ok, action) = if view.busy() {
+        (
+            "إيقاف المراجعة",
+            !view.cancelling(),
+            UiAction::CancelProfileAdvisory,
+        )
+    } else {
+        (
+            "ابدأ المراجعة",
+            view.profile().is_some() && !state.fast_overview.busy(),
+            UiAction::RunProfileAdvisory,
+        )
+    };
+    let (next, run_rect) = overview_action(b, x, y, w, label, action, enabled && action_ok, true);
+    y = next;
+    if let (Some(pick), Some(run)) = (pick_rect, run_rect) {
+        b.advisory_controls = Some(Rect::new(x, pick.y, w, run.bottom() - pick.y));
     }
     // Status/first result geometry is derived from complete measured rows.
     // For a taller-than-viewport group, the Scene reveal policy anchors the
     // status and leaves the remainder scrollable instead of claiming fit.
-    if view.busy(){
-        let message=if view.cancelling(){"جارٍ إيقاف مراجعة الحساب"}else{"جارٍ رصد خصائص الملفات في المجلّد المختار فقط"};
-        b.advisory_status_top=Some(y);
-        let (next,_)=overview_status_card(b,x,y,w,&StatusBanner{tone:StatusTone::Info,text:message.into()});
-        b.advisory_status_bottom=Some(next-12.0);
+    if view.busy() {
+        let message = if view.cancelling() {
+            "جارٍ إيقاف مراجعة الحساب"
+        } else {
+            "جارٍ رصد خصائص الملفات في المجلّد المختار فقط"
+        };
+        b.advisory_status_top = Some(y);
+        let (next, _) = overview_status_card(
+            b,
+            x,
+            y,
+            w,
+            &StatusBanner {
+                tone: StatusTone::Info,
+                text: message.into(),
+            },
+        );
+        b.advisory_status_bottom = Some(next - 12.0);
         return next;
     }
-    match view.outcome(){
-        Some(Err(error))=>{
-            b.advisory_status_top=Some(y);
-            let (next,_)=overview_status_card(b,x,y,w,&StatusBanner{
-                tone:if matches!(error,AdvisoryError::Cancelled){StatusTone::Info}else{StatusTone::Warning},
-                text:error.label_ar().into(),
-            });
-            b.advisory_status_bottom=Some(next-12.0);
-            y=next;
+    match view.outcome() {
+        Some(Err(error)) => {
+            b.advisory_status_top = Some(y);
+            let (next, _) = overview_status_card(
+                b,
+                x,
+                y,
+                w,
+                &StatusBanner {
+                    tone: if matches!(error, AdvisoryError::Cancelled) {
+                        StatusTone::Info
+                    } else {
+                        StatusTone::Warning
+                    },
+                    text: error.label_ar().into(),
+                },
+            );
+            b.advisory_status_bottom = Some(next - 12.0);
+            y = next;
         }
-        Some(Ok(report))=>{
-            let headline=if report.items.is_empty(){"لم تُرصد ملاحظات ضمن الحدود دي".into()}else{format!("{} ملاحظة للعرض فقط",report.items.len())};
-            b.advisory_status_top=Some(y);
+        Some(Ok(report)) => {
+            let headline = if report.items.is_empty() {
+                "لم تُرصد ملاحظات ضمن الحدود دي".into()
+            } else {
+                format!("{} ملاحظة للعرض فقط", report.items.len())
+            };
+            b.advisory_status_top = Some(y);
             let summary=format!("{headline} • {} موضع غير مُقيّم • {:.2} ثانية\nالأحجام منطقية مرصودة، وليست مساحة قابلة للاسترجاع. المساحة المخصّصة على القرص غير مقاسة.",report.omitted,report.elapsed_ms as f64/1_000.0);
-            let (next,_)=overview_status_card(b,x,y,w,&StatusBanner{tone:StatusTone::Info,text:summary});
-            b.advisory_status_bottom=Some(next-12.0);
-            y=next;
-            for (i,item) in report.items.iter().enumerate(){
-                let reason=match item.rule{
-                    ObservationRule::UserTemp=>"أسماء ملفات مؤقتة في مجلّد Temp المعروف",
-                    ObservationRule::FirefoxCache=>"خصائص تتوافق مع كاش فايرفوكس المحلي",
+            let (next, _) = overview_status_card(
+                b,
+                x,
+                y,
+                w,
+                &StatusBanner {
+                    tone: StatusTone::Info,
+                    text: summary,
+                },
+            );
+            b.advisory_status_bottom = Some(next - 12.0);
+            y = next;
+            for (i, item) in report.items.iter().enumerate() {
+                let reason = match item.rule {
+                    ObservationRule::UserTemp => "أسماء ملفات مؤقتة في مجلّد Temp المعروف",
+                    ObservationRule::FirefoxCache => "خصائص تتوافق مع كاش فايرفوكس المحلي",
                 };
-                let path=path_display(&item.relative);
-                let count=format!("{} ملف • حجم منطقي مرصود:",item.files);
-                let value=format_bytes_human(item.logical_bytes);
-                let body=w-24.0;
-                let (Some((reason_style,reason_h)),Some((path_style,path_h)),Some((count_style,count_h)),Some((value_style,value_h)))=(
-                    overview_measure(b,OverviewResultReason,reason,body),
-                    overview_measure(b,OverviewPath,&path,body),
-                    overview_measure(b,OverviewLogicalLabel,&count,body),
-                    overview_measure(b,OverviewLogicalValue,&value,body),
-                )else{
-                    y=overview_unavailable(b,x,y,w);
-                    if i==0 {b.advisory_status_bottom=Some(y-10.0);}
+                let path = path_display(&item.relative);
+                let count = format!("{} ملف • حجم منطقي مرصود:", item.files);
+                let value = format_bytes_human(item.logical_bytes);
+                let body = w - 24.0;
+                let (
+                    Some((reason_style, reason_h)),
+                    Some((path_style, path_h)),
+                    Some((count_style, count_h)),
+                    Some((value_style, value_h)),
+                ) = (
+                    overview_measure(b, OverviewResultReason, reason, body),
+                    overview_measure(b, OverviewPath, &path, body),
+                    overview_measure(b, OverviewLogicalLabel, &count, body),
+                    overview_measure(b, OverviewLogicalValue, &value, body),
+                )
+                else {
+                    y = overview_unavailable(b, x, y, w);
+                    if i == 0 {
+                        b.advisory_status_bottom = Some(y - 10.0);
+                    }
                     continue;
                 };
-                let height=reason_h+path_h+count_h+value_h+32.0;
-                let rect=Rect::new(x,y,w,height);
+                let height = reason_h + path_h + count_h + value_h + 32.0;
+                let rect = Rect::new(x, y, w, height);
                 b.card(rect);
-                let tx=x+12.0;
-                let mut ty=y+8.0;
-                for (text,style,h,color) in [
-                    (reason,reason_style,reason_h,p.ink),(path.as_str(),path_style,path_h,p.muted),
-                    (count.as_str(),count_style,count_h,p.ink),(value.as_str(),value_style,value_h,p.ink),
-                ]{
-                    overview_run(b,text,Rect::new(tx,ty,body,h),style,color);
-                    ty+=h+4.0;
+                let tx = x + 12.0;
+                let mut ty = y + 8.0;
+                for (text, style, h, color) in [
+                    (reason, reason_style, reason_h, p.ink),
+                    (path.as_str(), path_style, path_h, p.muted),
+                    (count.as_str(), count_style, count_h, p.ink),
+                    (value.as_str(), value_style, value_h, p.ink),
+                ] {
+                    overview_run(b, text, Rect::new(tx, ty, body, h), style, color);
+                    ty += h + 4.0;
                 }
                 // Observations are never selected or cleaned from this route.
-                if i==0{b.advisory_status_bottom=Some(rect.bottom());}
-                y=rect.bottom()+8.0;
+                if i == 0 {
+                    b.advisory_status_bottom = Some(rect.bottom());
+                }
+                y = rect.bottom() + 8.0;
             }
         }
-        None=>{}
+        None => {}
     }
     y
 }
