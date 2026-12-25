@@ -4834,7 +4834,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
             b.text(
-                "المصدر التلقائي: ملفات مقروءة من المستندات وسطح المكتب والصور. انقل الملف بنفسك.",
+                "ملفات مقروءة تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.",
                 right_line(39.0, 36.0),
                 13.0,
                 TextWeight::Regular,
@@ -9187,7 +9187,7 @@ mod tests {
         const NOTE: &str =
             "المحتوى الأساسي للملفات العادية بس. من غير تدفقات بيانات NTFS إضافية أو تواريخ تعديل.";
         const SOURCE: &str =
-            "المصدر التلقائي: ملفات مقروءة من المستندات وسطح المكتب والصور. انقل الملف بنفسك.";
+            "ملفات مقروءة تلقائيًا من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.appmove_target_drive = "G".into();
