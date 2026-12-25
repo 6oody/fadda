@@ -22,8 +22,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '02ee2a92120b71b1628fad6259282374ef15d4ad') { throw 'Unexpected head or parent' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '8a0e6c0fecfb0aef4ef08e4c55a74f168b3e617d') { throw 'Proof source pin mismatch' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '12b63e8e617341c5fe2f94301769d512c45ffd92') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '6d5e76b623a2fec531422cd1effc0cf4085e4313') { throw 'Proof source pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Focused fixture pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs').Trim() -cne 'd975b2aa70a5db2e4b012e169acf2e3ed04455eb') { throw 'RDP focused fixture pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/component_crx_review_regression.rs').Trim() -cne 'd525af9dfe4925b33edba058e6b9c3262a702f98') { throw 'Component CRX focused fixture pin mismatch' }
@@ -107,8 +107,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '02ee2a92120b71b1628fad6259282374ef15d4ad') { throw 'Unexpected head or parent' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '8a0e6c0fecfb0aef4ef08e4c55a74f168b3e617d') { throw 'Proof source pin mismatch' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '12b63e8e617341c5fe2f94301769d512c45ffd92') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '6d5e76b623a2fec531422cd1effc0cf4085e4313') { throw 'Proof source pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '18a662aa1fcc261845b7fdbb10af68ddf5a7019f') { throw 'Focused fixture pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs').Trim() -cne 'd975b2aa70a5db2e4b012e169acf2e3ed04455eb') { throw 'RDP focused fixture pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/component_crx_review_regression.rs').Trim() -cne 'd525af9dfe4925b33edba058e6b9c3262a702f98') { throw 'Component CRX focused fixture pin mismatch' }
