@@ -195,8 +195,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "chromium_cache_data",
         owner: "Chromium/Electron/WebView2",
         path_contains: "\\cache\\cache_data",
-        reason_ar: "كاش HTTP لتطبيقات Chromium/Electron، بيتبني تاني تلقائي",
-        reason_en: "Chromium/Electron/WebView2 HTTP Cache_Data, rebuilt automatically",
+        reason_ar: "مسار يشبه مخزن كاش HTTP (Cache_Data)؛ للمراجعة فقط. قد تحتاج إلى المحتوى بدون إنترنت أو مع باقة محدودة؛ الملكية والحاجة إلى الاحتفاظ بالمحتوى وإمكانية إعادة البناء من المصدر غير متحققة.",
+        reason_en: "HTTP Cache_Data-shaped path; review only. Cached content may be needed offline or with metered internet; ownership, retention needs, and source availability/rebuild are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -726,17 +726,18 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
     norm.contains("\\windows\\temp")
         || norm.contains("\\appdata\\local\\temp")
         || norm.contains("\\appdata\\local\\pip\\cache")
-        // Preserve the existing first-match scope. CacheStorage may support
-        // offline use or app-managed state; a matching name is not proof.
+        // Preserve existing first-match scopes. App-managed CacheStorage
+        // and HTTP Cache_Data may be needed offline or for cache-only loads;
+        // neither matching name establishes retention or source availability.
         // The cheap prefilter avoids a second match for unrelated paths.
-        || (norm.contains("\\cachestorage")
+        || ((norm.contains("\\cachestorage") || norm.contains("\\cache\\cache_data"))
             && RebuildProof::match_rule_norm(norm)
-                .is_some_and(|rule| rule.id == "cloud_app_cachestorage"))
+                .is_some_and(|rule| matches!(rule.id, "cloud_app_cachestorage" | "chromium_cache_data")))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
     rule.min_age_days > 0
-        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "cloud_app_cachestorage")
+        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "cloud_app_cachestorage" | "chromium_cache_data")
 }
 
 pub struct RebuildProof;
@@ -2727,7 +2728,12 @@ mod tests {
                 r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
             );
             let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
-            assert_eq!(tier, VerdictTier::Safe, "{path}");
+            let expected_tier = if expected_rule == "chromium_cache_data" {
+                VerdictTier::Review
+            } else {
+                VerdictTier::Safe
+            };
+            assert_eq!(tier, expected_tier, "{path}");
             assert_eq!(rule.map(|rule| rule.id), Some(expected_rule), "{path}");
         }
     }
@@ -2912,8 +2918,6 @@ mod tests {
         let nr = NetRefVerdict::default();
 
         let safe_cases = [
-            "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
-            "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
             "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
             "C:\\Users\\bodyz\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Default\\Service Worker\\ScriptCache",
             "C:\\Users\\bodyz\\AppData\\Local\\Chromium\\User Data\\Default\\Shared Dictionary\\cache",
@@ -2934,6 +2938,20 @@ mod tests {
                 VerdictTier::ProtectedOrUnknown,
                 "C: path must never receive a deletion token: {p}"
             );
+            assert!(tok.is_none());
+        }
+
+        // Existing HTTP Cache_Data lexical examples are now review-only.
+        // All original C: guard denials and non-HTTP rule controls remain.
+        for p in [
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
+            "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
+        ] {
+            let (class_tier, class_rule) = RebuildProof::classify_path_rules(Path::new(p), Some(&ai), &nr);
+            assert_eq!(class_tier, VerdictTier::Review, "{p}");
+            assert_eq!(class_rule.map(|rule| rule.id), Some("chromium_cache_data"), "{p}");
+            let (tier, tok, _) = RebuildProof::evaluate_and_mint(Path::new(p), Some(&ai), &nr);
+            assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{p}");
             assert!(tok.is_none());
         }
 

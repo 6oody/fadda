@@ -172,7 +172,7 @@ fn cache_storage_other_rules_and_existing_overlap_remain_legacy_not_proven_safe(
         (GPU,Some("chromium_gpucache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\local\d3dscache",Some("d3d_shadercache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",Some("chrome_cache"),VerdictTier::Safe),
-        (r"g:\users\fixture\appdata\roaming\code\cache\cache_data",Some("chromium_cache_data"),VerdictTier::Safe),
+        (r"g:\users\fixture\appdata\roaming\code\cache\cache_data",Some("chromium_cache_data"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\roaming\code\service worker\scriptcache",Some("chromium_sw_scriptcache"),VerdictTier::Safe),
         (r"g:\users\fixture\appdata\local\pip\cache",Some("pip_cache"),VerdictTier::Review),
         (r"g:\users\fixture\appdata\roaming\unlistedtestapp\service worker\cachestorage",None,VerdictTier::ProtectedOrUnknown),
@@ -192,7 +192,7 @@ fn cache_storage_other_rules_and_existing_overlap_remain_legacy_not_proven_safe(
     assert_eq!(matched.id,"chromium_gpucache");
     let (tier,r)=RebuildProof::classify_path_rules_fast(overlap,Some(matched),false,0,NOW,None,&default);
     assert_eq!((tier,r.map(|r|r.id)),(VerdictTier::Safe,Some("chromium_gpucache")));
-    println!("CLOUD_STORAGE_OTHER_CONTROLS exact_unchanged=9 safe_legacy_controls=5 review=1 protected=3 unresolved_earlier_rule_overlap=true overlap_is_not_disposal_proof=true");
+    println!("CLOUD_STORAGE_OTHER_CONTROLS controls=9 safe_legacy_controls=4 review=2 protected=3 http_cache_data_control_now_review=true unresolved_earlier_rule_overlap=true overlap_is_not_disposal_proof=true");
 }
 
 #[test]
