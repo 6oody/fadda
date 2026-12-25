@@ -10633,7 +10633,10 @@ mod tests {
         fn text(scene: &Scene, expected: &str, rtl: bool) -> Option<Rect> {
             scene.cmds.iter().find_map(|cmd| match cmd {
                 DrawCmd::Text {
-                    text, rect, rtl: direction, ..
+                    text,
+                    rect,
+                    rtl: direction,
+                    ..
                 } if text == expected && *direction == rtl => Some(*rect),
                 _ => None,
             })
@@ -10722,15 +10725,21 @@ mod tests {
                         .iter()
                         .find_map(|cmd| match cmd {
                             DrawCmd::Text {
-                                text, rect, rtl: true, ..
-                            } if text == observation.status_ar() && rect.y >= role.bottom() => Some(*rect),
+                                text,
+                                rect,
+                                rtl: true,
+                                ..
+                            } if text == observation.status_ar() && rect.y >= role.bottom() => {
+                                Some(*rect)
+                            }
                             _ => None,
                         })
                         .expect("exact path-only or unresolved status");
                     assert_finite(status);
                     previous_bottom = status.bottom();
                     if let Some(path) = observation.display_path() {
-                        let path_rect = text(&received, path, false).expect("exact LTR observation");
+                        let path_rect =
+                            text(&received, path, false).expect("exact LTR observation");
                         assert_finite(path_rect);
                         assert!(previous_bottom <= path_rect.y);
                         previous_bottom = path_rect.bottom();
