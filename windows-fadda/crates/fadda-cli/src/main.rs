@@ -1497,6 +1497,26 @@ impl Engine {
     }
 }
 
+// Lexical request admission only. This does not verify the selected volume
+// or grant authority to write. Never substitute the storage root.
+const ARCHIVE_TARGET_REQUIRED_AR: &str =
+    "وجهة الأرشيف مش مؤكدة. اختار قرص غير C: من القائمة. العملية ما بدأتش، ومفيش حفظ على قرص بديل.";
+const ARCHIVE_TARGET_UNSUPPORTED_AR: &str =
+    "اختيار قرص للأرشيف متاح على ويندوز فقط. العملية ما بدأتش، ومفيش حفظ على قرص بديل.";
+
+fn requested_archive_drive(request: &str, native_windows: bool) -> Result<char, String> {
+    if !native_windows {
+        return Err(ARCHIVE_TARGET_UNSUPPORTED_AR.into());
+    }
+    let [letter] = request.as_bytes() else {
+        return Err(ARCHIVE_TARGET_REQUIRED_AR.into());
+    };
+    if !letter.is_ascii_alphabetic() || letter.eq_ignore_ascii_case(&b'C') {
+        return Err(ARCHIVE_TARGET_REQUIRED_AR.into());
+    }
+    Ok(char::from(letter.to_ascii_uppercase()))
+}
+
 impl DesktopGuiBackend for Engine {
     #[cfg(windows)]
     fn observe_profile_advisory(
@@ -1714,6 +1734,7 @@ impl DesktopGuiBackend for Engine {
         &mut self,
         target_drive: &str,
     ) -> Result<fadda_mover::BackupOutcome, String> {
+        let drv = requested_archive_drive(target_drive, cfg!(windows))?;
         let folders = fadda_mover::discover_personal_folders(&self.storage);
         let sources: Vec<(String, PathBuf)> = folders
             .into_iter()
@@ -1724,15 +1745,7 @@ impl DesktopGuiBackend for Engine {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let drv = target_drive
-            .trim()
-            .trim_end_matches(&[':', '\\', '/'][..])
-            .to_ascii_uppercase();
-        let dest = if cfg!(windows) && drv.len() == 1 && drv != "C" {
-            PathBuf::from(format!(r"{drv}:\FaddaData\backups\backup_{now}.faddabak"))
-        } else {
-            fadda_mover::backups_dir(&self.storage).join(format!("backup_{now}.faddabak"))
-        };
+        let dest = PathBuf::from(format!(r"{drv}:\FaddaData\backups\backup_{now}.faddabak"));
         fadda_mover::create_backup_archive(&sources, &dest, &format!("نسخة شخصية ({now})"))
     }
 
@@ -1759,15 +1772,8 @@ impl DesktopGuiBackend for Engine {
         archive_path: &Path,
         target_drive: &str,
     ) -> Result<fadda_mover::BackupOutcome, fadda_mover::ArchiveRestoreWriteFailure> {
-        let drv = target_drive
-            .trim()
-            .trim_end_matches(&[':', '\\', '/'][..])
-            .to_ascii_uppercase();
-        let dest_dir = if cfg!(windows) && drv.len() == 1 && drv != "C" {
-            PathBuf::from(format!(r"{drv}:\FaddaRestored"))
-        } else {
-            self.storage.root.join("restored")
-        };
+        let drv = requested_archive_drive(target_drive, cfg!(windows))?;
+        let dest_dir = PathBuf::from(format!(r"{drv}:\FaddaRestored"));
         fadda_mover::restore_backup_archive_with_write_prefix(archive_path, &dest_dir)
     }
 
@@ -2364,6 +2370,97 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_target_request_refuses_invalid_or_c_without_default() {
+        for request in [
+            "",
+            " ",
+            "C",
+            "c",
+            "C:",
+            "c:\\",
+            "G:",
+            "G:\\",
+            "G/",
+            " G",
+            "G ",
+            "\tG",
+            "G\n",
+            "GG",
+            "G:\\folder",
+            "relative",
+            "1",
+            "?",
+            "É",
+            "٣",
+            "Ｇ",
+            "\0",
+            "G\0",
+            "\\\\server\\share",
+            "\\\\?\\G:\\",
+            "\u{00a0}",
+        ] {
+            assert_eq!(
+                requested_archive_drive(request, true).unwrap_err(),
+                ARCHIVE_TARGET_REQUIRED_AR,
+                "{request:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_target_request_preserves_only_explicit_non_c_letter() {
+        for letter in b'A'..=b'Z' {
+            for byte in [letter, letter.to_ascii_lowercase()] {
+                let request = char::from(byte).to_string();
+                let actual = requested_archive_drive(&request, true);
+                if letter == b'C' {
+                    assert_eq!(actual.unwrap_err(), ARCHIVE_TARGET_REQUIRED_AR);
+                } else {
+                    assert_eq!(actual.unwrap(), char::from(letter));
+                }
+                assert_eq!(
+                    requested_archive_drive(&request, false).unwrap_err(),
+                    ARCHIVE_TARGET_UNSUPPORTED_AR
+                );
+            }
+        }
+        assert_eq!(
+            requested_archive_drive("", false).unwrap_err(),
+            ARCHIVE_TARGET_UNSUPPORTED_AR
+        );
+    }
+
+    #[test]
+    fn archive_target_refusal_is_an_uncounted_restore_error() {
+        // The same conversion used by the native backend, without calling any
+        // Engine, storage resolver, archive operation, or path API.
+        fn inert_restore_gate(
+            request: &str,
+            windows: bool,
+        ) -> Result<char, fadda_mover::ArchiveRestoreWriteFailure> {
+            let drive = requested_archive_drive(request, windows)?;
+            Ok(drive)
+        }
+
+        for (request, windows, expected) in [
+            ("C", true, ARCHIVE_TARGET_REQUIRED_AR),
+            ("", true, ARCHIVE_TARGET_REQUIRED_AR),
+            ("G:", true, ARCHIVE_TARGET_REQUIRED_AR),
+            ("G", false, ARCHIVE_TARGET_UNSUPPORTED_AR),
+        ] {
+            let failure = inert_restore_gate(request, windows).unwrap_err();
+            let (error, prefix, evidence) = failure.into_native_parts();
+            assert!(matches!(
+                error,
+                fadda_mover::ArchiveRestoreError::Other(ref message) if message == expected
+            ));
+            assert!(prefix.is_none());
+            assert!(evidence.is_none());
+        }
+        assert_eq!(inert_restore_gate("H", true).unwrap(), 'H');
+    }
 
     #[test]
     fn unknown_candidate_projection_refuses_stale_manual_file_selection() {
