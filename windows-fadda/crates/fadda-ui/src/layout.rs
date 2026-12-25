@@ -6392,6 +6392,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     fadda_undelete::PayloadLocation::CarvedSpan { .. }
                 )
         });
+    let scoped_report = state.scoped_undelete_report();
     if let Some(ref status) = state.undelete_status {
         if let Some(details) = state.visible_recovery_save_details() {
             let summary_h = (status.text.lines().count() as f32 * 18.0 + 8.0).max(42.0);
@@ -6414,13 +6415,45 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
             }
+        } else if status.tone == StatusTone::Error
+            && scoped_report.is_none()
+            && !state.undelete_busy()
+        {
+            let summary = StatusBanner {
+                tone: StatusTone::Error,
+                text: "نتائج الفحص مش متاحة.".into(),
+            };
+            b.status_banner(Rect::new(x, y, w, 42.0), &summary);
+            y += 54.0;
+            y = build_recovery_receipt_detail(
+                b,
+                x,
+                y,
+                w,
+                "سبب تعذّر عرض النتائج",
+                &status.text,
+                true,
+            );
         } else {
             b.status_banner(Rect::new(x, y, w, 42.0), status);
             y += 54.0;
         }
     }
 
-    let scoped_report = state.scoped_undelete_report();
+    // Show the producer's scope verbatim for every current idle result, even
+    // when no file is visible. QuickMft is also used by the FAT first-root
+    // fallback, so neither the scan enum nor a row count proves full coverage.
+    if let Some(report) = scoped_report.filter(|report| {
+        !state.undelete_busy()
+            && !state
+                .undelete_status
+                .as_ref()
+                .is_some_and(|status| status.tone == StatusTone::Error)
+            && !report.scope_note_ar.trim().is_empty()
+    }) {
+        y = build_recovery_receipt_detail(b, x, y, w, "نطاق الفحص", &report.scope_note_ar, true);
+    }
+
     // Category filter bar (Images / Documents / Video / Audio / Archives)
     if scoped_report.is_some() {
         let fbar = Rect::new(x, y, w, 44.0);
@@ -13663,6 +13696,143 @@ mod tests {
             assert!(state.scoped_undelete_report().is_none());
             assert!(state.undelete_entries_to_recover().is_empty());
         }
+    }
+
+    #[test]
+    fn recovery_current_idle_fat_scope_is_visible_even_when_empty() {
+        use crate::state::WorkerEvent;
+        for report in fat_name_consumer_fixture::residual_name_reports() {
+            assert!(report.scope_note_ar.contains("أول كلاستر"));
+            assert!(report.scope_note_ar.contains("اكتمال الفحص مش مؤكد"));
+            for shape in 0..3 {
+                let mut fixture = report.clone();
+                fixture
+                    .files
+                    .retain(|entry| entry.recoverability != Recoverability::Unrecoverable);
+                if shape != 0 {
+                    fixture.files.clear();
+                    fixture.recoverable_count = 0;
+                    if shape == 2 {
+                        fixture.unrecoverable_count = 0;
+                    }
+                }
+                let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.set_undelete_source_drive(fixture.drive_letter.clone());
+                state.undelete_activity = Some(UndeleteActivity::Scan {
+                    source_drive: fixture.drive_letter.clone(),
+                });
+                state.apply_event(WorkerEvent::UndeleteScanned(Ok(fixture)));
+                assert!(state.scoped_undelete_report().is_some());
+                for width in [640.0, 820.0, 1060.0] {
+                    state.set_current_scroll(0.0);
+                    let top = build_scene(&state, width, 460.0, None, None);
+                    let scope_rect = |scene: &Scene| {
+                        scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                rtl: true,
+                                wrap: true,
+                                ..
+                            } if text == &report.scope_note_ar => Some(*rect),
+                            _ => None,
+                        })
+                    };
+                    let rect = scope_rect(&top).expect("bounded current report scope missing");
+                    state.set_current_scroll(
+                        (rect.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll),
+                    );
+                    let shown = build_scene(&state, width, 460.0, None, None);
+                    let caption = scope_rect(&shown).unwrap();
+                    assert_eq!(shown.content_viewport.intersect(caption), Some(caption));
+                    if shape != 0 {
+                        assert!(!shown.hits.iter().any(|hit| matches!(
+                            hit.action,
+                            UiAction::ToggleUndeleteSelect(_)
+                                | UiAction::ToggleUndeleteSelectAll
+                                | UiAction::RunUndeleteRecover
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_scope_stays_hidden_for_pending_stale_or_error_reports() {
+        for report in fat_name_consumer_fixture::residual_name_reports() {
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            state.tab = ActiveTab::Undelete;
+            state.undelete_subtab = UndeleteSubTab::Recovery;
+            state.set_undelete_source_drive(report.drive_letter.clone());
+            state.undelete_report = Some(report.clone());
+            let hidden = |state: &AppState| {
+                let scene = build_scene(state, 640.0, 1200.0, None, None);
+                assert!(!scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == &report.scope_note_ar
+                )));
+            };
+            state.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: report.drive_letter.clone(),
+            });
+            hidden(&state);
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: PathBuf::from(r"G:\Synthetic"),
+            });
+            hidden(&state);
+            state.undelete_activity = None;
+            state.undelete_source_drive = "Z".into();
+            hidden(&state);
+            state.undelete_source_drive = report.drive_letter.clone();
+            state.undelete_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "synthetic unavailable".into(),
+            });
+            hidden(&state);
+        }
+    }
+
+    #[test]
+    fn recovery_scan_error_shows_wrapped_full_detail_without_any_review() {
+        use crate::state::WorkerEvent;
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        let report = fat_name_consumer_fixture::residual_name_reports()[0].clone();
+        state.set_undelete_source_drive(report.drive_letter.clone());
+        state.undelete_report = Some(report.clone());
+        state.toggle_visible_undelete_entries();
+        let detail =
+            "الكلاستر الأول من الدليل الجذري غير موجود بالكامل في الجزء المقروء؛ لم يُفحص الدليل. "
+                .repeat(3)
+                .trim()
+                .to_owned();
+        state.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: report.drive_letter.clone(),
+        });
+        state.apply_event(WorkerEvent::UndeleteScanned(Err(detail.clone())));
+        assert!(state.scoped_undelete_report().is_none());
+        assert!(state.undelete_entries_to_recover().is_empty());
+        let scene = build_scene(&state, 640.0, 1400.0, None, None);
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "نتائج الفحص مش متاحة."
+        )));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, rect, rtl: true, wrap: true, .. }
+                if text == &path_display(&detail) && rect.h > 34.0
+        )));
+        assert!(!scene.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == &report.scope_note_ar
+        )));
+        assert!(!scene.hits.iter().any(|hit| matches!(
+            hit.action,
+            UiAction::ToggleUndeleteSelect(_)
+                | UiAction::ToggleUndeletePreview(_)
+                | UiAction::ToggleUndeleteSelectAll
+                | UiAction::RunUndeleteRecover
+        )));
     }
 
     #[test]

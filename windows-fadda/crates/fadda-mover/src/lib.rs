@@ -24,6 +24,7 @@ pub mod lan;
 pub mod profile_handoff;
 pub mod rescue;
 pub mod usage;
+mod winget_review;
 
 pub use backup::{
     backups_dir, create_backup_archive, inspect_backup_archive, list_backups,
@@ -45,6 +46,14 @@ pub use rescue::{
     OfflineProfileEntry, RescueOutcome, RESCUE_DESTINATION_ROOT,
 };
 pub use usage::AppUsageStatus;
+pub use winget_review::{
+    review_winget_export_bytes, review_winget_offline_availability, WinGetDeclaredChannel,
+    WinGetDeclaredScope, WinGetDeclaredSource, WinGetDeclaredVersion, WinGetExportSchema,
+    WinGetLocalAvailabilityDeclaration, WinGetNextReview, WinGetOfflineNextReview,
+    WinGetOfflineObservation, WinGetPackageReview, WinGetReviewError, WinGetReviewEvidence,
+    WinGetReviewPlan, WinGetTargetReviewContext, WinGetWarningDeclaration,
+    MAX_WINGET_EXPORT_REVIEW_BYTES,
+};
 
 use fadda_core::{drives::get_free_bytes_for_path, storage::write_guard, AuditLog, StorageRoot};
 use std::ffi::OsString;

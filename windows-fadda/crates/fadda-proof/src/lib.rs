@@ -11,6 +11,9 @@ use fadda_guard::{normalize_path_lower, HardGuard};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+mod firefox_review_regression;
+
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
@@ -345,8 +348,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "firefox_cache2",
         owner: "Mozilla Firefox",
         path_contains: "\\mozilla\\firefox\\profiles\\",
-        reason_ar: "كاش فايرفوكس، بيتبني تاني تلقائي",
-        reason_en: "Firefox cache2 entries, rebuilt automatically",
+        reason_ar: "مسار كاش فايرفوكس؛ للمراجعة فقط. الملكية وحالة الاستخدام والحاجة إلى الاحتفاظ بالمحتوى وإمكانية إعادة البناء بدون إنترنت غير متحققة.",
+        reason_en: "Firefox cache2-shaped path; review only. Ownership, activity, retention needs, and offline regenerability are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -663,8 +666,8 @@ pub struct SystemDirSizes {
     pub system_volume_info: u64,
 }
 
-/// V1 matches the conventional Windows local-profile cache root only.
-/// Do not grant proof to redirected, packaged, roaming, or nested lookalikes.
+/// V1 identifies the conventional Windows local-profile cache root for review only.
+/// Do not match redirected, packaged, roaming, or nested lookalikes.
 fn firefox_cache2_exact_path_v1(norm: &str) -> bool {
     let mut parts = norm.split('\\');
     let Some(drive) = parts.next().map(str::as_bytes) else {
@@ -715,10 +718,15 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
     norm.contains("\\windows\\temp")
         || norm.contains("\\appdata\\local\\temp")
         || norm.contains("\\appdata\\local\\pip\\cache")
+        // Firefox entry metadata can remain stale across cache hits; a local
+        // root/name cannot establish current activity, retention or rebuild.
+        // This exact scope also refuses stale or mismatched prematched rules.
+        || (norm.ends_with("\\cache2") && firefox_cache2_exact_path_v1(norm))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
-    rule.min_age_days > 0 || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache")
+    rule.min_age_days > 0
+        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "firefox_cache2")
 }
 
 pub struct RebuildProof;
@@ -1284,7 +1292,7 @@ mod tests {
     #[test]
     fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
         let positive_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
         )
         .unwrap();
         let tag = RebuildEvidence::CacheDirTag([42; 32]);
@@ -1741,10 +1749,11 @@ mod tests {
         );
         assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
         // Same calibration labels, intentional narrower policy: a standalone
-        // marker and pip downloads no longer count as Safe.
+        // marker, pip downloads, and unverified Firefox retention/rebuild
+        // no longer count as Safe. All original truth labels remain frozen.
         assert_eq!(
             matrix[1],
-            [4, 2, 0, 2],
+            [3, 3, 0, 2],
             "calibration safety regression under stricter evidence policy"
         );
     }
@@ -1757,7 +1766,7 @@ mod tests {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let control = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
         )
         .unwrap();
         let tag = RebuildEvidence::CacheDirTag([17; 32]);
@@ -1819,7 +1828,7 @@ mod tests {
             || panic!("tag-only evidence must not read tag"),
         ));
         let control_norm =
-            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2";
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache";
         let (tier, matched) = RebuildProof::classify_path_rules_fast(
             control_norm,
             Some(control),
@@ -1830,7 +1839,7 @@ mod tests {
             &net,
         );
         assert_eq!(tier, VerdictTier::Safe);
-        assert_eq!(matched.map(|r| r.id), Some("firefox_cache2"));
+        assert_eq!(matched.map(|r| r.id), Some("chromium_gpucache"));
         assert!(RebuildEvidence::Rule(control).matches_current_at(
             control_norm,
             || true,
@@ -2457,7 +2466,7 @@ mod tests {
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let unrelated = r"g:\users\fixture\appdata\local\other\cache";
         let other_rule = RebuildProof::match_rule_norm(
-            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
         )
         .expect("unrelated rule control");
         for path in [
@@ -2536,7 +2545,8 @@ mod tests {
             r"C:\Users\Alice\AppData\Local\Mozilla\Firefox\Profiles\abcd1234.default-release\cache2",
         );
         let (tier, rule) = RebuildProof::classify_path_rules(actual, None, &netref);
-        assert_eq!(tier, VerdictTier::Safe);
+        // Historical selector retained; this matches a review scope, not proof.
+        assert_eq!(tier, VerdictTier::Review);
         assert_eq!(rule.map(|r| r.id), Some("firefox_cache2"));
 
         for lookalike in [
@@ -2558,7 +2568,7 @@ mod tests {
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
         let mint = RebuildProof::match_rule_norm(
-            r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2",
+            r"g:\users\alice\appdata\local\d3dscache",
         )
         .unwrap();
         let changed = RebuildProof::match_rule_norm(
