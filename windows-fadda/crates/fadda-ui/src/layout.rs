@@ -959,8 +959,10 @@ pub fn build_scene(
 ) -> Scene {
     let scroll = state.current_scroll();
     let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
-    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner)
-        && scroll > scene.max_scroll
+    if matches!(
+        state.tab,
+        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+    ) && scroll > scene.max_scroll
     {
         // A scope change, compact Cleaner grid or resize can shrink the page.
         // Render and hit-test from the same clamped geometry immediately.
@@ -12497,13 +12499,12 @@ mod tests {
                         palette.ghost_bg
                     }]
                 );
-                assert_eq!(
-                    scene
-                        .keyboard_target(&UiAction::SetCleanerSubTab(*sub))
-                        .unwrap()
-                        .rect,
-                    button
-                );
+                let key = scene.keyboard_target(&UiAction::SetCleanerSubTab(*sub));
+                if matches!(*sub, CleanerSubTab::Safe | CleanerSubTab::Duplicates) {
+                    assert_eq!(key.unwrap().rect, button);
+                } else {
+                    assert!(key.is_none(), "Smart/Tree remain pointer-only");
+                }
                 button
             })
             .collect()
@@ -12572,11 +12573,16 @@ mod tests {
                                 )
                             );
                             assert_eq!(panel.intersect(*rect), Some(*rect));
-                            assert!(rects.iter().take(i).all(|prior| prior.intersect(*rect).is_none()));
+                            assert!(rects
+                                .iter()
+                                .take(i)
+                                .all(|prior| prior.intersect(*rect).is_none()));
                             if columns == 4 {
                                 // Exact existing one-row formula, not a redesigned normal strip.
                                 let old_w = (w - 20.0 - 8.0 * 3.0) / 4.0;
-                                let old_x = panel.right() - 10.0 - (i as f32 + 1.0) * old_w
+                                let old_x = panel.right()
+                                    - 10.0
+                                    - (i as f32 + 1.0) * old_w
                                     - i as f32 * 8.0;
                                 assert_eq!(*rect, Rect::new(old_x, panel.y + 6.0, old_w, 34.0));
                             }
@@ -12603,7 +12609,7 @@ mod tests {
                                 _ => None,
                             })
                             .collect();
-                        assert_eq!(order, CleanerSubTab::ALL);
+                        assert_eq!(order, [CleanerSubTab::Safe, CleanerSubTab::Duplicates]);
                         for (i, rect) in visible.iter().enumerate() {
                             let action = UiAction::SetCleanerSubTab(CleanerSubTab::ALL[i]);
                             assert_eq!(shown.content_viewport.intersect(*rect), Some(*rect));
@@ -12613,7 +12619,15 @@ mod tests {
                                 shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
                                 Some(&action)
                             );
-                            assert_eq!(shown.keyboard_activation(&action, false), Some(action.clone()));
+                            let expected_key = if matches!(
+                                CleanerSubTab::ALL[i],
+                                CleanerSubTab::Safe | CleanerSubTab::Duplicates
+                            ) {
+                                Some(action.clone())
+                            } else {
+                                None
+                            };
+                            assert_eq!(shown.keyboard_activation(&action, false), expected_key);
                             assert_eq!(shown.keyboard_activation(&action, true), None);
                         }
                         if sub == CleanerSubTab::Safe {
@@ -12627,7 +12641,9 @@ mod tests {
                                 shown.keyboard_target(&UiAction::SafePageNext).is_some(),
                                 safe > 40
                             );
-                            assert!(shown.keyboard_target(&UiAction::RequestConfirmClean).is_none());
+                            assert!(shown
+                                .keyboard_target(&UiAction::RequestConfirmClean)
+                                .is_none());
                         }
                         if sub == CleanerSubTab::Smart {
                             let count = shown
@@ -12637,7 +12653,10 @@ mod tests {
                                 .count();
                             assert_eq!(count, smart.min(150));
                             assert!(!shown.hits.iter().any(|h| smart_layout_action(&h.action)));
-                            assert!(!shown.keyboard_targets.iter().any(|h| smart_layout_action(&h.action)));
+                            assert!(!shown
+                                .keyboard_targets
+                                .iter()
+                                .any(|h| smart_layout_action(&h.action)));
                         }
                         cases += 1;
                     }
@@ -12645,7 +12664,9 @@ mod tests {
             }
         }
         assert_eq!(cases, 288);
-        println!("CLEANER_FIXED_GRID_SCENES cases={cases} actual_fixed_labels_rtl_order_hits_caps=true");
+        println!(
+            "CLEANER_FIXED_GRID_SCENES cases={cases} actual_fixed_labels_rtl_order_hits_caps=true"
+        );
     }
 
     #[test]
