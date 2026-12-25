@@ -1,0 +1,81 @@
+name: Stage 10 guarded path superscript device names (isolated pure QA)
+on:
+  push:
+    branches: [dot/fadda-stage10-superscript-device-guard-20261225]
+    paths: [.github/workflows/fadda-stage10-superscript-device-guard.yml]
+permissions:
+  contents: read
+jobs:
+  lexical-only:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify isolated hosted source and exact parents
+        id: admission
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-stage10-superscript-device-guard-20261225' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected branch or snapshot' }
+          if ((git rev-parse HEAD^).Trim() -cne 'dca806769e02f9f7a4cecca5710179ccac397700' -or (git rev-parse HEAD^^).Trim() -cne '1a6cdd17368227d9809c1e04f82bc03087b2897f') { throw 'Unexpected product/base parents' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Guard source pin mismatch' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac' -or (git rev-parse 'HEAD^^:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne '69892cc2917ffc48bf8b9e6ac51104f518b4772c') { throw 'Guard source ancestry mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lock changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/lib.rs').Trim() -cne 'f54a0c1ff77b4dd361c660779d03516068b9e4f8' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/storage.rs').Trim() -cne 'ec66cd30d1fe433a7e690985fd487c610be0804e') { throw 'Module registration changed' }
+          $files = @(git diff --name-only HEAD^^ HEAD | Sort-Object)
+          $expect = @('.github/workflows/fadda-stage10-superscript-device-guard.yml', 'windows-fadda/crates/fadda-core/src/write_guard.rs') | Sort-Object
+          if (($files -join "`n") -cne ($expect -join "`n")) { throw 'Unexpected changed-path scope' }
+          Write-Output 'EXACT_PRODUCT_AND_SCOPE_OK'
+      - name: Use official pinned Rust toolchain
+        id: toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact committed formatting
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting gate failed on exact SHA' }
+      - name: Locked native core compile
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo check --locked -p fadda-core --lib --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native core compile failed' }
+      - name: Strict locked core lint
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo clippy --locked -p fadda-core --lib --tests --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict core lint failed' }
+      - name: Only three exact pure lexical tests
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          $selectors = @(
+            'storage::write_guard::tests::superscript_dos_devices_are_refused_in_every_path_component',
+            'storage::write_guard::tests::superscript_dos_device_gate_preserves_other_exact_unicode_names',
+            'storage::write_guard::tests::rejects_other_volumes_and_ambiguous_names'
+          )
+          $failures = [System.Collections.Generic.List[string]]::new()
+          foreach ($name in $selectors) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = & cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $txt = $out -join "`n"
+            if ($code -ne 0 -or $txt -notmatch 'running 1 test' -or $txt -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored' -or -not $txt.Contains("test $name ... ok")) {
+              $failures.Add($name)
+            } else {
+              Write-Output "NAMED_TEST_PASS $name"
+            }
+          }
+          if ($failures.Count -ne 0) { throw ("Failed exact pure selector(s): " + ($failures -join ', ')) }
+          Write-Output 'PURE_SELECTORS_VERIFIED=3'
