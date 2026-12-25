@@ -105,8 +105,12 @@ fn complete_root_cluster(volume: &[u8], start: usize, cluster_size: u64) -> Resu
     if len < 32 || (len & 31) != 0 {
         return Err(ROOT_RANGE_INVALID.into());
     }
-    let end = start.checked_add(len).ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
-    volume.get(start..end).ok_or_else(|| ROOT_PREFIX_INCOMPLETE.to_owned())
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
+    volume
+        .get(start..end)
+        .ok_or_else(|| ROOT_PREFIX_INCOMPLETE.to_owned())
 }
 
 /// Scans an in-memory or slice-backed FAT32 image for deleted (`0xE5`) files in the root cluster.
@@ -140,7 +144,8 @@ pub fn scan_fat32_image(
         return Err("ترويسة FAT32 تالفة أو غير مدعومة؛ لم يُفحص الدليل الجذري.".into());
     }
     let cluster_size = bytes_per_sector * sectors_per_cluster;
-    let first_data_sector = num_fats.checked_mul(sectors_per_fat)
+    let first_data_sector = num_fats
+        .checked_mul(sectors_per_fat)
         .and_then(|fat_sectors| reserved_sectors.checked_add(fat_sectors))
         .ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
     let cluster_to_offset = |c: u64| -> Option<usize> {
@@ -245,7 +250,8 @@ pub fn scan_fat32_image(
         partial_count: 0,
         unrecoverable_count: files.len().saturating_sub(recoverable_count),
         files,
-        scope_note_ar: "فحص FAT32 محدود بأول كلاستر من الدليل الجذري؛ قراءة فقط، اكتمال الفحص مش مؤكد.".into(),
+        scope_note_ar:
+            "فحص FAT32 محدود بأول كلاستر من الدليل الجذري؛ قراءة فقط، اكتمال الفحص مش مؤكد.".into(),
     })
 }
 
@@ -437,7 +443,8 @@ pub fn scan_exfat_image(
         partial_count: 0,
         unrecoverable_count: files.len().saturating_sub(recoverable_count),
         files,
-        scope_note_ar: "فحص exFAT محدود بأول كلاستر من الدليل الجذري؛ قراءة فقط، اكتمال الفحص مش مؤكد.".into(),
+        scope_note_ar:
+            "فحص exFAT محدود بأول كلاستر من الدليل الجذري؛ قراءة فقط، اكتمال الفحص مش مؤكد.".into(),
     })
 }
 
@@ -822,7 +829,10 @@ mod tests {
     fn fat32_root_beyond_read_prefix_is_error_not_panic() {
         let volume = root_prefix_for_bounds(false, 512);
         let result = std::panic::catch_unwind(|| scan_fat32_image("X", &volume, 10));
-        assert!(matches!(result, Ok(Err(_))), "FAT32 root outside prefix must return Error");
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "FAT32 root outside prefix must return Error"
+        );
     }
 
     #[test]
@@ -830,7 +840,10 @@ mod tests {
         for len in [1024usize, 1056, 1535] {
             let volume = root_prefix_for_bounds(false, len);
             let result = std::panic::catch_unwind(|| scan_fat32_image("X", &volume, 10));
-            assert!(matches!(result, Ok(Err(_))), "FAT32 incomplete root must return Error");
+            assert!(
+                matches!(result, Ok(Err(_))),
+                "FAT32 incomplete root must return Error"
+            );
         }
     }
 
@@ -838,7 +851,10 @@ mod tests {
     fn exfat_root_beyond_read_prefix_is_error_not_panic() {
         let volume = root_prefix_for_bounds(true, 512);
         let result = std::panic::catch_unwind(|| scan_exfat_image("X", &volume, 10));
-        assert!(matches!(result, Ok(Err(_))), "exFAT root outside prefix must return Error");
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "exFAT root outside prefix must return Error"
+        );
     }
 
     #[test]
@@ -846,7 +862,10 @@ mod tests {
         for len in [1024usize, 1056, 1535] {
             let volume = root_prefix_for_bounds(true, len);
             let result = std::panic::catch_unwind(|| scan_exfat_image("X", &volume, 10));
-            assert!(matches!(result, Ok(Err(_))), "exFAT incomplete root must return Error");
+            assert!(
+                matches!(result, Ok(Err(_))),
+                "exFAT incomplete root must return Error"
+            );
         }
     }
 
@@ -869,7 +888,10 @@ mod tests {
             volume[36..40].copy_from_slice(&fat_size.to_le_bytes());
             volume[44..48].copy_from_slice(&root.to_le_bytes());
             let result = std::panic::catch_unwind(|| scan_fat32_image("X", &volume, 10));
-            assert!(matches!(result, Ok(Err(_))), "FAT32 unsupported geometry must return Error");
+            assert!(
+                matches!(result, Ok(Err(_))),
+                "FAT32 unsupported geometry must return Error"
+            );
         }
     }
 
@@ -890,7 +912,10 @@ mod tests {
             volume[108] = bps_shift;
             volume[109] = spc_shift;
             let result = std::panic::catch_unwind(|| scan_exfat_image("X", &volume, 10));
-            assert!(matches!(result, Ok(Err(_))), "exFAT unsupported geometry must return Error");
+            assert!(
+                matches!(result, Ok(Err(_))),
+                "exFAT unsupported geometry must return Error"
+            );
         }
     }
 
@@ -898,9 +923,17 @@ mod tests {
     fn complete_first_root_cluster_remains_valid_bounded_observation() {
         for exfat in [false, true] {
             let volume = root_prefix_for_bounds(exfat, 1536);
-            let report = if exfat { scan_exfat_image("X", &volume, 10) } else { scan_fat32_image("X", &volume, 10) }.unwrap();
+            let report = if exfat {
+                scan_exfat_image("X", &volume, 10)
+            } else {
+                scan_fat32_image("X", &volume, 10)
+            }
+            .unwrap();
             assert!(report.files.is_empty());
-            assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 0));
+            assert_eq!(
+                (report.recoverable_count, report.unrecoverable_count),
+                (0, 0)
+            );
             assert!(report.scope_note_ar.contains("أول كلاستر"));
             assert!(report.scope_note_ar.contains("اكتمال الفحص مش مؤكد"));
             // Empty bounded observation is not full filesystem completeness.
@@ -910,12 +943,27 @@ mod tests {
     #[test]
     fn root_cluster_range_uses_checked_length_end_and_full_slice() {
         let volume = root_prefix_for_bounds(false, 1536);
-        assert_eq!(complete_root_cluster(&volume, 1024, 512).unwrap().len(), 512);
-        for (start, size) in [(usize::MAX - 255, 512u64), (1024, 0), (1024, 31), (1024, 33), (1024, u64::MAX - 31)] {
-            assert_eq!(complete_root_cluster(&volume, start, size).unwrap_err(), ROOT_RANGE_INVALID);
+        assert_eq!(
+            complete_root_cluster(&volume, 1024, 512).unwrap().len(),
+            512
+        );
+        for (start, size) in [
+            (usize::MAX - 255, 512u64),
+            (1024, 0),
+            (1024, 31),
+            (1024, 33),
+            (1024, u64::MAX - 31),
+        ] {
+            assert_eq!(
+                complete_root_cluster(&volume, start, size).unwrap_err(),
+                ROOT_RANGE_INVALID
+            );
         }
         for (start, size) in [(1536usize, 512u64), (1537, 512), (1024, 1024)] {
-            assert_eq!(complete_root_cluster(&volume, start, size).unwrap_err(), ROOT_PREFIX_INCOMPLETE);
+            assert_eq!(
+                complete_root_cluster(&volume, start, size).unwrap_err(),
+                ROOT_PREFIX_INCOMPLETE
+            );
         }
     }
 

@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Exact baseline and narrow scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'eb2e476230df03120b77bb48842b03c2900a1d2f' -or (git rev-parse HEAD^^).Trim() -cne 'bb3b74afa0565e10c7c88b671725e166bada6826' -or (git rev-parse HEAD^^^).Trim() -cne '9b299ed68a85c3707c53bc21632fa846be01f0df') {throw 'Exact baseline parent required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '155d9b1992ff4d929af96003d7302b429f38e29a' -or (git rev-parse HEAD^^).Trim() -cne 'eb2e476230df03120b77bb48842b03c2900a1d2f' -or (git rev-parse HEAD^^^).Trim() -cne 'bb3b74afa0565e10c7c88b671725e166bada6826' -or (git rev-parse HEAD^^^^).Trim() -cne '9b299ed68a85c3707c53bc21632fa846be01f0df') {throw 'Exact baseline parent required'}
           $allowed=@('windows-fadda/crates/fadda-undelete/src/fat.rs','.github/workflows/fat-root-bounds-review.yml','docs/wayfinder/fat-root-bounds-review.md')
-          $changed=@(git diff --name-only HEAD^^^ HEAD)
+          $changed=@(git diff --name-only HEAD^^^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source scope'}}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '98620accc37cb6da524bb0f22824bde1e2b11592') {throw 'High-level library changed'}
