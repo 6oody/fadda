@@ -1,0 +1,408 @@
+name: Owned V8 one-script code cache review witness
+on:
+  push:
+    branches: [dot/fadda-owned-v8-codecache-witness-20261225]
+permissions:
+  contents: read
+jobs:
+  owned-v8:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated QA snapshot and owned fixture runtime
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'GitHub hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '72f3d06d37b61dd72a4ac1f6c6323b47a6cd5034') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '13d6ccc9156250358a62d0665b46d78e8e75a632') { throw 'Product proof source pin mismatch' }
+          $changes = @(git diff-tree --no-commit-id --name-only -r HEAD)
+          if ($changes.Count -ne 1 -or $changes[0] -cne '.github/workflows/fadda-owned-v8-codecache-witness.yml') { throw 'Only the isolated witness workflow may change' }
+          if ([string]::IsNullOrWhiteSpace($env:RUNNER_TOOL_CACHE) -or [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { throw 'Hosted tool cache/temp unavailable' }
+          $node = Join-Path $env:RUNNER_TOOL_CACHE 'node/24.24.0/x64/node.exe'
+          if (-not (Test-Path -LiteralPath $node -PathType Leaf)) { throw 'Exact installed Node 24.24.0 unavailable; no install attempted' }
+          $nodeItem = Get-Item -LiteralPath $node -Force
+          if ($nodeItem.PSIsContainer -or ($nodeItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $nodeItem.Length -le 0 -or $nodeItem.Length -gt 268435456) { throw 'Ordinary bounded installed executable required' }
+          $exeSha = (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant()
+          $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+          $root = Join-Path $temp ('fadda-v8-fixture-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $root) { throw 'Fresh owned fixture required' }
+          [IO.Directory]::CreateDirectory($root) | Out-Null
+          $harnessPath = Join-Path $root 'witness.cjs'
+          $harness = @'
+          'use strict';
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const vm = require('node:vm');
+          const v8 = require('node:v8');
+          const { spawnSync } = require('node:child_process');
+          const assert = require('node:assert/strict');
+          const SOURCE = "(() => { function sum(n) { let s = 0; for (let i = 1; i <= n; i++) s += i; return s; } return sum(64); })()";
+          const SOURCE_SHA = 'b6c07e38a3232c0e6b6ca938a4df99a21d738f0848c0797b7a6d0490ea94cce7';
+          const ORACLE = 2080, MAX_CACHE = 65536, MAX_NOTE = 32768;
+          const ENV_KEYS = ['SystemRoot', 'WINDIR', 'RUNNER_TOOL_CACHE', 'RUNNER_TEMP',
+            'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'RUNNER_ARCH', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'];
+          const FORBIDDEN_ENV = ['NODE_OPTIONS', 'NODE_PATH', 'NODE_V8_COVERAGE',
+            'NODE_COMPILE_CACHE', 'NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_REDIRECT_WARNINGS'];
+          const sha = data => crypto.createHash('sha256').update(data).digest('hex');
+          const now = () => process.hrtime.bigint();
+          const elapsedNs = t => Number(now() - t);
+          const eqPath = (a,b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+          const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+          const canonical = p => fs.realpathSync.native(p);
+          function regular(p, limit) {
+            const st = fs.lstatSync(p);
+            assert(st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= limit,
+              'expected bounded ordinary owned file or pinned executable');
+            return st.size;
+          }
+          function readBounded(p, limit) {
+            const n = regular(p, limit);
+            const b = fs.readFileSync(p);
+            assert.equal(b.length,n);
+            return b;
+          }
+          function hashExe(p) {
+            const size = regular(p, 256 * 1024 * 1024);
+            const f = fs.openSync(p,'r');
+            const h = crypto.createHash('sha256');
+            const buf = Buffer.alloc(65536);
+            let total = 0;
+            try {
+              for (;;) {
+                const n = fs.readSync(f,buf,0,buf.length,null);
+                if (!n) break;
+                total += n;
+                assert(total <= size);
+                h.update(buf.subarray(0,n));
+              }
+            } finally {
+              fs.closeSync(f);
+            }
+            assert.equal(total,size);
+            return h.digest('hex');
+          }
+          function checkedDir(p) {
+            const st = fs.lstatSync(p);
+            assert(st.isDirectory() && !st.isSymbolicLink());
+            assert(eqPath(canonical(p), p), 'ordinary canonical directory required');
+            return p;
+          }
+          function scope() {
+            assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+            assert.equal(process.env.RUNNER_OS,'Windows');
+            assert.equal(process.env.RUNNER_ARCH,'X64');
+            const temp = canonical(process.env.RUNNER_TEMP);
+            const root = checkedDir(path.dirname(process.argv[1]));
+            assert(eqPath(path.dirname(root), temp));
+            assert(/^fadda-v8-fixture-[a-f0-9]{32}$/.test(path.basename(root)));
+            assert(eqPath(canonical(process.argv[1]), path.join(root,'witness.cjs')));
+            return root;
+          }
+          function runtime() {
+            assert.equal(process.version,'v24.24.0');
+            assert.equal(process.platform,'win32');
+            assert.equal(process.arch,'x64');
+            assert.deepEqual(process.execArgv,[]);
+            for (const name of FORBIDDEN_ENV) assert(!Object.hasOwn(process.env,name),'inherited Node option');
+            const exe = path.join(process.env.RUNNER_TOOL_CACHE,'node','24.24.0','x64','node.exe');
+            // Exact installed executable, never search PATH or install/fallback.
+            regular(exe,256 * 1024 * 1024);
+            assert(eqPath(canonical(exe),canonical(process.execPath)),'runtime path mismatch');
+            return {executable:canonical(exe),sha256:hashExe(exe),nodeVersion:process.version,
+              v8Version:process.versions.v8,versionTag:v8.cachedDataVersionTag(),
+              arch:process.arch,platform:process.platform,execArgv:[],
+              nodeOptionsAbsent:true,nodePathAbsent:true,coverageAbsent:true};
+          }
+          function laneDir(root,lane) {
+            assert(lane === 'A' || lane === 'B');
+            return checkedDir(path.join(root,lane));
+          }
+          function sourceAt(dir) {
+            const bytes=readBounded(path.join(dir,'fixture.js'),107);
+            assert.equal(bytes.length,107);
+            assert.equal(sha(bytes),SOURCE_SHA);
+            assert.equal(bytes.toString('utf8'),SOURCE);
+            return bytes;
+          }
+          function currentHarness(root) {
+            return sha(readBounded(path.join(root,'witness.cjs'),MAX_NOTE));
+          }
+          function observation(root,lane) {
+            const dir=laneDir(root,lane);
+            const src=sourceAt(dir);
+            const cache=readBounded(path.join(dir,'fixture.cache'),MAX_CACHE);
+            return {src,cache,sha:sha(cache),len:cache.length,
+              sourceSha:sha(src),sourceLen:src.length,harness:currentHarness(root)};
+          }
+          function generatorRefusal(r,e,o,rt,retained,exited) {
+            if (!r || r.schema !== 1 || r.scope !== 'one-owned-file' ||
+                r.epoch !== e.epoch || r.lane !== e.lane) return 'scope_epoch_lane';
+            if (!retained || !o || r.source?.relativeName !== 'fixture.js' ||
+                r.source?.utf8Length !== 107 || r.source?.sha256 !== SOURCE_SHA ||
+                o.sourceSha !== SOURCE_SHA || o.sourceLen !== 107) return 'retained_source';
+            if (r.harness !== e.harness || o.harness !== e.harness) return 'harness';
+            if (!rt || !same(r.runtime,rt)) return 'runtime';
+            if (r.artifact?.relativeName !== 'fixture.cache' ||
+                r.artifact?.logicalBytes !== o.len || r.artifact?.sha256 !== o.sha ||
+                !Number.isInteger(o.len) || o.len < 1 || o.len > MAX_CACHE ||
+                !/^[0-9a-f]{64}$/.test(o.sha)) return 'artifact';
+            const p=r.producer;
+            if (!exited || p?.spawnOwned !== true || p?.finished !== true ||
+                p?.exitCode !== 0 || p?.oracle !== ORACLE ||
+                !Number.isFinite(p?.compileNs) || p.compileNs < 0 ||
+                !Number.isFinite(p?.createCacheNs) || p.createCacheNs < 0 ||
+                !Number.isFinite(p?.wallNs) || p.wallNs < 0) return 'producer';
+            return null;
+          }
+          function consumerRefusal(c,e,r,rt,exited,receiptSha) {
+            if (!c || c.schema !== 1 || c.scope !== 'one-owned-file' ||
+                c.epoch !== e.epoch || c.lane !== e.lane ||
+                c.generatorReceiptSha !== receiptSha || c.sourceSha !== SOURCE_SHA ||
+                c.artifactSha !== r.artifact.sha256 || c.artifactLen !== r.artifact.logicalBytes ||
+                c.harness !== e.harness || !same(c.runtime,rt)) return 'consumer_binding';
+            if (!exited || c.consumer?.spawnOwned !== true || c.consumer?.finished !== true ||
+                c.consumer?.exitCode !== 0 || c.consumer?.cachedDataRejected !== false ||
+                c.consumer?.oracle !== ORACLE ||
+                !Number.isFinite(c.consumer?.compileNs) || c.consumer.compileNs < 0 ||
+                !Number.isFinite(c.consumer?.wallNs) || c.consumer.wallNs < 0)
+              return 'consumer_result';
+            return null;
+          }
+          function expectReceipt(root,lane,epoch) {
+            return {lane,epoch,harness:currentHarness(root)};
+          }
+          function createExclusive(p,b) {
+            fs.writeFileSync(p,b,{flag:'wx'});
+          }
+          function parseJson(b) {
+            assert(b.length > 0 && b.length <= MAX_NOTE);
+            return JSON.parse(b.toString('utf8'));
+          }
+          function epochCheck(root,epoch) {
+            const expected=process.env.GITHUB_RUN_ID + ':' + process.env.GITHUB_RUN_ATTEMPT
+              + ':' + path.basename(root);
+            assert.equal(epoch,expected);
+          }
+          function generate(root,lane,epoch,rt) {
+            epochCheck(root,epoch);
+            const e=expectReceipt(root,lane,epoch), dir=laneDir(root,lane);
+            assert(eqPath(process.cwd(),dir));
+            assert.deepEqual(fs.readdirSync(dir).sort(),['fixture.js']);
+            const src=sourceAt(dir);
+            const wall=now(), compile=now();
+            const script=new vm.Script(src.toString('utf8'),{filename:'fixture.js'});
+            const compileNs=elapsedNs(compile);
+            assert.equal(script.runInNewContext(Object.create(null),{timeout:1000}),ORACLE);
+            const create=now(), cache=script.createCachedData();
+            const createCacheNs=elapsedNs(create);
+            assert(cache.length > 0 && cache.length <= MAX_CACHE);
+            createExclusive(path.join(dir,'fixture.cache'),cache);
+            const o=observation(root,lane);
+            assert.equal(o.sha,sha(cache));
+            assert.equal(o.len,cache.length);
+            const r={schema:1,scope:'one-owned-file',epoch,lane,
+              source:{relativeName:'fixture.js',utf8Length:src.length,sha256:sha(src)},
+              harness:e.harness,runtime:rt,
+              artifact:{relativeName:'fixture.cache',logicalBytes:o.len,sha256:o.sha},
+              producer:{spawnOwned:true,finished:true,exitCode:0,oracle:ORACLE,
+                compileNs,createCacheNs,wallNs:elapsedNs(wall)}};
+            process.stdout.write(JSON.stringify(r));
+          }
+          function consume(root,lane,epoch,rt,receiptSha) {
+            epochCheck(root,epoch);
+            const e=expectReceipt(root,lane,epoch),dir=laneDir(root,lane);
+            assert(eqPath(process.cwd(),dir));
+            assert.deepEqual(fs.readdirSync(dir).sort(),['fixture.cache','fixture.js','generator.json']);
+            // Only parent-pinned, same-lane generator receipt and exact observed bytes.
+            const b=readBounded(path.join(dir,'generator.json'),MAX_NOTE);
+            assert.equal(sha(b),receiptSha);
+            const r=parseJson(b),o=observation(root,lane);
+            assert.equal(generatorRefusal(r,e,o,rt,true,true),null,'generator binding refused');
+            // The actual parent established producer exit by spawnSync status and
+            // wrote the pinned receipt after validating it; no external issuer.
+            const wall=now(), compile=now();
+            const script=new vm.Script(o.src.toString('utf8'),
+              {filename:'fixture.js',cachedData:o.cache});
+            const compileNs=elapsedNs(compile);
+            assert.equal(script.cachedDataRejected,false);
+            assert.equal(script.runInNewContext(Object.create(null),{timeout:1000}),ORACLE);
+            const c={schema:1,scope:'one-owned-file',epoch,lane,sourceSha:o.sourceSha,
+              generatorReceiptSha:receiptSha,artifactSha:o.sha,artifactLen:o.len,
+              harness:e.harness,runtime:rt,
+              consumer:{spawnOwned:true,finished:true,exitCode:0,cachedDataRejected:false,
+                oracle:ORACLE,compileNs,wallNs:elapsedNs(wall)}};
+            process.stdout.write(JSON.stringify(c));
+          }
+          function spawnOwned(root,lane,args) {
+            const e={};
+            for (const key of ENV_KEYS) if (process.env[key] !== undefined) e[key]=process.env[key];
+            e.TEMP=e.TMP=laneDir(root,lane);
+            const start=now();
+            const r=spawnSync(process.execPath,[path.join(root,'witness.cjs'),...args],
+              {cwd:laneDir(root,lane),env:e,encoding:null,timeout:60000,maxBuffer:MAX_NOTE,windowsHide:true});
+            const wallMs=elapsedNs(start)/1e6;
+            assert(!r.error && r.status === 0 && !r.signal,'owned child did not exit successfully');
+            assert.equal(r.stderr.length,0);
+            return {value:parseJson(r.stdout),wallMs};
+          }
+          function pureNegatives(r,e,o,rt,c,receiptSha) {
+            let ct=0;
+            // Only inert metadata copies. None of these calls constructs a VM script,
+            // touches a file, or passes any changed bytes into the runtime.
+            const rejectG=(name,change)=>{
+              const x={r:structuredClone(r),e:structuredClone(e),
+                o:{sha:o.sha,len:o.len,sourceSha:o.sourceSha,sourceLen:o.sourceLen,harness:o.harness},
+                rt:structuredClone(rt),retained:true,exited:true};
+              change(x);
+              const reason=generatorRefusal(x.r,x.e,x.o,x.rt,x.retained,x.exited);
+              assert(reason,'expected refusal '+name);
+              console.log('V8_NEGATIVE',name,reason);ct++;
+            };
+            rejectG('missing_receipt',x=>x.r=null);
+            rejectG('stale_epoch',x=>x.r.epoch='stale');
+            rejectG('different_lane',x=>x.r.lane='B');
+            rejectG('whole_folder',x=>x.r.scope='directory');
+            rejectG('different_artifact',x=>x.r.artifact.relativeName='other.cache');
+            rejectG('different_source',x=>x.r.source.sha256='0'.repeat(64));
+            rejectG('wrong_source_length',x=>x.r.source.utf8Length=106);
+            rejectG('retained_input_absent',x=>x.retained=false);
+            rejectG('observed_source_mismatch',x=>x.o.sourceSha='0'.repeat(64));
+            rejectG('harness_mismatch',x=>x.r.harness='0'.repeat(64));
+            rejectG('artifact_hash_mismatch',x=>x.o.sha='0'.repeat(64));
+            rejectG('artifact_length_mismatch',x=>x.o.len++);
+            rejectG('executable_hash_mismatch',x=>x.r.runtime.sha256='0'.repeat(64));
+            rejectG('node_version_mismatch',x=>x.r.runtime.nodeVersion='other');
+            rejectG('v8_version_mismatch',x=>x.r.runtime.v8Version='other');
+            rejectG('tag_mismatch',x=>x.r.runtime.versionTag=(rt.versionTag+1)>>>0);
+            rejectG('flags_unknown',x=>x.r.runtime.execArgv=null);
+            rejectG('inherited_options',x=>x.r.runtime.nodeOptionsAbsent=false);
+            rejectG('runtime_unknown',x=>x.rt=null);
+            rejectG('producer_active',x=>x.r.producer.finished=false);
+            rejectG('producer_ownership_unknown',x=>x.r.producer.spawnOwned=false);
+            rejectG('producer_exit_missing',x=>x.exited=false);
+            rejectG('producer_exit_bad',x=>x.r.producer.exitCode=1);
+            rejectG('producer_oracle_bad',x=>x.r.producer.oracle=2081);
+            const rejectC=(name,change)=>{
+              const x={c:structuredClone(c),exited:true,receiptSha};
+              change(x);
+              const reason=consumerRefusal(x.c,e,r,rt,x.exited,x.receiptSha);
+              assert(reason,'expected refusal '+name);
+              console.log('V8_NEGATIVE',name,reason);ct++;
+            };
+            rejectC('consumer_missing',x=>x.c=null);
+            rejectC('consumer_wrong_generated_receipt',x=>x.receiptSha='0'.repeat(64));
+            rejectC('consumer_wrong_artifact',x=>x.c.artifactSha='0'.repeat(64));
+            rejectC('consumer_rejected',x=>x.c.consumer.cachedDataRejected=true);
+            rejectC('consumer_oracle_bad',x=>x.c.consumer.oracle=2081);
+            rejectC('consumer_exit_missing',x=>x.exited=false);
+            assert.equal(ct,30);
+            return ct;
+          }
+          function parent(root,rt) {
+            assert(eqPath(process.cwd(),root));
+            assert.deepEqual(fs.readdirSync(root).sort(),['witness.cjs']);
+            assert.equal(Buffer.byteLength(SOURCE,'utf8'),107);
+            assert.equal(sha(Buffer.from(SOURCE,'utf8')),SOURCE_SHA);
+            const epoch=process.env.GITHUB_RUN_ID+':'+process.env.GITHUB_RUN_ATTEMPT+':'+path.basename(root);
+            for (const lane of ['A','B']) {
+              fs.mkdirSync(path.join(root,lane));
+              createExclusive(path.join(laneDir(root,lane),'fixture.js'),Buffer.from(SOURCE,'utf8'));
+            }
+            for (const lane of ['A','B']) assert.deepEqual(fs.readdirSync(laneDir(root,lane)).sort(),['fixture.js']);
+            const gens={};
+            for (const lane of ['A','B']) {
+              const e=expectReceipt(root,lane,epoch);
+              // B never receives A bytes or receipt, and starts source-only.
+              assert.deepEqual(fs.readdirSync(laneDir(root,lane)).sort(),['fixture.js']);
+              const gen=spawnOwned(root,lane,['generate',lane,epoch]);
+              const o=observation(root,lane);
+              assert.equal(generatorRefusal(gen.value,e,o,rt,true,true),null);
+              const bytes=Buffer.from(JSON.stringify(gen.value),'utf8');
+              createExclusive(path.join(laneDir(root,lane),'generator.json'),bytes);
+              gens[lane]={r:gen.value,receiptSha:sha(bytes),wallMs:gen.wallMs};
+              console.log('V8_GENERATOR',lane,JSON.stringify({receipt:gen.value,processWallMs:gen.wallMs}));
+            }
+            const consumers={};
+            for (const lane of ['A','B']) {
+              const e=expectReceipt(root,lane,epoch),gen=gens[lane];
+              const o=observation(root,lane);
+              assert.equal(generatorRefusal(gen.r,e,o,rt,true,true),null);
+              const consumer=spawnOwned(root,lane,['consume',lane,epoch,gen.receiptSha]);
+              assert.equal(consumerRefusal(consumer.value,e,gen.r,rt,true,gen.receiptSha),null);
+              const after=observation(root,lane);
+              assert.equal(after.sha,o.sha);assert.equal(after.len,o.len);
+              assert.equal(after.sourceSha,SOURCE_SHA);
+              assert.equal(sha(readBounded(path.join(laneDir(root,lane),'generator.json'),MAX_NOTE)),gen.receiptSha);
+              consumers[lane]=consumer.value;
+              console.log('V8_CONSUMER',lane,JSON.stringify({receipt:consumer.value,processWallMs:consumer.wallMs}));
+            }
+            const e=expectReceipt(root,'A',epoch),o=observation(root,'A'),g=gens.A;
+            const negatives=pureNegatives(g.r,e,o,rt,consumers.A,g.receiptSha);
+            assert.deepEqual(fs.readdirSync(root).sort(),['A','B','witness.cjs']);
+            for (const lane of ['A','B']) {
+              assert.deepEqual(fs.readdirSync(laneDir(root,lane)).sort(),['fixture.cache','fixture.js','generator.json']);
+              const end=observation(root,lane);
+              assert.equal(end.sha,gens[lane].r.artifact.sha256);
+              assert.equal(end.len,gens[lane].r.artifact.logicalBytes);
+            }
+            assert(same(runtime(),rt),'runtime changed during witness');
+            const a=gens.A.r.artifact,b=gens.B.r.artifact;
+            console.log('V8_WITNESS_OK',JSON.stringify({
+              reviewOnly:true,generators:2,freshAcceptedConsumers:2,sourceSha256:SOURCE_SHA,
+              sourceBytes:107,oracle:ORACLE,negativeRefusals:negatives,
+              cacheA:a,cacheB:b,cacheHashesEqual:a.sha256===b.sha256,independentRetainedSource:true,
+              candidateAbsentBInput:true,ownedFixtureOnly:true,externalQuiescence:false,
+              wholeFolderProven:false,reclaimProven:false,safe:false,actionable:false}));
+          }
+          const root=scope(),rt=runtime(),mode=process.argv[2];
+          if (mode === 'generate' && process.argv.length === 5)
+            generate(root,process.argv[3],process.argv[4],rt);
+          else if (mode === 'consume' && process.argv.length === 6)
+            consume(root,process.argv[3],process.argv[4],rt,process.argv[5]);
+          else if (mode === 'parent' && process.argv.length === 3) parent(root,rt);
+          else throw Error('unsupported witness command');
+          '@
+          $harness = $harness.Replace("`r`n", "`n").TrimEnd([char[]] "`r`n")
+          $bytes = [Text.UTF8Encoding]::new($false).GetBytes($harness)
+          $file = [IO.File]::Open($harnessPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+          try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+          $harnessSha = (Get-FileHash -LiteralPath $harnessPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($harnessSha -cne '61e6b09b5039760cf8428f58330029e9cb6b59d396252d98919700efe3ac20ec') { throw 'Exact embedded witness harness mismatch' }
+          Write-Output "V8_PINNED_EXECUTABLE sha256=$exeSha"
+          Write-Output "V8_HARNESS_SHA256 $harnessSha"
+          $psi = [Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = $node
+          $psi.WorkingDirectory = $root
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.CreateNoWindow = $true
+          $psi.Environment.Clear()
+          foreach ($key in @('SystemRoot','WINDIR','RUNNER_TOOL_CACHE','RUNNER_TEMP','RUNNER_ENVIRONMENT','RUNNER_OS','RUNNER_ARCH','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT')) {
+            $value = [Environment]::GetEnvironmentVariable($key)
+            if (-not [string]::IsNullOrWhiteSpace($value)) { $psi.Environment[$key] = $value }
+          }
+          $psi.Environment['TEMP'] = $root
+          $psi.Environment['TMP'] = $root
+          $psi.ArgumentList.Add($harnessPath)
+          $psi.ArgumentList.Add('parent')
+          $proc = [Diagnostics.Process]::Start($psi)
+          $outTask = $proc.StandardOutput.ReadToEndAsync()
+          $errTask = $proc.StandardError.ReadToEndAsync()
+          if (-not $proc.WaitForExit(180000)) { throw 'Owned witness exceeded time bound' }
+          $stdout = $outTask.GetAwaiter().GetResult()
+          $stderr = $errTask.GetAwaiter().GetResult()
+          Write-Output $stdout
+          if (-not [string]::IsNullOrEmpty($stderr)) { Write-Output $stderr }
+          if ($proc.ExitCode -ne 0 -or -not [string]::IsNullOrEmpty($stderr) -or $stdout -notmatch 'V8_WITNESS_OK') { throw 'Exact owned witness did not pass' }
+          if ((Get-FileHash -LiteralPath $harnessPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $harnessSha -or (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $exeSha) { throw 'Harness or installed runtime changed' }
+          Write-Output 'V8_HOSTED_RECEIPT_OK'
