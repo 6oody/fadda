@@ -1,0 +1,106 @@
+name: Archive compact exact configured-path reader (isolated UI QA)
+on:
+  push:
+    branches: [dot/fadda-archive-long-path-reader-20261226]
+    paths:
+      - '.github/workflows/fadda-archive-long-path-reader.yml'
+permissions:
+  contents: read
+jobs:
+  local-reader:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Verify exact isolated source and host
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-archive-long-path-reader-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '08b35bc6dd19be1a5281ff6d7521be9fbbe0d6c3') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~7).Trim() -cne 'c0119f9f30c89d9e37c916225f893ce0c60356f6') { throw 'Unexpected verified base' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '75e9bbcfc51083a236e636ad0403fe0591f939b5') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '5cd0bfb5f9a04cef9fa3b5519beffd9cc337d7b6') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne 'a97439fe4362a225edb7a99d9a8fb09e95a86428') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'b0b626c148c619b0187d7ce5dc96b498df97a110') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'e02ca0f171a27bd01f69e257731061ed7c8635c9') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '1a3677b6d51fe76afd1233f951219221a6710338') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected windows-fadda/Cargo.lock' }
+          $actual = @(git diff --name-only 'c0119f9f30c89d9e37c916225f893ce0c60356f6' HEAD | Sort-Object)
+          $expected = @('windows-fadda/crates/fadda-ui/src/archive_path_reader.rs', 'windows-fadda/crates/fadda-ui/src/lib.rs', 'windows-fadda/crates/fadda-ui/src/archive_source_review.rs', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/fadda-archive-long-path-reader.yml') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected scope' }
+          Write-Output 'EXACT_PATH_READER_PINS=7'
+      - name: Use pinned official Rust
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Formatting independently on immutable checkout
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting must be committed before acceptance' }
+      - name: Native workspace and UI all-target compile
+        id: compile
+        run: |
+          cargo check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI tests compile failed' }
+      - name: Strict UI Clippy
+        id: lint
+        continue-on-error: true
+        run: |
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict UI Clippy failed' }
+      - name: Exact local path roundtrip, compact scene and owned synthetic focus tests
+        id: tests
+        run: |
+          $tests = @(
+            'archive_path_reader::tests::archive_path_reader_roundtrip_preserves_every_original_unit_and_escape_token',
+            'state::tests::archive_source_path_review_rejects_stale_request_and_never_approves_create',
+            'layout::tests::archive_source_path_review_displays_only_observed_paths_and_limitations',
+            'win_d2d::tests::native_archive_preview_first_retires_moved_destination_hit_and_preserves_review_focus',
+            'layout::tests::compact_archive_explains_file_fidelity_before_create',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line',
+            'win_d2d::tests::native_pointer_sync_transfer_keyboard_bypass_retires_old_view'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $lines = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Output $_ }
+            $raw = $lines -join "`n"
+            if ($code -ne 0 -or $raw -notmatch 'running 1 test\b' -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+              $failed += $name
+              Write-Output "NAMED_TEST_FAILED $name"
+            } else {
+              Write-Output "NAMED_TEST_OK $name"
+            }
+          }
+          if ($failed.Count -ne 0) { throw "Exact tests failed: $($failed -join ', ')" }
+          Write-Output "NAMED_TESTS_VERIFIED=$($tests.Count)"
+          if ((git status --porcelain).Length -ne 0) { throw 'Checkout unexpectedly changed' }
+      - name: Require all independent gates
+        if: always()
+        env:
+          FMT_RESULT: ${{ steps.fmt.outcome }}
+          COMPILE_RESULT: ${{ steps.compile.outcome }}
+          LINT_RESULT: ${{ steps.lint.outcome }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          foreach ($result in @($env:FMT_RESULT, $env:COMPILE_RESULT, $env:LINT_RESULT, $env:TEST_RESULT)) {
+            if ($result -cne 'success') { throw "Gate not green: $result" }
+          }
+          Write-Output 'LOCAL_ARCHIVE_PATH_READER_NO_WRITER_GATES=VERIFIED'
