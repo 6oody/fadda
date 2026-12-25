@@ -1,4 +1,4 @@
-name: Stage 10 Archive destination authority (inert contract-only QA)
+name: Stage 10 Archive destination authority (inert contract-only QA V2)
 on:
   push:
     branches: [dot/fadda-stage10-archive-authority-contract-20261225]
@@ -17,19 +17,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify isolated hosted source and exact parents
         id: admission
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
           if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-stage10-archive-authority-contract-20261225' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected branch or snapshot' }
-          if ((git rev-parse HEAD^).Trim() -cne 'aac575d2a700322f70e77e698b13d5a78bc0bf07' -or (git rev-parse HEAD^^).Trim() -cne '1a6cdd17368227d9809c1e04f82bc03087b2897f') { throw 'Unexpected test/base parents' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'bf5c9c61815b7d63c195b036e5fd0c3f3d636403') { throw 'Contract source pin mismatch' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'bf5c9c61815b7d63c195b036e5fd0c3f3d636403' -or (git rev-parse 'HEAD^^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '53c994b26055d09aa967fe724395546b8e5b767f') { throw 'Contract source ancestry mismatch' }
+          if ((git rev-parse HEAD^).Trim() -cne '8373f95ab7ec8a5aa5e7e10ba2b74b82be8efd72' -or (git rev-parse HEAD^^).Trim() -cne 'e3b1a08e28d6a6c903a3a0e3012769edface1d31' -or (git rev-parse HEAD^^^).Trim() -cne 'aac575d2a700322f70e77e698b13d5a78bc0bf07' -or (git rev-parse HEAD^^^^).Trim() -cne '1a6cdd17368227d9809c1e04f82bc03087b2897f') { throw 'Unexpected formatted test or preserved red ancestry' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'd98b6a34165851eebb2b451cb7297e848634d7ed') { throw 'Contract source pin mismatch' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'd98b6a34165851eebb2b451cb7297e848634d7ed' -or (git rev-parse 'HEAD^^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'bf5c9c61815b7d63c195b036e5fd0c3f3d636403' -or (git rev-parse 'HEAD^^^^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '53c994b26055d09aa967fe724395546b8e5b767f') { throw 'Contract source ancestry mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lock changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'b8074f500861f810d692b9232500ea3983ff2a4a' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne '69892cc2917ffc48bf8b9e6ac51104f518b4772c') { throw 'Module registration or guard changed' }
-          $files = @(git diff --name-only HEAD^^ HEAD | Sort-Object)
+          $files = @(git diff --name-only HEAD^^^^ HEAD | Sort-Object)
           $expect = @('.github/workflows/fadda-stage10-archive-authority-contract.yml', 'windows-fadda/crates/fadda-mover/src/backup.rs') | Sort-Object
           if (($files -join "`n") -cne ($expect -join "`n")) { throw 'Unexpected changed-path scope' }
           Write-Output 'EXACT_TEST_ONLY_SOURCE_AND_SCOPE_OK'
