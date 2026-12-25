@@ -13173,7 +13173,9 @@ mod tests {
             assert_eq!(help.w, prompt.w);
             assert!(help.bottom() < prompt.y);
 
-            state.set_current_scroll((prompt.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll));
+            state.set_current_scroll(
+                (prompt.bottom() + 8.0 - top.height).clamp(0.0, top.max_scroll),
+            );
             let shown = build(&state);
             let help = label_rect(&shown, HELP).unwrap();
             assert_eq!(shown.content_viewport.intersect(help), Some(help));
@@ -13214,7 +13216,9 @@ mod tests {
             state.undelete_report.as_mut().unwrap().unrecoverable_count = 1;
             let rejected = build(&state);
             assert!(label_rect(&rejected, HELP).is_none());
-            assert!(label_rect(&rejected, "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة.").is_some());
+            assert!(
+                label_rect(&rejected, "الفحص لقى نتائج، بس مفيش عناصر متاحة للمراجعة.").is_some()
+            );
 
             state.undelete_report = None;
             state.undelete_status = Some(StatusBanner {
