@@ -1,0 +1,30 @@
+name: Inspect only exact official ripgrep publisher ZIP admission
+
+on:
+  push:
+    branches:
+      - dot/fadda-ripgrep-publisher-admission-20261225
+    paths:
+      - .github/workflows/verify-ripgrep-publisher-admission-20261225.yml
+      - windows-fadda/scripts/ripgrep_publisher_admission_ci.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  admission:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Inspect exact approved public ZIP without extraction launch or artifact
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/ripgrep_publisher_admission_ci.ps1 -RunnerEnvironment $env:FADDA_PROFILE_RUNNER_ENVIRONMENT
