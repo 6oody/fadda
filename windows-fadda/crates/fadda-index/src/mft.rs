@@ -1420,6 +1420,12 @@ pub fn build_from_mft_with_report(
 ) -> io::Result<(PersistentIndex, ScanCompletenessReport)> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
+    #[cfg(feature = "ci-mft-profile")]
+    use crate::ci_mft_profile::{self, Stage};
+    #[cfg(feature = "ci-mft-profile")]
+    ci_mft_profile::begin_scan();
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_setup = ci_mft_profile::start(Stage::Setup);
 
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
@@ -1617,6 +1623,8 @@ pub fn build_from_mft_with_report(
     let mut cur_file_pos: u64 = u64::MAX;
 
     let mut new_pos: i64 = 0;
+    #[cfg(feature = "ci-mft-profile")]
+    drop(ci_setup);
     'extents: for (lcn, cluster_cnt) in extents {
         let extent_bytes = cluster_cnt.saturating_mul(cluster_size);
         let mut offset_in_extent: u64 = 0;
@@ -1632,6 +1640,8 @@ pub fn build_from_mft_with_report(
                 break;
             }
 
+            #[cfg(feature = "ci-mft-profile")]
+            let ci_read = ci_mft_profile::start(Stage::ReadSeek);
             let disk_off = extent_disk_start.saturating_add(offset_in_extent);
             if disk_off != cur_file_pos {
                 let s_ok =
@@ -1669,6 +1679,12 @@ pub fn build_from_mft_with_report(
 
             let valid_bytes = (nread as usize).min(to_read);
             let num_recs = valid_bytes / rec_size;
+            #[cfg(feature = "ci-mft-profile")]
+            drop(ci_read);
+            #[cfg(feature = "ci-mft-profile")]
+            let ci_before = global_record_idx;
+            #[cfg(feature = "ci-mft-profile")]
+            let ci_decode = ci_mft_profile::start(Stage::FixupParseIngest);
             for i in 0..num_recs {
                 if global_record_idx >= max_records {
                     break 'extents;
@@ -1689,6 +1705,11 @@ pub fn build_from_mft_with_report(
                 global_record_idx += 1;
             }
 
+            #[cfg(feature = "ci-mft-profile")]
+            {
+                drop(ci_decode);
+                ci_mft_profile::record_chunk(nread as u64, global_record_idx - ci_before);
+            }
             offset_in_extent += (num_recs * rec_size) as u64;
         }
     }
@@ -1701,6 +1722,8 @@ pub fn build_from_mft_with_report(
         ));
     }
 
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_reconcile = ci_mft_profile::start(Stage::ReconcileVolume);
     // Sample volume capacity a second time at reconciliation time to detect mid-run baseline drift.
     let mut rec_vol_data = unsafe { core::mem::zeroed::<NtfsVolumeDataBuffer>() };
     let mut rec_bytes_ret = 0u32;
@@ -1739,6 +1762,10 @@ pub fn build_from_mft_with_report(
         global_record_idx
     };
 
+    #[cfg(feature = "ci-mft-profile")]
+    drop(ci_reconcile);
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_aggregate = ci_mft_profile::start(Stage::AggregateFinish);
     let (idx, mut report) = builder.finish_with_report(
         vol_data.volume_serial_number as u64,
         usn_journal_id,
@@ -1749,6 +1776,10 @@ pub fn build_from_mft_with_report(
         volume_used_bytes,
         volume_free_bytes,
     );
+    #[cfg(feature = "ci-mft-profile")]
+    drop(ci_aggregate);
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_mft_report = ci_mft_profile::start(Stage::MftReport);
     report.record_volume_baselines_detailed(
         "FSCTL_GET_NTFS_VOLUME_DATA",
         volume_total_bytes,
@@ -1764,6 +1795,11 @@ pub fn build_from_mft_with_report(
             io::ErrorKind::InvalidData,
             "MFT scan produced 0 directories; falling back to directory walk",
         ));
+    }
+    #[cfg(feature = "ci-mft-profile")]
+    {
+        drop(ci_mft_report);
+        ci_mft_profile::complete_scan(global_record_idx, mft_total_recs);
     }
     Ok((idx, report))
 }
@@ -1867,6 +1903,131 @@ mod tests {
 
         rec[pos..pos + 4].copy_from_slice(&ATTR_END.to_le_bytes());
         rec
+    }
+
+    #[cfg(all(windows, feature = "ci-mft-profile"))]
+    #[test]
+    #[ignore = "hosted pure timing instrumentation overhead; explicit opt-in"]
+    fn r39_pure_coarse_mft_profile_overhead() {
+        use crate::ci_mft_profile::{self, Capture, Stage};
+        use std::time::Instant;
+
+        const GROUPS: u64 = 4096;
+        const FILES: u64 = GROUPS * 16;
+        const DIRS: u64 = GROUPS + 2;
+        const RECORDS: usize = (FILES + DIRS) as usize;
+        const BATCH: usize = 16_384;
+        const RECORD_BYTES: usize = 1024;
+        const SAMPLES: usize = 8;
+        let expected_bytes = RECORDS * RECORD_BYTES;
+        assert!(expected_bytes <= 72 * 1024 * 1024);
+        let root = Path::new("synthetic-root");
+        let root_frn = (5u64 << 48) | 5;
+        let synthetic_frn = (1u64 << 48) | 16;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(expected_bytes).unwrap();
+        let mut ids = Vec::with_capacity(RECORDS);
+        let mut push = |id, seq, is_dir, parent_frn, name: &str, logical| {
+            let mut record = make_synthetic_mft_record(
+                seq, is_dir, parent_frn, name, logical, 1_700_000_000,
+            );
+            assert_eq!(record.len(), RECORD_BYTES);
+            assert!(apply_usa_fixup(&mut record, 512));
+            bytes.extend_from_slice(&record);
+            ids.push(id);
+        };
+        push(5, 5, true, root_frn, "root", 0);
+        push(16, 1, true, root_frn, "synthetic", 0);
+        for group in 0..GROUPS {
+            push(17 + group, 1, true, synthetic_frn, &format!("group-{group:04}"), 0);
+        }
+        for group in 0..GROUPS {
+            let parent = (1u64 << 48) | (17 + group);
+            for file in 0..16 {
+                push(17 + GROUPS + group * 16 + file, 1, false, parent, &format!("item-{file:02}.bin"), 1024);
+            }
+        }
+        drop(push);
+        assert_eq!(bytes.len(), expected_bytes);
+        assert_eq!(ids.len(), RECORDS);
+        let digest = fadda_core::sha256_hex(&bytes);
+        let run = |enabled: bool| -> (u128, String) {
+            let capture = enabled.then(|| Capture::begin().unwrap());
+            let started = Instant::now();
+            ci_mft_profile::begin_scan();
+            let setup = ci_mft_profile::start(Stage::Setup);
+            assert_eq!(setup.is_some(), enabled);
+            let mut builder = MftIndexBuilder::with_capacity_hint(root, RECORDS);
+            drop(setup);
+            // In-memory slicing substitutes for I/O in this overhead fixture;
+            // it is not actual read/seek latency. Same streaming record order.
+            for (batch, ids) in ids.chunks(BATCH).enumerate() {
+                let read = ci_mft_profile::start(Stage::ReadSeek);
+                let offset = batch * BATCH * RECORD_BYTES;
+                let chunk = &bytes[offset..offset + ids.len() * RECORD_BYTES];
+                drop(read);
+                let decode = ci_mft_profile::start(Stage::FixupParseIngest);
+                for (id, record) in ids.iter().zip(chunk.chunks_exact(RECORD_BYTES)) {
+                    builder.ingest_kind(parse_mft_record_full_with_cluster(record, *id, 4096));
+                }
+                drop(decode);
+                ci_mft_profile::record_chunk(chunk.len() as u64, ids.len() as u64);
+            }
+            let finish = ci_mft_profile::start(Stage::AggregateFinish);
+            let (index, report) = builder.finish_with_report(
+                0xAABB, 99, 1234, RECORDS as u64, RECORDS as u64,
+                FILES * 8192, FILES * 4096, FILES * 4096,
+            );
+            drop(finish);
+            ci_mft_profile::complete_scan(RECORDS as u64, RECORDS as u64);
+            let elapsed = started.elapsed().as_nanos();
+            // No save/volume reconcile/actual report persistence in this pure
+            // fixture, so a real completed telemetry receipt must be refused.
+            if let Some(capture) = capture {
+                assert!(capture.finish().is_none());
+            }
+            assert!(ci_mft_profile::start(Stage::Setup).is_none());
+            assert_eq!(index.nodes.len(), DIRS as usize);
+            assert_eq!(index.nodes[&root_frn].subtree_files, FILES as u32);
+            assert_eq!(index.nodes[&root_frn].subtree_bytes, FILES * 1024);
+            assert_eq!(report.indexed_files, FILES);
+            assert_eq!(report.indexed_logical_bytes, FILES * 1024);
+            assert_eq!(report.indexed_allocated_bytes, FILES * 4096);
+            assert_eq!(report.mft_in_use_records, RECORDS as u64);
+            for group in 0..GROUPS {
+                let node = &index.nodes[&((1u64 << 48) | (17 + group))];
+                assert_eq!(
+                    node.full_path,
+                    root.join("synthetic").join(format!("group-{group:04}"))
+                );
+                assert_eq!(node.parent_frn, synthetic_frn);
+                assert_eq!(node.own_files, 16);
+                assert_eq!(node.own_bytes, 16 * 1024);
+                assert_eq!(node.ext_hist[0], 16);
+            }
+            (elapsed, fadda_core::sha256_hex(report.to_json().as_bytes()))
+        };
+        let (_, reference_digest) = run(false);
+        assert_eq!(run(true).1, reference_digest);
+        let mut disabled = Vec::with_capacity(SAMPLES);
+        let mut enabled = Vec::with_capacity(SAMPLES);
+        for pair in 0..SAMPLES {
+            let mut measure = |on: bool| {
+                let (elapsed, result_digest) = run(on);
+                assert_eq!(result_digest, reference_digest);
+                if on { enabled.push(elapsed); } else { disabled.push(elapsed); }
+            };
+            if pair % 2 == 0 {
+                measure(false);
+                measure(true);
+            } else {
+                measure(true);
+                measure(false);
+            }
+        }
+        println!(
+            "R39_PURE_MFT_PROFILE_OVERHEAD_JSON={{\"records\":{RECORDS},\"input_bytes\":{expected_bytes},\"batch_records\":{BATCH},\"input_sha256\":\"{digest}\",\"report_sha256\":\"{reference_digest}\",\"disabled_ns\":{disabled:?},\"enabled_ns\":{enabled:?},\"all_expected_paths_counts_bytes_equal\":true,\"actual_save_or_io_claim\":false}}"
+        );
     }
 
     fn make_extension_data_record(base_idx: u64, file_size: u64, alloc_size: u64) -> Vec<u8> {

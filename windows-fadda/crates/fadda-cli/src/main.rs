@@ -325,12 +325,54 @@ fn format_analyze_benchmark(
     )
 }
 
+// Host-only timing opt-in. The exact fixture image ownership and mount
+// identity are independently enforced by the reviewed harness; this gate
+// merely refuses any other capture context and introduces no volume access.
+#[cfg(all(windows, feature = "ci-mft-profile"))]
+fn begin_ci_mft_profile(
+    args: &[String],
+    storage: &StorageRoot,
+) -> Result<Option<fadda_index::ci_mft_profile::Capture>, String> {
+    let Some(request) = std::env::var_os("FADDA_CI_MFT_PROFILE") else {
+        return Ok(None);
+    };
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    let sha = env("GITHUB_SHA");
+    if request.as_os_str() != std::ffi::OsStr::new("1")
+        || args.len() != 3
+        || args[1] != "--analyze"
+        || args[2] != r"X:\"
+        || (storage.root != Path::new(r"G:\FaddaMftPhase-D1")
+            && storage.root != Path::new(r"G:\FaddaMftPhase-D2"))
+        || env("FADDA_CAPTURE_ANALYZE_METRICS") != "1"
+        || env("GITHUB_ACTIONS") != "true"
+        || env("RUNNER_ENVIRONMENT") != "github-hosted"
+        || env("RUNNER_OS") != "Windows"
+        || env("RUNNER_ARCH") != "X64"
+        || env("GITHUB_REPOSITORY") != "6oody/fadda"
+        || env("GITHUB_EVENT_NAME") != "push"
+        || env("GITHUB_REF") != "refs/heads/dot/fadda-owned-262k-mft-phase-20261225"
+        || env("GITHUB_WORKFLOW_REF") != "6oody/fadda/.github/workflows/r39-owned-262k-mft-phase.yml@refs/heads/dot/fadda-owned-262k-mft-phase-20261225"
+        || sha.len() != 40
+        || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || env("GITHUB_WORKFLOW_SHA") != sha
+        || env("GITHUB_RUN_ID").parse::<u64>().map_or(true, |n| n == 0)
+        || env("GITHUB_RUN_ATTEMPT").parse::<u64>().map_or(true, |n| n == 0)
+    {
+        return Err("Reviewed MFT profile context refused".into());
+    }
+    fadda_index::ci_mft_profile::Capture::begin()
+        .map(Some)
+        .ok_or_else(|| "Reviewed MFT profile already active".into())
+}
+
 /// Opt-in phase timings and process-lifetime memory peaks from one fresh CLI process.
 #[cfg(windows)]
 fn write_analyze_benchmark(
     storage: &StorageRoot,
     elapsed_ms: u128,
     phase_times: Option<AnalyzePhaseTimes>,
+    #[cfg(feature = "ci-mft-profile")] ci_mft_profile_json: Option<String>,
 ) {
     #[repr(C)]
     #[derive(Default)]
@@ -371,10 +413,20 @@ fn write_analyze_benchmark(
     } else {
         (None, None)
     };
+    #[cfg(not(feature = "ci-mft-profile"))]
     write_text_atomic(
         &storage.root.join("analyze_benchmark.json"),
         &format_analyze_benchmark(elapsed_ms, working_set, private_commit, phase_times),
     );
+    #[cfg(feature = "ci-mft-profile")]
+    {
+        let json = format_analyze_benchmark(elapsed_ms, working_set, private_commit, phase_times);
+        let json = fadda_index::ci_mft_profile::append_to_analyze_json(
+            json,
+            ci_mft_profile_json.as_deref(),
+        ).expect("valid reviewed MFT profile JSON");
+        write_text_atomic(&storage.root.join("analyze_benchmark.json"), &json);
+    }
 }
 
 /// Diagnostic only. The harness also verifies the owned VHDX image, GUID and nonce before and
@@ -1007,11 +1059,22 @@ impl Engine {
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         let ci_index_write_attempted =
             active_scope.is_some() && should_persist && idx_path.is_some();
+        #[cfg(all(windows, feature = "ci-mft-profile"))]
+        let ci_mft_save = fadda_index::ci_mft_profile::start(
+            fadda_index::ci_mft_profile::Stage::SaveIndex,
+        );
+        #[cfg(all(windows, feature = "ci-mft-profile"))]
+        let ci_mft_save_attempted = active_scope.is_some() && should_persist && idx_path.is_some();
         let saved_index = active_scope.is_some()
             && should_persist
             && idx_path
                 .as_deref()
                 .is_some_and(|path| index.save_atomic(path).is_ok());
+        #[cfg(all(windows, feature = "ci-mft-profile"))]
+        {
+            drop(ci_mft_save);
+            fadda_index::ci_mft_profile::record_save(ci_mft_save_attempted, saved_index);
+        }
 
         // Finalize & persist completeness self-check record on EVERY analyze run.
         let index_db_bytes = active_scope
@@ -1084,7 +1147,13 @@ impl Engine {
         };
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         let ci_report_write_start = fadda_index::ci_walk_profile::is_active().then(Instant::now);
+        #[cfg(all(windows, feature = "ci-mft-profile"))]
+        let ci_mft_report = fadda_index::ci_mft_profile::start(
+            fadda_index::ci_mft_profile::Stage::PersistReports,
+        );
         persist_completeness_records(&self.storage, &completeness);
+        #[cfg(all(windows, feature = "ci-mft-profile"))]
+        drop(ci_mft_report);
         #[cfg(all(windows, feature = "ci-walk-profile"))]
         if let Some(start) = ci_report_write_start {
             fadda_index::ci_walk_profile::record_persistence(
@@ -2058,6 +2127,12 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--bench") => run_bench(&mut engine),
         Some("--analyze") => {
+            #[cfg(all(windows, feature = "ci-mft-profile"))]
+            let ci_mft_capture = begin_ci_mft_profile(&args, &engine.storage)
+                .unwrap_or_else(|error| {
+                    eprintln!("{error}");
+                    std::process::exit(3);
+                });
             #[cfg(all(windows, feature = "ci-walk-profile"))]
             let walk_capture =
                 begin_ci_walk_profile(&args, &engine.storage).unwrap_or_else(|error| {
@@ -2074,7 +2149,29 @@ fn main() {
                 let result =
                     engine.analyze_with_inventory_observer(|_| phase_clock.inventory_returned());
                 let phase_times = phase_clock.terminal_returned();
-                write_analyze_benchmark(&engine.storage, result.0.elapsed_ms, phase_times);
+                #[cfg(feature = "ci-mft-profile")]
+                let ci_mft_json = ci_mft_capture.map(|capture| {
+                    let profile = capture.finish().unwrap_or_else(|| {
+                        eprintln!("Reviewed MFT phase capture did not qualify");
+                        std::process::exit(3);
+                    });
+                    let times = phase_times.as_ref().unwrap_or_else(|| {
+                        eprintln!("Reviewed MFT phase boundary missing");
+                        std::process::exit(3);
+                    });
+                    profile.to_json(times.inventory_return_ns, times.terminal_return_ns)
+                        .unwrap_or_else(|| {
+                            eprintln!("Reviewed MFT phase durations did not qualify");
+                            std::process::exit(3);
+                        })
+                });
+                write_analyze_benchmark(
+                    &engine.storage,
+                    result.0.elapsed_ms,
+                    phase_times,
+                    #[cfg(feature = "ci-mft-profile")]
+                    ci_mft_json,
+                );
                 result
             } else {
                 engine.analyze()

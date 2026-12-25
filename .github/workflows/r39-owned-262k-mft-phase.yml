@@ -1,0 +1,157 @@
+name: Reviewed owned 262k coarse MFT phase A-B
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-262k-mft-phase-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed-mft-phase:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact prior 262k checkout and owned guard scope
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-262k-mft-phase-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed hosted phase context refused'
+          }
+          $head=(& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not event-bound' }
+          $parent=(& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne 'ebd364e65f472c93a04dd765e51837e79b943e33') {
+            throw 'Reviewed prior 262k parent changed'
+          }
+          $expected=@(
+            '.github/workflows/r39-owned-262k-mft-phase.yml',
+            'windows-fadda/scripts/bench_r39_owned_mft_phase.ps1',
+            'windows-fadda/crates/fadda-index/Cargo.toml',
+            'windows-fadda/crates/fadda-index/src/lib.rs',
+            'windows-fadda/crates/fadda-index/src/mft.rs',
+            'windows-fadda/crates/fadda-index/src/ci_mft_profile.rs',
+            'windows-fadda/crates/fadda-cli/Cargo.toml',
+            'windows-fadda/crates/fadda-cli/src/main.rs'
+          )
+          $changed=@(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed|Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unreviewed changes beyond bounded coarse telemetry'
+          }
+          $pins=[ordered]@{
+            'HEAD:windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'HEAD:windows-fadda/scripts/bench_windows_ci.ps1'='c95bfe6914479ea76c7024f4e585ea251fffeb24'
+            'HEAD:windows-fadda/scripts/assert_r39_owned_perf_scope.ps1'='5e8ae9dbc8633585927eb734f93ead13ecce89c2'
+            'HEAD^:windows-fadda/crates/fadda-index/src/mft.rs'='c0b48c8dfed62091bcff3df180da057acb29ac26'
+            'HEAD^:windows-fadda/crates/fadda-index/src/lib.rs'='9719b92c50032483976e9aec083d4d081c782d19'
+            'HEAD^:windows-fadda/crates/fadda-cli/src/main.rs'='a8a18c49d1bc273b792d895711360495aa7b49ae'
+          }
+          foreach ($target in $pins.Keys) {
+            $hash=(& git rev-parse $target | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $hash -cne $pins[$target]) { throw 'Reviewed runtime or guard pin changed' }
+          }
+          $prior=Get-Content -LiteralPath './scripts/bench_windows_ci.ps1' -Raw
+          $review=Get-Content -LiteralPath './scripts/bench_r39_owned_mft_phase.ps1' -Raw
+          $start='function Get-VerifiedFixtureVolume'
+          $end='    Get-VerifiedFixtureVolume $imagePath $label'
+          $i=$prior.IndexOf($start,[StringComparison]::Ordinal)
+          $j=$prior.IndexOf($end,$i,[StringComparison]::Ordinal)
+          if (-not $review.Contains($prior.Substring($i,$j+$end.Length-$i),[StringComparison]::Ordinal)) {
+            throw 'Exact owned fixture provisioner changed'
+          }
+          if ([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('abc'))) -cne
+              'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+            throw 'Manifest hash capability unavailable'
+          }
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath './scripts/bench_r39_owned_mft_phase.ps1').Path,
+              [ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) {
+            $errors|ForEach-Object { Write-Output $_.Message }
+            throw 'Owned MFT phase script parse failed'
+          }
+          $identity=@(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $identity|Write-Output
+          if ($identity -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13') {
+            throw 'Exact old identity gate did not pass; no fixture provisioned'
+          }
+
+      - name: Pure disabled and profile clock/receipt semantics
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
+          foreach ($test in @(
+              'ci_mft_profile::tests::disabled_and_abandoned_capture_is_inert',
+              'ci_mft_profile::tests::complete_profile_uses_exact_chunk_counters_and_path_free_fields',
+              'ci_mft_profile::tests::invalid_counts_or_unbounded_phase_order_refuse',
+              'ci_mft_profile::tests::legacy_json_unchanged_and_opt_in_field_only')) {
+            $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --features ci-mft-profile --lib $test -- --exact --nocapture --test-threads=1 | Out-String)
+            $exit=$LASTEXITCODE
+            $out|Write-Output
+            if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+              throw 'Pure profile semantics failed; no fixture provisioned'
+            }
+          }
+          Write-Output 'R39_PURE_MFT_PROFILE_SEMANTICS_COUNT=4'
+
+      - name: Pure streaming batch overhead parity before any fixture
+        run: |
+          $ErrorActionPreference='Stop'
+          $test='mft::tests::r39_pure_coarse_mft_profile_overhead'
+          $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --features ci-mft-profile --lib $test -- --exact --ignored --nocapture --test-threads=1 | Out-String)
+          $exit=$LASTEXITCODE
+          $out|Write-Output
+          if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored') { throw 'Pure overhead parity failed' }
+          $prefix='R39_PURE_MFT_PROFILE_OVERHEAD_JSON='
+          $lines=@($out -split "\r?\n" | Where-Object { $_.Contains($prefix,[StringComparison]::Ordinal) })
+          if ($lines.Count -ne 1) { throw 'Pure overhead receipt missing' }
+          $r=($lines[0].Substring($lines[0].IndexOf($prefix,[StringComparison]::Ordinal)+$prefix.Length))|ConvertFrom-Json
+          if ($r.records -ne 69634 -or $r.input_bytes -ne 71305216 -or $r.batch_records -ne 16384 -or
+              @($r.disabled_ns).Count -ne 8 -or @($r.enabled_ns).Count -ne 8 -or
+              $r.all_expected_paths_counts_bytes_equal -ne $true -or $r.actual_save_or_io_claim -ne $false -or
+              @($r.disabled_ns+$r.enabled_ns|Where-Object { $null -eq $_ -or $_ -le 0 }).Count -ne 0) {
+            throw 'Pure profile overhead workload mismatch'
+          }
+          $base=@($r.disabled_ns|Sort-Object)
+          $diag=@($r.enabled_ns|Sort-Object)
+          $baseMedian=($base[3]+$base[4])/2.0
+          $diagMedian=($diag[3]+$diag[4])/2.0
+          # Predeclared conservative pure paired overhead guard: +10% +1ms.
+          # No timing correction or subtraction in the actual measured trial.
+          $max=$baseMedian*1.10+1000000
+          Write-Output ("R39_PURE_OVERHEAD_MEDIANS_NS={0}/{1};MAX_ENABLED={2}" -f $baseMedian,$diagMedian,$max)
+          if ($diagMedian -gt $max) { throw 'Pure instrumentation overhead refused; no fixture provisioned' }
+          Write-Output 'R39_PURE_MFT_PROFILE_OVERHEAD_PASS'
+
+      - name: Verify default non-feature build and build explicit diagnostic binary
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo check --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Default no-feature build check failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda --features ci-mft-profile
+          if ($LASTEXITCODE -ne 0) { throw 'Explicit feature build failed; no fixture provisioned' }
+
+      - name: Measure same bounded owned 262k cold A-B phase scope
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:RUSTUP_TOOLCHAIN='1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_r39_owned_mft_phase.ps1' -RunnerEnvironment '${{ runner.environment }}' | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_OWNED_MFT_PHASE_PASS') {
+            throw 'Reviewed owned MFT phase comparison unqualified'
+          }

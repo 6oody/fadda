@@ -24,6 +24,8 @@
 
 #[cfg(all(windows, feature = "ci-walk-profile"))]
 pub mod ci_walk_profile;
+#[cfg(all(windows, feature = "ci-mft-profile"))]
+pub mod ci_mft_profile;
 pub mod mft;
 pub mod mft_census;
 pub mod smart;
