@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
-      - name: Exact mapped/red parent and admission-only files
+      - name: Exact correction/formatter parent and admission-only files
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'dbe45e990cf7683085cdd917260f28354594fb59' -or (git rev-parse HEAD^^).Trim() -cne '8b6c9a290d3e53c9119944a5e4efb4a97a2fc0c5') {throw 'Wrong mapped/red parent'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'c5923d82266e5ee1d3d2fdc75f90548c5e63d79f' -or (git rev-parse HEAD^^).Trim() -cne 'dbe45e990cf7683085cdd917260f28354594fb59' -or (git rev-parse HEAD^^^).Trim() -cne '8b6c9a290d3e53c9119944a5e4efb4a97a2fc0c5') {throw 'Wrong mapped/red parent'}
           $allowed=@('.github/workflows/ntfs-data-admission-review.yml','windows-fadda/crates/fadda-undelete/src/lib.rs','docs/wayfinder/ntfs-data-admission-review.md')
-          $changed=@(git diff --name-only HEAD^^ HEAD)
+          $changed=@(git diff --name-only HEAD^^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($path in $changed) {if ($path -cnotin $allowed) {throw 'Unrelated file changed'}}
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') {throw 'Root mapper changed'}

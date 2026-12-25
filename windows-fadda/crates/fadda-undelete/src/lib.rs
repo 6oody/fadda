@@ -464,11 +464,14 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
                     let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
                     size_bytes = val_len as u64;
                     if val_off < 24
-                        || val_off.checked_add(val_len).is_none_or(|end| end > attr.len())
+                        || val_off
+                            .checked_add(val_len)
+                            .is_none_or(|end| end > attr.len())
                     {
                         unsupported_unnamed_data = true;
                     } else if !unsupported_unnamed_data {
-                        payload = PayloadLocation::Resident(attr[val_off..val_off + val_len].to_vec());
+                        payload =
+                            PayloadLocation::Resident(attr[val_off..val_off + val_len].to_vec());
                     }
                 }
                 1 if attr.len() >= 64 => {
@@ -481,7 +484,9 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
                         let pairs = &attr[runs_off..];
                         if let Some(count) = ordinary_mapping_run_count(pairs) {
                             let runs = parse_data_runs(pairs);
-                            if runs.len() == count && runs.iter().all(|&(lcn, len)| lcn > 0 && len > 0) {
+                            if runs.len() == count
+                                && runs.iter().all(|&(lcn, len)| lcn > 0 && len > 0)
+                            {
                                 payload = PayloadLocation::DataRuns(runs);
                             } else {
                                 unsupported_unnamed_data = true;
@@ -687,7 +692,9 @@ pub fn quick_scan_mft(
             .to_ascii_lowercase();
         let category = classify_extension(&ext).to_string();
 
-        let (recoverability, total_clusters, overwritten_clusters, note_ar) = if rec.unsupported_unnamed_data {
+        let (recoverability, total_clusters, overwritten_clusters, note_ar) = if rec
+            .unsupported_unnamed_data
+        {
             (
                 Recoverability::Unrecoverable,
                 0,
@@ -696,16 +703,16 @@ pub fn quick_scan_mft(
             )
         } else {
             match &rec.payload {
-            PayloadLocation::Resident(_) => (
-                Recoverability::Recoverable,
-                1,
-                0,
-                "بيانات المحتوى الأساسي موجودة في سجل MFT؛ ما اتقارنتش بالأصل.".to_string(),
-            ),
-            PayloadLocation::DataRuns(runs) => {
-                if let Some(ref bm) = bitmap {
-                    let (verdict, total, ov) = evaluate_runs_recoverability(runs, bm);
-                    let note = match verdict {
+                PayloadLocation::Resident(_) => (
+                    Recoverability::Recoverable,
+                    1,
+                    0,
+                    "بيانات المحتوى الأساسي موجودة في سجل MFT؛ ما اتقارنتش بالأصل.".to_string(),
+                ),
+                PayloadLocation::DataRuns(runs) => {
+                    if let Some(ref bm) = bitmap {
+                        let (verdict, total, ov) = evaluate_runs_recoverability(runs, bm);
+                        let note = match verdict {
                         Recoverability::Recoverable => {
                             "خريطة التخصيص بتشير إن الكتل مش مستخدمة حاليًا؛ المحتوى ما اتقارنش بالأصل.".into()
                         }
@@ -716,23 +723,23 @@ pub fn quick_scan_mft(
                             "خريطة التخصيص بتشير إن كل الكتل ({ov}/{total}) قيد الاستخدام؛ الاستخراج غير متاح."
                         ),
                     };
-                    (verdict, total, ov, note)
-                } else {
-                    let total: u64 = runs.iter().map(|(_, c)| *c).sum();
-                    (
-                        Recoverability::PartiallyOverwritten,
-                        total,
-                        0,
-                        "تعذّرت قراءة $Bitmap؛ حالة الكتل والمحتوى مش مؤكدة.".into(),
-                    )
+                        (verdict, total, ov, note)
+                    } else {
+                        let total: u64 = runs.iter().map(|(_, c)| *c).sum();
+                        (
+                            Recoverability::PartiallyOverwritten,
+                            total,
+                            0,
+                            "تعذّرت قراءة $Bitmap؛ حالة الكتل والمحتوى مش مؤكدة.".into(),
+                        )
+                    }
                 }
-            }
-            _ => (
-                Recoverability::Unrecoverable,
-                0,
-                0,
-                "سجل MFT لا يحتوي على بيانات أو خريطة كلاسترات صالحة — غير قابل للاستعادة".into(),
-            ),
+                _ => (
+                    Recoverability::Unrecoverable,
+                    0,
+                    0,
+                    "سجل MFT لا يحتوي على بيانات أو خريطة كلاسترات صالحة — غير قابل للاستعادة".into(),
+                ),
             }
         };
 
@@ -2255,7 +2262,10 @@ mod tests {
         let (mut volume, geom, _, _) = build_synthetic_ntfs_volume();
         let offset = geom.mft_start_lcn as usize * TEST_CLUSTER + 21 * TEST_MFT_REC;
         volume[offset..offset + TEST_MFT_REC].copy_from_slice(&record);
-        let reader = SliceVolumeReader { data: &volume, geom };
+        let reader = SliceVolumeReader {
+            data: &volume,
+            geom,
+        };
         quick_scan_mft(&reader, "X", 100)
             .expect("bounded synthetic Quick metadata review")
             .files
@@ -2266,11 +2276,15 @@ mod tests {
 
     fn assert_metadata_only(entry: &DeletedFileEntry, size: u64, case: &str) {
         assert_eq!(entry.name, "flagged.txt");
-        assert_eq!(entry.original_path.as_deref(), Some(r"X:\Documents\flagged.txt"));
+        assert_eq!(
+            entry.original_path.as_deref(),
+            Some(r"X:\Documents\flagged.txt")
+        );
         assert_eq!(entry.size_bytes, size);
         assert_eq!(entry.mft_record, Some(21));
         assert_eq!(
-            entry.recoverability, Recoverability::Unrecoverable,
+            entry.recoverability,
+            Recoverability::Unrecoverable,
             "unsupported unnamed DATA must be review-only: {case}"
         );
         assert_eq!(entry.payload, PayloadLocation::Missing, "{case}");
@@ -2287,8 +2301,7 @@ mod tests {
     }
 
     fn flagged_nonresident_record(flags: u16) -> Vec<u8> {
-        let mut record =
-            make_mft_record(0, 16, "flagged.txt", None, Some((5000, &[(20, 2)])));
+        let mut record = make_mft_record(0, 16, "flagged.txt", None, Some((5000, &[(20, 2)])));
         let pos = synthetic_unnamed_data_offset(&record);
         record[pos + 12..pos + 14].copy_from_slice(&flags.to_le_bytes());
         record
@@ -2296,7 +2309,9 @@ mod tests {
 
     #[test]
     fn quick_resident_unsupported_data_flags_are_review_only() {
-        for flags in [0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff] {
+        for flags in [
+            0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff,
+        ] {
             let entry = inspect_unsupported_stream_fixture(flagged_resident_record(flags));
             assert_metadata_only(&entry, 12, &format!("resident flags {flags:#06x}"));
         }
@@ -2304,7 +2319,9 @@ mod tests {
 
     #[test]
     fn quick_nonresident_unsupported_data_flags_are_review_only() {
-        for flags in [0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff] {
+        for flags in [
+            0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff,
+        ] {
             let entry = inspect_unsupported_stream_fixture(flagged_nonresident_record(flags));
             assert_metadata_only(&entry, 5000, &format!("nonresident flags {flags:#06x}"));
         }
@@ -2321,7 +2338,13 @@ mod tests {
 
     #[test]
     fn quick_explicit_sparse_run_without_flag_is_review_only() {
-        let mut record = make_mft_record(0, 16, "flagged.txt", None, Some((8192, &[(20, 1), (21, 1)])));
+        let mut record = make_mft_record(
+            0,
+            16,
+            "flagged.txt",
+            None,
+            Some((8192, &[(20, 1), (21, 1)])),
+        );
         let pos = synthetic_unnamed_data_offset(&record);
         let offset = u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
         // One ordinary allocated cluster, then an explicit sparse run (offset width zero).
@@ -2341,7 +2364,8 @@ mod tests {
         assert_eq!(entry.name, "flagged.txt");
         assert_eq!(entry.mft_record, Some(21));
         assert_eq!(
-            entry.recoverability, Recoverability::Unrecoverable,
+            entry.recoverability,
+            Recoverability::Unrecoverable,
             "unsupported unnamed DATA must be review-only: unknown form"
         );
         assert_eq!(entry.payload, PayloadLocation::Missing);
@@ -2358,7 +2382,11 @@ mod tests {
         record[end..end + length].copy_from_slice(&later);
         record[end + length..end + length + 4].copy_from_slice(&ATTR_END.to_le_bytes());
         let entry = inspect_unsupported_stream_fixture(record);
-        assert_metadata_only(&entry, 12, "later ordinary unnamed DATA cannot clear unsupported admission");
+        assert_metadata_only(
+            &entry,
+            12,
+            "later ordinary unnamed DATA cannot clear unsupported admission",
+        );
     }
 
     #[test]
@@ -2366,11 +2394,17 @@ mod tests {
         let resident = inspect_unsupported_stream_fixture(flagged_resident_record(0));
         assert_eq!(resident.size_bytes, 12);
         assert_eq!(resident.recoverability, Recoverability::Recoverable);
-        assert_eq!(resident.payload, PayloadLocation::Resident(b"fixture only".to_vec()));
+        assert_eq!(
+            resident.payload,
+            PayloadLocation::Resident(b"fixture only".to_vec())
+        );
         let nonresident = inspect_unsupported_stream_fixture(flagged_nonresident_record(0));
         assert_eq!(nonresident.size_bytes, 5000);
         assert_eq!(nonresident.recoverability, Recoverability::Recoverable);
-        assert_eq!(nonresident.payload, PayloadLocation::DataRuns(vec![(20, 2)]));
+        assert_eq!(
+            nonresident.payload,
+            PayloadLocation::DataRuns(vec![(20, 2)])
+        );
 
         let mut record = flagged_resident_record(0);
         let pos = synthetic_unnamed_data_offset(&record);
@@ -2392,28 +2426,36 @@ mod tests {
         let with_named = inspect_unsupported_stream_fixture(record);
         assert_eq!(with_named.size_bytes, 12);
         assert_eq!(with_named.recoverability, Recoverability::Recoverable);
-        assert_eq!(with_named.payload, PayloadLocation::Resident(b"fixture only".to_vec()));
+        assert_eq!(
+            with_named.payload,
+            PayloadLocation::Resident(b"fixture only".to_vec())
+        );
     }
 
     #[test]
     fn quick_malformed_ordinary_mapping_pairs_are_review_only() {
         for pairs in [
-            vec![0x20, 1, 0, 0],       // zero length-width
-            vec![0x92, 1, 0, 0],       // unsupported offset width
-            vec![0x22, 0, 0, 20, 0, 0], // zero cluster count
-            vec![0x22, 1, 0, 0xff, 0xff, 0], // negative first LCN
-            vec![0x22, 1, 0, 0, 0, 0], // zero LCN is not ordinary file data
+            vec![0x20, 1, 0, 0],                    // zero length-width
+            vec![0x92, 1, 0, 0],                    // unsupported offset width
+            vec![0x22, 0, 0, 20, 0, 0],             // zero cluster count
+            vec![0x22, 1, 0, 0xff, 0xff, 0],        // negative first LCN
+            vec![0x22, 1, 0, 0, 0, 0],              // zero LCN is not ordinary file data
             vec![0x11, 1, 20, 0x11, 1, 1, 0x11, 1], // truncated mapping pair
         ] {
             let mut record = flagged_nonresident_record(0);
             let pos = synthetic_unnamed_data_offset(&record);
             let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
-            let offset = u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            let offset =
+                u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
             let runlist = &mut record[pos + offset..pos + length];
             runlist.fill(0xff);
             runlist[..pairs.len()].copy_from_slice(&pairs);
             let entry = inspect_unsupported_stream_fixture(record);
-            assert_metadata_only(&entry, 5000, &format!("unsupported mapping pairs {pairs:?}"));
+            assert_metadata_only(
+                &entry,
+                5000,
+                &format!("unsupported mapping pairs {pairs:?}"),
+            );
         }
     }
 
@@ -2422,7 +2464,11 @@ mod tests {
         let runs = [(48, 2), (22, 1), (57, 1)];
         let size = (3 * TEST_CLUSTER + 137) as u64;
         let entry = inspect_unsupported_stream_fixture(make_mft_record(
-            0, 16, "flagged.txt", None, Some((size, &runs)),
+            0,
+            16,
+            "flagged.txt",
+            None,
+            Some((size, &runs)),
         ));
         assert_eq!(entry.name, "flagged.txt");
         assert_eq!(entry.mft_record, Some(21));
