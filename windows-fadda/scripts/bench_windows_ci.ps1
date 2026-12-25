@@ -5,6 +5,7 @@ param(
     [switch]$VerifyUsnMutations,
     [switch]$VerifyRecommendations,
     [switch]$VerifyAnalyzePhases,
+    [switch]$VerifyOwnedRepeatBenchmark,
     [switch]$WalkProfile,
     [switch]$WalkAb,
     [switch]$WalkRepeat,
@@ -21,6 +22,37 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 if ($VerifyUsnMutations -and $VerifyRecommendations) {
     throw 'Choose one acceptance fixture per invocation'
 }
+# Independent reviewed ordinary mode. Existing quality-overhaul gates remain unchanged.
+if ($VerifyOwnedRepeatBenchmark) {
+    if ($VerifyUsnMutations -or $VerifyRecommendations -or $VerifyAnalyzePhases -or
+        $WalkProfile -or $WalkAb -or $WalkRepeat -or $LocalMigrationRole -cne 'none' -or
+        $RecommendationProfile -cne 'smoke' -or $UsnMutationProfile -cne 'smoke' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+        $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+        $env:GITHUB_EVENT_NAME -cne 'push' -or
+        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-benchmark-review-20261225' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-benchmark-review.yml@$env:GITHUB_REF" -or
+        $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+        $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
+        throw 'Invalid reviewed ordinary benchmark workflow context'
+    }
+    $checkout = Split-Path -Parent $PSScriptRoot
+    $reviewHead = (& git -C $checkout rev-parse HEAD | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $reviewHead -cne $env:GITHUB_SHA) { throw 'Reviewed benchmark checkout changed' }
+    $reviewParent = (& git -C $checkout rev-parse 'HEAD^' | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne '73a6a25a08572e412353ad2c81314c156cf68b1a') {
+        throw 'Reviewed benchmark must be directly based on pinned R39'
+    }
+    foreach ($name in @('FADDA_DATA_DIR', 'FADDA_CAPTURE_ANALYZE_METRICS', 'FADDA_CAPTURE_USN_FIXTURE',
+        'FADDA_CI_WALK_PROFILE', 'FADDA_CI_WALK_GUID', 'FADDA_CI_WALK_VARIANT', 'FADDA_CI_WALK_REPEAT_SLOT')) {
+        if (Test-Path -LiteralPath "Env:$name") { throw 'Unexpected inherited fixture environment' }
+    }
+    if ((Get-PSDrive -Name 'G' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath 'G:\')) {
+        throw 'G: is already occupied; no reviewed benchmark image provisioned'
+    }
+    . (Join-Path $PSScriptRoot 'assert_r39_owned_perf_scope.ps1')
+}
+
 # Existing phase opt-in plus ordinary scale50k selects one A receipt; no profiler is allowed.
 if ($VerifyAnalyzePhases -and (-not $VerifyRecommendations -or
     $WalkProfile -or $WalkAb -or $WalkRepeat -or $LocalMigrationRole -cne 'none')) {
@@ -83,10 +115,39 @@ function New-DisposableNtfsVolume([string]$imagePath, [int]$sizeMiB, [string]$la
         throw "Fresh disposable image identity was not verified: $label"
     }
     $disk = Initialize-Disk -InputObject $disks[0] -PartitionStyle GPT -PassThru
+    if ($VerifyOwnedRepeatBenchmark) {
+        # Rebind to the exact invocation-owned image before using a disk number.
+        $image = Get-DiskImage -ImagePath $imagePath
+        $liveDisks = @($image | Get-Disk)
+        if (-not $image.Attached -or $liveDisks.Count -ne 1 -or
+            $liveDisks[0].IsBoot -or $liveDisks[0].IsSystem -or $liveDisks[0].Size -ne ($sizeMiB * 1MB) -or
+            $liveDisks[0].PartitionStyle -ne 'GPT' -or $liveDisks[0].Number -ne $disk.Number) {
+            throw 'Reviewed fresh image identity changed after initialization'
+        }
+    }
     $partition = if ($requiredLetter) {
         New-Partition -DiskNumber $disk.Number -UseMaximumSize -DriveLetter $requiredLetter
     } else {
         New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+    }
+    if ($VerifyOwnedRepeatBenchmark) {
+        $image = Get-DiskImage -ImagePath $imagePath
+        $liveDisks = @($image | Get-Disk)
+        if (-not $image.Attached -or $liveDisks.Count -ne 1 -or
+            $liveDisks[0].IsBoot -or $liveDisks[0].IsSystem -or $liveDisks[0].Size -ne ($sizeMiB * 1MB) -or
+            $liveDisks[0].PartitionStyle -ne 'GPT' -or $liveDisks[0].Number -ne $disk.Number -or
+            $partition.DiskNumber -ne $disk.Number -or -not $partition.PartitionNumber) {
+            throw 'Reviewed image identity changed before format'
+        }
+        $livePartition = @(Get-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber)
+        if ($livePartition.Count -ne 1 -or -not $partition.Guid -or
+            $livePartition[0].Guid -cne $partition.Guid -or $livePartition[0].Size -ne $partition.Size -or
+            $livePartition[0].DriveLetter -cne $partition.DriveLetter -or
+            $livePartition[0].DriveLetter -cnotmatch '^[D-Z]$' -or
+            ("{0}:" -f $livePartition[0].DriveLetter) -eq $env:SystemDrive -or
+            ($requiredLetter -and $livePartition[0].DriveLetter -cne $requiredLetter)) {
+            throw 'Reviewed exact image partition could not be re-verified'
+        }
     }
     [void](Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel $label -Confirm:$false)
     Get-VerifiedFixtureVolume $imagePath $label
@@ -189,6 +250,9 @@ $output = Join-Path $env:RUNNER_TEMP $outputName
 $scanImage = Join-Path $work 'synthetic-source.vhdx'
 $dataImage = Join-Path $work 'scan-cache.vhdx'
 $recommendationImage = Join-Path $work 'recommendation-source-b.vhdx'
+if ($VerifyOwnedRepeatBenchmark -and ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $output))) {
+    throw 'Refusing to reuse reviewed benchmark fixture or receipt'
+}
 [void][IO.Directory]::CreateDirectory($work)
 
 $groups = 512
@@ -196,6 +260,10 @@ $filesPerGroup = 16
 $payload = [byte[]]::new(1024)
 $payload[0] = 97
 $samples = [Collections.Generic.List[object]]::new()
+$reviewRows = [Collections.Generic.List[object]]::new()
+$script:reviewGuardChecks = 0
+$script:reviewWitnessChecks = 0
+$reviewPassed = $false
 $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
 if ($VerifyAnalyzePhases) {
     $phaseProvenance = New-FaddaAnalyzePhaseProvenance $checkoutSha $env:GITHUB_SHA $env:GITHUB_WORKFLOW_SHA $env:GITHUB_RUN_ID $env:GITHUB_RUN_ATTEMPT $exeSha
@@ -295,17 +363,33 @@ try {
     if ($data.DriveLetter -ne 'G') { throw 'Benchmark cache is not on verified G:' }
     $scan = New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan'
     if ($scan.DriveLetter -eq $data.DriveLetter) { throw 'Scan and cache volumes must be distinct' }
+    if ($VerifyOwnedRepeatBenchmark) {
+        function Assert-OwnedReviewedPerfVolumes {
+            $liveCache = Get-VerifiedFixtureVolume $dataImage 'FaddaPerfCache'
+            $liveSource = Get-VerifiedFixtureVolume $scanImage 'FaddaPerfScan'
+            Assert-R39ReviewedPerfPair $data $scan $liveCache $liveSource $env:SystemDrive
+            $script:reviewGuardChecks++
+        }
+        Assert-OwnedReviewedPerfVolumes
+    }
     $scanMount = "{0}:" -f $scan.DriveLetter
     $scanRoot = "$scanMount\"
     $env:FADDA_DATA_DIR = Join-Path ("{0}:\" -f $data.DriveLetter) 'FaddaCache'
     $env:FADDA_CAPTURE_ANALYZE_METRICS = '1'
+    if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
     [void][IO.Directory]::CreateDirectory($env:FADDA_DATA_DIR)
+    if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
 
     # USN can be disabled on a newly formatted NTFS volume. Touch only the verified fixture.
     & fsutil.exe usn createjournal m=33554432 a=8388608 $scanMount | Out-Host
     $createExit = $LASTEXITCODE
+    if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
     & fsutil.exe usn queryjournal $scanMount | Out-Host
     $report.usn_journal_available = $createExit -eq 0 -and $LASTEXITCODE -eq 0
+    if ($VerifyOwnedRepeatBenchmark) {
+        Assert-OwnedReviewedPerfVolumes
+        if (-not $report.usn_journal_available) { throw 'Reviewed fixture USN journal unavailable' }
+    }
     if (-not $report.usn_journal_available) {
         Write-Warning 'USN journal was unavailable on the disposable fixture; collecting observed modes only'
     }
@@ -320,6 +404,10 @@ try {
     }
 
     $fixture = Join-Path $scanRoot 'synthetic'
+    if ($VerifyOwnedRepeatBenchmark) {
+        Assert-OwnedReviewedPerfVolumes
+        if (Test-Path -LiteralPath $fixture) { throw 'Refusing to reuse seed fixture subtree' }
+    }
     for ($group = 0; $group -lt $groups; $group++) {
         $dir = Join-Path $fixture ('group-{0:D4}' -f $group)
         [void][IO.Directory]::CreateDirectory($dir)
@@ -328,6 +416,36 @@ try {
         }
     }
 
+    if ($VerifyOwnedRepeatBenchmark) {
+        Assert-OwnedReviewedPerfVolumes
+        # Exact generated names/lengths only, not volume-wide identity or
+        # payload proof. Witness reads are outside every timed process.
+        function Assert-ReviewedPerfSeed {
+            Assert-OwnedReviewedPerfVolumes
+            $rootInfo = [IO.DirectoryInfo]::new($fixture)
+            if (-not $rootInfo.Exists -or ($rootInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                @([IO.Directory]::EnumerateFileSystemEntries($fixture)).Count -ne $groups) {
+                throw 'Reviewed seed directory witness did not match'
+            }
+            for ($g = 0; $g -lt $groups; $g++) {
+                $dir = Join-Path $fixture ('group-{0:D4}' -f $g)
+                $dirInfo = [IO.DirectoryInfo]::new($dir)
+                if (-not $dirInfo.Exists -or ($dirInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    @([IO.Directory]::EnumerateFileSystemEntries($dir)).Count -ne $filesPerGroup) {
+                    throw 'Reviewed seed group witness did not match'
+                }
+                for ($f = 0; $f -lt $filesPerGroup; $f++) {
+                    $fileInfo = [IO.FileInfo]::new((Join-Path $dir ('item-{0:D2}.bin' -f $f)))
+                    if (-not $fileInfo.Exists -or ($fileInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                        $fileInfo.Length -ne $payload.Length) {
+                        throw 'Reviewed seed file witness did not match'
+                    }
+                }
+            }
+            Assert-OwnedReviewedPerfVolumes
+            $script:reviewWitnessChecks++
+        }
+    }
     $reportPath = Join-Path $env:FADDA_DATA_DIR 'last_scan_completeness.json'
     $telemetryPath = Join-Path $env:FADDA_DATA_DIR 'analyze_benchmark.json'
     for ($run = 1; $run -le 4; $run++) {
@@ -335,12 +453,22 @@ try {
         if ($current.DriveLetter -ne $scan.DriveLetter -or $current.UniqueId -ne $scan.UniqueId) {
             throw 'Synthetic volume identity changed before launch'
         }
+        if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfSeed }
         # Never parse a previous invocation's outputs after a failure.
         foreach ($oldReport in @($reportPath, $telemetryPath)) {
             if (Test-Path -LiteralPath $oldReport) {
+                if ($VerifyOwnedRepeatBenchmark) {
+                    Assert-OwnedReviewedPerfVolumes
+                    $oldItem = Get-Item -LiteralPath $oldReport -Force
+                    if ($oldItem.PSIsContainer -or ($oldItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw 'Reviewed benchmark old report is not an ordinary file'
+                    }
+                }
                 Remove-Item -LiteralPath $oldReport
+                if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
             }
         }
+        if ($VerifyOwnedRepeatBenchmark) { Assert-OwnedReviewedPerfVolumes }
         $wall = [Diagnostics.Stopwatch]::StartNew()
         $p = Start-Process -FilePath $exe -ArgumentList @('--analyze', $scanRoot) -PassThru
         try {
@@ -355,10 +483,19 @@ try {
         } finally {
             $p.Dispose()
         }
+        if ($VerifyOwnedRepeatBenchmark) { Assert-ReviewedPerfSeed }
         $scanReport = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
         $telemetry = Get-Content -LiteralPath $telemetryPath -Raw | ConvertFrom-Json
         if ($scanReport.target_root -ne $scanRoot -or $null -eq $telemetry.analyze_elapsed_ms) {
             throw 'Benchmark output did not match the synthetic scan root'
+        }
+        if ($VerifyOwnedRepeatBenchmark) {
+            Assert-OwnedReviewedPerfVolumes
+            if ($null -eq $scanReport.indexed_logical_bytes -or
+                $scanReport.indexed_logical_bytes -lt $report.fixture_payload_bytes) {
+                throw 'Reviewed benchmark indexed logical byte evidence unavailable'
+            }
+            $reviewRows.Add([ordered]@{ run = $run; indexed_logical_bytes = [uint64]$scanReport.indexed_logical_bytes })
         }
         $requested = if ($run -eq 1) { 'MFT_DIRECT' } else { 'USN_INCREMENTAL' }
         $samples.Add([ordered]@{
@@ -391,6 +528,24 @@ try {
         $warm = @($samples | Select-Object -Skip 1 | ForEach-Object { $_.analyze_ms } | Sort-Object)
         $report.warm_median_analyze_ms = $warm[1]
     }
+    if ($VerifyOwnedRepeatBenchmark) {
+        Assert-OwnedReviewedPerfVolumes
+        # Separate observed repeat qualification; do not redefine v1
+        # comparable or call seed names/lengths a full-volume manifest.
+        $reviewPassed = $report.comparable -and $samples.Count -eq 4 -and
+            $reviewRows.Count -eq 4 -and $script:reviewWitnessChecks -eq 8 -and
+            @($samples | Where-Object {
+                $_.base_index_mode -cne 'MFT_DIRECT' -or
+                $null -eq $_.indexed_files -or $_.indexed_files -ne $cold.indexed_files -or
+                $null -eq $_.indexed_dirs -or $_.indexed_dirs -ne $cold.indexed_dirs -or
+                $null -eq $_.usn_records_applied -or $_.usn_records_applied -ne 0 -or
+                $null -eq $_.peak_working_set_bytes -or $null -eq $_.peak_private_commit_bytes
+            }).Count -eq 0 -and
+            @($reviewRows | Where-Object {
+                $_.indexed_logical_bytes -ne $reviewRows[0].indexed_logical_bytes
+            }).Count -eq 0
+        if (-not $reviewPassed) { throw 'Reviewed repeat cohort did not qualify' }
+    }
 } catch {
     if ($VerifyRecommendations) {
         # Public CI reports carry case IDs and phase names, not paths or raw process errors.
@@ -406,6 +561,7 @@ try {
         throw
     }
     $report.reason = $_.Exception.Message
+    if ($VerifyOwnedRepeatBenchmark) { throw 'Reviewed benchmark did not qualify' }
     Write-Warning ("Non-comparable benchmark: {0}" -f $report.reason)
 } finally {
     $env:FADDA_DATA_DIR = $oldData
@@ -415,14 +571,59 @@ try {
     $env:FADDA_CI_WALK_GUID = $oldWalkGuid
     $env:FADDA_CI_WALK_VARIANT = $oldWalkVariant
     $env:FADDA_CI_WALK_REPEAT_SLOT = $oldWalkRepeatSlot
-    foreach ($image in @($scanImage, $recommendationImage, $dataImage)) {
-        # Never detach by drive letter or disk number. These paths are unique to this invocation.
-        if (Test-Path -LiteralPath $image) {
-            Dismount-DiskImage -ImagePath $image -ErrorAction SilentlyContinue | Out-Null
+    $reviewDetached = 0
+    if ($VerifyOwnedRepeatBenchmark) {
+        # Refuse cleanup too if the exact owned pair cannot be re-verified.
+        # Leave uncertainty to the disposable hosted VM's teardown; do not
+        # detach by letter/disk number or attempt host-volume cleanup.
+        try {
+            if (-not $reviewPassed -or $null -eq $data -or $null -eq $scan) {
+                throw 'Reviewed pair or benchmark not fully qualified'
+            }
+            Assert-OwnedReviewedPerfVolumes
+            foreach ($lease in @(
+                @{ image = $scanImage; expected = $scan; label = 'FaddaPerfScan' },
+                @{ image = $dataImage; expected = $data; label = 'FaddaPerfCache' }
+            )) {
+                $live = Get-VerifiedFixtureVolume $lease.image $lease.label
+                Assert-R39ReviewedPerfVolume $lease.expected $live $lease.label $env:SystemDrive
+                Dismount-DiskImage -ImagePath $lease.image -ErrorAction Stop | Out-Null
+                $after = Get-DiskImage -ImagePath $lease.image -ErrorAction Stop
+                if ($after.Attached) { throw 'Reviewed image detach not confirmed' }
+                $reviewDetached++
+            }
+        } catch {
+            Write-Warning 'Reviewed image cleanup was not fully verified; no further detach attempted'
+        }
+    } else {
+        foreach ($image in @($scanImage, $recommendationImage, $dataImage)) {
+            # Never detach by drive letter or disk number. These paths are unique to this invocation.
+            if (Test-Path -LiteralPath $image) {
+                Dismount-DiskImage -ImagePath $image -ErrorAction SilentlyContinue | Out-Null
+            }
         }
     }
     if (-not $VerifyUsnMutations -and -not $VerifyRecommendations) { $report.samples = $samples.ToArray() }
     $json = $report | ConvertTo-Json -Depth 6
     $json | Set-Content -LiteralPath $output -Encoding utf8
     Write-Output $json
+    if ($VerifyOwnedRepeatBenchmark) {
+        $reviewEvidence = [ordered]@{
+            commit_sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            scope = 'owned disposable NTFS VHDX; 8192 generated names with 1024 logical bytes each'
+            volume_pair_rechecks = $script:reviewGuardChecks
+            seed_name_length_witness_checks = $script:reviewWitnessChecks
+            detached_images_verified = $reviewDetached
+            memory_scope = 'process lifetime through post-Analyze sample'
+            os_cache_state = 'uncontrolled'
+            whole_volume_manifest_verified = $false
+            indexed_logical_rows = $reviewRows.ToArray()
+            observed_repeat_qualified = $reviewPassed -and $reviewDetached -eq 2
+        }
+        Write-Output ("R39_OWNED_REPEAT_REVIEW_JSON=" + ($reviewEvidence | ConvertTo-Json -Depth 5 -Compress))
+        if (-not $reviewEvidence.observed_repeat_qualified) { throw 'Reviewed owned benchmark did not qualify' }
+        Write-Output 'R39_OWNED_REPEAT_REVIEW_PASS'
+    }
 }

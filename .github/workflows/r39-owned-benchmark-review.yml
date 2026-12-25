@@ -1,0 +1,81 @@
+name: R39 reviewed owned synthetic NTFS benchmark
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-benchmark-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed-owned-benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact review checkout and pure identity guards
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-benchmark-review-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed benchmark context unavailable'
+          }
+          $head = (& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not bound to event commit' }
+          $parent = (& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '73a6a25a08572e412353ad2c81314c156cf68b1a') {
+            throw 'Checkout not directly based on pinned R39'
+          }
+          $expected = @(
+            '.github/workflows/r39-owned-benchmark-review.yml',
+            'windows-fadda/scripts/assert_r39_owned_perf_scope.ps1',
+            'windows-fadda/scripts/bench_windows_ci.ps1'
+          )
+          $changed = @(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unexpected changes outside reviewed benchmark harness'
+          }
+          foreach ($script in @('./scripts/bench_windows_ci.ps1', './scripts/assert_r39_owned_perf_scope.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $script).Path,
+                [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -ne 0) {
+              $errors | ForEach-Object { Write-Output $_.Message }
+              throw 'Reviewed benchmark script parse failed; no fixture provisioned'
+            }
+          }
+          $output = @(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $output | Write-Output
+          if ($output -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13') {
+            throw 'Missing pure identity guard receipt; no fixture provisioned'
+          }
+
+      - name: Build pinned release fadda.exe
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain installation failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed; no fixture provisioned' }
+
+      - name: Measure bounded owned disposable NTFS scope
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_windows_ci.ps1' -RunnerEnvironment '${{ runner.environment }}' -VerifyOwnedRepeatBenchmark | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_OWNED_REPEAT_REVIEW_PASS') {
+            throw 'Reviewed owned repeat receipt missing or unqualified'
+          }
