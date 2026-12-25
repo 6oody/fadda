@@ -4707,7 +4707,10 @@ fn measured_recovery_source_scope_candidates_and_in_memory_preview_are_reachable
         (
             "deep_empty",
             deep_empty,
-            vec!["للمراجعة: 0 مرشّح", "مفيش نتائج معروضة. اكتمال الفحص مش مؤكّد."],
+            vec![
+                "للمراجعة: 0 مرشّح",
+                "مفيش نتائج معروضة. اكتمال الفحص مش مؤكّد.",
+            ],
         ),
         (
             "receipt",
