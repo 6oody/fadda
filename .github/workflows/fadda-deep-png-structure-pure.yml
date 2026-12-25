@@ -21,11 +21,10 @@ jobs:
       - name: Verify exact source and test-only scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '902b60e35b92527d005969dfbaa72a2fd6d3a8fd') {throw 'Wrong exact parent'}
-          $allowed=@('windows-fadda/crates/fadda-undelete/src/lib.rs','.github/workflows/fadda-deep-png-structure-pure.yml')
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'e5d20793fd7eb7d6e6327ef2f799133c230440fd') {throw 'Wrong exact parent'}
           $changed=@(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected scope'}
-          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne '.github/workflows/fadda-deep-png-structure-pure.yml') {throw 'Unexpected scope'}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '0be205855541b5d61aaca59f30efac3a34b44be8') {throw 'Pure red source changed'}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/signatures.rs).Trim() -cne '44b332ceaaecd1341bfe46de1f1c6f2df63e3697') {throw 'Signature table changed'}
       - name: Stable Rust x64 MSVC
         uses: dtolnay/rust-toolchain@stable
@@ -46,6 +45,7 @@ jobs:
             if ($code -eq 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or $text -notmatch $case.marker) {throw "Expected concrete red not established: $($case.name)"}
             Write-Output "NAMED_EXPECTED_RED $($case.name)"
           }
+          exit 0
       - name: Exact pure control tests
         run: |
           $names=@(
