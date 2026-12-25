@@ -22,6 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+          components: rustfmt
       - name: Verify pinned native Windows target
         shell: pwsh
         run: |
@@ -44,4 +45,6 @@ jobs:
           cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc types::tests::walk_iteration_error_receipts_distinguish_unknown_zero_and_partial -- --exact
           if ($LASTEXITCODE -ne 0) { throw 'Existing walk count regression failed' }
       - name: Compile-check native CLI without invoking it
-        run: cargo check --locked -p fadda-cli --bin fadda --target x86_64-pc-windows-msvc
+        run: cargo check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+      - name: Verify formatting of new projection source
+        run: rustfmt --edition 2021 --check crates/fadda-core/src/completeness_share.rs
