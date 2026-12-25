@@ -434,7 +434,7 @@ if ($manifest.Count -ne 27 -or $extraFiles.Count -ne ($manifest.Count-1) -or
 Write-Output 'PORTABLE_INSTALLER_INPUT_MANIFESTS_BYTE_IDENTICAL'
 # Do not install new compiler. Only the standard preinstalled location from the existing CI recipe is admitted.
 $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
-$installerReceipt = [ordered]@{ status='not_built_compiler_unavailable'; compiler_sha256=$null; compiler_version=$null; compiler_signer=$null; compiler_signature_status=$null; unsigned_exe_sha256=$null; unsigned_exe_bytes=$null }
+$installerReceipt = [ordered]@{ status='not_built_compiler_unavailable'; compiler_sha256=$null; compiler_version=$null; compiler_signer=$null; compiler_signature_status=$null; engine_version=$null; compiler_inputs=@(); unsigned_exe_sha256=$null; unsigned_exe_bytes=$null }
 if (Test-Path -LiteralPath $iscc -PathType Leaf) {
     $compilerFile = Get-Item -LiteralPath $iscc
     $signature = Get-AuthenticodeSignature -LiteralPath $iscc
@@ -443,18 +443,68 @@ if (Test-Path -LiteralPath $iscc -PathType Leaf) {
     $installerReceipt.compiler_version = $compilerInfo.FileVersion
     $installerReceipt.compiler_signature_status = $signature.Status.ToString()
     $installerReceipt.compiler_signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { $null }
+    # Source: https://jrsoftware.org/inno-setup/downloads/verify identifies Pyrsys B.V.
+    # ISCC 6.5.4 source identifies engine separately and supports /O- (no output).
+    # The previous admitted runner's wrapper hash was recorded but its PE version was 0.0.0.0.
+    # Require the same signed wrapper, exact certificate name, and verify fixed engine/preprocessor/compression siblings.
+    $compilerDir = Get-Item -LiteralPath (Split-Path -Parent $iscc)
+    $publisherOK = $signature.SignerCertificate -and
+        ($signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'Pyrsys B.V.')
+    $trusted = -not $compilerDir.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -and
+        -not $compilerFile.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -and
+        $signature.Status -eq 'Valid' -and $publisherOK -and
+        $installerReceipt.compiler_sha256 -ceq 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb'
+    $compilerInputs = [Collections.Generic.List[object]]::new()
+    if ($trusted) {
+        foreach ($name in @('ISCmplr.dll','ISPP.dll','islzma.dll','islzma32.exe','islzma64.exe')) {
+            $path = Join-Path $compilerDir.FullName $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $trusted = $false; break }
+            $file = Get-Item -LiteralPath $path
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            $nameOK = $sig.SignerCertificate -and
+                ($sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'Pyrsys B.V.')
+            $compilerInputs.Add([ordered]@{ name=$name; sha256=(Hash $path); signature_status=$sig.Status.ToString(); publisher_verified=[bool]$nameOK })
+            if ($file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $sig.Status -ne 'Valid' -or -not $nameOK) {
+                $trusted = $false; break
+            }
+        }
+    }
+    $installerReceipt.compiler_inputs = $compilerInputs.ToArray()
     $compilerVersion = $null
-    $versionOK = [Version]::TryParse($compilerInfo.FileVersion.Trim(),[ref]$compilerVersion)
-    if ($compilerFile.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $signature.Status -ne 'Valid' -or
-        $installerReceipt.compiler_signer -notmatch '(?i)(Jordan Russell|JR Software|jrsoftware)' -or -not $versionOK -or
-        $compilerVersion -lt [Version]'6.3') {
+    if ($trusted) {
+        $probeDir = Join-Path $fixture 'compiler-version-probe'
+        [void](New-Item -ItemType Directory -Path $probeDir)
+        $probe = Join-Path $probeDir 'version.iss'
+        @'
+[Setup]
+AppName=Fadda compiler version probe
+AppVersion=0.0.1
+DefaultDirName={tmp}\FaddaCompilerProbe
+Output=no
+Uninstallable=no
+PrivilegesRequired=lowest
+'@ | Set-Content -LiteralPath $probe -Encoding utf8BOM
+        $probeLog = @(& $iscc '/O-' $probe 2>&1 | ForEach-Object { [string]$_ })
+        $probeExit = $LASTEXITCODE
+        # Deliberately do not log licensee name or other installed-tool configuration.
+        $engineRows = @($probeLog | Where-Object { $_ -match '\ACompiler engine version: Inno Setup (6\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*\z' })
+        if ($probeExit -eq 0 -and $engineRows.Count -eq 1 -and
+            $engineRows[0] -match '\ACompiler engine version: Inno Setup (6\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*\z') {
+            $compilerVersion = [Version]$Matches[1]
+            $installerReceipt.engine_version = $compilerVersion.ToString()
+        }
+        if (@(Get-ChildItem -LiteralPath $probeDir -Force -Recurse).Count -ne 1) { throw 'No-output compiler probe created an unexpected file.' }
+    }
+    if (-not $trusted -or $null -eq $compilerVersion -or $compilerVersion -lt [Version]'6.3') {
         $installerReceipt.status = 'not_built_compiler_trust_or_version_not_verified'
     } else {
         $outDir = Join-Path $fixture 'setup-output'
         [void](New-Item -ItemType Directory -Path $outDir)
         # Explicitly omit FaddaRelease/signing flags. Never execute the resulting setup.
-        & $iscc '/DFaddaHostedInternalQA=1' "/DFaddaSourceExe=$(Join-Path $installerInput 'fadda.exe')" "/O$outDir" $qaIss
-        if ($LASTEXITCODE -ne 0) { throw 'Trusted preinstalled Inno compiler returned failure.' }
+        $setupLog = @(& $iscc '/DFaddaHostedInternalQA=1' "/DFaddaSourceExe=$(Join-Path $installerInput 'fadda.exe')" "/O$outDir" $qaIss 2>&1 | ForEach-Object { [string]$_ })
+        $setupExit = $LASTEXITCODE
+        $setupLog | Where-Object { $_ -notmatch '\ALicensee name:' } | Write-Output
+        if ($setupExit -ne 0) { throw 'Trusted preinstalled Inno compiler returned failure.' }
         $setups = @(Get-ChildItem -LiteralPath $outDir -File)
         if ($setups.Count -ne 1 -or $setups[0].Name -cne 'Fadda-Setup-2.0.0-x64os-UNSIGNED.exe') { throw 'Unexpected compiled setup files.' }
         $setup = $setups[0]
