@@ -10336,6 +10336,141 @@ mod tests {
         }
     }
 
+    #[test]
+    fn duplicate_two_group_repick_keeps_smart_selection_independent() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup, RejectedInput};
+
+        const MIB: u64 = 1024 * 1024;
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.cleaner_drive = "G".into();
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        let paths: Vec<_> = ["a1.bin", "b1.bin", "a2.bin", "b2.bin", "b3.bin", "denied.bin"]
+            .into_iter()
+            .map(|name| PathBuf::from(format!(r"G:\Fixture\{name}")))
+            .collect();
+        let full = DuplicateReview {
+            groups: vec![
+                MatchGroup {
+                    input_numbers: vec![1, 3],
+                    logical_bytes_per_file: 2 * MIB,
+                },
+                MatchGroup {
+                    input_numbers: vec![2, 4, 5],
+                    logical_bytes_per_file: 3 * MIB,
+                },
+            ],
+            rejected: vec![RejectedInput {
+                input_number: 6,
+                reason: "fixture unavailable".into(),
+            }],
+            accepted_inputs: 5,
+            ..Default::default()
+        };
+        let draw_duplicate = |state: &AppState| {
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_duplicates_panel(&mut b, state, 0.0, 0.0, 500.0);
+            let texts: Vec<_> = b.cmds.into_iter().filter_map(|cmd| match cmd {
+                DrawCmd::Text { text, .. } => Some(text),
+                _ => None,
+            }).collect();
+            let actions: Vec<_> = b.hits.into_iter().map(|hit| hit.action).collect();
+            (texts, actions)
+        };
+        let actions = vec![UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles];
+        assert!(state.duplicate_review.select(paths.clone()));
+        let first = state.duplicate_review.begin().expect("first request");
+        assert_eq!(first.paths, paths);
+        assert!(state.duplicate_review.finish(first.id, Ok(full.clone())));
+
+        let first_scene = draw_duplicate(&state);
+        assert_eq!(first_scene.1, actions);
+        let has_text = |texts: &[String], expected: &str| {
+            texts.iter().any(|text| text == expected)
+        };
+        assert!(first_scene.0.iter().any(|text|
+            text.starts_with("2 مجموعة تطابقت بياناتها الأساسية وقت التحقق • للعرض فقط\n")
+        ));
+        assert!(has_text(&first_scene.0,
+            "الملفات رقم 1، 3 • حجم البيانات الأساسية لكل ملف: 2.0 MB"));
+        assert!(has_text(&first_scene.0,
+            "الملفات رقم 2، 4، 5 • حجم البيانات الأساسية لكل ملف: 3.0 MB"));
+        assert!(has_text(&first_scene.0,
+            "لم يُفحص الملف رقم 6 (غير مؤهل أو غير متاح)"));
+        assert!(!first_scene.0.iter().any(|text|
+            text.contains("13.0 MB") || text.contains("8.0 MB")
+        ));
+
+        // The selected Smart row total must neither count a duplicate observation
+        // nor replace the explicitly verified per-file duplicate observations.
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        let eligible = smart_layout_finding("eligible", SmartFileCategory::OldInstaller, 2);
+        let duplicate = smart_layout_finding("duplicate", SmartFileCategory::DuplicateCopy, 9);
+        state.selected_smart_ids.extend([eligible.id.clone(), duplicate.id.clone()]);
+        let eligible_action = UiAction::ToggleSmartFinding(eligible.id.clone());
+        let duplicate_action = UiAction::ToggleSmartFinding(duplicate.id.clone());
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            drive_letter: "G".into(),
+            smart_findings: vec![eligible, duplicate],
+            ..Default::default()
+        });
+        let mut smart = Builder::new(Palette::for_theme(state.theme), None, None);
+        build_cleaner_smart_panel(&mut smart, &state, 0.0, 0.0, 500.0);
+        assert!(smart.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "حجر المختار (1 • 2.0 MB)"
+        )));
+        assert!(smart.hits.iter().any(|hit| hit.action == eligible_action));
+        assert!(!smart.hits.iter().any(|hit| hit.action == duplicate_action));
+        assert_eq!(state.duplicate_review.outcome().and_then(|r| r.as_ref().ok()), Some(&full));
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        assert_eq!(draw_duplicate(&state), first_scene);
+
+        // Repicking a subset changes ordinals: old 5, 1, 2 become new 1, 2, 3.
+        // No old per-file measurement can survive that change.
+        let subset = vec![paths[4].clone(), paths[0].clone(), paths[1].clone()];
+        assert!(state.duplicate_review.select(subset.clone()));
+        let (unverified_texts, unverified_actions) = draw_duplicate(&state);
+        assert_eq!(unverified_actions, actions);
+        assert!(!unverified_texts.iter().any(|text| text.contains("الملفات رقم")));
+        for index in [2, 3, 5] {
+            assert!(!has_text(&unverified_texts, paths[index].to_string_lossy().as_ref()));
+        }
+        let second = state.duplicate_review.begin().expect("second request");
+        assert_ne!(first.id, second.id);
+        assert_eq!(second.paths, subset);
+        assert!(!state.duplicate_review.finish(first.id, Ok(full.clone())));
+        let (pending_texts, pending_actions) = draw_duplicate(&state);
+        assert!(pending_actions.is_empty());
+        assert!(has_text(&pending_texts,
+            "جارٍ التحقق من البيانات الأساسية للملفات المختارة فقط"));
+        assert!(!pending_texts.iter().any(|text| text.contains("الملفات رقم")));
+
+        let subset_report = DuplicateReview {
+            groups: vec![MatchGroup {
+                input_numbers: vec![1, 3],
+                logical_bytes_per_file: 3 * MIB,
+            }],
+            accepted_inputs: 3,
+            ..Default::default()
+        };
+        assert!(state.duplicate_review.finish(second.id, Ok(subset_report)));
+        let second_scene = draw_duplicate(&state);
+        assert_eq!(second_scene.1, actions);
+        assert!(second_scene.0.iter().any(|text|
+            text.starts_with("1 مجموعة تطابقت بياناتها الأساسية وقت التحقق • للعرض فقط\n")
+        ));
+        assert!(has_text(&second_scene.0,
+            "الملفات رقم 1، 3 • حجم البيانات الأساسية لكل ملف: 3.0 MB"));
+        assert!(!has_text(&second_scene.0,
+            "الملفات رقم 1، 3 • حجم البيانات الأساسية لكل ملف: 2.0 MB"));
+        assert!(!has_text(&second_scene.0,
+            "الملفات رقم 2، 4، 5 • حجم البيانات الأساسية لكل ملف: 3.0 MB"));
+        assert!(!second_scene.0.iter().any(|text|
+            text.contains("8.0 MB") || text.contains("6.0 MB")
+        ));
+        assert!(!state.duplicate_review.finish(first.id, Ok(full)));
+        assert_eq!(draw_duplicate(&state), second_scene);
+    }
+
     fn smart_layout_action(action: &UiAction) -> bool {
         matches!(
             action,

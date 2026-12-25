@@ -1,0 +1,71 @@
+name: R39 synthetic legacy evidence and duplicate review gates
+
+on:
+  push:
+    branches:
+      - dot/fadda-bench-evidence-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  legacy-schemas:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify legacy memory schema using fabricated JSON
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = @(& './scripts/test_r39_legacy_peak_schema.ps1')
+          $output | Write-Output
+          if ($output -cnotcontains 'R39_LEGACY_PEAK_SCHEMA_GATES_PASS' -or
+              $output -cnotcontains 'R39_LEGACY_PEAK_SCHEMA_CASE_COUNT=20') {
+            throw 'Missing nonzero legacy peak schema receipt'
+          }
+      - name: Verify legacy no-delta schema using fabricated JSON
+        if: ${{ !cancelled() }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = @(& './scripts/test_r39_legacy_no_delta_schema.ps1')
+          $output | Write-Output
+          if ($output -cnotcontains 'R39_LEGACY_NO_DELTA_SCHEMA_GATES_PASS' -or
+              $output -cnotcontains 'R39_LEGACY_NO_DELTA_SCHEMA_CASE_COUNT=15') {
+            throw 'Missing nonzero legacy no-delta schema receipt'
+          }
+
+  duplicate-review:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust MSVC toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain installation failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain verification failed' }
+      - name: Verify exact two-group duplicate review layout unit test
+        run: |
+          $test = 'layout::tests::duplicate_two_group_repick_keeps_smart_selection_independent'
+          & rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --color never --locked -p fadda-ui --lib $test -- --exact --nocapture 2>&1 | Tee-Object -Variable captured
+          $exit = $LASTEXITCODE
+          $text = ($captured | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+          if ($exit -ne 0 -or $text -notmatch '(?m)^running 1 test\s*$' -or
+              $text -notmatch ('(?m)^test ' + [regex]::Escape($test) + ' \.\.\. ok\s*$') -or
+              $text -notmatch '(?m)^test result: ok\. 1 passed; 0 failed;') {
+            throw 'Expected named duplicate review unit test did not pass exactly once'
+          }
+          Write-Output 'R39_DUPLICATE_TWO_GROUP_REPICK_CASE_COUNT=1'
