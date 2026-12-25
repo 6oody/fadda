@@ -25,6 +25,8 @@ mod grshader_review_regression;
 #[cfg(test)]
 mod cargo_cache_review_regression;
 #[cfg(test)]
+mod rdp_bitmap_review_regression;
+#[cfg(test)]
 mod gpucache_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
@@ -192,8 +194,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "win_rdp_bitmap_cache",
         owner: "Windows Remote Desktop",
         path_contains: "\\appdata\\local\\microsoft\\terminal server client\\cache",
-        reason_ar: "كاش صور سطح المكتب البعيد، بيتبني تاني تلقائي",
-        reason_en: "RDP bitmap cache, rebuilt automatically on connect",
+        reason_ar: "مسار يشبه كاش الصور الدائم لسطح المكتب البعيد؛ للمراجعة فقط. قد يقلّل إعادة إرسال الصور عبر الشبكة؛ الملكية والاستخدام الحالي والحاجة للاحتفاظ بالصور وتوافر الخادم وتكلفة إعادة البناء عبر الشبكة غير متحققة.",
+        reason_en: "RDP persistent bitmap cache-shaped path; review only. Cached bitmaps can reduce network retransmission; ownership, activity, retention needs, server availability, and rebuild bandwidth cost are unverified.",
         min_age_days: 0,
     },
     // --- Chromium / Electron / WebView2 structural cache proofs (AppData-scoped in match_rule_norm) ---
@@ -752,6 +754,11 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         || (norm.contains("\\.cargo\\registry\\cache")
             && RebuildProof::match_rule_norm(norm)
                 .is_some_and(|rule| rule.id == "cargo_cache"))
+        // Persistent RDP bitmaps can avoid network retransmission on reconnect.
+        // Preserve first-match ordering; ownership/activity/cost are unverified.
+        || (norm.contains("\\appdata\\local\\microsoft\\terminal server client\\cache")
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| rule.id == "win_rdp_bitmap_cache"))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
@@ -762,6 +769,7 @@ fn rule_requires_review(rule: &RebuildRule) -> bool {
                 | "user_temp"
                 | "pip_cache"
                 | "cargo_cache"
+                | "win_rdp_bitmap_cache"
                 | "firefox_cache2"
                 | "cloud_app_cachestorage"
                 | "chromium_cache_data"
