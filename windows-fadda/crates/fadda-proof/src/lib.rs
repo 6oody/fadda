@@ -141,7 +141,8 @@ const CLOUD_CACHESTORAGE_APPS: &[&str] = &[
     "\\claude\\",
 ];
 
-/// Electron / VS Code-family apps whose `CachedData` holds V8 bytecode snapshots regenerated on launch.
+/// Legacy Electron IDE CachedData-shaped paths; not proof of the actual owner,
+/// current product version, activity, compatible retained source or rebuild cost.
 const ELECTRON_CACHEDDATA_APPS: &[&str] = &[
     "\\appdata\\roaming\\code\\",
     "\\appdata\\roaming\\antigravity ide\\",
@@ -479,8 +480,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "electron_cacheddata",
         owner: "VS Code / Electron IDE",
         path_contains: "\\cacheddata",
-        reason_ar: "كاش بيانات V8 المترجمة للـ IDE، بيتبني تاني تلقائي",
-        reason_en: "Electron IDE CachedData bytecode cache, rebuilt automatically",
+        reason_ar: "مسار يشبه كاش بيانات V8 المترجمة للـ IDE؛ للمراجعة فقط. قد يسرّع بدء التشغيل؛ الملكية والإصدار والاستخدام الحالي وتوافر المصدر المتوافق وتكلفة إعادة البناء غير متحققة.",
+        reason_en: "Electron IDE CachedData-shaped code cache; review only. It may improve startup; ownership, version, activity, compatible retained source, and rebuild cost are unverified.",
         min_age_days: 0,
     },
     RebuildRule {
@@ -772,6 +773,11 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
         || (norm.contains("\\component_crx_cache")
             && RebuildProof::match_rule_norm(norm)
                 .is_some_and(|rule| rule.id == "chromium_component_crx_cache"))
+        // Owner-selected current IDE version and compatible source must be known.
+        // Preserve the actual first-match owner category and withhold proof.
+        || (norm.contains("\\cacheddata")
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| rule.id == "electron_cacheddata"))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
@@ -784,6 +790,7 @@ fn rule_requires_review(rule: &RebuildRule) -> bool {
                 | "cargo_cache"
                 | "win_rdp_bitmap_cache"
                 | "chromium_component_crx_cache"
+                | "electron_cacheddata"
                 | "firefox_cache2"
                 | "cloud_app_cachestorage"
                 | "chromium_cache_data"
