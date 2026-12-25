@@ -16,12 +16,12 @@ use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
 };
 use crate::startup_placement::{fit_startup_window, StartupWorkArea};
-use crate::transfer_text_flow::TransferTextStyle;
 use crate::state::{
     spawn_desktop_worker, ActiveTab, AppState, CleanerSubTab, DesktopGuiBackend,
     DesktopWorkerMessage, StatusBanner, StatusTone, ThemeMode, UndeleteActivity, WorkerCmd,
     WorkerEvent,
 };
+use crate::transfer_text_flow::TransferTextStyle;
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -454,10 +454,23 @@ impl D2dResources {
         rt: &ID2D1RenderTarget,
         brush: &ID2D1SolidColorBrush,
         scene: &Scene,
-        mut prepared: Option<&mut dyn FnMut(&ID2D1RenderTarget, &ID2D1SolidColorBrush,
-            &str, Rect, TransferTextStyle, Color)>,
+        mut prepared: Option<
+            &mut dyn FnMut(
+                &ID2D1RenderTarget,
+                &ID2D1SolidColorBrush,
+                &str,
+                Rect,
+                TransferTextStyle,
+                Color,
+            ),
+        >,
     ) -> bool {
-        if prepared.is_none() && scene.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { .. })) {
+        if prepared.is_none()
+            && scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { .. }))
+        {
             return false;
         }
         unsafe {
@@ -576,7 +589,12 @@ impl D2dResources {
                             }
                         }
                     }
-                    DrawCmd::MeasuredTransferText { text, rect, style, color } => {
+                    DrawCmd::MeasuredTransferText {
+                        text,
+                        rect,
+                        style,
+                        color,
+                    } => {
                         // Caller preflights all commands before BeginDraw;
                         // the same prepared layout checked by measurement.
                         if let Some(draw) = prepared.as_deref_mut() {
@@ -2571,7 +2589,9 @@ unsafe fn render_scene_to_bitmap(
     let rendered = d2d.render_scene(&rt, &brush, scene);
     rt.EndDraw(None, None)
         .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
-    if !rendered { return Err("Prepared Transfer layout unavailable".into()); }
+    if !rendered {
+        return Err("Prepared Transfer layout unavailable".into());
+    }
     Ok(bitmap)
 }
 

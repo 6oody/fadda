@@ -6,14 +6,14 @@
 
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
-use crate::transfer_text_flow::{
-    measure_safety_flow, MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale,
-    TransferTextRole, TransferTextStyle,
-};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
     StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
     UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
+};
+use crate::transfer_text_flow::{
+    measure_safety_flow, MeasureRequest, SafetyAction, SafetyText, TextMeasurement, TextScale,
+    TransferTextRole, TransferTextStyle,
 };
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
@@ -863,39 +863,55 @@ impl<'a> Builder<'a> {
             self.text(
                 "تعذّر عرض تفاصيل العملية. العملية غير متاحة.",
                 Rect::new(x + 14.0, y + 8.0, w - 28.0, 48.0),
-                13.0, TextWeight::SemiBold, self.p.warning_fg, true,
-                TextAlign::Right, VAlign::Top, true,
+                13.0,
+                TextWeight::SemiBold,
+                self.p.warning_fg,
+                true,
+                TextAlign::Right,
+                VAlign::Top,
+                true,
             );
             return blocked.bottom() + 12.0;
         };
         let shifted = |rect: Rect| Rect::new(rect.x + x, rect.y + y, rect.w, rect.h);
         self.card(shifted(flow.card));
         for placed in &flow.text {
-            let color = if matches!(placed.role,
-                TransferTextRole::ArchivePrivacyWarning |
-                TransferTextRole::ArchiveFidelityNote |
-                TransferTextRole::RescueDestinationWarning) {
+            let color = if matches!(
+                placed.role,
+                TransferTextRole::ArchivePrivacyWarning
+                    | TransferTextRole::ArchiveFidelityNote
+                    | TransferTextRole::RescueDestinationWarning
+            ) {
                 self.p.warning_fg
             } else {
                 self.p.ink
             };
             self.cmds.push(DrawCmd::MeasuredTransferText {
-                text: placed.text.to_owned(), rect: shifted(placed.rect),
-                style: placed.style, color,
+                text: placed.text.to_owned(),
+                rect: shifted(placed.rect),
+                style: placed.style,
+                color,
             });
         }
         if let Some(placed) = &flow.action {
             let rect = shifted(placed.rect);
-            let fully_visible = self.clip_rect
+            let fully_visible = self
+                .clip_rect
                 .is_none_or(|clip| clip.intersect(rect) == Some(rect));
             let enabled = placed.enabled;
-            let color = if !enabled { self.p.track }
-                else if fully_visible && (self.is_hovered(placed.identity) || self.is_pressed(placed.identity)) {
-                    self.p.accent_hover
-                } else { fill };
+            let color = if !enabled {
+                self.p.track
+            } else if fully_visible
+                && (self.is_hovered(placed.identity) || self.is_pressed(placed.identity))
+            {
+                self.p.accent_hover
+            } else {
+                fill
+            };
             self.fill_rounded(rect, 9.0, color);
             self.cmds.push(DrawCmd::MeasuredTransferText {
-                text: placed.label.text.to_owned(), rect: shifted(placed.label.rect),
+                text: placed.label.text.to_owned(),
+                rect: shifted(placed.label.rect),
                 style: placed.label.style,
                 color: if enabled { Color::WHITE } else { self.p.muted },
             });
@@ -977,7 +993,15 @@ pub fn build_scene(
     if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
         // A scope change or resize can shrink the page. Render and hit-test from the
         // same clamped geometry immediately, even when the animation timer is idle.
-        build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll, None)
+        build_scene_at_scroll(
+            state,
+            width,
+            height,
+            hovered,
+            pressed,
+            scene.max_scroll,
+            None,
+        )
     } else {
         scene
     }
@@ -996,16 +1020,39 @@ pub fn build_transfer_scene_with_measurement<'a>(
 ) -> Scene {
     if scale == TextScale::from_percent(100.0).unwrap()
         || state.tab != ActiveTab::Transfer
-        || !matches!(state.transfer_subtab, TransferSubTab::BackupRestore | TransferSubTab::DataRescue)
+        || !matches!(
+            state.transfer_subtab,
+            TransferSubTab::BackupRestore | TransferSubTab::DataRescue
+        )
     {
         return build_scene(state, width, height, hovered, pressed);
     }
     let scroll = state.current_scroll();
-    let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll,
-        Some(TransferMeasure { scale, measure: &mut *measure }));
+    let scene = build_scene_at_scroll(
+        state,
+        width,
+        height,
+        hovered,
+        pressed,
+        scroll,
+        Some(TransferMeasure {
+            scale,
+            measure: &mut *measure,
+        }),
+    );
     if scroll > scene.max_scroll {
-        build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll,
-            Some(TransferMeasure { scale, measure: &mut *measure }))
+        build_scene_at_scroll(
+            state,
+            width,
+            height,
+            hovered,
+            pressed,
+            scene.max_scroll,
+            Some(TransferMeasure {
+                scale,
+                measure: &mut *measure,
+            }),
+        )
     } else {
         scene
     }
@@ -4817,7 +4864,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 } else {
                     "مكان حفظ النسخة الجاية"
                 };
-                let target_path = preview_dirs.as_ref().map(|(save_dir, _)| save_dir.to_string_lossy());
+                let target_path = preview_dirs
+                    .as_ref()
+                    .map(|(save_dir, _)| save_dir.to_string_lossy());
                 let rows = [
                     SafetyText { role: CardTitle, text: "اعمل نسخة من ملفاتك" },
                     SafetyText { role: Body, text: "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك." },
@@ -4830,7 +4879,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     },
                 ];
                 let action = SafetyAction {
-                    label: if state.transfer_busy { "جارٍ العمل..." } else { create_label },
+                    label: if state.transfer_busy {
+                        "جارٍ العمل..."
+                    } else {
+                        create_label
+                    },
                     action: &create_action,
                     enabled: !state.transfer_busy && candidate.is_some(),
                 };
@@ -5275,22 +5328,48 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 };
                 for (i, entry) in state.offline_profiles.iter().enumerate() {
                     let source = entry.source_path.to_string_lossy();
-                    let summary = format!("{} ({} ملف)", format_bytes_human(entry.size_bytes), entry.file_count);
+                    let summary = format!(
+                        "{} ({} ملف)",
+                        format_bytes_human(entry.size_bytes),
+                        entry.file_count
+                    );
                     let mut rows = vec![
-                        SafetyText { role: RescueDestinationWarning, text: destination_message },
-                        SafetyText { role: RescueDestinationRoot, text: fadda_mover::RESCUE_DESTINATION_ROOT },
-                        SafetyText { role: Body, text: &entry.folder_label_ar },
-                        SafetyText { role: Body, text: &summary },
-                        SafetyText { role: RescueSourcePath, text: &source },
+                        SafetyText {
+                            role: RescueDestinationWarning,
+                            text: destination_message,
+                        },
+                        SafetyText {
+                            role: RescueDestinationRoot,
+                            text: fadda_mover::RESCUE_DESTINATION_ROOT,
+                        },
+                        SafetyText {
+                            role: Body,
+                            text: &entry.folder_label_ar,
+                        },
+                        SafetyText {
+                            role: Body,
+                            text: &summary,
+                        },
+                        SafetyText {
+                            role: RescueSourcePath,
+                            text: &source,
+                        },
                     ];
                     let target = previews[i].as_ref().map(|target| target.to_string_lossy());
                     if let Some(target) = target.as_deref() {
-                        rows.push(SafetyText { role: RescuePathLabel, text: "مسار الحفظ المقصود:" });
-                        rows.push(SafetyText { role: RescueTargetPath, text: target });
+                        rows.push(SafetyText {
+                            role: RescuePathLabel,
+                            text: "مسار الحفظ المقصود:",
+                        });
+                        rows.push(SafetyText {
+                            role: RescueTargetPath,
+                            text: target,
+                        });
                     }
                     let identity = UiAction::RescueOfflineProfile(i);
                     let action = SafetyAction {
-                        label: "نسخ إلى G:", action: &identity,
+                        label: "نسخ إلى G:",
+                        action: &identity,
                         enabled: state.rescue_copy_target(entry).is_some(),
                     };
                     y = b.transfer_safety_card(x, y, w, &rows, action, p.success_btn);
