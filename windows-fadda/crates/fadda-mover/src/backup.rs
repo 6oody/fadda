@@ -1701,9 +1701,8 @@ mod archive_destination_contract {
                 ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
             ),
         ] {
-            let (error, prefix, evidence) = modeled_failure(receipt, prior)
-                .unwrap()
-                .into_native_parts();
+            let (error, prefix, evidence) =
+                modeled_failure(receipt, prior).unwrap().into_native_parts();
             assert!(matches!(error, ArchiveRestoreError::Other(_)));
             assert!(prefix.is_none());
             let evidence = evidence.unwrap();
