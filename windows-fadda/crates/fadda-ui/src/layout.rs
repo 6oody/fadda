@@ -10308,17 +10308,27 @@ mod tests {
 
     #[test]
     fn archive_source_path_review_displays_only_observed_paths_and_limitations() {
-        use crate::state::{ArchiveSourcePathIssue, ArchiveSourcePathObservation, WorkerCmd, WorkerEvent};
+        use crate::state::{
+            ArchiveSourcePathIssue, ArchiveSourcePathObservation, WorkerCmd, WorkerEvent,
+        };
         use std::sync::mpsc;
 
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
-        state.apply_drives(vec![crate::state::archive_test_drive("C"), crate::state::archive_test_drive("G")], false);
+        state.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("G"),
+            ],
+            false,
+        );
         let (tx, rx) = mpsc::channel();
         let build = |state: &AppState| build_scene(state, 820.0, 600.0, None, None);
         let text = |scene: &Scene, expected: &str, direction: bool| {
             scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, rtl, .. } if text == expected && *rtl == direction => Some(*rect),
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if text == expected && *rtl == direction => Some(*rect),
                 _ => None,
             })
         };
@@ -10360,12 +10370,23 @@ mod tests {
         assert!(second_label.bottom() <= unresolved.y && unresolved.bottom() <= third_label.y);
         assert!(third_label.bottom() <= third.y);
         assert!(text(&received, "المسار معروف فقط؛ الملفات ما اتحصرتش.", true).is_some());
-        assert!(received.hits.iter().any(|hit| hit.action == UiAction::ConfirmArchiveTarget("G".into())));
-        assert!(!received.hits.iter().any(|hit| matches!(hit.action, UiAction::CreatePersonalBackup(_))));
+        assert!(received
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::ConfirmArchiveTarget("G".into())));
+        assert!(!received
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, UiAction::CreatePersonalBackup(_))));
         state.confirm_archive_destination("G");
         let confirmed = build(&state);
-        assert!(confirmed.hits.iter().any(|hit| hit.action == UiAction::CreatePersonalBackup("G".into())));
-        assert!(confirmed.keyboard_target(&UiAction::CreatePersonalBackup("G".into())).is_none());
+        assert!(confirmed
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::CreatePersonalBackup("G".into())));
+        assert!(confirmed
+            .keyboard_target(&UiAction::CreatePersonalBackup("G".into()))
+            .is_none());
         state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
         assert!(text(&build(&state), FIRST, false).is_none());
     }
