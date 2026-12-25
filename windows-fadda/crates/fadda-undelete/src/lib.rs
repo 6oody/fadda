@@ -18,8 +18,11 @@
 //!      explicitly out of scope for v1.8.
 
 pub mod fat;
+mod mft_stream;
 pub mod signatures;
 pub mod tools;
+
+use mft_stream::MftStream;
 
 pub use fat::{
     detect_filesystem_from_boot_sector, scan_exfat_image, scan_fat32_image, VolumeFilesystem,
@@ -461,12 +464,19 @@ fn parse_mft_record(record_idx: u64, raw: &[u8], sector_size: usize) -> Option<P
 /// Reads `$Bitmap` (MFT record #6) from the volume so Quick Scan and Deep Scan know
 /// which clusters are currently allocated vs unallocated.
 pub fn read_volume_bitmap(reader: &dyn RawVolumeReader) -> io::Result<Vec<u8>> {
+    let stream = MftStream::open(reader)?;
+    read_volume_bitmap_mapped(reader, &stream)
+}
+
+fn read_volume_bitmap_mapped(
+    reader: &dyn RawVolumeReader,
+    stream: &MftStream,
+) -> io::Result<Vec<u8>> {
     let geom = reader.geometry();
     let rec_size = geom.bytes_per_mft_record as usize;
-    let mft_base = geom.mft_start_lcn * geom.bytes_per_cluster as u64;
-    let bitmap_rec_off = mft_base + MFT_BITMAP_RECORD_INDEX * rec_size as u64;
+    let bitmap_rec_off = MFT_BITMAP_RECORD_INDEX * rec_size as u64;
     let mut rec_buf = vec![0u8; rec_size];
-    reader.read_exact_at(bitmap_rec_off, &mut rec_buf)?;
+    stream.read_at(reader, bitmap_rec_off, &mut rec_buf)?;
     let Some(parsed) = parse_mft_record(
         MFT_BITMAP_RECORD_INDEX,
         &rec_buf,
@@ -544,14 +554,23 @@ pub fn quick_scan_mft(
     let t0 = Instant::now();
     let geom = reader.geometry();
     let rec_size = geom.bytes_per_mft_record as usize;
-    let mft_base = geom.mft_start_lcn * geom.bytes_per_cluster as u64;
-    let total_records = geom.mft_valid_bytes / rec_size as u64;
+    let total_records = geom.mft_valid_bytes.checked_div(rec_size as u64).unwrap_or(0);
+    let stream = MftStream::open(reader).map_err(|source| {
+        io::Error::new(
+            source.kind(),
+            QuickScanIncomplete {
+                records_scanned: 0,
+                records_planned: total_records,
+                source,
+            },
+        )
+    })?;
     let drive_up = drive_letter
         .trim()
         .trim_end_matches(&[':', '\\', '/'][..])
         .to_ascii_uppercase();
 
-    let bitmap = read_volume_bitmap(reader).ok().filter(|b| !b.is_empty());
+    let bitmap = read_volume_bitmap_mapped(reader, &stream).ok().filter(|b| !b.is_empty());
 
     let mut dirs: HashMap<u64, (u64, String)> = HashMap::new();
     let mut deleted_raw: Vec<ParsedMftRecord> = Vec::new();
@@ -562,8 +581,8 @@ pub fn quick_scan_mft(
     while idx < total_records {
         let batch = (total_records - idx).min(chunk_records);
         let mut buf = vec![0u8; (batch as usize) * rec_size];
-        reader
-            .read_exact_at(mft_base + idx * rec_size as u64, &mut buf)
+        stream
+            .read_at(reader, idx * rec_size as u64, &mut buf)
             .map_err(|source| {
                 io::Error::new(
                     source.kind(),
@@ -1716,6 +1735,86 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn mft_stream_reads_across_runs_and_backward_lcn_delta() {
+        let runs = [(2, 2), (12, 2), (8, 2)];
+        let (mut data, geom, _) = mapped_mft_fixture(&runs, false);
+        let cases = [
+            (2 * TEST_CLUSTER - 37, 100usize),
+            (4 * TEST_CLUSTER - 19, 63usize),
+        ];
+        for (offset, len) in cases {
+            let expected = (0..len).map(|i| (i as u8).wrapping_mul(17)).collect::<Vec<_>>();
+            for (i, &byte) in expected.iter().enumerate() {
+                data[fixture_mft_physical(&runs, offset + i)] = byte;
+            }
+        }
+        let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+        let stream = MftStream::open(&reader).unwrap();
+        for (offset, len) in cases {
+            let expected = (0..len).map(|i| (i as u8).wrapping_mul(17)).collect::<Vec<_>>();
+            let mut out = vec![0; len];
+            stream.read_at(&reader, offset as u64, &mut out).unwrap();
+            assert_eq!(out, expected);
+        }
+        let reads = reader.reads.borrow();
+        assert!(reads.contains(&((4 * TEST_CLUSTER - 37) as u64, 37)));
+        assert!(reads.contains(&((12 * TEST_CLUSTER) as u64, 63)));
+        assert!(reads.contains(&((14 * TEST_CLUSTER - 19) as u64, 19)));
+        assert!(reads.contains(&((8 * TEST_CLUSTER) as u64, 44)));
+    }
+
+    #[test]
+    fn mft_mapping_rejects_unqualified_root_without_linear_fallback() {
+        let (clean, geom, _) = mapped_mft_fixture(&[(2, 6)], false);
+        let off = 2 * TEST_CLUSTER;
+        let valid = geom.mft_valid_bytes;
+        let record = make_mft_stream_record(&[(2, 6)], valid);
+        let mut attr_pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+        while u32::from_le_bytes(record[attr_pos..attr_pos + 4].try_into().unwrap()) != ATTR_DATA {
+            attr_pos += u32::from_le_bytes(record[attr_pos + 4..attr_pos + 8].try_into().unwrap()) as usize;
+        }
+        let mut missing = record.clone();
+        missing[0..4].fill(0);
+        let mut wrong_usa = record.clone();
+        wrong_usa[TEST_SECTOR - 2] ^= 1;
+        let mut attribute_list = record.clone();
+        let first = u16::from_le_bytes(attribute_list[20..22].try_into().unwrap()) as usize;
+        attribute_list[first..first + 4].copy_from_slice(&0x20u32.to_le_bytes());
+        let mut sparse = record.clone();
+        sparse[attr_pos + 64] = 0x02;
+        let mut wrong_highest = record.clone();
+        wrong_highest[attr_pos + 24..attr_pos + 32].copy_from_slice(&4u64.to_le_bytes());
+        let mut no_terminator = record;
+        no_terminator[attr_pos + 69] = 0x88;
+        let variants = [
+            ("missing record zero", missing),
+            ("wrong fixup", wrong_usa),
+            ("attribute list", attribute_list),
+            ("sparse run", sparse),
+            ("incorrect highest VCN", wrong_highest),
+            ("unterminated runlist", no_terminator),
+            ("incomplete coverage", make_mft_stream_record(&[(2, 2)], valid)),
+            ("overlapping physical runs", make_mft_stream_record(&[(2, 2), (3, 4)], valid)),
+            ("outside physical volume", make_mft_stream_record(&[(2, 2), (62, 4)], valid)),
+            ("wrong bootstrap LCN", make_mft_stream_record(&[(4, 6)], valid)),
+        ];
+        for (label, malformed) in variants {
+            let mut data = clean.clone();
+            data[off..off + TEST_MFT_REC].copy_from_slice(&malformed);
+            let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+            let error = quick_scan_mft(&reader, "X", 100).expect_err(label);
+            let incomplete = error.get_ref()
+                .and_then(|inner| inner.downcast_ref::<QuickScanIncomplete>())
+                .expect("failed mapping must preserve typed Quick progress");
+            assert_eq!(incomplete.records_scanned, 0, "{label}");
+            assert_eq!(incomplete.records_planned, 24, "{label}");
+            assert!(deep_scan_carve(&reader, "X", 64, 100).is_err(), "{label}");
+            assert_eq!(*reader.reads.borrow(), vec![(off as u64, TEST_MFT_REC); 2], "{label}");
+        }
+    }
+
     /// Creates a synthetic 64-cluster NTFS volume image with MFT starting at cluster 2.
     fn build_synthetic_ntfs_volume() -> (Vec<u8>, NtfsGeometry, Vec<u8>, Vec<u8>) {
         let total_clusters = 64u64;
@@ -1740,6 +1839,16 @@ mod tests {
             vol[off..off + TEST_MFT_REC].copy_from_slice(rec);
         };
 
+        // Record #0: the contiguous logical $MFT stream itself.
+        let mft_valid_bytes = mft_records * TEST_MFT_REC as u64;
+        write_mft(
+            &mut vol,
+            0,
+            &make_mft_stream_record(
+                &[(mft_start_lcn, mft_valid_bytes.div_ceil(TEST_CLUSTER as u64))],
+                mft_valid_bytes,
+            ),
+        );
         // Record #5: Root dir
         write_mft(&mut vol, 5, &make_mft_record(0x0003, 5, ".", None, None));
         // Record #6: $Bitmap (resident)
@@ -1891,7 +2000,13 @@ mod tests {
         geom.mft_valid_bytes = total_records * TEST_MFT_REC as u64;
         // Include the first complete batch and only one of two final records.
         vol.resize(mft_base + chunk_bytes + TEST_MFT_REC, 0);
-        geom.total_clusters = (vol.len() / TEST_CLUSTER) as u64;
+        // Geometry describes the declared complete volume/map; the reader
+        // deliberately exposes a truncated byte slice for the I/O failure.
+        let clusters = geom.mft_valid_bytes.div_ceil(TEST_CLUSTER as u64);
+        geom.total_clusters = geom.mft_start_lcn + clusters;
+        let record_zero =
+            make_mft_stream_record(&[(geom.mft_start_lcn, clusters)], geom.mft_valid_bytes);
+        vol[mft_base..mft_base + TEST_MFT_REC].copy_from_slice(&record_zero);
         let reader = SliceVolumeReader { data: &vol, geom };
 
         let error = quick_scan_mft(&reader, "X", 100).expect_err("truncated second batch");
