@@ -16,9 +16,9 @@ use fadda_core::{
 };
 use fadda_mover::{
     AppUsageStatus, ArchiveRestoreError, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
-    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
-    BackupArchiveSummary, BackupOutcome, DetectedApp, DiscoveredProductKey, LanTransferSummary,
-    MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
+    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary, BackupOutcome,
+    DetectedApp, DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry,
+    PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -773,17 +773,22 @@ pub(crate) fn spawn_desktop_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, true, move |event, archive_written_prefix, archive_stop_evidence| {
-        let analyze_ready_at = (capture_review_timing
-            && matches!(&event, WorkerEvent::Analyzed { .. }))
+    spawn_worker_with(
+        backend,
+        notify_ui,
+        true,
+        move |event, archive_written_prefix, archive_stop_evidence| {
+            let analyze_ready_at = (capture_review_timing
+                && matches!(&event, WorkerEvent::Analyzed { .. }))
             .then(std::time::Instant::now);
-        DesktopWorkerMessage {
-            event,
-            archive_written_prefix,
-            archive_stop_evidence,
-            analyze_ready_at,
-        }
-    })
+            DesktopWorkerMessage {
+                event,
+                archive_written_prefix,
+                archive_stop_evidence,
+                analyze_ready_at,
+            }
+        },
+    )
 }
 
 fn spawn_worker_with<F, T, Pack>(
@@ -795,7 +800,9 @@ fn spawn_worker_with<F, T, Pack>(
 where
     F: Fn() + Send + 'static,
     T: Send + 'static,
-    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>, Option<ArchiveRestoreStopEvidence>) -> T + Send + 'static,
+    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>, Option<ArchiveRestoreStopEvidence>) -> T
+        + Send
+        + 'static,
 {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
     let (evt_tx, evt_rx) = mpsc::channel::<T>();
@@ -1153,10 +1160,12 @@ fn counted_archive_other_stop(
     detail_ar: String,
 ) -> ArchiveOutcome {
     let stop_text = match phase {
-        ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf =>
-            "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه.",
-        ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened =>
-            "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ.",
+        ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf => {
+            "بصمة الملف التالي ما اتطابقتش؛ ما حاولناش نكتبه."
+        }
+        ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened => {
+            "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ."
+        }
     };
     ArchiveOutcome::RestoreStopped {
         status: StatusBanner {
@@ -2369,7 +2378,9 @@ impl AppState {
                         }
                     }
                     ArchiveRestoreError::Other(text) => {
-                        if let Some(evidence) = archive_stop_evidence.filter(|_| archive_written_prefix.is_none()) {
+                        if let Some(evidence) =
+                            archive_stop_evidence.filter(|_| archive_written_prefix.is_none())
+                        {
                             counted_archive_other_stop(
                                 evidence.phase(),
                                 evidence.completed_prefix(),
@@ -3537,7 +3548,10 @@ mod tests {
         let status = state.displayed_transfer_status().unwrap();
         assert_eq!(status.tone, StatusTone::Error);
         assert_eq!(status.text, "عملية النسخ ما اكتملتش.");
-        assert_eq!(state.displayed_rescue_error_detail(), Some(partial.as_str()));
+        assert_eq!(
+            state.displayed_rescue_error_detail(),
+            Some(partial.as_str())
+        );
         assert!(state.displayed_rescue_destination().is_none());
     }
 

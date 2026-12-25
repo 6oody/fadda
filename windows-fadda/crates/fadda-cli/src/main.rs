@@ -23,10 +23,10 @@
 
 mod analyze_all_local;
 mod analyze_all_local_fast;
-mod recommend_read_only;
-mod verify_duplicates;
 #[cfg(any(windows, test))]
 mod no_g_home;
+mod recommend_read_only;
+mod verify_duplicates;
 
 use fadda_ai::AiJudge;
 use fadda_core::{
@@ -1843,19 +1843,17 @@ fn main() {
 
     match args.get(1).map(|s| s.as_str()) {
         None => {
-            let launch_existing = || {
-                match Engine::new_typed(if cfg!(windows) {
-                    PathBuf::from("C:\\")
-                } else {
-                    PathBuf::from(".")
-                }) {
-                    Ok(engine) => {
-                        if let Err(e) = run_desktop_gui(Box::new(engine)) {
-                            report_startup_error(&format!("Fadda native desktop launch error: {e}"));
-                        }
+            let launch_existing = || match Engine::new_typed(if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from(".")
+            }) {
+                Ok(engine) => {
+                    if let Err(e) = run_desktop_gui(Box::new(engine)) {
+                        report_startup_error(&format!("Fadda native desktop launch error: {e}"));
                     }
-                    Err(e) => report_startup_error(&format!("Fadda engine initialization error: {e}")),
                 }
+                Err(e) => report_startup_error(&format!("Fadda engine initialization error: {e}")),
             };
             #[cfg(windows)]
             no_g_home::route_native_home(args.len(), launch_existing);

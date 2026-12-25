@@ -6922,9 +6922,11 @@ mod tests {
     #[test]
     fn netref_unavailable_settings_scene_preserves_local_control() {
         let has_text = |scene: &Scene, expected: &str| {
-            scene.cmds.iter().any(|cmd| matches!(
-                cmd, DrawCmd::Text { text, .. } if text == expected
-            ))
+            scene.cmds.iter().any(|cmd| {
+                matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == expected
+                )
+            })
         };
         for refpack_enabled in [false, true] {
             for live_query_opt_in in [false, true] {
@@ -6940,9 +6942,15 @@ mod tests {
                     assert!(has_text(&scene, "مرجع التصنيف المحلي"));
                     assert!(has_text(&scene, "غير متاح في النسخة الحالية"));
                     assert!(!has_text(&scene, "الاستعلام السحابي الاختياري"));
-                    assert!(!scene.hits.iter().any(|hit| hit.action == UiAction::ToggleLiveQuery));
+                    assert!(!scene
+                        .hits
+                        .iter()
+                        .any(|hit| hit.action == UiAction::ToggleLiveQuery));
                     assert!(scene.keyboard_target(&UiAction::ToggleLiveQuery).is_none());
-                    assert!(scene.hits.iter().any(|hit| hit.action == UiAction::ToggleRefpack));
+                    assert!(scene
+                        .hits
+                        .iter()
+                        .any(|hit| hit.action == UiAction::ToggleRefpack));
                     assert_eq!(state.live_query_opt_in, live_query_opt_in);
                     assert_eq!(state.refpack_enabled, refpack_enabled);
                 }
@@ -12172,7 +12180,10 @@ mod tests {
                 && !draws(scene, "المعروض:")
                 && !draws(scene, "حدد المعروض")
                 && !draws(scene, "إلغاء التحديد")
-                && !scene.hits.iter().any(|hit| hit.action == UiAction::ToggleUndeleteSelectAll)
+                && !scene
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::ToggleUndeleteSelectAll)
         }));
 
         st.undelete_subtab = UndeleteSubTab::Protection;

@@ -912,7 +912,11 @@ impl ReviewTiming {
             last_observed_ns: None,
             clock_valid: true,
             retired_for_rescan: false,
-            status: if enqueued { ReviewTraceStatus::Pending } else { ReviewTraceStatus::QueueFailed },
+            status: if enqueued {
+                ReviewTraceStatus::Pending
+            } else {
+                ReviewTraceStatus::QueueFailed
+            },
         }
     }
 
@@ -920,7 +924,9 @@ impl ReviewTiming {
         if !self.clock_valid {
             return None;
         }
-        let elapsed = now.checked_duration_since(self.origin).map(|d| d.as_nanos());
+        let elapsed = now
+            .checked_duration_since(self.origin)
+            .map(|d| d.as_nanos());
         let Some(ns) = elapsed else {
             self.clock_valid = false;
             return None;
@@ -966,7 +972,8 @@ impl ReviewTiming {
     }
 
     fn selectable_draw(&mut self, now: std::time::Instant) {
-        if self.status == ReviewTraceStatus::ReturnedRows && self.first_selectable_draw_ns.is_none() {
+        if self.status == ReviewTraceStatus::ReturnedRows && self.first_selectable_draw_ns.is_none()
+        {
             self.first_selectable_draw_ns = self.observe(now);
         }
     }
@@ -1116,23 +1123,33 @@ impl WindowHost {
                         }
                     }
                 }
-                if draw_ok && self.state.tab == ActiveTab::Cleaner
+                if draw_ok
+                    && self.state.tab == ActiveTab::Cleaner
                     && self.state.cleaner_subtab == CleanerSubTab::Safe
-                    && !self.state.cleaner_busy && self.state.pending_clean.is_none()
+                    && !self.state.cleaner_busy
+                    && self.state.pending_clean.is_none()
                 {
                     if let Some(timing) = self.review_timing.as_mut() {
                         if timing.status == ReviewTraceStatus::ReturnedRows
                             && timing.first_selectable_draw_ns.is_none()
                             && self.state.completed_clean_scan == Some(timing.scan_id)
                             && scene.hits.iter().any(|hit| {
-                                let UiAction::ToggleSafeItem(idx) = &hit.action else { return false; };
-                                self.state.safe_page_rows().any(|(i, item)| i == *idx && item.tier == fadda_core::VerdictTier::Safe)
-                                    && scene.keyboard_target(&hit.action).is_some_and(|target| {
-                                        let r = target.rect;
-                                        let vp = scene.content_viewport;
-                                        r.x >= vp.x && r.y >= vp.y && r.right() <= vp.right() && r.bottom() <= vp.bottom()
-                                    })
-                                    && scene.hit_test(hit.rect.x + hit.rect.w * 0.5, hit.rect.y + hit.rect.h * 0.5) == Some(&hit.action)
+                                let UiAction::ToggleSafeItem(idx) = &hit.action else {
+                                    return false;
+                                };
+                                self.state.safe_page_rows().any(|(i, item)| {
+                                    i == *idx && item.tier == fadda_core::VerdictTier::Safe
+                                }) && scene.keyboard_target(&hit.action).is_some_and(|target| {
+                                    let r = target.rect;
+                                    let vp = scene.content_viewport;
+                                    r.x >= vp.x
+                                        && r.y >= vp.y
+                                        && r.right() <= vp.right()
+                                        && r.bottom() <= vp.bottom()
+                                }) && scene.hit_test(
+                                    hit.rect.x + hit.rect.w * 0.5,
+                                    hit.rect.y + hit.rect.h * 0.5,
+                                ) == Some(&hit.action)
                             })
                         {
                             timing.selectable_draw(std::time::Instant::now());
@@ -1183,13 +1200,21 @@ impl WindowHost {
             };
             let timing_event = if self.review_timing.is_some() {
                 match &ev {
-                    WorkerEvent::Analyzed { drive, scan_id, .. } => Some((*scan_id,
+                    WorkerEvent::Analyzed { drive, scan_id, .. } => Some((
+                        *scan_id,
                         *scan_id == self.state.clean_scan_id
                             && drive.eq_ignore_ascii_case(&self.state.cleaner_drive)
-                            && self.state.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(drive)))),
+                            && self
+                                .state
+                                .drives
+                                .iter()
+                                .any(|d| d.letter.eq_ignore_ascii_case(drive)),
+                    )),
                     _ => None,
                 }
-            } else { None };
+            } else {
+                None
+            };
             let sync_theme = matches!(ev, WorkerEvent::Initialized { .. });
             let overview = self.state.tab == ActiveTab::Overview;
             let overview_busy = self.state.fast_overview.busy();
@@ -1208,12 +1233,20 @@ impl WindowHost {
             {
                 self.keyboard_focus = None;
             }
-            self.state
-                .apply_event_with_archive_evidence(ev, archive_written_prefix, archive_stop_evidence);
+            self.state.apply_event_with_archive_evidence(
+                ev,
+                archive_written_prefix,
+                archive_stop_evidence,
+            );
             if let Some((id, eligible)) = timing_event {
                 if let Some(timing) = self.review_timing.as_mut().filter(|t| t.scan_id == id) {
                     let accepted = eligible && self.state.completed_clean_scan == Some(id);
-                    timing.returned(analyze_ready_at, accepted, !self.state.analyzed_items.is_empty(), std::time::Instant::now());
+                    timing.returned(
+                        analyze_ready_at,
+                        accepted,
+                        !self.state.analyzed_items.is_empty(),
+                        std::time::Instant::now(),
+                    );
                 }
             }
             if overview {
@@ -1561,7 +1594,11 @@ impl WindowHost {
                             prior.retired_for_rescan = true;
                         }
                         self.prior_review_timing = prior;
-                        self.review_timing = Some(ReviewTiming::new(self.state.clean_scan_id, origin, self.state.pending_clean_scan_drive().is_some()));
+                        self.review_timing = Some(ReviewTiming::new(
+                            self.state.clean_scan_id,
+                            origin,
+                            self.state.pending_clean_scan_drive().is_some(),
+                        ));
                     }
                 }
             }
@@ -2455,7 +2492,8 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
 
     let d2d = D2dResources::new()?;
     let hwnd_raw = hwnd.0 as usize;
-    let capture_review_timing = std::env::var_os("FADDA_DIAGNOSTIC_REVIEW_TIMING").as_deref() == Some(OsStr::new("1"));
+    let capture_review_timing =
+        std::env::var_os("FADDA_DIAGNOSTIC_REVIEW_TIMING").as_deref() == Some(OsStr::new("1"));
     let (cmd_tx, evt_rx) = spawn_desktop_worker(backend, capture_review_timing, move || {
         let _ = PostMessageW(
             HWND(hwnd_raw as *mut c_void),
@@ -2787,7 +2825,14 @@ mod tests {
         timing.selectable_draw(at(220));
         assert!(timing.status == ReviewTraceStatus::RepeatedAcceptedResult);
         assert!(timing.clock_valid);
-        assert_eq!((timing.ready_ns, timing.accepted_ns, timing.first_selectable_draw_ns), (None, None, None));
+        assert_eq!(
+            (
+                timing.ready_ns,
+                timing.accepted_ns,
+                timing.first_selectable_draw_ns
+            ),
+            (None, None, None)
+        );
         assert_eq!(timing.last_observed_ns, None);
 
         let mut empty = ReviewTiming::new(8, origin, true);
@@ -2798,18 +2843,31 @@ mod tests {
         empty.returned(Some(at(4)), true, true, at(5));
         empty.selectable_draw(at(6));
         assert!(empty.status == ReviewTraceStatus::RepeatedAcceptedResult);
-        assert_eq!((empty.ready_ns, empty.accepted_ns, empty.first_selectable_draw_ns), (None, None, None));
+        assert_eq!(
+            (
+                empty.ready_ns,
+                empty.accepted_ns,
+                empty.first_selectable_draw_ns
+            ),
+            (None, None, None)
+        );
 
         let mut missing = ReviewTiming::new(9, origin, true);
         missing.returned(None, true, true, at(0));
         missing.selectable_draw(at(0));
         assert_eq!(missing.ready_ns, None);
-        assert_eq!((missing.accepted_ns, missing.first_selectable_draw_ns), (Some(0), Some(0)));
+        assert_eq!(
+            (missing.accepted_ns, missing.first_selectable_draw_ns),
+            (Some(0), Some(0))
+        );
         let mut regressing = ReviewTiming::new(10, origin, true);
         regressing.returned(Some(at(2)), true, true, at(1));
         regressing.selectable_draw(at(3));
         assert!(!regressing.clock_valid);
-        assert_eq!((regressing.accepted_ns, regressing.first_selectable_draw_ns), (None, None));
+        assert_eq!(
+            (regressing.accepted_ns, regressing.first_selectable_draw_ns),
+            (None, None)
+        );
 
         let mut failed = ReviewTiming::new(11, origin, false);
         failed.selectable_draw(at(1));
@@ -2838,8 +2896,8 @@ mod tests {
                 _ => panic!("unexpected command"),
             };
             let origin = host.review_timing.as_ref().expect("timing trace").origin;
-            let message = |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| {
-                DesktopWorkerMessage {
+            let message =
+                |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| DesktopWorkerMessage {
                     event: WorkerEvent::Analyzed {
                         drive: result_drive,
                         scan_id,
@@ -2851,22 +2909,37 @@ mod tests {
                     archive_written_prefix: None,
                     archive_stop_evidence: None,
                     analyze_ready_at: Some(origin),
-                }
+                };
+            let first_rows = if first_empty {
+                vec![]
+            } else {
+                vec![row_a.clone()]
             };
-            let first_rows = if first_empty { vec![] } else { vec![row_a.clone()] };
             evt_tx.send(message(first_rows, drive.clone())).unwrap();
             host.poll_worker();
             {
                 let timing = host.review_timing.as_ref().unwrap();
-                assert!(timing.status == if first_empty { ReviewTraceStatus::ReturnedEmpty } else { ReviewTraceStatus::ReturnedRows });
+                assert!(
+                    timing.status
+                        == if first_empty {
+                            ReviewTraceStatus::ReturnedEmpty
+                        } else {
+                            ReviewTraceStatus::ReturnedRows
+                        }
+                );
                 assert_eq!(timing.ready_ns, Some(0));
                 assert!(timing.accepted_ns.is_some());
                 assert_eq!(timing.first_selectable_draw_ns, None);
             }
             // A wrong-drive result is rejected by the existing AppState admission.
-            evt_tx.send(message(vec![row_b.clone()], "Z".into())).unwrap();
+            evt_tx
+                .send(message(vec![row_b.clone()], "Z".into()))
+                .unwrap();
             host.poll_worker();
-            assert_eq!(host.state.analyzed_items.len(), if first_empty { 0 } else { 1 });
+            assert_eq!(
+                host.state.analyzed_items.len(),
+                if first_empty { 0 } else { 1 }
+            );
             assert!(host.review_timing.as_ref().unwrap().accepted_ns.is_some());
 
             // Same-ID matching-drive result is still admitted by the product.
@@ -2879,11 +2952,23 @@ mod tests {
             timing.selectable_draw(Instant::now());
             assert!(timing.status == ReviewTraceStatus::RepeatedAcceptedResult);
             assert!(timing.clock_valid);
-            assert_eq!((timing.ready_ns, timing.accepted_ns, timing.first_selectable_draw_ns), (None, None, None));
+            assert_eq!(
+                (
+                    timing.ready_ns,
+                    timing.accepted_ns,
+                    timing.first_selectable_draw_ns
+                ),
+                (None, None, None)
+            );
             assert!(cmd_rx.try_recv().is_err());
 
             host.handle_action(UiAction::RunAnalyze);
-            assert!(host.prior_review_timing.as_ref().unwrap().retired_for_rescan);
+            assert!(
+                host.prior_review_timing
+                    .as_ref()
+                    .unwrap()
+                    .retired_for_rescan
+            );
             assert!(host.review_timing.as_ref().unwrap().status == ReviewTraceStatus::Pending);
         }
     }
@@ -2908,7 +2993,9 @@ mod tests {
             ] {
                 host.handle_action(action);
                 match cmd_rx.try_recv().expect("existing local settings command") {
-                    WorkerCmd::UpdateSettings { live_query_opt_in, .. } => {
+                    WorkerCmd::UpdateSettings {
+                        live_query_opt_in, ..
+                    } => {
                         assert_eq!(live_query_opt_in, old_live);
                     }
                     _ => panic!("unexpected settings command"),
@@ -5040,8 +5127,10 @@ mod tests {
         );
         let scene = build_scene(&state, 640.0, 460.0, None, None);
         assert_ordered_text_fits(
-            &scene, "Archive counted prefix",
-            &[(FILES, true), (BYTES, true), (UNREAD, true)], false,
+            &scene,
+            "Archive counted prefix",
+            &[(FILES, true), (BYTES, true), (UNREAD, true)],
+            false,
         );
 
         // Verify each exact phase string using the same status-banner geometry.

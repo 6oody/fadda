@@ -93,8 +93,12 @@ pub struct ArchiveRestoreStopEvidence {
 }
 
 impl ArchiveRestoreStopEvidence {
-    pub fn phase(self) -> ArchiveRestoreStopPhase { self.phase }
-    pub fn completed_prefix(self) -> ArchiveRestoreWritePrefix { self.completed }
+    pub fn phase(self) -> ArchiveRestoreStopPhase {
+        self.phase
+    }
+    pub fn completed_prefix(self) -> ArchiveRestoreWritePrefix {
+        self.completed
+    }
 }
 
 /// Additive detail for a native restore receipt. A legacy error has no counted evidence.
@@ -118,7 +122,9 @@ impl ArchiveRestoreWriteFailure {
         }
     }
 
-    pub fn into_native_parts(self) -> (
+    pub fn into_native_parts(
+        self,
+    ) -> (
         ArchiveRestoreError,
         Option<ArchiveRestoreWritePrefix>,
         Option<ArchiveRestoreStopEvidence>,
@@ -411,7 +417,10 @@ pub fn restore_backup_archive_with_write_prefix(
     let mut total_bytes = 0u64;
     for files_written in 0..entry_count {
         // Prior iterations reached write_all(Ok), not destination readback.
-        let completed = ArchiveRestoreWritePrefix { files_written, logical_bytes: total_bytes };
+        let completed = ArchiveRestoreWritePrefix {
+            files_written,
+            logical_bytes: total_bytes,
+        };
         let rel_len = read_u32(&mut r)? as usize;
         if rel_len == 0 || rel_len > 4096 {
             return Err("مسار غير صالح داخل النسخة".into());
@@ -463,13 +472,13 @@ pub fn restore_backup_archive_with_write_prefix(
                 ArchiveRestoreWriteFailure::from(format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"))
             }
         })?;
-        output
-            .write_all(&data)
-            .map_err(|e| ArchiveRestoreWriteFailure::other_with_stop_evidence(
+        output.write_all(&data).map_err(|e| {
+            ArchiveRestoreWriteFailure::other_with_stop_evidence(
                 format!("تعذّرت كتابة الملف المستخرج {rel}: {e}"),
                 ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
                 completed,
-            ))?;
+            )
+        })?;
         total_bytes += file_len;
     }
 
@@ -768,7 +777,9 @@ mod tests {
             for (i, len) in lengths.into_iter().enumerate() {
                 if i == fail_at {
                     return ArchiveRestoreWriteFailure::other_with_stop_evidence(
-                        "synthetic stop".into(), phase, completed,
+                        "synthetic stop".into(),
+                        phase,
+                        completed,
                     );
                 }
                 // Represents a prior, completed write_all call only.
@@ -788,20 +799,27 @@ mod tests {
                 ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
             ] {
                 let (legacy_error, legacy_prefix) = mock_stop(lengths, fail_at, phase).into_parts();
-                assert!(matches!(legacy_error, ArchiveRestoreError::Other(s) if s == "synthetic stop"));
+                assert!(
+                    matches!(legacy_error, ArchiveRestoreError::Other(s) if s == "synthetic stop")
+                );
                 assert_eq!(legacy_prefix, None);
-                let (error, legacy_prefix, evidence) = mock_stop(lengths, fail_at, phase).into_native_parts();
+                let (error, legacy_prefix, evidence) =
+                    mock_stop(lengths, fail_at, phase).into_native_parts();
                 assert!(matches!(error, ArchiveRestoreError::Other(s) if s == "synthetic stop"));
                 assert_eq!(legacy_prefix, None);
                 let evidence = evidence.unwrap();
                 assert_eq!(evidence.phase(), phase);
-                assert_eq!(evidence.completed_prefix(), ArchiveRestoreWritePrefix {
-                    files_written: fail_at as u64,
-                    logical_bytes: expected_bytes,
-                });
+                assert_eq!(
+                    evidence.completed_prefix(),
+                    ArchiveRestoreWritePrefix {
+                        files_written: fail_at as u64,
+                        logical_bytes: expected_bytes,
+                    }
+                );
             }
         }
-        let (_, prefix, evidence) = ArchiveRestoreWriteFailure::from("legacy failure").into_native_parts();
+        let (_, prefix, evidence) =
+            ArchiveRestoreWriteFailure::from("legacy failure").into_native_parts();
         assert_eq!(prefix, None);
         assert_eq!(evidence, None);
     }
