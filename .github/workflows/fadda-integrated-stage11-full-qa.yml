@@ -1,0 +1,114 @@
+name: Stage 11 full audited default Windows suites (owned QA only)
+on:
+  push:
+    branches: [dot/fadda-integrated-stage11-full-qa-20261225]
+permissions:
+  contents: read
+jobs:
+  audited-default:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Scope exact source and pinned Rust
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '685d6a13e59f94df50a211895b1c665be6bd4e75') { throw 'Unexpected product parent' }
+          $changed = @(git diff --name-only HEAD^ HEAD)
+          if ($changed.Count -ne 1 -or $changed[0] -cne '.github/workflows/fadda-integrated-stage11-full-qa.yml') { throw 'Evidence-only workflow expected' }
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned official Rust unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Full UI and CLI default units
+        run: |
+          cargo test --locked -p fadda-ui --lib
+          if ($LASTEXITCODE -ne 0) { throw 'UI default suite failed' }
+          cargo test --locked -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'CLI default suite failed' }
+      - name: Provision exact fresh owned G fixture only
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if (Test-Path "G:\") { throw "Existing G is outside this job's fixture ownership" }
+          if ($env:SystemDrive -notmatch '^[A-Za-z]:$') { throw 'System-drive identity unavailable' }
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
+          if (-not $temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $temp.FullName -notmatch '^[A-Za-z]:\\' -or $temp.FullName.Substring(0,2) -ieq $env:SystemDrive) { throw 'Ordinary non-system hosted temp unavailable' }
+          $vhdx = Join-Path $temp.FullName "fadda-stage11-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.vhdx"
+          $scriptPath = Join-Path $temp.FullName "fadda-stage11-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
+          if ((Test-Path -LiteralPath $vhdx) -or (Test-Path -LiteralPath $scriptPath)) { throw "Existing fixture path is not owned" }
+          @"
+          create vdisk file="$vhdx" maximum=1024 type=expandable
+          select vdisk file="$vhdx"
+          attach vdisk
+          "@ | Set-Content -LiteralPath $scriptPath -Encoding ascii
+          & diskpart /s $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw 'Owned VHDX creation/attach failed' }
+          $image = Get-DiskImage -ImagePath $vhdx
+          $disks = @($image | Get-Disk)
+          if (-not $image.Attached -or $disks.Count -ne 1) { throw 'Owned image must identify exactly one attached disk' }
+          $disk = $disks[0]
+          if ($disk.IsSystem -or $disk.IsBoot -or $disk.PartitionStyle -ne 'RAW' -or $disk.IsReadOnly) { throw 'Refusing to initialize a disk without fresh owned-image identity' }
+          if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+          Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+          $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -DriveLetter G
+          if ($part.DiskNumber -ne $disk.Number) { throw 'Unexpected G identity before format' }
+          $volume = Format-Volume -Partition $part -FileSystem NTFS -NewFileSystemLabel 'FaddaTestOwned' -Confirm:$false
+          $assigned = Get-Partition -DriveLetter G
+          if ($assigned.DiskNumber -ne $disk.Number -or (Get-Volume -DriveLetter G).FileSystem -ne 'NTFS') { throw 'G identity/NTFS mismatch' }
+          "FADDA_OWNED_G_IMAGE=$vhdx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "FADDA_OWNED_G_DISK=$($disk.Number)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output 'OWNED_G_FIXTURE_CREATED=1'
+      - name: Full audited mover, core, proof, server and index subset
+        env:
+          FADDA_CI_EXPECT_DRIVE: G
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Require-OwnedG {
+            if (-not $env:FADDA_OWNED_G_IMAGE -or -not $env:FADDA_OWNED_G_DISK) { throw 'Owned fixture proof missing' }
+            $image = Get-DiskImage -ImagePath $env:FADDA_OWNED_G_IMAGE
+            $disks = @($image | Get-Disk)
+            if (-not $image.Attached -or $disks.Count -ne 1) { throw 'Owned image no longer uniquely attached' }
+            $disk = $disks[0]
+            $g = Get-Partition -DriveLetter G
+            if ($disk.IsSystem -or $disk.IsBoot -or $disk.IsReadOnly -or $disk.Number.ToString() -cne $env:FADDA_OWNED_G_DISK -or $g.DiskNumber -ne $disk.Number) { throw 'Owned image/G identity changed' }
+            if ((Get-Volume -DriveLetter G).FileSystem -ne 'NTFS' -or (Get-Volume -DriveLetter G).FileSystemLabel -ne 'FaddaTestOwned') { throw 'Owned NTFS label changed' }
+            Write-Output 'OWNED_G_RECHECK_PASS'
+          }
+          Require-OwnedG
+          cargo test --locked -p fadda-mover --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Mover default suite failed' }
+          Require-OwnedG
+          cargo test --locked -p fadda-core --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Core default suite failed' }
+          Require-OwnedG
+          cargo test --locked -p fadda-proof --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Proof default suite failed' }
+          Require-OwnedG
+          cargo test --locked -p fadda-server --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Server default suite failed' }
+          Require-OwnedG
+          cargo test --locked -p fadda-index --lib -- --skip tests::fallback_walk_deduplicates_hardlinks_and_skips_symlinks_without_loops --skip smart::tests::walk_scan_builds_wiztree_inventory_and_smart_findings
+          if ($LASTEXITCODE -ne 0) { throw 'Audited index subset failed' }
+          Require-OwnedG
+      - name: Detach only exact owned image
+        if: always()
+        run: |
+          if (-not $env:FADDA_OWNED_G_IMAGE -or -not $env:FADDA_OWNED_G_DISK) { Write-Output 'DETACH_NOT_AUTHORIZED_NO_PROOF'; exit 0 }
+          $image = Get-DiskImage -ImagePath $env:FADDA_OWNED_G_IMAGE -ErrorAction Stop
+          $disks = @($image | Get-Disk -ErrorAction Stop)
+          if (-not $image.Attached -or $disks.Count -ne 1) { throw 'Owned image identity missing before detach' }
+          $disk = $disks[0]
+          if ($disk.IsSystem -or $disk.IsBoot -or $disk.Number.ToString() -cne $env:FADDA_OWNED_G_DISK -or (Get-Partition -DriveLetter G -ErrorAction Stop).DiskNumber -ne $disk.Number) { throw 'Refusing detach without exact owned scope' }
+          Dismount-DiskImage -ImagePath $env:FADDA_OWNED_G_IMAGE -ErrorAction Stop
+          if ((Get-DiskImage -ImagePath $env:FADDA_OWNED_G_IMAGE -ErrorAction Stop).Attached) { throw 'Owned image detach not verified' }
+          Write-Output 'OWNED_G_DETACH_VERIFIED=1'
