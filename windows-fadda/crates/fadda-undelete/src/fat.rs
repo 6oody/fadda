@@ -1,11 +1,10 @@
 //! Read-Only FAT32 & exFAT Deleted-File Scanner (USB drives, SD cards, external disks).
 //!
 //! Pure-Rust parser requiring zero external crates:
-//! - Detects FAT32 BPB (`FAT32   ` signature at offset 82) and scans root directory cluster for
-//!   deleted `0xE5` directory entries, capturing filename, size, and starting cluster.
-//! - Detects exFAT VBR (`EXFAT   ` signature at offset 3) and scans root directory for deleted
-//!   file entries (`0x05` File + `0x40` Stream Extension + `0x41` File Name), recovering full
-//!   UTF-16 filenames, exact byte size, and first cluster!
+//! - Scans FAT32 root-directory deleted entries, retaining an observed short-name suffix,
+//!   declared size, and starting cluster. The erased initial byte and long name are not inferred.
+//! - Scans exFAT root-directory deleted entry sets, retaining a complete, strictly decoded
+//!   residual name where available and declared stream metadata, not a verified original path.
 
 use crate::{DeletedFileEntry, PayloadLocation, Recoverability, ScanSource, UndeleteScanReport};
 use std::time::Instant;
@@ -60,6 +59,29 @@ fn complete_single_cluster_payload(
         Some(data) => PayloadLocation::Resident(data.to_vec()),
         None => PayloadLocation::Missing,
     }
+}
+
+// FAT short-name bytes use an OEM code page, which this fallback does not know.
+// Only the surviving ASCII subset is unambiguous for this display alias;
+// remove the prescribed trailing space padding, never repair or decode OEM bytes as UTF-8.
+fn observed_short_component(bytes: &[u8]) -> Option<&str> {
+    let end = bytes.iter().rposition(|&byte| byte != b' ').map_or(0, |idx| idx + 1);
+    let bytes = &bytes[..end];
+    if !bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || b" $%'-_@~\x60!(){}^#&".contains(byte)) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()
+}
+
+fn observed_fat32_alias(entry: &[u8]) -> Option<(String, String)> {
+    let base = observed_short_component(&entry[1..8])?;
+    let ext = observed_short_component(&entry[8..11])?.to_ascii_lowercase();
+    if base.is_empty() && ext.is_empty() {
+        return None; // No surviving name bytes, not even an extension.
+    }
+    // '_' is a placeholder for the absent first byte, not a recovered character.
+    let name = if ext.is_empty() { format!("_{base}") } else { format!("_{base}.{ext}") };
+    Some((name, ext))
 }
 
 /// Scans an in-memory or slice-backed FAT32 image for deleted (`0xE5`) files in the root cluster.
@@ -125,22 +147,17 @@ pub fn scan_fat32_image(
         let clus_lo = u16::from_le_bytes([ent[26], ent[27]]) as u64;
         let first_clus = (clus_hi << 16) | clus_lo;
 
-        let base = String::from_utf8_lossy(&ent[1..8]).trim().to_string();
-        let ext = String::from_utf8_lossy(&ent[8..11])
-            .trim()
-            .to_ascii_lowercase();
-        let name = if ext.is_empty() {
-            format!("_{base}")
-        } else {
-            format!("_{base}.{ext}")
-        };
+        let observed = observed_fat32_alias(ent);
+        let name_observed = observed.is_some();
+        let (name, ext) = observed.unwrap_or_else(|| (format!("fat32-entry-{idx}"), String::new()));
 
-        let payload = complete_single_cluster_payload(
-            volume,
-            cluster_to_offset(first_clus),
-            size,
-            cluster_size,
-        );
+        // Unknown/malformed short-name metadata is information only, not
+        // a recoverable output under an invented original filename.
+        let payload = if name_observed {
+            complete_single_cluster_payload(volume, cluster_to_offset(first_clus), size, cluster_size)
+        } else {
+            PayloadLocation::Missing
+        };
 
         let recov = if matches!(payload, PayloadLocation::Resident(_)) {
             Recoverability::Recoverable
@@ -152,8 +169,8 @@ pub fn scan_fat32_image(
             id: format!("fat32-{idx}-{first_clus}"),
             source_drive: drive_letter.to_ascii_uppercase(),
             mft_record: Some(first_clus),
-            name: name.clone(),
-            original_path: Some(format!(r"{}:\{name}", drive_letter.to_ascii_uppercase())),
+            name,
+            original_path: None,
             extension: ext.clone(),
             category: classify_ext(&ext),
             size_bytes: size,
@@ -162,10 +179,12 @@ pub fn scan_fat32_image(
             recoverability: recov,
             total_clusters: size.div_ceil(cluster_size),
             overwritten_clusters: 0,
-            note_ar: if recov == Recoverability::Unrecoverable {
-                "أثر ملف محذوف على FAT32؛ البيانات مش مؤكدة، الحفظ غير متاح من الفحص ده."
+            note_ar: if !name_observed {
+                "اسم FAT32 مش متاح؛ الترميز غير معروف أو الاسم ناقص. تسمية للعرض بس؛ الحفظ غير متاح."
+            } else if recov == Recoverability::Unrecoverable {
+                "اسم قصير ناقص؛ _ بدل الحرف الأول، والاسم الطويل مش معروف. الحفظ غير متاح."
             } else {
-                "أثر ملف محذوف على FAT32؛ مرشّح من كلاستر واحد، المحتوى الأصلي مش مؤكد."
+                "اسم قصير ناقص؛ _ بدل الحرف الأول، والاسم الطويل والمحتوى الأصلي مش مؤكدين."
             }
             .into(),
             payload,
@@ -190,6 +209,38 @@ pub fn scan_fat32_image(
         files,
         scope_note_ar: "فحص FAT32 (فلاشات USB وبطاقات SD) — قراءة فقط".into(),
     })
+}
+
+// NameLength counts UTF-16 code units. The required filename secondaries
+// immediately follow the stream and must cover exactly the declared name;
+// trailing deleted benign secondaries may exist but are not name evidence.
+// No checksum, upcase-table hash or historical ownership proof is provided.
+fn observed_exfat_name(secondaries: &[&[u8]], name_len: usize) -> Option<String> {
+    if !(1..=255).contains(&name_len) {
+        return None;
+    }
+    let count = name_len.div_ceil(15);
+    let names = secondaries.get(..count)?;
+    let following = secondaries.get(count..)?;
+    if names.iter().any(|entry| entry[0] != 0x41)
+        || following.iter().any(|entry| entry[0] & 0xE0 != 0x60)
+    {
+        return None;
+    }
+    let mut words = Vec::with_capacity(count * 15);
+    for entry in names {
+        for pair in entry[2..32].chunks_exact(2) {
+            words.push(u16::from_le_bytes([pair[0], pair[1]]));
+        }
+    }
+    words.truncate(name_len);
+    let name = String::from_utf16(&words).ok()?;
+    if name == "." || name == ".." || name.chars().any(|ch| {
+        ch <= '\u{1f}' || matches!(ch, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|')
+    }) {
+        return None;
+    }
+    Some(name)
 }
 
 /// Scans an in-memory or slice-backed exFAT volume for deleted directory entry sets (`0x05`/`0x40`/`0x41`).
@@ -261,28 +312,19 @@ pub fn scan_exfat_image(
                     ]);
                     let first_clus =
                         u32::from_le_bytes([stream[20], stream[21], stream[22], stream[23]]) as u64;
-                    let mut utf16 = Vec::new();
-                    for s in 2..=sec_count {
-                        let fn_ent = entries[i + s];
-                        if fn_ent[0] == 0x41 {
-                            for p in 0..15 {
-                                let off = 2 + p * 2;
-                                utf16.push(u16::from_le_bytes([fn_ent[off], fn_ent[off + 1]]));
-                            }
-                        }
-                    }
-                    utf16.truncate(name_len);
-                    let name = String::from_utf16_lossy(&utf16);
-                    let ext = std::path::Path::new(&name)
-                        .extension()
+                    let observed = observed_exfat_name(&entries[i + 2..=i + sec_count], name_len);
+                    let name_observed = observed.is_some();
+                    let ext = observed.as_deref()
+                        .and_then(|name| std::path::Path::new(name).extension())
                         .and_then(|e| e.to_str())
                         .unwrap_or("")
                         .to_ascii_lowercase();
+                    let name = observed.unwrap_or_else(|| format!("exfat-entry-{i}"));
 
                     // A shorter initialized prefix is not a complete smaller file.
                     // Reject inconsistent or uninitialized lengths; do not invent
                     // data for the tail or trust a deleted multi-cluster marker.
-                    let payload = if valid_data_len == data_len {
+                    let payload = if name_observed && valid_data_len == data_len {
                         complete_single_cluster_payload(
                             volume,
                             cluster_to_offset(first_clus),
@@ -297,18 +339,16 @@ pub fn scan_exfat_image(
                     } else {
                         Recoverability::Unrecoverable
                     };
-                    // Preserve a malformed nonempty stream marker as metadata only.
+                    // Preserve the nonempty declared stream metadata even when its
+                    // name cannot be admitted. No original name or payload is invented.
                     // Ordinary zero-length entries remain outside this fallback.
-                    if !name.is_empty() && (data_len > 0 || valid_data_len > 0) {
+                    if data_len > 0 || valid_data_len > 0 {
                         files.push(DeletedFileEntry {
                             id: format!("exfat-{i}-{first_clus}"),
                             source_drive: drive_letter.to_ascii_uppercase(),
                             mft_record: Some(first_clus),
-                            name: name.clone(),
-                            original_path: Some(format!(
-                                r"{}:\{name}",
-                                drive_letter.to_ascii_uppercase()
-                            )),
+                            name,
+                            original_path: None,
                             extension: ext.clone(),
                             category: classify_ext(&ext),
                             size_bytes: data_len,
@@ -317,10 +357,12 @@ pub fn scan_exfat_image(
                             recoverability: recov,
                             total_clusters: data_len.div_ceil(cluster_size),
                             overwritten_clusters: 0,
-                            note_ar: if recov == Recoverability::Unrecoverable {
-                                "أثر ملف محذوف على exFAT؛ البيانات مش مؤكدة، الحفظ غير متاح من الفحص ده."
+                            note_ar: if !name_observed {
+                                "اسم exFAT مش متاح؛ تسمية للعرض بس، الحفظ غير متاح."
+                            } else if recov == Recoverability::Unrecoverable {
+                                "اسم مقروء من سجل محذوف؛ الاسم الأصلي مش مؤكد. الحفظ غير متاح."
                             } else {
-                                "أثر ملف محذوف على exFAT؛ مرشّح من كلاستر واحد، المحتوى الأصلي مش مؤكد."
+                                "اسم مقروء من سجل محذوف؛ الاسم والمحتوى الأصلي مش مؤكدين."
                             }
                             .into(),
                             payload,
@@ -586,6 +628,26 @@ mod tests {
             assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
             assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 1));
         }
+    }
+
+    #[test]
+    fn fat32_no_surviving_name_bytes_is_only_metadata() {
+        let mut volume = synthetic_fat32(12, 3, 4096);
+        volume[1025..1032].fill(b' ');
+        // One-character short name with a surviving extension; '_' remains an alias.
+        let report = scan_fat32_image("E", &volume, 10).unwrap();
+        assert_eq!(report.files[0].name, "_.jpg");
+        assert!(report.files[0].original_path.is_none());
+        assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
+
+        // The erased character was all the name evidence; no fabricated output alias.
+        volume[1032..1035].fill(b' ');
+        let report = scan_fat32_image("E", &volume, 10).unwrap();
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].name, "fat32-entry-0");
+        assert!(report.files[0].original_path.is_none());
+        assert_eq!(report.files[0].payload, PayloadLocation::Missing);
+        assert_eq!(report.files[0].recoverability, Recoverability::Unrecoverable);
     }
 
     fn exfat_with_name_entries(name_len: u8, chunks: &[(u8, Vec<u16>)]) -> Vec<u8> {
