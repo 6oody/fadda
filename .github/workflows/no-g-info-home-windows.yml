@@ -1,0 +1,41 @@
+name: Fadda isolated no-G startup routing tests
+
+on:
+  push:
+    branches:
+      - dot/fadda-no-g-info-home-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  routing-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run named inert no-G routing and existing startup guard tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(
+            'no_g_home::tests::ordinary_missing_g_is_only_information_route',
+            'no_g_home::tests::info_route_never_falls_through_or_rechecks',
+            'no_g_home::tests::information_only_copy_discloses_disabled_tasks',
+            'tests::engine_startup_preserves_error_stage_and_exact_existing_message',
+            'tests::engine_startup_passes_the_resolved_workspace_to_bootstrap_once'
+          )
+          foreach ($name in $tests) {
+            & cargo test --locked -p fadda --bin fadda $name -- --exact --nocapture 2>&1 | Tee-Object -Variable captured
+            if ($LASTEXITCODE -ne 0) { throw "Test failed: $name" }
+            $report = $captured | Out-String
+            if ($report -notmatch '(?m)^running 1 test\s*$' -or $report -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) {
+              throw "Missing one named passing test: $name"
+            }
+          }
