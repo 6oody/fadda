@@ -21,6 +21,13 @@ fn is_reserved_dos_name(stem: &str) -> bool {
             (b[..3].eq_ignore_ascii_case(b"COM") || b[..3].eq_ignore_ascii_case(b"LPT"))
                 && matches!(b[3], b'1'..=b'9')
         }
+        // Windows also reserves COM/LPT followed by superscript 1, 2, or 3.
+        // Match exact UTF-8 bytes; do not normalize any other Unicode names.
+        5 => {
+            (b[..3].eq_ignore_ascii_case(b"COM") || b[..3].eq_ignore_ascii_case(b"LPT"))
+                && b[3] == 0xc2
+                && matches!(b[4], 0xb9 | 0xb2 | 0xb3)
+        }
         _ => false,
     }
 }
@@ -982,6 +989,62 @@ mod tests {
             assert!(parts(Path::new(p)).is_err(), "{p}");
         }
         assert!(parts(Path::new(r"g:\FaddaData\audit.jsonl")).is_ok());
+    }
+
+    #[test]
+    fn superscript_dos_devices_are_refused_in_every_path_component() {
+        for prefix in ["COM", "com", "CoM", "LPT", "lpt", "LpT"] {
+            for digit in ['¹', '²', '³'] {
+                for extension in ["", ".txt", ".tar.gz"] {
+                    let component = format!("{prefix}{digit}{extension}");
+                    assert_eq!(
+                        validate_component(&component).unwrap_err().kind(),
+                        io::ErrorKind::PermissionDenied,
+                        "{component}"
+                    );
+                    for path in [
+                        format!(r"G:\fixture\{component}"),
+                        format!(r"G:\{component}\sample.txt"),
+                        format!("g:/fixture/{component}/sample.txt"),
+                    ] {
+                        assert_eq!(
+                            parts(Path::new(&path)).unwrap_err().kind(),
+                            io::ErrorKind::PermissionDenied,
+                            "{path}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn superscript_dos_device_gate_preserves_other_exact_unicode_names() {
+        for component in [
+            "COM⁰.txt",
+            "COM⁴.txt",
+            "COM４.txt",
+            "COM١.txt",
+            "COM¹².txt",
+            "COM¹notes.txt",
+            "notesCOM¹.txt",
+            "COM10.txt",
+            "LPT⁴.txt",
+            "LPT₁.txt",
+            "LPT²-report.txt",
+            "ＣＯＭ¹.txt",
+            "صورة¹.txt",
+            "ışık.txt",
+            "ملف-😀.txt",
+            "a.COM¹.txt",
+        ] {
+            assert_eq!(validate_component(component).unwrap(), component);
+            let path = format!(r"G:\fixture\{component}\sample.txt");
+            assert_eq!(
+                parts(Path::new(&path)).unwrap(),
+                vec!["fixture", component, "sample.txt"]
+            );
+        }
     }
 
     #[cfg(not(windows))]
