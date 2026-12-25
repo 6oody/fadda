@@ -20,6 +20,7 @@ pub mod backup;
 pub mod folders;
 pub mod keys;
 pub mod lan;
+pub mod profile_handoff;
 pub mod rescue;
 pub mod usage;
 

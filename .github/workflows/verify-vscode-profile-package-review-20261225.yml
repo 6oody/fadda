@@ -1,0 +1,59 @@
+name: Verify opaque VS Code local profile handoff prototype
+
+on:
+  push:
+    branches:
+      - dot/fadda-vscode-profile-package-review-20261225
+    paths:
+      - .github/workflows/verify-vscode-profile-package-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/src/lib.rs
+      - windows-fadda/crates/fadda-mover/src/profile_handoff.rs
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-profile-handoff:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Inventory VS Code CLI availability only (do not run or install)
+        run: |
+          $present = $null -ne (Get-Command code -ErrorAction SilentlyContinue)
+          Write-Host "VS_CODE_CLI_ON_PATH=$($present.ToString().ToLowerInvariant())"
+          Write-Host 'INDEPENDENT_PROFILE_IMPORT=not_attempted'
+      - name: Install pinned MSVC Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Compile mover library tests only (no execution)
+        run: cargo test --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc --no-run
+      - name: Require exact in-memory profile handoff receipts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(
+            'profile_handoff::tests::opaque_profile_package_preserves_exact_bytes_and_digest',
+            'profile_handoff::tests::profile_candidate_digest_rejects_same_length_change_and_truncation',
+            'profile_handoff::tests::declared_export_still_requires_user_import_without_installation_or_activation_claim',
+            'profile_handoff::tests::synthetic_profile_fixture_is_not_an_import_recommendation',
+            'profile_handoff::tests::rejects_missing_wrong_or_path_like_declared_profile_leaf',
+            'profile_handoff::tests::portable_profile_payload_admission_has_explicit_length_bound',
+            'profile_handoff::tests::opaque_profile_package_debug_does_not_print_payload_or_name'
+          )
+          foreach ($test in $tests) {
+            $lines = & cargo test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $test -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { throw "Test command failed: $test ($code)" }
+            if (-not ($lines | Select-String -SimpleMatch "test $test ... ok")) { throw "Exact named result missing: $test" }
+            if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw "Nonzero exact count missing: $test" }
+            Write-Host "NAMED_PROFILE_TEST_PASS=$test"
+          }
+          Write-Host "NAMED_PROFILE_TEST_TOTAL=$($tests.Count)"
