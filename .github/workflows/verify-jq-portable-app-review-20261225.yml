@@ -60,13 +60,48 @@ jobs:
           $rg = Get-Command rg.exe -CommandType Application -ErrorAction SilentlyContinue
           Write-Host "RIPGREP_EXECUTABLE_ON_PATH=$([bool]$rg)"
           Write-Host 'No ripgrep or jq download, install, arbitrary replacement or public binary artifact.'
-      - name: Compile owned fixture offline
-        run: '& $env:FADDA_FIXTURE_CARGO test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc --no-run'
+      - name: Compile exact three local crates directly (offline workspace registry blocked)
+        env:
+          FADDA_BUILD_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_BUILD_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-jq-portable-app-review-20261225') { throw 'BLOCKED: expected standard hosted runner only' }
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $drive = [IO.Path]::GetPathRoot($temp)
+          if ($drive -notmatch '^[A-Za-z]:\\$' -or $drive.TrimEnd('\') -eq $env:SystemDrive -or $drive -eq 'C:\' -or $temp.TrimEnd('\') -eq $drive.TrimEnd('\')) { throw 'BLOCKED: non-system normal runner temp required' }
+          if (-not [string]::Equals($temp.TrimEnd('\'), $env:RUNNER_TEMP.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'BLOCKED: runner temp is not normalized' }
+          $p = Get-Item -LiteralPath $temp
+          while ($p) {
+            if (-not $p.PSIsContainer -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'BLOCKED: runner temp ancestor not ordinary' }
+            $p = $p.Parent
+          }
+          $build = Join-Path $temp ('fadda-jq-direct-compile-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $build) { throw 'BLOCKED: build root must be absent' }
+          $created = New-Item -ItemType Directory -Path $build -ErrorAction Stop
+          if (-not $created.PSIsContainer -or ($created.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $created.Parent.FullName -ne $temp.TrimEnd('\')) { throw 'BLOCKED: build root not fresh owned ordinary child' }
+          $core = Join-Path $build 'libfadda_core.rlib'
+          $guard = Join-Path $build 'libfadda_guard.rlib'
+          $mover = Join-Path $build 'libfadda_mover.rlib'
+          $fixture = Join-Path $build 'portable_profile_archive_handoff.exe'
+          # All three exact package manifests have only these local path deps,
+          # no build.rs or optional features. No crate source is copied/modified.
+          $target = 'x86_64-pc-windows-msvc'
+          & $env:RUSTC --edition=2021 -C opt-level=0 -C debuginfo=2 -C debug-assertions=yes -C overflow-checks=yes --crate-name fadda_core --crate-type rlib --target $target -o $core 'crates/fadda-core/src/lib.rs'
+          if ($LASTEXITCODE -ne 0) { throw 'Direct fadda-core compile failed' }
+          & $env:RUSTC --edition=2021 -C opt-level=0 -C debuginfo=2 -C debug-assertions=yes -C overflow-checks=yes --crate-name fadda_guard --crate-type rlib --target $target --extern "fadda_core=$core" -L "dependency=$build" -o $guard 'crates/fadda-guard/src/lib.rs'
+          if ($LASTEXITCODE -ne 0) { throw 'Direct fadda-guard compile failed' }
+          & $env:RUSTC --edition=2021 -C opt-level=0 -C debuginfo=2 -C debug-assertions=yes -C overflow-checks=yes --crate-name fadda_mover --crate-type rlib --target $target --extern "fadda_core=$core" --extern "fadda_guard=$guard" -L "dependency=$build" -o $mover 'crates/fadda-mover/src/lib.rs'
+          if ($LASTEXITCODE -ne 0) { throw 'Direct fadda-mover compile failed' }
+          & $env:RUSTC --edition=2021 -C opt-level=0 -C debuginfo=2 -C debug-assertions=yes -C overflow-checks=yes --crate-name portable_profile_archive_handoff --test --target $target --extern "fadda_core=$core" --extern "fadda_mover=$mover" -L "dependency=$build" -o $fixture 'crates/fadda-mover/tests/portable_profile_archive_handoff.rs'
+          if ($LASTEXITCODE -ne 0) { throw 'Direct named fixture compile failed' }
+          if (-not (Test-Path -LiteralPath $fixture -PathType Leaf)) { throw 'Direct test executable missing' }
+          "FADDA_REAL_JQ_TEST_EXE=$fixture" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host 'DIRECT_RUSTC_LOCAL_ARCHIVE_TEST_COMPILE_OK crates=3 full_workspace_cargo=false no_registry=true'
       - name: Verify exact pinned release admission refuses wrong bytes
         run: |
           $ErrorActionPreference = 'Stop'
           $name = 'real_jq_release_admission_rejects_bad_size_and_digest'
-          $lines = & $env:FADDA_FIXTURE_CARGO test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+          $lines = & $env:FADDA_REAL_JQ_TEST_EXE $name --exact --nocapture 2>&1
           $code = $LASTEXITCODE
           $lines | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) { throw "jq release admission test failed ($code)" }
@@ -78,7 +113,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $name = 'windows_hosted_real_jq_launches_with_restored_startup_library'
-          $lines = & $env:FADDA_FIXTURE_CARGO test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc $name -- --ignored --exact --nocapture 2>&1
+          $lines = & $env:FADDA_REAL_JQ_TEST_EXE $name --ignored --exact --nocapture 2>&1
           $code = $LASTEXITCODE
           $lines | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) { throw "Owned real jq fixture failed ($code)" }
