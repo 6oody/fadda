@@ -466,7 +466,11 @@ fn observe(fixture: Fixture) -> Result<Vec<u8>, WicFailure> {
             frame
                 .CopyPixels(std::ptr::null(), shape.stride, &mut pixels)
                 .map_err(|e| decoder("CopyPixels", e))?;
-            for pixel in pixels.chunks_exact_mut(3) {
+            let (triplets, remainder) = pixels.as_chunks_mut::<3>();
+            if !remainder.is_empty() {
+                return Err(WicFailure::Unsupported("pixel-remainder"));
+            }
+            for pixel in triplets {
                 pixel.swap(0, 2);
             }
             Ok(pixels)
