@@ -1,0 +1,47 @@
+name: Exact stage3 to stage5 notice installer owned lifecycle (private QA)
+on:
+  push:
+    branches:
+      - dot/fadda-stage5-notice-owned-lifecycle-v2-20261225
+permissions:
+  contents: read
+jobs:
+  exact-owned-notice-lifecycle:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 3700f276491b9a7d2c8216636cf02c88d0331a48
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c848cae553d7bcbc7ba60e1ec06cce68ae0ee1c3
+          path: baseline
+          persist-credentials: false
+      - name: Install exact previously verified Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned hosted Rust toolchain unavailable' }
+      - name: Exact private compiler and owned notice install upgrade uninstall
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: |
+          $script = (Resolve-Path -LiteralPath '../../gate/windows-fadda/scripts/qa_stage5_owned_notice_lifecycle.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$parseErrors)
+          if (@($parseErrors).Count) { $parseErrors | ForEach-Object { Write-Output $_ }; throw 'Exact private QA source parse failed before execution' }
+          Write-Output 'OWNED_LIFECYCLE_QA_PARSE_0_ERRORS'
+          & $script
