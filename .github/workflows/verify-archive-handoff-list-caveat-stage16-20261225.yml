@@ -1,0 +1,143 @@
+name: Verify Stage16 Archive manual handoff and settled list visibility caveat
+
+on:
+  push:
+    branches:
+      - dot/fadda-archive-handoff-list-caveat-stage16-20261225
+    paths:
+      - .github/workflows/verify-archive-handoff-list-caveat-stage16-20261225.yml
+      - windows-fadda/crates/fadda-ui/src/layout.rs
+      - windows-fadda/crates/fadda-ui/src/win_d2d.rs
+      - windows-fadda/crates/fadda-ui/src/state.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require exact isolated fixture path and unchanged product baseline
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7'
+          $head = & git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'BLOCKED: checkout head mismatch' }
+          & git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'BLOCKED: fixture base mismatch' }
+          $expected = @('.github/workflows/verify-archive-handoff-list-caveat-stage16-20261225.yml','windows-fadda/crates/fadda-ui/src/win_d2d.rs','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/state.rs') | Sort-Object
+          $actual = @(& git diff --name-only $base HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 4 -or @(Compare-Object $expected $actual).Count -ne 0) {
+            throw 'BLOCKED: exact four receipt scope paths required'
+          }
+          $unchanged = @{
+            'windows-fadda/Cargo.lock' = 'f3fb8c045820e8485ea12449016668944ee365ef'
+            'windows-fadda/crates/fadda-ui/Cargo.toml' = 'b46adcdcdb071394bbc764ab958b8674e0ac0799'
+            'windows-fadda/crates/fadda-ui/src/lib.rs' = '2e90bf6bb5553c34b1ed786fe4441983aff20323'
+            'windows-fadda/crates/fadda-ui/src/archive_source_review.rs' = 'fbe541b35cff1545c850d18c8fff3ffef2f32ae4'
+            'windows-fadda/crates/fadda-mover/src/backup.rs' = 'beefa729491d2b3ec54032d30bf6f5d890c6f208'
+            'windows-fadda/crates/fadda-mover/src/lib.rs' = '27ba33c3c479ca797a4bf3e21b3389275e81bc09'
+            'windows-fadda/crates/fadda-mover/src/winget_review.rs' = '4da1b5dc107560b15db7f3e2a742631d4117da56'
+            'windows-fadda/crates/fadda-mover/src/winget_review/portable_projection.rs' = 'e39ff8091acdb4f9b19efd54557ac307a8cef692'
+          }
+          foreach ($pair in $unchanged.GetEnumerator()) {
+            $blob = & git rev-parse ("HEAD:" + $pair.Key)
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $pair.Value) { throw 'BLOCKED: product or lock source mismatch' }
+          }
+          Write-Host 'ARCHIVE_HANDOFF_SCOPE_PASS four_paths=true writer_program_codec_source_preview_lock_unchanged=true'
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_ARCHIVE_HANDOFF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_ARCHIVE_HANDOFF_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-archive-handoff-list-caveat-stage16-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_ARCHIVE_HANDOFF_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_ARCHIVE_HANDOFF_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'ARCHIVE_HANDOFF_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full UI crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_ARCHIVE_HANDOFF_CARGO clippy --offline --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Full UI Clippy failed' }
+          Write-Host 'ARCHIVE_HANDOFF_FULL_UI_CLIPPY_PASS'
+      - name: Compile full UI unit harness (no runtime app)
+        run: |
+          & $env:FADDA_ARCHIVE_HANDOFF_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure UI model harness compile failed' }
+      - name: Require exact new handoff and caveat gates plus targeted Stage16 regressions
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'layout::tests::archive_handoff_guidance_requires_current_created_receipt_and_stays_after_hero',
+            'layout::tests::archive_search_directory_stays_labeled_separately_from_restore_output_with_rows',
+            'win_d2d::tests::compact_archive_handoff_and_current_pc_directory_labels_fit_native_text',
+            'state::tests::archive_list_visibility_caveat_requires_current_settled_list_reply',
+            'layout::tests::archive_visibility_caveat_follows_settled_rows_without_moving_restore_action',
+            'win_d2d::tests::compact_archive_list_visibility_caveats_fit_native_text_after_rows',
+            'layout::tests::archive_create_receipt_keeps_returned_file_separate_from_future_paths',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives',
+            'layout::tests::archive_source_path_review_displays_only_observed_paths_and_limitations',
+            'layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests',
+            'layout::tests::transfer_outcomes_stay_in_the_origin_tab_when_events_arrive_late',
+            'win_d2d::tests::native_archive_preview_first_retires_moved_destination_hit_and_preserves_review_focus',
+            'win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size',
+            'state::tests::explicit_archive_refresh_holds_writes_until_inventory_and_list_replies',
+            'state::tests::archive_refresh_disconnect_does_not_reenable_a_stale_target'
+          )
+          if ($names.Count -ne 16 -or @($names | Sort-Object -Unique).Count -ne 16) { throw 'Exact selected gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_ARCHIVE_HANDOFF_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact handoff/list caveat or targeted Stage16 regression failed' }
+            Write-Host "ARCHIVE_HANDOFF_NAMED_PASS=$name"
+          }
+          Write-Host 'ARCHIVE_HANDOFF_ALL_16_PASS 6_handoff_and_caveat=true 10_targeted_stage16=true synthetic_receipts_only=true no_real_io_or_new_action=true'
+      - name: Require native UI Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_ARCHIVE_HANDOFF_CARGO fmt -p fadda-ui -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'UI Rustfmt diff must be applied exactly to approved lines' }
+          Write-Host 'ARCHIVE_HANDOFF_FORMAT_CHECK_PASS scope=fadda-ui'

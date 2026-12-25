@@ -1749,6 +1749,27 @@ impl AppState {
         }
     }
 
+    /// Explains the scope of a settled list-bearing reply only. An empty
+    /// vector does not establish that the search folder is readable or empty,
+    /// and a visible header is not proof of the full archive's integrity.
+    pub(crate) fn displayed_archive_list_visibility_caveat(&self) -> Option<&'static str> {
+        if self.tab != ActiveTab::Transfer
+            || self.transfer_subtab != TransferSubTab::BackupRestore
+            || self.transfer_busy
+            || self.archive_refresh_pending()
+            || self.archive_list_request != ArchiveListRequest::Idle
+            || self.displayed_archive_refresh_notice().is_some()
+            || !(self.archive_list_received || self.transfer_loaded)
+        {
+            return None;
+        }
+        Some(if self.backups.is_empty() {
+            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء."
+        } else {
+            "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود."
+        })
+    }
+
     #[cfg(any(windows, test))]
     fn fail_archive_refresh(&mut self) {
         if std::mem::take(&mut self.archive_refresh_in_flight) {
@@ -3635,6 +3656,90 @@ mod tests {
             assert!(state.displayed_archive_restore().is_none());
             assert_eq!(state.displayed_archive_logical_bytes(), None);
         }
+    }
+
+    #[test]
+    fn archive_list_visibility_caveat_requires_current_settled_list_reply() {
+        const EMPTY: &str =
+            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء.";
+        const ROWS: &str = "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود.";
+        let mut st = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        st.tab = ActiveTab::Transfer;
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
+
+        // A previous Create receipt is independent of the pending hub request.
+        st.note_transfer_hub_send(true);
+        st.apply_event(WorkerEvent::BackupDone {
+            result: Ok(fadda_mover::BackupOutcome {
+                archive_path: PathBuf::from(r"H:\Fixture\saved.faddabak"),
+                files_processed: 1,
+                total_bytes: 128,
+                message_ar: "اتحفظت نسخة ملفات.".into(),
+            }),
+            backups: vec![],
+        });
+        assert!(st.displayed_created_archive_path().is_some());
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
+        st.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![],
+            keys: vec![],
+        });
+        assert_eq!(st.displayed_archive_list_visibility_caveat(), Some(EMPTY));
+        assert!(st.displayed_created_archive_path().is_some());
+
+        st.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![fadda_mover::BackupArchiveSummary {
+                archive_path: PathBuf::from(r"G:\ReceiverFixture\backups\listed.faddabak"),
+                label: "نسخة تجريبية".into(),
+                created_unix: 1,
+                entry_count: 1,
+                archive_bytes: 128,
+            }],
+            keys: vec![],
+        });
+        assert_eq!(st.displayed_archive_list_visibility_caveat(), Some(ROWS));
+        st.drives_busy = true;
+        assert!(!st.can_refresh_transfer_hub());
+        assert_eq!(st.displayed_archive_list_visibility_caveat(), Some(ROWS));
+
+        for request in [
+            ArchiveListRequest::Pending,
+            ArchiveListRequest::EnqueueRejected,
+            ArchiveListRequest::ReplyLost,
+        ] {
+            st.archive_list_request = request;
+            assert!(st.displayed_archive_list_visibility_caveat().is_none());
+            assert_eq!(st.backups.len(), 1);
+        }
+        st.archive_list_request = ArchiveListRequest::Idle;
+        st.archive_refresh_in_flight = true;
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
+        st.archive_refresh_in_flight = false;
+        st.archive_refresh_notice = Some(StatusBanner {
+            tone: StatusTone::Error,
+            text: "التحديث ما اكتملش.".into(),
+        });
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
+        st.archive_refresh_notice = None;
+        st.transfer_busy = true;
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
+        st.transfer_busy = false;
+        for other in [
+            TransferSubTab::LanTransfer,
+            TransferSubTab::DataRescue,
+            TransferSubTab::ProductKeys,
+        ] {
+            st.transfer_subtab = other;
+            assert!(st.displayed_archive_list_visibility_caveat().is_none());
+        }
+        st.transfer_subtab = TransferSubTab::BackupRestore;
+        st.tab = ActiveTab::Home;
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
+        st.tab = ActiveTab::Transfer;
+        st.archive_list_received = false;
+        st.transfer_loaded = false;
+        assert_eq!(st.backups.len(), 1);
+        assert!(st.displayed_archive_list_visibility_caveat().is_none());
     }
 
     #[test]

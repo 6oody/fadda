@@ -7427,6 +7427,163 @@ mod tests {
     }
 
     #[test]
+    fn compact_archive_handoff_and_current_pc_directory_labels_fit_native_text() {
+        const TITLE: &str = "لو هتنقل النسخة لجهاز تاني";
+        const ROWS: [(&str, bool); 4] = [
+            ("انسخ ملف النسخة اللي اتحفظ فوق لوسيط تخزين موثوق. سيب الأصل؛ الملف غير مشفّر.", true),
+            ("في فضّي على الجهاز التاني، حط نسخة في «مجلد البحث عن النسخ» المعروض هناك، من غير استبدال.", true),
+            ("حدّث الأقراص لما الزر يبقى متاح. لو ظهرت النسخة، اعتمد قرص الحفظ واستعدها.", true),
+            ("البرامج والإعدادات مش ضمن النسخة؛ تثبيت البرامج وتجهيز الإعدادات خطوة منفصلة.", true),
+        ];
+        const SEARCH_LABEL: &str = "مجلد البحث عن النسخ (على الجهاز ده)";
+        const RESTORE_LABEL: &str = "مكان الحفظ المقترح للاستعادة";
+        let mut st = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        st.tab = ActiveTab::Transfer;
+        st.transfer_loaded = true;
+        st.appmove_target_drive = "H".into();
+        st.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("H"),
+            ],
+            false,
+        );
+        st.confirm_archive_destination("H");
+        st.apply_event(WorkerEvent::BackupDone {
+            result: Ok(fadda_mover::BackupOutcome {
+                archive_path: PathBuf::from(r"K:\SourceFixture\saved.faddabak"),
+                files_processed: 1,
+                total_bytes: 128,
+                message_ar: "اتحفظت نسخة ملفات.".into(),
+            }),
+            backups: vec![fadda_mover::BackupArchiveSummary {
+                archive_path: PathBuf::from(r"G:\ReceiverFixture\backups\existing.faddabak"),
+                label: "نسخة تجريبية".into(),
+                created_unix: 1,
+                entry_count: 1,
+                archive_bytes: 128,
+            }],
+        });
+        let find_rect = |scene: &Scene, value: &str| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == value => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing handoff or local folder text: {value}"))
+        };
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            st.theme = theme;
+            for (w, h) in [(640.0, 460.0), (800.0, 500.0), (1060.0, 720.0)] {
+                st.set_current_scroll(0.0);
+                let top = build_scene(&st, w, h, None, None);
+                let title = find_rect(&top, TITLE);
+                st.set_current_scroll((title.y - 16.0).clamp(0.0, top.max_scroll));
+                let scene = build_scene(&st, w, h, None, None);
+                assert_ordered_text_fits(&scene, "archive handoff title", &[(TITLE, true)], false);
+                assert_ordered_text_fits(&scene, "archive manual handoff steps", &ROWS, true);
+
+                st.set_current_scroll(0.0);
+                let top = build_scene(&st, w, h, None, None);
+                let search = find_rect(&top, SEARCH_LABEL);
+                st.set_current_scroll((search.y - 16.0).clamp(0.0, top.max_scroll));
+                let scene = build_scene(&st, w, h, None, None);
+                assert_ordered_text_fits(
+                    &scene,
+                    "local search vs restore directory labels",
+                    &[(SEARCH_LABEL, true), (RESTORE_LABEL, true)],
+                    false,
+                );
+                assert_ordered_text_fits(
+                    &scene,
+                    "local search vs restore directory values",
+                    &[
+                        (r"G:\ReceiverFixture\backups", false),
+                        (r"H:\FaddaRestored", false),
+                    ],
+                    true,
+                );
+            }
+        }
+
+        // The short-path compaction must not truncate or elide the configured
+        // directory when an ordinary longer display path needs wrapping.
+        st.storage_root_display =
+            r"G:\ReceiverFixture\folder one\folder two\مجلد تجريبي\long local folder\more folders"
+                .into();
+        let expected = format!(r"{}\backups", st.storage_root_display);
+        st.set_current_scroll(0.0);
+        let top = build_scene(&st, 640.0, 460.0, None, None);
+        let search = find_rect(&top, SEARCH_LABEL);
+        let path = find_rect(&top, &expected);
+        assert!(path.h > 20.0);
+        st.set_current_scroll((search.y - 16.0).clamp(0.0, top.max_scroll));
+        let scene = build_scene(&st, 640.0, 460.0, None, None);
+        assert_ordered_text_fits(
+            &scene,
+            "long current-PC search folder",
+            &[(expected.as_str(), false)],
+            true,
+        );
+        assert_ordered_text_fits(
+            &scene,
+            "separate current-PC search and prospective output labels",
+            &[(SEARCH_LABEL, true), (RESTORE_LABEL, true)],
+            false,
+        );
+    }
+
+    #[test]
+    fn compact_archive_list_visibility_caveats_fit_native_text_after_rows() {
+        const EMPTY: &str =
+            "رد القائمة وصل من غير نسخ ظاهرة؛ مش تأكيد إن المجلد فاضي أو مقروء.";
+        const ROWS: &str = "لو نسختك مش ظاهرة، ده مش دليل إن الملف مش موجود.";
+        const FILTER: &str =
+            "القائمة بتعرض ملفات بامتداد faddabak اللي فضّي قدر يقرا بياناتها الأولية بس. راجع المجلد والامتداد.";
+        let mut st = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        st.tab = ActiveTab::Transfer;
+        st.appmove_target_drive = "H".into();
+        st.apply_drives(
+            vec![
+                crate::state::archive_test_drive("C"),
+                crate::state::archive_test_drive("H"),
+            ],
+            false,
+        );
+        for nonempty in [false, true] {
+            let backups = if nonempty {
+                vec![fadda_mover::BackupArchiveSummary {
+                    archive_path: PathBuf::from(r"G:\ReceiverFixture\backups\listed.faddabak"),
+                    label: "نسخة تجريبية".into(),
+                    created_unix: 1,
+                    entry_count: 1,
+                    archive_bytes: 128,
+                }]
+            } else {
+                vec![]
+            };
+            st.apply_event(WorkerEvent::TransferHubLoaded { backups, keys: vec![] });
+            let note = if nonempty { ROWS } else { EMPTY };
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                st.theme = theme;
+                for (w, h) in [(640.0, 460.0), (800.0, 500.0), (1060.0, 720.0)] {
+                    st.set_current_scroll(0.0);
+                    let top = build_scene(&st, w, h, None, None);
+                    let rect = top.cmds.iter().find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == note => Some(*rect),
+                        _ => None,
+                    }).expect("settled list visibility note");
+                    st.set_current_scroll((rect.y - 16.0).clamp(0.0, top.max_scroll));
+                    let scene = build_scene(&st, w, h, None, None);
+                    assert_receipt_text_fits(&scene, "archive listing coverage caveat", &[(note, true), (FILTER, true)]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn synthetic_small_overview_renders_offscreen_without_any_native_scan() {
         let _com = init_com();
         unsafe {
