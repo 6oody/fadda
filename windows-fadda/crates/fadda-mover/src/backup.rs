@@ -515,9 +515,11 @@ fn collect_archive_source_plan<S, T>(
 ) -> Result<Vec<T>, ArchiveSourcePreflightFailure> {
     let mut files = Vec::new();
     for (source_index, source) in sources.iter().enumerate() {
-        collect(source, &mut files).map_err(|error| ArchiveSourcePreflightFailure::Observation {
-            source_index,
-            error,
+        collect(source, &mut files).map_err(|error| {
+            ArchiveSourcePreflightFailure::Observation {
+                source_index,
+                error,
+            }
         })?;
     }
     if files.is_empty() {
@@ -1034,10 +1036,7 @@ mod tests {
                 ArchiveSourceWalkPhase::Metadata,
                 "تعذّرت قراءة بيانات ملف أو مجلد",
             ),
-            (
-                ArchiveSourceWalkPhase::OpenDirectory,
-                "تعذّر فتح مجلد للحصر",
-            ),
+            (ArchiveSourceWalkPhase::OpenDirectory, "تعذّر فتح مجلد للحصر"),
         ] {
             for (kind, reason) in [
                 (io::ErrorKind::NotFound, "المسار مش موجود وقت الحصر"),
@@ -1172,9 +1171,11 @@ mod tests {
     fn archive_source_preflight_preserves_known_empty_and_zero_byte_file() {
         // Pure fixtures: no observations below name a real file or path.
         // A completed, empty/known-excluded scope yields no regular members.
-        let no_files: Result<Vec<u64>, _> =
-            collect_archive_source_plan(&[0, 1], |_, _| Ok(()));
-        assert_eq!(no_files, Err(ArchiveSourcePreflightFailure::NoEligibleFiles));
+        let no_files: Result<Vec<u64>, _> = collect_archive_source_plan(&[0, 1], |_, _| Ok(()));
+        assert_eq!(
+            no_files,
+            Err(ArchiveSourcePreflightFailure::NoEligibleFiles)
+        );
         assert_eq!(
             ARCHIVE_NO_ELIGIBLE_FILES_AR,
             "مفيش ملفات عادية في المصادر اللي اتحصرت. إنشاء النسخة ما بدأش."
