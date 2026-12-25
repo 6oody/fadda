@@ -911,7 +911,7 @@ mod tests {
     fn root_cluster_range_uses_checked_length_end_and_full_slice() {
         let volume = root_prefix_for_bounds(false, 1536);
         assert_eq!(complete_root_cluster(&volume, 1024, 512).unwrap().len(), 512);
-        for (start, size) in [(usize::MAX - 255, 512u64), (1024, 0), (1024, 31), (1024, 33), (1024, u64::MAX & !31)] {
+        for (start, size) in [(usize::MAX - 255, 512u64), (1024, 0), (1024, 31), (1024, 33), (1024, u64::MAX - 31)] {
             assert_eq!(complete_root_cluster(&volume, start, size).unwrap_err(), ROOT_RANGE_INVALID);
         }
         for (start, size) in [(1536usize, 512u64), (1537, 512), (1024, 1024)] {
