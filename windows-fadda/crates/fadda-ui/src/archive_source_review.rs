@@ -2,6 +2,9 @@
 //! This observes path strings only: no filesystem, count, identity, consent,
 //! source inclusion, or destination authority is inferred from the result.
 
+use crate::archive_path_reader::{
+    compact_summary, ArchivePathCommand, ArchivePathRow, PathReader,
+};
 use std::fmt;
 
 pub(crate) const ARCHIVE_SOURCE_LABELS: [&str; 3] = ["المستندات", "سطح المكتب", "الصور"];
@@ -214,6 +217,14 @@ pub(crate) use native::observe_native_archive_source_paths;
 pub(crate) struct ArchiveSourcePathReview {
     next_id: u64,
     phase: ReviewPhase,
+    viewer: Option<ArchivePathViewer>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ArchivePathViewer {
+    pub(crate) request_id: u64,
+    pub(crate) row: ArchivePathRow,
+    pub(crate) reader: PathReader,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -221,7 +232,10 @@ enum ReviewPhase {
     #[default]
     Unrequested,
     Pending(u64),
-    Received(ArchiveSourcePaths),
+    Received {
+        request_id: u64,
+        rows: ArchiveSourcePaths,
+    },
     Unavailable,
 }
 
@@ -236,9 +250,86 @@ impl ArchiveSourcePathReview {
 
     pub(crate) fn rows(&self) -> Option<&ArchiveSourcePaths> {
         match &self.phase {
-            ReviewPhase::Received(rows) => Some(rows),
+            ReviewPhase::Received { rows, .. } => Some(rows),
             _ => None,
         }
+    }
+
+    pub(crate) fn received_generation(&self) -> Option<u64> {
+        match self.phase {
+            ReviewPhase::Received { request_id, .. } => Some(request_id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn viewer(&self) -> Option<&ArchivePathViewer> {
+        self.viewer.as_ref()
+    }
+
+    pub(crate) fn can_reader_action(
+        &self,
+        request_id: u64,
+        row: ArchivePathRow,
+        page: Option<usize>,
+        command: ArchivePathCommand,
+    ) -> bool {
+        if self.received_generation() != Some(request_id) {
+            return false;
+        }
+        let Some(raw) = self.rows().and_then(|rows| rows[row.index()].display_path()) else {
+            return false;
+        };
+        if command == ArchivePathCommand::Open {
+            return page.is_none()
+                && self.viewer.as_ref().is_none_or(|viewer| viewer.row != row)
+                && compact_summary(raw).is_some();
+        }
+        let Some(viewer) = self.viewer.as_ref().filter(|viewer| {
+            viewer.request_id == request_id
+                && viewer.row == row
+                && Some(viewer.reader.current()) == page
+        }) else {
+            return false;
+        };
+        command == ArchivePathCommand::Close || viewer.reader.target(command).is_some()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reader_action(
+        &mut self,
+        request_id: u64,
+        row: ArchivePathRow,
+        page: Option<usize>,
+        command: ArchivePathCommand,
+    ) -> bool {
+        if !self.can_reader_action(request_id, row, page, command) {
+            return false;
+        }
+        match command {
+            ArchivePathCommand::Open => {
+                let Some(reader) = self
+                    .rows()
+                    .and_then(|rows| rows[row.index()].display_path())
+                    .and_then(PathReader::new)
+                else {
+                    return false;
+                };
+                self.viewer = Some(ArchivePathViewer { request_id, row, reader });
+                true
+            }
+            ArchivePathCommand::Close => {
+                self.viewer = None;
+                true
+            }
+            _ => self.viewer.as_mut().is_some_and(|viewer| viewer.reader.go(command)),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn disconnect(&mut self) -> bool {
+        let pending = self.fail_pending();
+        let viewer = self.viewer.take().is_some();
+        pending || viewer
     }
 
     #[cfg(any(windows, test))]
@@ -246,6 +337,7 @@ impl ArchiveSourcePathReview {
         if self.pending() {
             return None;
         }
+        self.viewer = None;
         let Some(id) = self.next_id.checked_add(1) else {
             self.phase = ReviewPhase::Unavailable;
             return None;
@@ -259,12 +351,14 @@ impl ArchiveSourcePathReview {
         if !matches!(self.phase, ReviewPhase::Pending(active) if active == id) {
             return false;
         }
-        self.phase = ReviewPhase::Received(rows);
+        self.viewer = None;
+        self.phase = ReviewPhase::Received { request_id: id, rows };
         true
     }
 
     #[cfg(any(windows, test))]
     pub(crate) fn retire(&mut self) {
+        self.viewer = None;
         self.phase = ReviewPhase::Unrequested;
     }
 
