@@ -34,7 +34,8 @@ jobs:
           cargo -V
           if ($LASTEXITCODE -ne 0) { throw 'Unable to identify Cargo' }
       - name: Run five pure canonical projection tests
-        run: cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc completeness_share::tests::
+        run: |
+          cargo test --locked -p fadda-core --lib --target x86_64-pc-windows-msvc completeness_share::tests::
       - name: Check existing completeness serializer and walk count regressions
         shell: pwsh
         run: |
