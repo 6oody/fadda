@@ -54,7 +54,10 @@ fn classify_stream_name(units: &[u16]) -> Observation {
     let name = &units[..end];
     if name == DEFAULT_DATA {
         Observation::UnnamedData
-    } else if name.len() > DEFAULT_DATA.len() && name.first() == Some(&58) && name.ends_with(DATA_SUFFIX) {
+    } else if name.len() > DEFAULT_DATA.len()
+        && name.first() == Some(&58)
+        && name.ends_with(DATA_SUFFIX)
+    {
         Observation::NamedData
     } else {
         Observation::Unknown
@@ -83,9 +86,9 @@ fn admit_observations(
 
 #[cfg(windows)]
 fn observe_path(path: &std::path::Path, kind: ObjectKind) -> Result<(), StreamRefusal> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::io;
     use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
 
     #[repr(C)]
     struct FindStreamData {
@@ -94,7 +97,12 @@ fn observe_path(path: &std::path::Path, kind: ObjectKind) -> Result<(), StreamRe
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn FindFirstStreamW(name: *const u16, info_level: i32, data: *mut c_void, flags: u32) -> isize;
+        fn FindFirstStreamW(
+            name: *const u16,
+            info_level: i32,
+            data: *mut c_void,
+            flags: u32,
+        ) -> isize;
         fn FindNextStreamW(handle: isize, data: *mut c_void) -> i32;
         fn FindClose(handle: isize) -> i32;
     }
@@ -106,21 +114,36 @@ fn observe_path(path: &std::path::Path, kind: ObjectKind) -> Result<(), StreamRe
         return Err(StreamRefusal::Unverified);
     }
     wide.push(0);
-    let mut data = FindStreamData { stream_size: 0, stream_name: [0; 296] };
+    let mut data = FindStreamData {
+        stream_size: 0,
+        stream_name: [0; 296],
+    };
     // SAFETY: fully initialized documented fixed structure, live NUL-terminated
     // wide pathname, standard information level (0) and reserved flags zero.
     let handle = unsafe {
-        FindFirstStreamW(wide.as_ptr(), 0, (&mut data as *mut FindStreamData).cast(), 0)
+        FindFirstStreamW(
+            wide.as_ptr(),
+            0,
+            (&mut data as *mut FindStreamData).cast(),
+            0,
+        )
     };
     if handle == -1 {
-        return admit_observations(kind, end_or_unknown(io::Error::last_os_error().raw_os_error()), None);
+        return admit_observations(
+            kind,
+            end_or_unknown(io::Error::last_os_error().raw_os_error()),
+            None,
+        );
     }
     let first = classify_stream_name(&data.stream_name);
     // Only one additional observation is necessary. Any named stream is
     // already a refusal, even if its length is zero. A directory first record
     // cannot be an ordinary un-named data stream.
     let next = if kind == ObjectKind::File && first == Observation::UnnamedData {
-        data = FindStreamData { stream_size: 0, stream_name: [0; 296] };
+        data = FindStreamData {
+            stream_size: 0,
+            stream_name: [0; 296],
+        };
         // SAFETY: handle was returned by FindFirstStreamW and is still open.
         let ok = unsafe { FindNextStreamW(handle, (&mut data as *mut FindStreamData).cast()) };
         Some(if ok == 0 {
@@ -200,16 +223,36 @@ mod tests {
         let cases = [
             (File, UnnamedData, Some(End), Ok(())),
             (Directory, End, None, Ok(())),
-            (File, UnnamedData, Some(NamedData), Err(StreamRefusal::NamedData)),
+            (
+                File,
+                UnnamedData,
+                Some(NamedData),
+                Err(StreamRefusal::NamedData),
+            ),
             (Directory, NamedData, None, Err(StreamRefusal::NamedData)),
             (File, NamedData, None, Err(StreamRefusal::NamedData)),
             (File, End, None, Err(StreamRefusal::Unverified)),
             (File, UnnamedData, None, Err(StreamRefusal::Unverified)),
-            (Directory, UnnamedData, Some(End), Err(StreamRefusal::Unverified)),
-            (File, UnnamedData, Some(UnnamedData), Err(StreamRefusal::Unverified)),
+            (
+                Directory,
+                UnnamedData,
+                Some(End),
+                Err(StreamRefusal::Unverified),
+            ),
+            (
+                File,
+                UnnamedData,
+                Some(UnnamedData),
+                Err(StreamRefusal::Unverified),
+            ),
             (Directory, Unknown, None, Err(StreamRefusal::Unverified)),
             (File, Unknown, None, Err(StreamRefusal::Unverified)),
-            (File, UnnamedData, Some(Unknown), Err(StreamRefusal::Unverified)),
+            (
+                File,
+                UnnamedData,
+                Some(Unknown),
+                Err(StreamRefusal::Unverified),
+            ),
             (Directory, End, Some(End), Err(StreamRefusal::Unverified)),
         ];
         for (kind, first, next, expected) in cases {
@@ -227,12 +270,19 @@ mod tests {
             let units: Vec<u16> = malformed.encode_utf16().chain(Some(0)).collect();
             assert_eq!(classify_stream_name(&units), Unknown);
         }
-        assert_eq!(classify_stream_name(&"::$DATA".encode_utf16().collect::<Vec<_>>()), Unknown);
+        assert_eq!(
+            classify_stream_name(&"::$DATA".encode_utf16().collect::<Vec<_>>()),
+            Unknown
+        );
         assert_eq!(classify_stream_name(&[0; 296]), Unknown);
         // No size threshold: even the metadata record for a zero-length
         // named stream cannot authorize an unnamed-only copy.
-        assert!(StreamRefusal::NamedData.message_ar().contains("بيانات NTFS إضافية"));
-        assert!(StreamRefusal::Unverified.message_ar().contains("ما قدرناش نتأكد"));
+        assert!(StreamRefusal::NamedData
+            .message_ar()
+            .contains("بيانات NTFS إضافية"));
+        assert!(StreamRefusal::Unverified
+            .message_ar()
+            .contains("ما قدرناش نتأكد"));
     }
 
     #[cfg(windows)]
@@ -245,12 +295,20 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
         assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Windows"));
-        assert_eq!(std::env::var("FADDA_STREAM_RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
-        assert_eq!(std::env::var("GITHUB_REF").as_deref(), Ok("refs/heads/dot/fadda-appmove-ads-admission-review-20261225"));
+        assert_eq!(
+            std::env::var("FADDA_STREAM_RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
+        assert_eq!(
+            std::env::var("GITHUB_REF").as_deref(),
+            Ok("refs/heads/dot/fadda-appmove-ads-admission-review-20261225")
+        );
         let run = std::env::var("GITHUB_RUN_ID").expect("hosted run id");
         let attempt = std::env::var("GITHUB_RUN_ATTEMPT").expect("hosted attempt");
         for item in [&run, &attempt] {
-            assert!(!item.is_empty() && item.len() <= 32 && item.bytes().all(|b| b.is_ascii_digit()));
+            assert!(
+                !item.is_empty() && item.len() <= 32 && item.bytes().all(|b| b.is_ascii_digit())
+            );
         }
         fn disk(path: &Path, verbatim: bool) -> u8 {
             match path.components().next() {
@@ -263,7 +321,8 @@ mod tests {
             }
         }
         fn ordinary_dir(path: &Path) {
-            let meta = fs::symlink_metadata(path).expect("owned ordinary fixture directory metadata");
+            let meta =
+                fs::symlink_metadata(path).expect("owned ordinary fixture directory metadata");
             assert!(meta.is_dir() && meta.file_attributes() & 0x400 == 0);
         }
         fn fresh(parent: &Path, canonical_parent: &Path, leaf: &str) -> (PathBuf, PathBuf) {
@@ -279,7 +338,10 @@ mod tests {
             // fixture leaf. Only create zero-length metadata; never read ADS bytes.
             let mut name = path.as_os_str().to_os_string();
             name.push(":fadda_metadata_fixture");
-            let stream = OpenOptions::new().write(true).create_new(true).open(PathBuf::from(name))
+            let stream = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(PathBuf::from(name))
                 .expect("fixture filesystem must support the exact new synthetic ADS");
             drop(stream);
         }
@@ -299,48 +361,86 @@ mod tests {
             count += 1;
         }
         assert!(count > 0);
-        for ancestor in temp.ancestors() { ordinary_dir(ancestor); }
+        for ancestor in temp.ancestors() {
+            ordinary_dir(ancestor);
+        }
         let canonical_temp = fs::canonicalize(&temp).unwrap();
         assert_eq!(disk(&canonical_temp, true), drive);
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let name = format!("fadda-appmove-ads-metadata-{run}-{attempt}-{}-{nonce}", std::process::id());
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(
+            "fadda-appmove-ads-metadata-{run}-{attempt}-{}-{nonce}",
+            std::process::id()
+        );
         let (root, canonical_root) = fresh(&temp, &canonical_temp, &name);
 
         let (normal, canonical_normal) = fresh(&root, &canonical_root, "ordinary");
         let (empty, _) = fresh(&normal, &canonical_normal, "empty-directory");
         assert!(fs::read_dir(&empty).unwrap().next().is_none());
         let ordinary = normal.join("ordinary.bin");
-        drop(OpenOptions::new().write(true).create_new(true).open(&ordinary).unwrap());
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&ordinary)
+                .unwrap(),
+        );
         assert_eq!(require_no_named_data_streams(&normal), Ok(()));
         assert_eq!(crate::measure_dir(&normal), (0, 1));
 
         let (file_case, _) = fresh(&root, &canonical_root, "file-case");
         let file = file_case.join("ordinary.bin");
-        drop(OpenOptions::new().write(true).create_new(true).open(&file).unwrap());
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .unwrap(),
+        );
         assert_eq!(require_no_named_data_streams(&file_case), Ok(()));
         let before_file = crate::measure_dir(&file_case);
         create_empty_fixture_stream(&file);
         assert_eq!(crate::measure_dir(&file_case), before_file);
         assert_eq!(fs::metadata(&file).unwrap().len(), 0);
-        assert_eq!(require_no_named_data_streams(&file_case), Err(StreamRefusal::NamedData));
+        assert_eq!(
+            require_no_named_data_streams(&file_case),
+            Err(StreamRefusal::NamedData)
+        );
 
         let (dir_case, canonical_dir_case) = fresh(&root, &canonical_root, "nested-dir-case");
         let (nested, _) = fresh(&dir_case, &canonical_dir_case, "child");
         let leaf = nested.join("ordinary.bin");
-        drop(OpenOptions::new().write(true).create_new(true).open(&leaf).unwrap());
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&leaf)
+                .unwrap(),
+        );
         assert_eq!(require_no_named_data_streams(&dir_case), Ok(()));
         let before_dir = crate::measure_dir(&dir_case);
         create_empty_fixture_stream(&nested);
         assert_eq!(crate::measure_dir(&dir_case), before_dir);
-        assert_eq!(require_no_named_data_streams(&dir_case), Err(StreamRefusal::NamedData));
+        assert_eq!(
+            require_no_named_data_streams(&dir_case),
+            Err(StreamRefusal::NamedData)
+        );
 
         let (root_stream, _) = fresh(&root, &canonical_root, "root-dir-case");
         assert_eq!(require_no_named_data_streams(&root_stream), Ok(()));
         assert_eq!(crate::measure_dir(&root_stream), (0, 0));
         create_empty_fixture_stream(&root_stream);
         assert_eq!(crate::measure_dir(&root_stream), (0, 0));
-        assert_eq!(require_no_named_data_streams(&root_stream), Err(StreamRefusal::NamedData));
-        assert_eq!(require_no_named_data_streams(&root.join("absent")), Err(StreamRefusal::Unverified));
+        assert_eq!(
+            require_no_named_data_streams(&root_stream),
+            Err(StreamRefusal::NamedData)
+        );
+        assert_eq!(
+            require_no_named_data_streams(&root.join("absent")),
+            Err(StreamRefusal::Unverified)
+        );
         assert_eq!(require_no_named_data_streams(&normal), Ok(()));
         // No actual AppMove, junction, copy, device, payload recovery or
         // cleanup is invoked. Runner disposal handles this tiny synthetic tree.

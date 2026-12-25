@@ -2337,7 +2337,9 @@ impl AppMover {
         // Recheck the actual source before the swap. Do not delete either
         // source or the newly acquired destination on an uncertain observation.
         if let Err(reason) = require_appmove_stream_admission(source_path) {
-            return Err(format!("{reason} ما بدّلناش المصدر وما حاولناش حذف الوجهة اللي اتجهّزت."));
+            return Err(format!(
+                "{reason} ما بدّلناش المصدر وما حاولناش حذف الوجهة اللي اتجهّزت."
+            ));
         }
 
         // Step 4: Non-replacing atomic rename + bound NTFS Directory Junction
@@ -2587,7 +2589,9 @@ impl AppMover {
         // Recheck the source before removing its verified junction. Retain
         // the source and staging on uncertainty; do not introduce new cleanup.
         if let Err(reason) = require_appmove_stream_admission(&moved_path) {
-            return Err(format!("{reason} الرابط ونسخة G: ما اتبدّلوش، وما حاولناش حذف مجلد التجهيز."));
+            return Err(format!(
+                "{reason} الرابط ونسخة G: ما اتبدّلوش، وما حاولناش حذف مجلد التجهيز."
+            ));
         }
 
         // Step 2: Remove ONLY the verified junction and move verified staging into place
