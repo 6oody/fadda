@@ -407,6 +407,7 @@ pub struct Scene {
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
     #[cfg(any(windows, test))]
@@ -519,9 +520,21 @@ impl Scene {
         self.keyboard_targets.get(next)
     }
 
+    // Local keep-intent focus is meaningful only with its identifying
+    // original numbered path in view. All other action geometry stays as before.
+    fn keyboard_evidence_rect(&self, action: &UiAction) -> Option<Rect> {
+        let button = self.keyboard_target(action)?.rect;
+        if matches!(action, UiAction::SetDuplicateRetentionIntent { .. }) {
+            self.retention_focus_rows.iter()
+                .find_map(|(key, row)| (key == action).then_some(*row))
+        } else {
+            Some(button)
+        }
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn reveal_keyboard_target(&self, action: &UiAction) -> Option<f32> {
-        let target = self.keyboard_target(action)?.rect;
+        let target = self.keyboard_evidence_rect(action)?;
         let vp = self.content_viewport;
         let delta = if target.y < vp.y + 8.0 {
             target.y - (vp.y + 8.0)
@@ -614,7 +627,7 @@ impl Scene {
         if repeat {
             return None;
         }
-        let r = self.keyboard_target(focus)?.rect;
+        let r = self.keyboard_evidence_rect(focus)?;
         let vp = self.content_viewport;
         if r.x < vp.x || r.y < vp.y || r.right() > vp.right() || r.bottom() > vp.bottom() {
             return None;
@@ -708,6 +721,7 @@ struct Builder<'a> {
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
 }
@@ -725,6 +739,7 @@ impl<'a> Builder<'a> {
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
             duplicate_entry: None,
+            retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
             recovery_preview_openers: Vec::new(),
         }
@@ -1096,6 +1111,7 @@ fn build_scene_at_scroll(
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
         duplicate_entry: b.duplicate_entry,
+        retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
         recovery_preview_openers: b.recovery_preview_openers,
         #[cfg(any(windows, test))]
@@ -3217,11 +3233,21 @@ fn build_cleaner_duplicates_panel(
             } else {
                 format!("أنوي الاحتفاظ برقم {input_number}")
             };
+            // The button is operable only when its entire identifying row
+            // is visible. Keep the keyboard target even offscreen so Tab
+            // can reveal the whole row before a distinct activation.
+            let key = retention_action(offer.intent);
+            let button = Rect::new(row.right() - 160.0, button_y, 148.0, 34.0);
+            let row_visible = b.clip_rect.is_none_or(|clip| row.intersect(clip) == Some(row));
             b.button(
-                Rect::new(row.right() - 160.0, button_y, 148.0, 34.0), &label,
+                button, &label,
                 if marked { p.accent_soft } else { p.ghost_bg }, p.ghost_hover,
-                p.ink, Some(p.border), true, retention_action(offer.intent),
+                p.ink, Some(p.border), row_visible, key.clone(),
             );
+            if !row_visible {
+                b.keyboard_targets.push(HitRegion { rect: button, action: key.clone() });
+            }
+            b.retention_focus_rows.push((key, row));
         }
         y += row_h + 4.0;
     }
@@ -11467,6 +11493,52 @@ mod tests {
         assert_eq!(local, [1, 2].map(|input_number| UiAction::SetDuplicateRetentionIntent {
             report_id: request.id, group_index: 0, revision: 0, input_number, keep: true,
         }));
+    }
+
+    #[test]
+    fn duplicate_local_intent_partial_identifying_row_has_no_pointer_hit_and_reveals_before_key() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup};
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        let paths: Vec<_> = (1..=16).map(|n| PathBuf::from(format!(r"G:\Fixture\file-{n}.bin"))).collect();
+        assert!(state.duplicate_review.select(paths.clone()));
+        let id = state.duplicate_review.begin().unwrap().id;
+        assert!(state.duplicate_review.finish(id, Ok(DuplicateReview {
+            groups: vec![MatchGroup { input_numbers: vec![1, 16], logical_bytes_per_file: 2 * 1024 * 1024 }],
+            accepted_inputs: 16, unverified: 14, ..Default::default()
+        })));
+        let key = retention_action(state.duplicate_review.retention_offer(1).unwrap().intent);
+        let top = build_scene(&state, 640.0, 460.0, None, None);
+        let button = top.keyboard_target(&key).unwrap().rect;
+        // Button alone is fully visible after manual scroll, but its identifying
+        // row starts above the viewport. It must not accept pointer or Enter.
+        state.set_current_scroll((button.y - 8.0).clamp(0.0, top.max_scroll));
+        let clipped = build_scene(&state, 640.0, 460.0, None, None);
+        let button = clipped.keyboard_target(&key).unwrap().rect;
+        let view = clipped.content_viewport;
+        let row = clipped.keyboard_evidence_rect(&key).unwrap();
+        assert_eq!(view.intersect(button), Some(button));
+        assert_ne!(view.intersect(row), Some(row));
+        assert_eq!(clipped.keyboard_activation(&key, false), None);
+        assert_eq!(clipped.keyboard_activation(&key, true), None);
+        assert!(!clipped.hits.iter().any(|hit| hit.action == key));
+        assert_ne!(clipped.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0), Some(&key));
+        for operational in [UiAction::PickDuplicateFiles, UiAction::VerifyDuplicateFiles] {
+            assert_eq!(clipped.keyboard_evidence_rect(&operational), Some(clipped.keyboard_target(&operational).unwrap().rect));
+        }
+        let anchor = state.duplicate_review.retention_offer(1).unwrap().anchor;
+        assert!(anchor.is_none());
+        state.set_current_scroll(clipped.reveal_keyboard_target(&key).unwrap());
+        let revealed = build_scene(&state, 640.0, 460.0, None, None);
+        let button = revealed.keyboard_target(&key).unwrap().rect;
+        let whole_row = revealed.keyboard_evidence_rect(&key).unwrap();
+        assert_eq!(revealed.content_viewport.intersect(whole_row), Some(whole_row));
+        assert!(revealed.hits.iter().any(|hit| hit.action == key && hit.rect == button));
+        assert_eq!(revealed.hit_test(button.x + button.w / 2.0, button.y + button.h / 2.0), Some(&key));
+        assert_eq!(revealed.keyboard_activation(&key, false), Some(key.clone()));
+        assert!(state.duplicate_review.retention_offer(1).unwrap().anchor.is_none());
+        println!("RETENTION_ROW_POINTER_GATE clipped_identity_no_pointer_or_enter=true full_row_reveal_then_separate_activation=true other_operational_geometry_unchanged=true no_worker_or_action_invoked=true");
     }
 
     #[test]

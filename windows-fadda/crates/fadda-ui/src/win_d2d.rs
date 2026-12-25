@@ -1634,9 +1634,14 @@ impl WindowHost {
                 // Local review intent only. No worker sender, file operation or cleanup
                 // selection. A newly scoped revision keeps keyboard focus on the same
                 // input; the previous key cannot activate on the updated report view.
-                if let Some(next) = crate::layout::apply_duplicate_retention_local(&mut self.state, &action) {
-                    if self.keyboard_focus.as_ref() == Some(&action) {
-                        self.keyboard_focus = Some(next);
+                // Rebuild current geometry rather than trusting a hit from
+                // before a manual scroll. No action with a clipped identifying row.
+                let visible = self.cleaner_keyboard_scene().keyboard_activation(&action, false).is_some();
+                if visible {
+                    if let Some(next) = crate::layout::apply_duplicate_retention_local(&mut self.state, &action) {
+                        if self.keyboard_focus.as_ref() == Some(&action) {
+                            self.keyboard_focus = Some(next);
+                        }
                     }
                 }
             }

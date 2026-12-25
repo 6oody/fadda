@@ -63,5 +63,6 @@ jobs:
           }
           Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::native_duplicate_local_retention_text_and_row_reveal_at_default_scale'
           Invoke-ExactTest 'fadda-ui' @('--lib') 'win_d2d::tests::synthetic_duplicate_copy_fits_at_small_client_size'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::duplicate_local_intent_partial_identifying_row_has_no_pointer_hit_and_reveals_before_key'
           Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::duplicate_local_intent_scene_keys_are_exact_read_only_and_scope_bound'
           Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup'
