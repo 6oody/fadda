@@ -1173,7 +1173,10 @@ mod tests {
         assert_eq!(download_rows.len(), 1);
         let personal = download_rows[0];
         assert_eq!(personal.category, SmartFileCategory::ObservationOnly);
-        assert_eq!(personal.review_origin, SmartReviewOrigin::IndexedFileMetadata);
+        assert_eq!(
+            personal.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
         assert!(!personal.selected && !personal.offers_manual_quarantine());
         let installer = report
             .smart_findings
@@ -1181,7 +1184,10 @@ mod tests {
             .find(|f| f.path == elsewhere)
             .unwrap();
         assert!(!installer.selected);
-        assert_eq!(installer.review_origin, SmartReviewOrigin::IndexedFileMetadata);
+        assert_eq!(
+            installer.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
         assert!(installer.reason_ar.contains("مش دليل"));
         assert!(!installer.reason_ar.contains("لم تعد تحتاجه"));
         // A duplicate label is an observation, not authorization. No byte hashes
@@ -1190,7 +1196,10 @@ mod tests {
             category: SmartFileCategory::DuplicateCopy,
             ..installer.clone()
         };
-        assert_eq!(duplicate.review_origin, SmartReviewOrigin::IndexedFileMetadata);
+        assert_eq!(
+            duplicate.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
         assert!(!duplicate.selected && !duplicate.offers_manual_quarantine());
     }
 
@@ -1217,7 +1226,10 @@ mod tests {
             diagnostic.reason_ar,
             "ملف تشخيص للمراجعة؛ ممكن يحتوي بيانات شخصية."
         );
-        assert_eq!(diagnostic.review_origin, SmartReviewOrigin::IndexedFileMetadata);
+        assert_eq!(
+            diagnostic.review_origin,
+            SmartReviewOrigin::IndexedFileMetadata
+        );
     }
 
     #[test]
@@ -1292,7 +1304,10 @@ mod tests {
         ] {
             let finding = find(name);
             assert_eq!(finding.category, SmartFileCategory::ObservationOnly);
-            assert_eq!(finding.review_origin, SmartReviewOrigin::AnalyzedObservation);
+            assert_eq!(
+                finding.review_origin,
+                SmartReviewOrigin::AnalyzedObservation
+            );
             assert_eq!(finding.category.label_ar(), "ملاحظة فقط");
             assert_eq!(finding.size_bytes, 2 * 1024 * 1024);
             assert!(finding.reason_ar.contains("للعرض فقط"));
