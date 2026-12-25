@@ -1,0 +1,162 @@
+name: Verify production byte-only WinGet export review parser
+
+on:
+  push:
+    branches:
+      - dot/fadda-winget-export-review-codec-20261225
+    paths:
+      - .github/workflows/verify-winget-export-review-codec-20261225.yml
+      - windows-fadda/crates/fadda-mover/src/winget_review.rs
+      - windows-fadda/crates/fadda-mover/src/lib.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-winget-export-review-codec-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_WINGET_REVIEW_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'WINGET_REVIEW_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full mover crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO clippy --offline --locked -p fadda-mover --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full mover Clippy failed' }
+          Write-Host 'WINGET_REVIEW_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile full mover unit harness (no runtime app)
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure model harness compile failed' }
+      - name: Require all 66 exact named pure Rust review tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'winget_review::tests::v2_declared_package_receipt_not_installation',
+            'winget_review::tests::v1_id_legacy_no_inferred_scope',
+            'winget_review::tests::v2_optional_client_version_missing',
+            'winget_review::tests::v1_required_client_version_missing',
+            'winget_review::tests::v1_preview_version_not_in_v1_schema',
+            'winget_review::tests::invalid_client_version',
+            'winget_review::tests::unversioned_no_latest_fallback',
+            'winget_review::tests::empty_version_distinguished',
+            'winget_review::tests::unknown_latest_and_star_never_pinned',
+            'winget_review::tests::exact_declared_version_not_semver_or_availability_claim',
+            'winget_review::tests::redact_source_argument_and_installer_switches',
+            'winget_review::tests::empty_switch_field_still_presence_not_replayed',
+            'winget_review::tests::v1_unknown_switch_field_held',
+            'winget_review::tests::missing_schema_no_guess',
+            'winget_review::tests::unknown_schema_no_guess',
+            'winget_review::tests::v1_wrong_identifier_key',
+            'winget_review::tests::v2_wrong_identifier_key',
+            'winget_review::tests::duplicate_decoded_unicode_key',
+            'winget_review::tests::duplicate_source_details_key',
+            'winget_review::tests::duplicate_version_field',
+            'winget_review::tests::duplicate_source_identifier_casefold',
+            'winget_review::tests::duplicate_package_id_same_source_casefold',
+            'winget_review::tests::same_id_across_distinct_sources_ambiguous_not_merged',
+            'winget_review::tests::missing_package_id',
+            'winget_review::tests::invalid_package_id_path_or_switch',
+            'winget_review::tests::source_detail_missing_argument',
+            'winget_review::tests::source_detail_empty_identifier',
+            'winget_review::tests::invalid_scope_not_defaulted',
+            'winget_review::tests::empty_channel_and_explicit_user_scope',
+            'winget_review::tests::version_whitespace_not_normalized',
+            'winget_review::tests::channel_control_not_displayed',
+            'winget_review::tests::source_binding_exact_framing_not_trust',
+            'winget_review::tests::strict_json_escape_equivalence_and_unicode_valid',
+            'winget_review::tests::invalid_surrogate_and_invalid_escape_refused',
+            'winget_review::tests::invalid_utf8_and_bom_refused',
+            'winget_review::tests::trailing_comma_comments_and_trailing_text_refused',
+            'winget_review::tests::unsupported_scalar_values_and_nested_wrong_type',
+            'winget_review::tests::strict_unknown_field_refused_all_levels',
+            'winget_review::tests::empty_export_not_complete_inventory',
+            'winget_review::tests::empty_packages_group_refused',
+            'winget_review::tests::creation_metadata_wrong_type',
+            'winget_review::tests::creation_metadata_never_freshness_evidence',
+            'winget_review::tests::input_string_and_nesting_bounds',
+            'winget_review::tests::node_and_object_bounds',
+            'winget_review::tests::source_count_bound',
+            'winget_review::tests::package_count_bound',
+            'winget_review::tests::offline_evidence_absent_not_inferred_from_export',
+            'winget_review::tests::offline_unavailable_bound_blocks',
+            'winget_review::tests::offline_unverified_local_requires_review',
+            'winget_review::tests::offline_reviewed_availability_only_manual_reinstall',
+            'winget_review::tests::offline_stale_context_wrong_source_version_id_rejected',
+            'winget_review::tests::offline_unpinned_or_cross_source_no_reinstall',
+            'winget_review::tests::offline_switches_need_separate_review_no_replay',
+            'winget_review::tests::malformed_creation_calendar_and_zone_rejected',
+            'winget_review::tests::missing_sources_not_treated_as_complete_empty_inventory',
+            'winget_review::tests::authentic_punctuation_package_identifier_preserved',
+            'winget_review::tests::valid_unicode_package_name_version_channel_exact_review_only',
+            'winget_review::tests::unicode_case_variant_package_rejected_without_normalization',
+            'winget_review::tests::unicode_canonical_equivalence_not_assumed_or_promoted',
+            'winget_review::tests::hidden_directional_metadata_refused_without_sanitizing',
+            'winget_review::tests::empty_source_argument_is_declared_not_a_trusted_source',
+            'winget_review::tests::unicode_source_identity_preserved_and_offline_review_held',
+            'winget_review::tests::source_argument_opaque_unicode_and_escape_never_debugged',
+            'winget_review::tests::warning_declarations_unknown_zero_and_nonzero_never_complete',
+            'winget_review::tests::public_review_reexport_preserves_input_and_redacts_debug',
+            'winget_review::tests::rfc3339_lowercase_t_z_allowed_but_no_freshness_claim'
+          )
+          if ($names.Count -ne 66 -or @($names | Sort-Object -Unique).Count -ne 66) { throw 'Named gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact pure WinGet review test failed' }
+            Write-Host "NAMED_WINGET_REVIEW_CODEC_TEST_PASS=$name"
+          }
+          Write-Host 'WINGET_REVIEW_CODEC_ALL_66_NAMED_PASS bytes_only=true no_winget_execution=true no_source_contact_or_install=true'
+      - name: Require native mover Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO fmt -p fadda-mover -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Mover Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'WINGET_REVIEW_FORMAT_CHECK_PASS scope=fadda-mover'
