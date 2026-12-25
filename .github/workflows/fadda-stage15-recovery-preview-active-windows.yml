@@ -1,0 +1,66 @@
+name: Stage15 active Recovery Preview opener presentation QA
+on:
+  push:
+    branches: [dot/fadda-stage15-recovery-preview-active-review-20261225]
+permissions:
+  contents: read
+jobs:
+  native-layout-copy:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact presentation-only scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '74ab2076e9b58da2c2070d4bdea26406b7111fd2') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '3332f1002f295e204de5390afab93e3f550e51bb') { throw 'Unexpected prior layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'da2255a96b4aa690255ecc0fa7313a017112ad0e') { throw 'Unexpected candidate layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '14db25fcca592ec4160fd565a218fc30c34b34be') { throw 'Recovery state changed' }
+          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-stage15-recovery-preview-active-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs') | Sort-Object
+          if (($paths -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed file set' }
+          Write-Output 'PRESENTATION_ONLY_PATHS=2; STAGE15_PREVIEW_ACTIVE_SELECTOR'
+      - name: Pinned toolchain, format and compile
+        run: |
+          $toolchain = '1.100.1-x86_64-pc-windows-msvc'
+          $installed = @(& rustup toolchain list)
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain inventory failed' }
+          if (-not ($installed | Where-Object { $_ -match '^1\.100\.1-x86_64-pc-windows-msvc(?:\s|$)' })) {
+            & rustup toolchain install $toolchain --profile minimal --component rustfmt --no-self-update
+            if ($LASTEXITCODE -ne 0) { throw 'Exact official toolchain install failed' }
+          }
+          $version = & rustup run $toolchain rustc -V
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rustc 1\.100\.1 ') { throw 'Exact official toolchain required' }
+          Write-Output $version
+          & rustup run $toolchain cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+          & rustup run $toolchain cargo check --locked -p fadda-ui --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Locked UI compile failed' }
+      - name: Exact in-memory presentation scenes only
+        run: |
+          $toolchain = '1.100.1-x86_64-pc-windows-msvc'
+          $names = @(
+            'layout::tests::recovery_preview_opener_marks_the_open_id_independently_of_selection',
+            'layout::tests::compact_recovery_focus_distinguishes_selected_pill_in_both_themes',
+            'layout::tests::recovery_badge_distinguishes_deep_fragment_from_quick_candidate',
+            'layout::tests::recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation'
+          )
+          foreach ($name in $names) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = & rustup run $toolchain cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $text = $out -join "`n"
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact named scene failed: $name" }
+            Write-Output "NAMED_TEST_PASS $name"
+          }
+          Write-Output 'PRESENTATION_SCENES_PASSED=4'

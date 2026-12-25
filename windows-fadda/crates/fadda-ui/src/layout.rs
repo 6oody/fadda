@@ -6977,13 +6977,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 // if the row will be off-screen after the evidence card appears.
                 let opener = Rect::new(row_rect.x + 12.0, ry + 15.0, 58.0, 28.0);
                 b.recovery_preview_openers.push((file.id.clone(), opener));
+                let preview_open = !state.undelete_busy()
+                    && state.undelete_preview_id.as_deref() == Some(file.id.as_str());
                 b.button(
                     opener,
-                    "معاينة",
-                    p.ghost_bg,
-                    p.ghost_hover,
-                    p.accent,
-                    Some(p.border),
+                    if preview_open { "إغلاق" } else { "معاينة" },
+                    if preview_open { p.accent } else { p.ghost_bg },
+                    if preview_open {
+                        p.accent_hover
+                    } else {
+                        p.ghost_hover
+                    },
+                    if preview_open { Color::WHITE } else { p.accent },
+                    if preview_open { None } else { Some(p.border) },
                     true,
                     UiAction::ToggleUndeletePreview(file.id.clone()),
                 );
@@ -14214,6 +14220,128 @@ mod tests {
             assert_eq!(save.is_some(), can_save);
             if let Some(save) = save {
                 assert!(save.rect.intersect(shortcut).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_preview_opener_marks_the_open_id_independently_of_selection() {
+        const A: &str = "same-name-a";
+        const B: &str = "same-name-b";
+        let check_opener = |scene: &Scene, id: &str, open: bool, palette: Palette| {
+            let opener = scene.recovery_preview_opener(id).expect("existing preview opener");
+            assert_eq!((opener.w, opener.h), (58.0, 28.0));
+            let label = if open { "إغلاق" } else { "معاينة" };
+            let fill = if open { palette.accent } else { palette.ghost_bg };
+            let fg = if open { Color::WHITE } else { palette.accent };
+            let text_box = Rect::new(opener.x + 8.0, opener.y, 42.0, 28.0);
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::Text { text, rect, color, rtl: true, .. }
+                    if text == label && *rect == text_box && *color == fg
+            )));
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::FillRoundedRect { rect, color, .. }
+                    if *rect == opener && *color == fill
+            )));
+            assert!(scene
+                .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
+                .is_none());
+            opener
+        };
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_dest_dir = r"G:\Recovered".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].id = A.into();
+        report.files[0].name = "تقرير.pdf".into();
+        report.files[0].original_path = Some(r"C:\First\report.pdf".into());
+        let mut duplicate = report.files[0].clone();
+        duplicate.id = B.into();
+        duplicate.original_path = Some(r"C:\Second\report.pdf".into());
+        report.files.push(duplicate);
+        report.recoverable_count = 2;
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert(A.into());
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            let palette = Palette::for_theme(theme);
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+                let build = |state: &AppState| build_scene(state, width, height, None, None);
+                state.set_current_scroll(0.0);
+                state.undelete_preview_id = Some(B.into());
+                let open_b = build(&state);
+                assert!(open_b.recovery_preview_card.is_some());
+                check_opener(&open_b, A, false, palette);
+                check_opener(&open_b, B, true, palette);
+
+                state.undelete_preview_id = Some(A.into());
+                let open_a = build(&state);
+                assert!(open_a.recovery_preview_card.is_some());
+                check_opener(&open_a, A, true, palette);
+                check_opener(&open_a, B, false, palette);
+                assert_eq!(open_a.recovery_preview_openers, open_b.recovery_preview_openers);
+
+                state.undelete_preview_id = Some(B.into());
+                for id in [A, B] {
+                    state.set_current_scroll(0.0);
+                    let top = build(&state);
+                    let offset = top
+                        .restore_recovery_preview_row(id, top.content_viewport.y + 8.0)
+                        .unwrap();
+                    state.set_current_scroll(offset);
+                    let shown = build(&state);
+                    let opener = check_opener(&shown, id, id == B, palette);
+                    assert_eq!(shown.content_viewport.intersect(opener), Some(opener));
+                    assert_eq!(
+                        shown.hit_test(opener.x + opener.w / 2.0, opener.y + opener.h / 2.0),
+                        Some(&UiAction::ToggleUndeletePreview(id.into()))
+                    );
+                    let row = shown
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == UiAction::ToggleUndeleteSelect(id.into()))
+                        .expect("existing selectable row");
+                    let check_rect = Rect::new(row.rect.right() - 33.0, opener.y + 7.0, 14.0, 14.0);
+                    let checked = shown.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::Icon { kind: IconKind::Check, rect, .. } if *rect == check_rect
+                    ));
+                    assert_eq!(checked, id == A);
+                }
+                assert_eq!(state.selected_undelete_ids.len(), 1);
+                assert!(state.selected_undelete_ids.contains(A));
+
+                state.set_current_scroll(0.0);
+                state.undelete_preview_id = None;
+                let closed = build(&state);
+                assert!(closed.recovery_preview_card.is_none());
+                check_opener(&closed, A, false, palette);
+                check_opener(&closed, B, false, palette);
+                state.undelete_preview_id = Some("stale-preview-id".into());
+                let stale = build(&state);
+                assert!(stale.recovery_preview_card.is_none());
+                check_opener(&stale, A, false, palette);
+                check_opener(&stale, B, false, palette);
+
+                state.undelete_preview_id = Some(B.into());
+                state.undelete_activity = Some(UndeleteActivity::Scan {
+                    source_drive: "C".into(),
+                });
+                let pending = build(&state);
+                assert!(pending.recovery_preview_card.is_none());
+                assert!(pending.recovery_preview_openers.is_empty());
+                assert!(!pending.hits.iter().any(|hit| matches!(
+                    &hit.action,
+                    UiAction::ToggleUndeletePreview(_)
+                )));
+                state.undelete_activity = None;
             }
         }
     }
