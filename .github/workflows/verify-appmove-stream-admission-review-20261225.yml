@@ -1,0 +1,57 @@
+name: Verify AppMove admission for named and unverified source streams
+
+on:
+  push:
+    branches:
+      - dot/fadda-appmove-ads-admission-review-20261225
+    paths:
+      - .github/workflows/verify-appmove-stream-admission-review-20261225.yml
+      - windows-fadda/crates/fadda-mover/src/lib.rs
+      - windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs
+      - windows-fadda/scripts/appmove_stream_admission_compile_ci.ps1
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_OFFLINE: 'true'
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  owned-stream-admission:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compile exact local source and unit harness using preinstalled Rust
+        env:
+          FADDA_STREAM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/appmove_stream_admission_compile_ci.ps1
+      - name: Require exact pure named-stream admission policy test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'appmove_stream_admission::tests::admission_requires_known_no_named_streams'
+          $lines = & $env:FADDA_STREAM_TEST_EXE $name --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact pure test receipt missing' }
+          Write-Host "NAMED_APPMOVE_STREAM_TEST_PASS=$name"
+      - name: Verify actual owned ordinary zero-length ADS metadata without AppMove or copy
+        env:
+          FADDA_STREAM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'appmove_stream_admission::tests::hosted_owned_ads_metadata_is_refused_without_copy_or_mutation'
+          $lines = & $env:FADDA_STREAM_TEST_EXE $name --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact metadata test receipt missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'APPMOVE_ADS_METADATA_FIXTURE_PASS ordinary_empty_seen=true file_zero_stream_refused=true nested_directory_stream_refused=true root_stream_refused=true missing_source_refused=true unnamed_counts_unchanged=true source_copies=0 actual_appmove=false')) { throw 'Missing bounded hosted metadata receipt' }
+          Write-Host "NAMED_APPMOVE_STREAM_TEST_PASS=$name"

@@ -16,6 +16,7 @@
 //!    - Records every moved app in `<StorageRoot>/moved_apps.tsv`.
 //!    - `restore_moved_app()` stages and verifies restoration before removing the reparse point.
 
+mod appmove_stream_admission;
 pub mod backup;
 pub mod folders;
 pub mod keys;
@@ -2282,6 +2283,8 @@ impl AppMover {
                 backup_path.display()
             ));
         }
+        require_appmove_stream_admission(source_path)
+            .map_err(|reason| format!("{reason} ما بدأناش تجهيز الوجهة أو تبديل المصدر."))?;
         let (src_bytes, src_files) = measure_dir(source_path);
         let key_files = collect_key_files(source_path);
         steps.push(MoveStep {
@@ -2330,6 +2333,12 @@ impl AppMover {
             status: "verified".into(),
             duration_ms: t_ver.elapsed().as_millis() as u64,
         });
+
+        // Recheck the actual source before the swap. Do not delete either
+        // source or the newly acquired destination on an uncertain observation.
+        if let Err(reason) = require_appmove_stream_admission(source_path) {
+            return Err(format!("{reason} ما بدّلناش المصدر وما حاولناش حذف الوجهة اللي اتجهّزت."));
+        }
 
         // Step 4: Non-replacing atomic rename + bound NTFS Directory Junction
         let t_junc = Instant::now();
@@ -2421,6 +2430,12 @@ impl AppMover {
             duration_ms: t_post.elapsed().as_millis() as u64,
         });
 
+        // The original source now resides at backup_path. Refuse before
+        // committing the manifest if named/unknown metadata is observed.
+        if let Err(reason) = require_appmove_stream_admission(&backup_path) {
+            return Err(rollback_after_junction(&reason));
+        }
+
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -2457,8 +2472,16 @@ impl AppMover {
             )));
         }
 
-        // Step 6: Remove source backup ONLY after verification + manifest persistence succeeded
+        // Step 6: Remove source backup ONLY after verification + manifest persistence succeeded.
+        // This final path census is not a race-proof snapshot. On any named or
+        // unknown result retain the original backup rather than delete it.
         let t_clean = Instant::now();
+        if let Err(reason) = require_appmove_stream_admission(&backup_path) {
+            return Err(format!(
+                "اتنقل المجلد واتسجّل الرابط، لكن فضّي ما حاولش يحذف نسخة المصدر في {}. {reason}",
+                backup_path.display()
+            ));
+        }
         let _ = remove_tree_no_reparse(&backup_path);
         steps.push(MoveStep {
             step: "cleanup".into(),
@@ -2528,6 +2551,8 @@ impl AppMover {
             ));
         }
 
+        require_appmove_stream_admission(&moved_path)
+            .map_err(|reason| format!("{reason} ما بدأناش تجهيز الاستعادة أو تبديل الرابط."))?;
         let (src_bytes, src_files) = measure_dir(&moved_path);
         let mut steps = Vec::new();
 
@@ -2558,6 +2583,12 @@ impl AppMover {
             status: "verified".into(),
             duration_ms: t1.elapsed().as_millis() as u64,
         });
+
+        // Recheck the source before removing its verified junction. Retain
+        // the source and staging on uncertainty; do not introduce new cleanup.
+        if let Err(reason) = require_appmove_stream_admission(&moved_path) {
+            return Err(format!("{reason} الرابط ونسخة G: ما اتبدّلوش، وما حاولناش حذف مجلد التجهيز."));
+        }
 
         // Step 2: Remove ONLY the verified junction and move verified staging into place
         let t2 = Instant::now();
@@ -2596,6 +2627,12 @@ impl AppMover {
         }
 
         let t3 = Instant::now();
+        if let Err(reason) = require_appmove_stream_admission(&moved_path) {
+            return Err(format!(
+                "اتثبت المجلد الأصلي واتحدّث السجل، لكن فضّي ما حاولش يحذف النسخة على G: في {}. {reason}",
+                moved_path.display()
+            ));
+        }
         let _ = write_guard::remove_tree_guarded(&moved_path);
         let _ = self.audit.record(
             "restore_app",
@@ -2632,6 +2669,11 @@ fn registry_app_size(estimated_bytes: Option<u64>) -> (u64, AppSizeOrigin) {
         Some(bytes) => (bytes, AppSizeOrigin::InstallerEstimate),
         None => (0, AppSizeOrigin::Unavailable),
     }
+}
+
+fn require_appmove_stream_admission(path: &Path) -> Result<(), String> {
+    appmove_stream_admission::require_no_named_data_streams(path)
+        .map_err(|reason| reason.message_ar().to_owned())
 }
 
 fn app_move_source_cleanup_label(source_drive: &str) -> String {
