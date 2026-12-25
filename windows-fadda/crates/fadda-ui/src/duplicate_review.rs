@@ -3,6 +3,9 @@
 
 use std::path::PathBuf;
 
+#[cfg(test)]
+pub(crate) mod retention_anchor;
+
 pub const MAX_PICKED_FILES: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

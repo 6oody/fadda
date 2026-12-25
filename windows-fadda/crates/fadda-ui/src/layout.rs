@@ -11276,6 +11276,114 @@ mod tests {
     }
 
     #[test]
+    fn held_retention_projection_remains_read_only_and_native_duplicate_targets_are_unchanged() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup, RejectedInput};
+        use crate::duplicate_review::retention_anchor::{
+            RetentionAnchorPlan, RetentionGroupView, SCOPE_AR, UNMARKED_AR, OTHER_AR,
+        };
+        // This builder is test-only: it is deliberately NOT wired into the
+        // native duplicate panel or any handler. It sketches display evidence
+        // while preserving the native duplicate route's exact two-target gate.
+        fn held_scene(view: &RetentionGroupView, theme: ThemeMode) -> Builder<'static> {
+            let p = Palette::for_theme(theme);
+            let mut b = Builder::new(p, None, None);
+            b.text(SCOPE_AR, Rect::new(10.0, 10.0, 480.0, 48.0), 12.0,
+                TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+            if let Some(keep) = &view.keep {
+                b.text(format!("نية الاحتفاظ: الملف رقم {}", keep.number),
+                    Rect::new(10.0, 64.0, 480.0, 24.0), 12.0, TextWeight::SemiBold,
+                    p.ink, true, TextAlign::Right, VAlign::Top, true);
+                b.text(keep.path.to_string_lossy().as_ref(),
+                    Rect::new(10.0, 90.0, 480.0, 24.0), 12.0, TextWeight::Regular,
+                    p.ink, false, TextAlign::Left, VAlign::Top, true);
+                b.text(OTHER_AR, Rect::new(10.0, 120.0, 480.0, 40.0), 12.0,
+                    TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+                for (i, other) in view.review_only.iter().enumerate() {
+                    let y = 166.0 + 52.0 * i as f32;
+                    b.text(format!("للمراجعة فقط: الملف رقم {}", other.number),
+                        Rect::new(10.0, y, 480.0, 24.0), 12.0, TextWeight::Regular,
+                        p.ink, true, TextAlign::Right, VAlign::Top, true);
+                    b.text(other.path.to_string_lossy().as_ref(),
+                        Rect::new(10.0, y + 26.0, 480.0, 24.0), 12.0, TextWeight::Regular,
+                        p.ink, false, TextAlign::Left, VAlign::Top, true);
+                }
+            } else {
+                b.text(UNMARKED_AR, Rect::new(10.0, 64.0, 480.0, 26.0), 12.0,
+                    TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true);
+            }
+            b
+        }
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Duplicates;
+        state.selected_smart_ids.insert("independent-smart".into());
+        state.selected_safe_paths.insert(PathBuf::from(r"G:\Fixture\independent-safe"));
+        let original_smart = state.selected_smart_ids.clone();
+        let original_safe = state.selected_safe_paths.clone();
+        let paths = vec![
+            PathBuf::from(r"G:\Fixture\first.bin"),
+            PathBuf::from(r"G:\Fixture\second.bin"),
+            PathBuf::from(r"G:\Fixture\alias.bin"),
+        ];
+        assert!(state.duplicate_review.select(paths.clone()));
+        let request = state.duplicate_review.begin().unwrap();
+        let report = DuplicateReview {
+            groups: vec![MatchGroup { input_numbers: vec![1, 2], logical_bytes_per_file: 2 * 1024 * 1024 }],
+            rejected: vec![RejectedInput { input_number: 3, reason: "same file or hard-link alias".into() }],
+            accepted_inputs: 2, ..Default::default()
+        };
+        assert!(state.duplicate_review.finish(request.id, Ok(report.clone())));
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            let palette = Palette::for_theme(theme);
+            let mut native_before = Builder::new(palette, None, None);
+            build_cleaner_duplicates_panel(&mut native_before, &state, 0.0, 0.0, 500.0);
+            assert_eq!(native_before.hits.len(), 2);
+            assert!(native_before.hits.iter().all(|hit| matches!(hit.action,
+                UiAction::PickDuplicateFiles | UiAction::VerifyDuplicateFiles)));
+            let mut plan = RetentionAnchorPlan::from_current(&state.duplicate_review).unwrap();
+            let unmarked = held_scene(&plan.view(&state.duplicate_review, 0).unwrap(), theme);
+            assert!(unmarked.hits.is_empty() && unmarked.keyboard_targets.is_empty());
+            assert!(unmarked.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == UNMARKED_AR)));
+            assert!(!unmarked.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == OTHER_AR)));
+            assert!(!plan.mark(&state.duplicate_review, request.id, 0, Some(3)));
+            assert!(plan.mark(&state.duplicate_review, request.id, 0, Some(2)));
+            let marked_view = plan.view(&state.duplicate_review, 0).unwrap();
+            let marked = held_scene(&marked_view, theme);
+            assert!(marked.hits.is_empty() && marked.keyboard_targets.is_empty());
+            let copy: Vec<&str> = marked.cmds.iter().filter_map(|cmd| match cmd {
+                DrawCmd::Text { text, .. } => Some(text.as_str()), _ => None
+            }).collect();
+            assert_eq!(copy, vec![
+                SCOPE_AR, "نية الاحتفاظ: الملف رقم 2", r"G:\Fixture\second.bin",
+                OTHER_AR, "للمراجعة فقط: الملف رقم 1", r"G:\Fixture\first.bin",
+            ]);
+            assert!(!copy.iter().any(|line| line.contains("alias.bin")));
+            assert!(plan.mark(&state.duplicate_review, request.id, 0, Some(1)));
+            assert!(!plan.view_still_current(&state.duplicate_review, &marked_view));
+            let flipped = held_scene(&plan.view(&state.duplicate_review, 0).unwrap(), theme);
+            assert!(flipped.hits.is_empty() && flipped.keyboard_targets.is_empty());
+            assert!(flipped.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == "نية الاحتفاظ: الملف رقم 1")));
+            assert!(flipped.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == "للمراجعة فقط: الملف رقم 2")));
+            assert_eq!(state.selected_smart_ids, original_smart);
+            assert_eq!(state.selected_safe_paths, original_safe);
+            assert!(state.pending_clean.is_none());
+            assert_eq!(state.duplicate_review.paths(), paths);
+            assert_eq!(state.duplicate_review.outcome(), Some(&Ok(report.clone())));
+            let mut native_after = Builder::new(palette, None, None);
+            build_cleaner_duplicates_panel(&mut native_after, &state, 0.0, 0.0, 500.0);
+            assert_eq!(native_after.cmds, native_before.cmds);
+            let before: Vec<_> = native_before.hits.iter().map(|h| (h.rect, h.action.clone())).collect();
+            let after: Vec<_> = native_after.hits.iter().map(|h| (h.rect, h.action.clone())).collect();
+            assert_eq!(after, before);
+            let before_keys: Vec<_> = native_before.keyboard_targets.iter().map(|h| (h.rect, h.action.clone())).collect();
+            let after_keys: Vec<_> = native_after.keyboard_targets.iter().map(|h| (h.rect, h.action.clone())).collect();
+            assert_eq!(after_keys, before_keys);
+        }
+        println!("RETENTION_ANCHOR_HELD_SCENE two_themes=true marked_keep_and_review_only_exact_paths=true no_automatic_choice=true alias_rejected_not_projected=true no_targets=true native_scene_and_two_targets_exact_unchanged=true independent_smart_safe_state_unchanged=true not_wired_no_live_render=true");
+    }
+
+    #[test]
     fn explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup() {
         use crate::duplicate_review::{DuplicateReview, MatchGroup};
 

@@ -1,0 +1,71 @@
+name: Verify held duplicate retention anchor contract
+
+on:
+  push:
+    branches:
+      - dot/fadda-duplicate-retention-anchor-held-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  held-anchor:
+    if: github.ref == 'refs/heads/dot/fadda-duplicate-retention-anchor-held-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile unchanged non-test native application
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test application compile failed' }
+          Write-Output 'Verified non-test application check'
+      - name: Execute only named pure held-anchor and existing gates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Crate, [string[]]$Target, [string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p $Crate @Target $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::retention_anchor::tests::report_scoped_anchor_is_explicit_per_group_and_preserves_exact_ordinals'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::retention_anchor::tests::malformed_or_unmeasured_match_reports_never_offer_held_anchor'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::retention_anchor::tests::stale_report_and_input_change_drop_held_anchor_snapshot'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::held_retention_projection_remains_read_only_and_native_duplicate_targets_are_unchanged'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::exact_inputs_are_frozen_and_superseded_reports_are_discarded'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'duplicate_review::tests::invalidation_clears_pending_and_drops_a_late_result'
+          Invoke-ExactTest 'fadda-ui' @('--lib') 'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup'
+          Invoke-ExactTest 'fadda' @('--bin','fadda') 'verify_duplicates::windows::tests::synthetic_identity_admission_and_review_projection_do_not_count_aliases_as_copies'
