@@ -1,0 +1,80 @@
+name: Stage 11 Archive read-only probe evidence (inert contract QA)
+on:
+  push:
+    branches: [dot/fadda-stage11-archive-readonly-probe-contract-20261225]
+    paths: [.github/workflows/fadda-stage11-archive-readonly-probe-contract.yml]
+permissions:
+  contents: read
+jobs:
+  pure-probe-contract:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify isolated hosted source and exact parents
+        id: admission
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-stage11-archive-readonly-probe-contract-20261225' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Unexpected branch or snapshot' }
+          if ((git rev-parse HEAD^).Trim() -cne 'c539e516286798201dcd2fc74782a5a2ec0c33ba' -or (git rev-parse HEAD^^).Trim() -cne '685d6a13e59f94df50a211895b1c665be6bd4e75') { throw 'Unexpected test/base parents' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '0b324c58117452e584ef7bf774ca6f74ce50a6c1') { throw 'Probe contract source pin mismatch' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '0b324c58117452e584ef7bf774ca6f74ce50a6c1' -or (git rev-parse 'HEAD^^:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '53c994b26055d09aa967fe724395546b8e5b767f') { throw 'Source ancestry mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/Cargo.toml').Trim() -cne 'e1b1bf3275316c6f9c760b465ff92f4fe23c428e') { throw 'Lock or dependencies changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'b8074f500861f810d692b9232500ea3983ff2a4a' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac' -or (git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/drives.rs').Trim() -cne '4fb8db890cee009483508f64e77421741be6bc6c') { throw 'Module registration, guard or discovery changed' }
+          $files = @(git diff --name-only HEAD^^ HEAD | Sort-Object)
+          $expect = @('.github/workflows/fadda-stage11-archive-readonly-probe-contract.yml', 'windows-fadda/crates/fadda-mover/src/backup.rs') | Sort-Object
+          if (($files -join "`n") -cne ($expect -join "`n")) { throw 'Unexpected changed-path scope' }
+          Write-Output 'EXACT_TEST_ONLY_SOURCE_AND_SCOPE_OK'
+      - name: Use official pinned Rust toolchain
+        id: toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact committed formatting
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting gate failed on exact SHA' }
+      - name: Locked native mover compile including test types only
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo check --locked -p fadda-mover --lib --tests --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native mover compile failed' }
+      - name: Strict locked mover lint
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo clippy --locked -p fadda-mover --lib --tests --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict mover lint failed' }
+      - name: Only two exact inert probe model tests
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.toolchain.outcome == 'success' }}
+        run: |
+          $selectors = @(
+            'backup::archive_review_probe_contract::read_only_probe_requires_independent_role_and_retained_directory_evidence',
+            'backup::archive_review_probe_contract::read_only_probe_never_accepts_unbound_provider_or_matching_unknown_ids'
+          )
+          $failures = [System.Collections.Generic.List[string]]::new()
+          foreach ($name in $selectors) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = & cargo test --locked -p fadda-mover --lib --target x86_64-pc-windows-msvc $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $txt = $out -join "`n"
+            if ($code -ne 0 -or $txt -notmatch 'running 1 test' -or $txt -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored' -or -not $txt.Contains("test $name ... ok")) {
+              $failures.Add($name)
+            } else {
+              Write-Output "NAMED_TEST_PASS $name"
+            }
+          }
+          if ($failures.Count -ne 0) { throw ("Failed exact inert selector(s): " + ($failures -join ', ')) }
+          Write-Output 'INERT_SELECTORS_VERIFIED=2'
