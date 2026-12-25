@@ -1,0 +1,21 @@
+name: Verify exact SQLite local build inspection
+on:
+  push:
+    branches:
+      - dot/fadda-sqlite-local-build-review-20261225
+permissions:
+  contents: read
+jobs:
+  local_build:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Exact approved local .version and PE imports only
+        shell: pwsh
+        env:
+          EXPECTED_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./windows-fadda/scripts/sqlite_local_build_review_ci.ps1 -RunnerEnvironment $env:EXPECTED_RUNNER_ENVIRONMENT
