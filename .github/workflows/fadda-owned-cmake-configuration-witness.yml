@@ -1,0 +1,315 @@
+name: Owned CMake persistent configuration review witness
+on:
+  push:
+    branches: [dot/fadda-owned-cmake-configuration-witness-20261225]
+permissions:
+  contents: read
+jobs:
+  owned-cmake:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Owned offline configuration and semantic retention receipt
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '45e00152776f0a904569e0782fb4d063f9b4752b') { throw 'Unexpected head or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '13d6ccc9156250358a62d0665b46d78e8e75a632') { throw 'Product source changed' }
+          $changes=@(git diff-tree --no-commit-id --name-only -r HEAD)
+          if ($changes.Count -ne 1 -or $changes[0] -cne '.github/workflows/fadda-owned-cmake-configuration-witness.yml') { throw 'QA-only snapshot required' }
+          function Same-Path([string]$a,[string]$b) {
+            return [String]::Equals([IO.Path]::GetFullPath($a),[IO.Path]::GetFullPath($b),[StringComparison]::OrdinalIgnoreCase)
+          }
+          function Ordinary-Path([string]$p) {
+            $cur=[IO.Path]::GetFullPath($p)
+            while ($true) {
+              $item=Get-Item -LiteralPath $cur -Force
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse path refused' }
+              $parent=[IO.Path]::GetDirectoryName($cur)
+              if ([String]::IsNullOrEmpty($parent) -or (Same-Path $cur $parent)) { break }
+              $cur=$parent
+            }
+            if (-not (Same-Path (Resolve-Path -LiteralPath $p).Path $p)) { throw 'Canonical path mismatch' }
+          }
+          function Ordinary-File([string]$p,[long]$limit) {
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw ('Exact nominated file unavailable: '+$p) }
+            Ordinary-Path $p
+            $fi=Get-Item -LiteralPath $p -Force
+            if ($fi.PSIsContainer -or $fi.Length -le 0 -or $fi.Length -gt $limit) { throw 'Bounded ordinary file required' }
+          }
+          function Ordinary-Dir([string]$p) {
+            if (-not (Test-Path -LiteralPath $p -PathType Container)) { throw 'Ordinary directory required' }
+            Ordinary-Path $p
+          }
+          function New-OwnedDir([string]$p) {
+            if (Test-Path -LiteralPath $p) { throw 'Fresh owned directory required' }
+            [IO.Directory]::CreateDirectory($p) | Out-Null
+            Ordinary-Dir $p
+          }
+          function Sha-Bytes([byte[]]$b) { return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b)).ToLowerInvariant() }
+          function Sha-Text([string]$s) { return Sha-Bytes ([Text.UTF8Encoding]::new($false).GetBytes($s)) }
+          function Read-Owned([string]$p,[long]$limit) {
+            Ordinary-File $p $limit
+            $len=(Get-Item -LiteralPath $p).Length
+            $b=[IO.File]::ReadAllBytes($p)
+            if ($len -ne $b.Length) { throw 'Owned file length changed' }
+            return [ordered]@{length=$b.Length;sha256=(Sha-Bytes $b);text=([Text.UTF8Encoding]::new($false,$true).GetString($b))}
+          }
+          function Write-New([string]$p,[string]$s) {
+            $b=[Text.UTF8Encoding]::new($false).GetBytes($s)
+            $f=[IO.File]::Open($p,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try { $f.Write($b,0,$b.Length) } finally { $f.Dispose() }
+          }
+          $cmake='C:\Program Files\CMake\bin\cmake.exe'
+          $ninja='C:\ProgramData\chocolatey\lib\ninja\tools\ninja.exe'
+          Ordinary-File $cmake 268435456
+          Ordinary-File $ninja 268435456
+          $cmakeSha=(Get-FileHash -LiteralPath $cmake -Algorithm SHA256).Hash.ToLowerInvariant()
+          $ninjaSha=(Get-FileHash -LiteralPath $ninja -Algorithm SHA256).Hash.ToLowerInvariant()
+          $cmakeRoot='C:\Program Files\CMake\share\cmake-4.5'
+          Ordinary-Dir $cmakeRoot
+          $temp=(Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+          Ordinary-Dir $temp
+          $root=Join-Path $temp ('fadda-cmake-fixture-'+[Guid]::NewGuid().ToString('N'))
+          New-OwnedDir $root
+          if (-not (Same-Path ([IO.Path]::GetDirectoryName($root)) $temp)) { throw 'Owned scope mismatch' }
+          $versionTemp=Join-Path $root 'version-temp'
+          New-OwnedDir $versionTemp
+          function Invoke-Owned([string]$exe,[string[]]$argsVector,[string]$cwd,[string]$localTemp) {
+            Ordinary-Dir $cwd
+            Ordinary-Dir $localTemp
+            if (-not (Same-Path $exe $cmake) -and -not (Same-Path $exe $ninja)) { throw 'Unexpected executable' }
+            $psi=[Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName=$exe
+            $psi.WorkingDirectory=$cwd
+            $psi.UseShellExecute=$false
+            $psi.CreateNoWindow=$true
+            $psi.RedirectStandardOutput=$true
+            $psi.RedirectStandardError=$true
+            $psi.Environment.Clear()
+            foreach($key in @('SystemRoot','WINDIR')) {
+              $value=[Environment]::GetEnvironmentVariable($key)
+              if (-not [string]::IsNullOrWhiteSpace($value)) { $psi.Environment[$key]=$value }
+            }
+            $psi.Environment['PATH']=([IO.Path]::GetDirectoryName($cmake)+';'+[IO.Path]::GetDirectoryName($ninja)+';'+(Join-Path $env:SystemRoot 'System32'))
+            $psi.Environment['TEMP']=$localTemp
+            $psi.Environment['TMP']=$localTemp
+            foreach($arg in $argsVector) { $psi.ArgumentList.Add($arg) }
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $proc=[Diagnostics.Process]::Start($psi)
+            $ot=$proc.StandardOutput.ReadToEndAsync()
+            $et=$proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(30000)) { throw 'Owned process timeout' }
+            $clock.Stop()
+            $stdout=$ot.GetAwaiter().GetResult()
+            $stderr=$et.GetAwaiter().GetResult()
+            if ($stdout.Length -gt 32768 -or $stderr.Length -gt 32768) { throw 'Unexpected diagnostics size' }
+            if ($proc.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($stderr)) { throw ('Owned process refused exit='+$proc.ExitCode+' stdout='+$stdout+' stderr='+$stderr) }
+            return [ordered]@{exitCode=$proc.ExitCode;childExited=$true;wallMs=$clock.Elapsed.TotalMilliseconds;stdout=$stdout;argv=@($argsVector);childEnvAllowlist=@('SystemRoot','WINDIR','PATH','TEMP','TMP')}
+          }
+          $cv=Invoke-Owned $cmake @('--version') $root $versionTemp
+          $nv=Invoke-Owned $ninja @('--version') $root $versionTemp
+          if ($cv.stdout.Split([char]10)[0].Trim() -cne 'cmake version 4.5.0' -or $nv.stdout.Trim() -cne '1.13.2') { throw 'Exact preinstalled tool version mismatch; no fallback' }
+          $runtime=[ordered]@{cmakePath=$cmake;cmakeVersion='4.5.0';cmakeSha256=$cmakeSha;ninjaPath=$ninja;ninjaVersion='1.13.2';ninjaSha256=$ninjaSha;expectedCmakeRoot=$cmakeRoot;moduleTreeAllFilesHashed=$false;noCompilerBuild=$true}
+          Write-Output ('CMAKE_PINNED_RUNTIME '+($runtime | ConvertTo-Json -Compress))
+          $srcText=@'
+          cmake_minimum_required(VERSION 3.20)
+          project(FaddaConfigProbe NONE)
+          set(FADDA_FACTOR "3" CACHE STRING "Owned fixture factor")
+          if(NOT FADDA_FACTOR STREQUAL "3" AND NOT FADDA_FACTOR STREQUAL "8")
+            message(FATAL_ERROR "Unexpected fixture factor")
+          endif()
+          math(EXPR FADDA_SCORE "7 * ${FADDA_FACTOR}")
+          configure_file(result.txt.in result.txt @ONLY NEWLINE_STYLE LF)
+          '@
+          $tplText=@'
+          factor=@FADDA_FACTOR@
+          score=@FADDA_SCORE@
+          '@
+          $srcText=$srcText.Replace([string][char]13,'').TrimEnd([char]10)+[char]10
+          $tplText=$tplText.Replace([string][char]13,'').TrimEnd([char]10)+[char]10
+          $sourceSha='a4b1660304c7167f86bb9d58146c0959a916eef1edae0ea602440ec77b9cfc49'
+          $templateSha='ca5a230cc451b96181fa698e6dd203509798535888d549ad71a0cbd04c40821d'
+          $out8='factor=8'+[char]10+'score=56'+[char]10
+          $out3='factor=3'+[char]10+'score=21'+[char]10
+          $out8Sha='d357343b713bcf30707ef625dc2421845fd71c2ea395fbabab819240af6b9529'
+          $out3Sha='cc911423222f96e225ea47219effe8853ae5be5dc026f6dee01aa8f965e28364'
+          if ($srcText.Length -ne 362 -or $tplText.Length -ne 42 -or (Sha-Text $srcText) -cne $sourceSha -or (Sha-Text $tplText) -cne $templateSha -or (Sha-Text $out8) -cne $out8Sha -or (Sha-Text $out3) -cne $out3Sha) { throw 'Source or independent oracle pin mismatch' }
+          $epoch=$env:GITHUB_RUN_ID+':'+$env:GITHUB_RUN_ATTEMPT+':'+[IO.Path]::GetFileName($root)
+          function New-Lane([string]$name) {
+            if ($name -cnotin @('P_A','P_B','K_A','K_B','U_A')) { throw 'Unapproved lane' }
+            $p=Join-Path $root $name
+            New-OwnedDir $p
+            $s=Join-Path $p 'src';$b=Join-Path $p 'build';$t=Join-Path $p 'temp'
+            foreach($d in @($s,$b,$t)) { New-OwnedDir $d }
+            Write-New (Join-Path $s 'CMakeLists.txt') $srcText
+            Write-New (Join-Path $s 'result.txt.in') $tplText
+            return [ordered]@{name=$name;src=$s;build=$b;temp=$t}
+          }
+          function Assert-Source($lane) {
+            $s=Read-Owned (Join-Path $lane.src 'CMakeLists.txt') 362
+            $t=Read-Owned (Join-Path $lane.src 'result.txt.in') 42
+            if ($s.length -ne 362 -or $s.sha256 -cne $sourceSha -or $t.length -ne 42 -or $t.sha256 -cne $templateSha) { throw 'Retained exact source mismatch' }
+            $names=@(Get-ChildItem -LiteralPath $lane.src -Force | Select-Object -ExpandProperty Name | Sort-Object)
+            if ($names.Count -ne 2 -or $names[0] -cne 'CMakeLists.txt' -or $names[1] -cne 'result.txt.in') { throw 'Unexpected source closure file' }
+          }
+          function Cache-Field([string]$text,[string]$field) {
+            $pattern='(?m)^'+[Regex]::Escape($field)+'=([^\r\n]*)\r?$'
+            $m=[Regex]::Matches($text,$pattern)
+            if ($m.Count -ne 1) { throw ('Expected unique cache field missing: '+$field) }
+            return $m[0].Groups[1].Value
+          }
+          function Read-Observation($lane,[string]$expectedFactor) {
+            Assert-Source $lane
+            $cache=Read-Owned (Join-Path $lane.build 'CMakeCache.txt') 1048576
+            $result=Read-Owned (Join-Path $lane.build 'result.txt') 18
+            $factor=Cache-Field $cache.text 'FADDA_FACTOR:STRING'
+            $gen=Cache-Field $cache.text 'CMAKE_GENERATOR:INTERNAL'
+            $make=Cache-Field $cache.text 'CMAKE_MAKE_PROGRAM:FILEPATH'
+            $home=Cache-Field $cache.text 'CMAKE_HOME_DIRECTORY:INTERNAL'
+            $cacheDir=Cache-Field $cache.text 'CMAKE_CACHEFILE_DIR:INTERNAL'
+            $croot=Cache-Field $cache.text 'CMAKE_ROOT:INTERNAL'
+            if ($factor -cne $expectedFactor -or $gen -cne 'Ninja' -or -not (Same-Path $make $ninja) -or -not (Same-Path $home $lane.src) -or -not (Same-Path $cacheDir $lane.build) -or -not (Same-Path $croot $cmakeRoot)) { throw 'Exact semantic cache field mismatch' }
+            if ($cache.text -match '(?m)^CMAKE_(?:C|CXX|CUDA|Fortran|ASM)_COMPILER:[^=]*=[^\r\n]+') { throw 'Unexpected compiler configuration' }
+            $expectedHash=if($expectedFactor -ceq '8'){$out8Sha}else{$out3Sha}
+            $expectedText=if($expectedFactor -ceq '8'){$out8}else{$out3}
+            if ($result.length -ne 18 -or $result.sha256 -cne $expectedHash -or $result.text -cne $expectedText) { throw 'Independent semantic output oracle mismatch' }
+            return [ordered]@{cacheName='CMakeCache.txt';cacheSha256=$cache.sha256;cacheBytes=$cache.length;resultBytes=$result.length;resultSha256=$result.sha256;resultText=$result.text;factor=$factor;generator=$gen;makeProgram=$make;sourceRoot=$home;buildRoot=$cacheDir;cmakeRoot=$croot;sourceSha256=$sourceSha;templateSha256=$templateSha}
+          }
+          function Invoke-Config($lane,[bool]$fresh,[bool]$explicitEight,[string]$expectedFactor) {
+            Assert-Source $lane
+            if ($fresh) {
+              if (@(Get-ChildItem -LiteralPath $lane.build -Force).Count -ne 0) { throw 'Fresh build tree nonempty' }
+            } elseif ($lane.name -cne 'K_A') { throw 'Only own K_A reconfigure allowed' }
+            $argv=@('-S',$lane.src,'-B',$lane.build,'-G','Ninja',('-DCMAKE_MAKE_PROGRAM:FILEPATH='+$ninja))
+            $factorArg=$null
+            if ($explicitEight) { $factorArg='8';$argv+='-DFADDA_FACTOR:STRING=8' }
+            $run=Invoke-Owned $cmake $argv $lane.src $lane.temp
+            $o=Read-Observation $lane $expectedFactor
+            $cfg=[ordered]@{cmakeVersion='4.5.0';cmakeSha256=$cmakeSha;ninjaVersion='1.13.2';ninjaSha256=$ninjaSha;generator='Ninja';sourceSha256=$sourceSha;templateSha256=$templateSha;factorArg=$factorArg}
+            return [ordered]@{epoch=$epoch;lane=$lane.name;candidateAbsentBefore=$fresh;explicitFactor=$factorArg;configSha256=(Sha-Text ($cfg | ConvertTo-Json -Compress));argvSha256=(Sha-Text ($argv | ConvertTo-Json -Compress));ownedScope=$true;runtime=$runtime;command=$run;observation=$o}
+          }
+          $lanes=[ordered]@{}
+          foreach($name in @('P_A','P_B','K_A','K_B','U_A')) { $lanes[$name]=New-Lane $name }
+          $pa=Invoke-Config $lanes.P_A $true $true '8'
+          $pb=Invoke-Config $lanes.P_B $true $true '8'
+          if (-not $pa.candidateAbsentBefore -or -not $pb.candidateAbsentBefore -or $pa.configSha256 -cne $pb.configSha256 -or (Same-Path $pa.observation.buildRoot $pb.observation.buildRoot)) { throw 'Independent retained config mismatch' }
+          Write-Output ('CMAKE_POSITIVE_A '+($pa | ConvertTo-Json -Compress -Depth 12))
+          Write-Output ('CMAKE_POSITIVE_B '+($pb | ConvertTo-Json -Compress -Depth 12))
+          $ka0=Invoke-Config $lanes.K_A $true $true '8'
+          $before=Read-Observation $lanes.K_A '8'
+          if ($before.cacheSha256 -cne $ka0.observation.cacheSha256) { throw 'K_A changed before own reconfigure' }
+          $ka1=Invoke-Config $lanes.K_A $false $false '8'
+          $kb=Invoke-Config $lanes.K_B $true $false '3'
+          if ($null -ne $ka1.explicitFactor -or $null -ne $kb.explicitFactor -or $ka1.observation.factor -cne '8' -or $kb.observation.factor -cne '3' -or $ka1.observation.resultSha256 -ceq $kb.observation.resultSha256 -or -not $kb.candidateAbsentBefore) { throw 'Owner selected configuration retention mismatch' }
+          Write-Output ('CMAKE_KEEP_INITIAL '+($ka0 | ConvertTo-Json -Compress -Depth 12))
+          Write-Output ('CMAKE_KEEP_RECONFIGURED '+($ka1 | ConvertTo-Json -Compress -Depth 12))
+          Write-Output ('CMAKE_KEEP_FRESH_WITHOUT_OPTION '+($kb | ConvertTo-Json -Compress -Depth 12))
+          $ua=Invoke-Config $lanes.U_A $true $true '8'
+          Write-Output ('CMAKE_UNKNOWN_CUSTODIAN_OBSERVATION '+($ua | ConvertTo-Json -Compress -Depth 12))
+          $uPublic=[ordered]@{epoch=$epoch;lane='U_A';scope='one-owned-cache-file';artifactSha256=$ua.observation.cacheSha256;artifactLogicalBytes=$ua.observation.cacheBytes;retainedConfigVerified=$false;ownerVerified=$false;independentAlternateAvailable=$false;evidenceStatus='Unknown';safe=$false;actionable=$false;reclaimProven=$false}
+          Write-Output ('CMAKE_UNKNOWN_EVIDENCE '+($uPublic | ConvertTo-Json -Compress))
+          function Expected-Proof($a,$b) {
+            return [ordered]@{epoch=$epoch;candidateLane=$a.lane;artifactSha256=$a.observation.cacheSha256;artifactLogicalBytes=$a.observation.cacheBytes;sourceSha256=$sourceSha;templateSha256=$templateSha;cmakeSha256=$cmakeSha;ninjaSha256=$ninjaSha;cmakeVersion='4.5.0';ninjaVersion='1.13.2';expectedConfigSha256=$pa.configSha256;alternateLane=$b.lane;alternateSha256=$b.observation.cacheSha256;expectedResultSha256=$out8Sha}
+          }
+          function New-Proof($a,$b) {
+            return [ordered]@{
+              scope='one-owned-cache-file';epoch=$epoch;candidateLane=$a.lane;artifactName='CMakeCache.txt';artifactSha256=$a.observation.cacheSha256;artifactLogicalBytes=$a.observation.cacheBytes
+              sourceSha256=$a.observation.sourceSha256;templateSha256=$a.observation.templateSha256;cmakeSha256=$a.runtime.cmakeSha256;ninjaSha256=$a.runtime.ninjaSha256;cmakeVersion=$a.runtime.cmakeVersion;ninjaVersion=$a.runtime.ninjaVersion
+              retainedConfigSha256=$a.configSha256;retainedOption=$a.explicitFactor;alternateConfigSha256=$b.configSha256;alternateLane=$b.lane;alternateSha256=$b.observation.cacheSha256
+              independentAlternate=(-not (Same-Path $a.observation.buildRoot $b.observation.buildRoot));alternateCandidateAbsent=$b.candidateAbsentBefore;producerExited=($a.command.childExited -and $b.command.childExited)
+              ownerVerified=$true;retainedSourceVerified=$true;retainedConfigVerified=$true;currentActivityKnownOwnOnly=$true;withinFixtureBudget=($a.command.wallMs -le 30000 -and $b.command.wallMs -le 30000)
+              factorA=$a.observation.factor;factorB=$b.observation.factor;resultA=$a.observation.resultSha256;resultB=$b.observation.resultSha256;semanticReviewOnly=$true;moduleTreeAllFilesHashed=$false;wholeFolder=$false;externalQuiescence=$false;safe=$false;actionable=$false;reclaimProven=$false
+            }
+          }
+          function Proof-Rejection($r,$e) {
+            if ($null -eq $r -or $r.scope -cne 'one-owned-cache-file' -or $r.epoch -cne $e.epoch -or $r.candidateLane -cne $e.candidateLane -or $r.artifactName -cne 'CMakeCache.txt' -or $r.artifactSha256 -cne $e.artifactSha256 -or $r.artifactLogicalBytes -ne $e.artifactLogicalBytes -or $r.artifactLogicalBytes -le 0 -or $r.artifactLogicalBytes -gt 1048576) { return 'exact_scope' }
+            if ($r.ownerVerified -ne $true -or $r.producerExited -ne $true -or $r.currentActivityKnownOwnOnly -ne $true -or $r.withinFixtureBudget -ne $true) { return 'owned_current_receipt' }
+            if ($r.retainedSourceVerified -ne $true -or $r.sourceSha256 -cne $e.sourceSha256 -or $r.templateSha256 -cne $e.templateSha256) { return 'retained_source' }
+            if ($r.retainedConfigVerified -ne $true -or $r.retainedOption -cne '8' -or $r.retainedConfigSha256 -cne $e.expectedConfigSha256 -or $r.alternateConfigSha256 -cne $e.expectedConfigSha256) { return 'retained_config' }
+            if ($r.cmakeSha256 -cne $e.cmakeSha256 -or $r.ninjaSha256 -cne $e.ninjaSha256 -or $r.cmakeVersion -cne $e.cmakeVersion -or $r.ninjaVersion -cne $e.ninjaVersion) { return 'runtime' }
+            if ($r.alternateLane -cne $e.alternateLane -or $r.alternateLane -ceq $r.candidateLane -or $r.alternateSha256 -cne $e.alternateSha256 -or $r.independentAlternate -ne $true -or $r.alternateCandidateAbsent -ne $true) { return 'independent_alternate' }
+            if ($r.factorA -cne '8' -or $r.factorB -cne '8' -or $r.resultA -cne $e.expectedResultSha256 -or $r.resultB -cne $e.expectedResultSha256) { return 'semantic_oracle' }
+            if ($r.semanticReviewOnly -ne $true -or $r.moduleTreeAllFilesHashed -ne $false -or $r.wholeFolder -ne $false -or $r.externalQuiescence -ne $false -or $r.safe -ne $false -or $r.actionable -ne $false -or $r.reclaimProven -ne $false) { return 'review_authority' }
+            return $null
+          }
+          $expected=Expected-Proof $pa $pb
+          $proof=New-Proof $pa $pb
+          if ($null -ne (Proof-Rejection $proof $expected)) { throw 'Actual positive exact scope receipt unexpectedly refused' }
+          Write-Output ('CMAKE_POSITIVE_REVIEW_EVIDENCE '+($proof | ConvertTo-Json -Compress -Depth 8))
+          $keepProof=New-Proof $ka1 $kb
+          $keepProof.retainedConfigVerified=$false
+          $keepReason=Proof-Rejection $keepProof (Expected-Proof $ka1 $kb)
+          if ($keepReason -cne 'retained_config') { throw 'Keep original selection must refuse positive evidence' }
+          # Unknown public receipt remains incomplete, not disguised positive.
+          $unknownProof=New-Proof $ua $pb
+          $unknownProof.ownerVerified=$false
+          $unknownProof.retainedSourceVerified=$false
+          $unknownProof.retainedConfigVerified=$false
+          $unknownProof.independentAlternate=$false
+          $unknownReason=Proof-Rejection $unknownProof (Expected-Proof $ua $pb)
+          if ($unknownReason -cne 'owned_current_receipt') { throw 'Unknown must refuse positive evidence' }
+          # Pure metadata clones only, no file IO, no CMake or altered cache use.
+          $neg=@(
+           @{field='epoch';value='stale'},
+           @{field='scope';value='directory'},
+           @{field='candidateLane';value='K_A'},
+           @{field='artifactName';value='other.cache'},
+           @{field='artifactSha256';value=('0'*64)},
+           @{field='artifactLogicalBytes';value=0},
+           @{field='ownerVerified';value=$false},
+           @{field='producerExited';value=$false},
+           @{field='currentActivityKnownOwnOnly';value=$false},
+           @{field='withinFixtureBudget';value=$false},
+           @{field='retainedSourceVerified';value=$false},
+           @{field='sourceSha256';value=('0'*64)},
+           @{field='templateSha256';value=('0'*64)},
+           @{field='retainedConfigVerified';value=$false},
+           @{field='retainedOption';value=$null},
+           @{field='retainedConfigSha256';value=('0'*64)},
+           @{field='alternateConfigSha256';value=('0'*64)},
+           @{field='cmakeSha256';value=('0'*64)},
+           @{field='ninjaSha256';value=('0'*64)},
+           @{field='cmakeVersion';value='other'},
+           @{field='ninjaVersion';value='other'},
+           @{field='alternateLane';value='P_A'},
+           @{field='alternateSha256';value=('0'*64)},
+           @{field='independentAlternate';value=$false},
+           @{field='alternateCandidateAbsent';value=$false},
+           @{field='factorA';value='3'},
+           @{field='factorB';value='3'},
+           @{field='resultA';value=('0'*64)},
+           @{field='resultB';value=('0'*64)},
+           @{field='semanticReviewOnly';value=$false},
+           @{field='moduleTreeAllFilesHashed';value=$true},
+           @{field='wholeFolder';value=$true},
+           @{field='externalQuiescence';value=$true},
+           @{field='safe';value=$true},
+           @{field='actionable';value=$true},
+           @{field='reclaimProven';value=$true}
+          )
+          $refusals=0
+          foreach($test in $neg) {
+            $copy=$proof | ConvertTo-Json -Compress -Depth 10 | ConvertFrom-Json -AsHashtable
+            $copy[$test.field]=$test.value
+            $reason=Proof-Rejection $copy $expected
+            if ([string]::IsNullOrEmpty($reason)) { throw ('Pure refusal expected: '+$test.field) }
+            $refusals++
+            Write-Output ('CMAKE_NEGATIVE '+$test.field+' '+$reason)
+          }
+          if ($refusals -ne 36) { throw 'Incomplete refusal census' }
+          foreach($item in @(@{lane='P_A';record=$pa;factor='8'},@{lane='P_B';record=$pb;factor='8'},@{lane='K_A';record=$ka1;factor='8'},@{lane='K_B';record=$kb;factor='3'},@{lane='U_A';record=$ua;factor='8'})) {
+            $end=Read-Observation $lanes[$item.lane] $item.factor
+            if ($end.cacheSha256 -cne $item.record.observation.cacheSha256 -or $end.cacheBytes -ne $item.record.observation.cacheBytes -or $end.resultSha256 -cne $item.record.observation.resultSha256) { throw 'Owned artifact changed after receipt' }
+          }
+          if ((Get-FileHash -LiteralPath $cmake -Algorithm SHA256).Hash.ToLowerInvariant() -cne $cmakeSha -or (Get-FileHash -LiteralPath $ninja -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ninjaSha) { throw 'Runtime changed' }
+          $summary=[ordered]@{reviewOnly=$true;positiveIndependentConfigures=2;positiveFactorA=$pa.observation.factor;positiveFactorB=$pb.observation.factor;positiveResultSha256=$out8Sha;positiveCacheHashesEqual=($pa.observation.cacheSha256 -ceq $pb.observation.cacheSha256);positiveCandidateAbsentBeforeB=$pb.candidateAbsentBefore;keepOriginalFactor=$ka1.observation.factor;keepFreshMissingOptionFactor=$kb.observation.factor;keepResultA=$ka1.observation.resultSha256;keepResultB=$kb.observation.resultSha256;keepPositiveRefusal=$keepReason;unknownPositiveRefusal=$unknownReason;metadataRefusals=$refusals;configureCalls=6;noCompilerBuild=$true;moduleTreeAllFilesHashed=$false;externalQuiescence=$false;wholeFolderProven=$false;safe=$false;actionable=$false;physicalReclaimProven=$false;blindPilotCase=$false}
+          Write-Output ('CMAKE_WITNESS_OK '+($summary | ConvertTo-Json -Compress))
