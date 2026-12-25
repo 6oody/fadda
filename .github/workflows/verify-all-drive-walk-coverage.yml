@@ -1,4 +1,4 @@
-name: Frozen all-drive Walk discovery coverage acceptance
+name: All-drive Walk discovery and logical receipt verification
 
 on:
   push:
@@ -40,17 +40,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
           rustc --version --verbose
           if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
-      - name: Execute frozen pure unclassified drive acceptance
+      - name: Compile non-test Walk CLI
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = 'analyze_all_local::tests::predeclared_unclassified_fixed_scope_never_reports_complete'
-          $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda $name -- --exact --nocapture 2>&1)
-          $code = $LASTEXITCODE
-          $output | ForEach-Object { Write-Output $_ }
-          $log = $output -join "`n"
-          if ($log -notmatch '(?m)^running 1 test\s*$' -or $log -notmatch '(?m)^WALK_DISCOVERY_ACCEPTANCE ') {
-            throw 'Frozen fixture did not execute'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test CLI compile failed' }
+          Write-Output 'Verified non-test Walk CLI check'
+      - name: Execute only named pure discovery and terminal receipt tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
           }
-          if ($code -ne 0) { throw 'Unclassified discovery acceptance failed; preserve terminal receipt' }
-          if ($log -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) { throw 'Missing exact pass' }
-          Write-Output "Verified exact test: $name"
+          Invoke-ExactTest 'analyze_all_local::tests::predeclared_unclassified_fixed_scope_never_reports_complete'
+          Invoke-ExactTest 'analyze_all_local::tests::known_exclusions_alias_and_partial_walk_receipts_preserve_observed_scope'
+          Invoke-ExactTest 'analyze_all_local::tests::each_inventory_failure_stage_prevents_a_complete_report'
+          Invoke-ExactTest 'analyze_all_local::tests::mixed_receipt_keeps_complete_volume_and_reports_partial_sibling'
+          Invoke-ExactTest 'analyze_all_local::tests::two_scope_receipt_requires_matching_bindings_and_single_terminal'
+          Invoke-ExactTest 'analyze_all_local::tests::receipt_keeps_skips_and_missing_rows_distinct_from_success'
+          Invoke-ExactTest 'analyze_all_local::tests::cancelled_receipt_keeps_worker_failure_interruption_and_waiting_rows'
+          Invoke-ExactTest 'analyze_all_local::tests::cancelled_receipt_keeps_completed_counts_and_rejects_late_counts'
