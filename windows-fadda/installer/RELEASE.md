@@ -5,35 +5,52 @@ configure a signing identity, or change the application's non-`C:` data policy.
 
 ## Choose the exact build
 
-Use the ordinary Windows x64 MSVC build from `.github/workflows/build-windows.yml`
-on `dot/fadda-quality-overhaul` for the exact commit being evaluated. The
-[repository overview](../../README.md#هوية-البناء-وأدلة-التحقق) identifies the
-pinned internal build. A benchmark, recommendation-acceptance or USN-result
-artifact contains evidence, not a distributable application. The legacy
-artifact label is not version metadata. Take `fadda.exe` and `fadda.exe.sha256`
-from the same build; record the commit and run ID and reject a hash mismatch. The checks below assume PowerShell
-on Windows, Inno Setup 6.3 or later, and a non-`C:` working folder.
+Use the exact source checkout and ordinary x64 MSVC native build with the
+locked dependency/notice recipe. The legacy workflow's standalone EXE and
+SHA-256 artifact alone is **not** a release-ready notice stage: the exact build
+receipt, compiler receipt and all 27 staged payload files are required. No
+arbitrary license downloads or use of unrelated build artifacts are supported.
+The staging script requires an existing authorized hydrated Cargo cache and
+runs frozen offline Cargo resolution/build. If the lock, observed registry
+packages/roles/features or original license hashes change, obtain an
+independent notice review rather than bypassing the stage.
+
+On the approved release builder, from windows-fadda, create an empty ordinary
+local work root in the approved build workspace. Do not reuse a prior stage:
 
 ~~~powershell
-$exe = 'G:\FaddaRelease\input\fadda.exe'
-$expected = ((Get-Content -LiteralPath "$exe.sha256" -Raw).Trim() -split '\s+')[0]
-if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) {
-    throw 'The EXE does not match the Windows CI artifact hash.'
-}
+$work = 'G:\FaddaRelease\fresh-build-work'
+[void](New-Item -ItemType Directory -Path $work)
+$stage = & .\scripts\native_notice_stage.ps1 -Mode Build -WorkRoot $work
+$stage = & .\scripts\native_notice_stage.ps1 -Mode Verify -WorkRoot $work
 ~~~
 
-Use the version in `windows-fadda/Cargo.toml` for `FaddaVersion`.
-The default architecture is `x64os` (native x64 Windows). Only override
-`FaddaArchitecture` for a separately built and tested payload that matches
-the architecture expression. It does not cross-compile the Rust binary.
+The stage binds the actual native artifact from a fresh locked Cargo build to
+its metadata/build ledger, source commit and lock SHA-256. It contains the
+exact native executable, 25 original registry license texts and one index,
+with host/target roles distinguished. The generated registry index does not
+certify legal compliance or complete Microsoft/OS/installer licensing.
+Retain the stage/payload and stage/audit receipts together; use this same
+verified stage when compiling setup. A separately transferred stage requires
+trusted build custody and verification on the exact source checkout. The
+existing EXE-only artifact handoff is not sufficient and is not expanded here.
+
+Use the version in windows-fadda/Cargo.toml for FaddaVersion. The default
+architecture remains x64os (native x64 Windows). This notice inventory is
+pinned only to x64 MSVC; another architecture needs a separately reviewed
+build and registry notice stage rather than an architecture-only override.
 
 ## Unsigned setup for internal QA
 
-Run from `windows-fadda` on the approved non-`C:` workspace. The script also
-accepts the CI build path `target\release\fadda.exe` by default.
+Use the verified official Inno Setup 6.7.1 compiler (or separately reviewed compatible newer compiler).
+The exact verified stage and compiler receipt are required before setup
+compilation. Inno verifies each pinned source file SHA-256 while packaging,
+including the actual native and generated notice index, not a wildcard or
+optional notice copy.
 
 ~~~powershell
-iscc '-dFaddaVersion=2.0.0' "-dFaddaSourceExe=$exe" 'installer\fadda.iss'
+$stage = & .\scripts\native_notice_stage.ps1 -Mode Verify -WorkRoot $work
+iscc '/DFaddaVersion=2.0.0' "/DFaddaNoticeRoot=$($stage.payload_root)" "/DFaddaBuildReceipt=$($stage.compiler_receipt)" "/DFaddaBuildReceiptSHA256=$($stage.compiler_receipt_sha256)" "/DFaddaSourceExe=$($stage.native_path)" 'installer\fadda.iss'
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
 ~~~
 
@@ -44,7 +61,9 @@ publisher verification.
 
 ## Signed release candidate (operator only)
 
-1. Verify the CI hash first. Stage a copy of the payload and sign that copy
+1. Verify the exact bound native notice stage first, including source, lock,
+   all 25 original license files and generated notice index. Stage a separately
+   approved copy of its native payload and sign that copy
    using the approved publisher signing process with an SHA-256 timestamp.
    Do not edit the original CI artifact. Authenticode changes the file hash;
    keep both hashes and prove the final package installs the signed copy.
@@ -53,8 +72,13 @@ publisher verification.
    timestamp policy for setup and its uninstaller. Keep any credentials
    outside this repository. Compile with `-dFaddaRelease=1` and point
    `FaddaSourceExe` to the signed copy. Do not disable compiler signing.
-   Release mode asks the compiler to verify the payload signature and sign
-   setup and the uninstaller; a missing signer is a build error.
+   Also pass the same verified FaddaNoticeRoot, FaddaBuildReceipt and
+   FaddaBuildReceiptSHA256 plus FaddaSignedPayloadSHA256 for the actual final
+   signed EXE. Native build and final signed copy hashes must be recorded and
+   linked by the approved signing process. Release mode preserves payload
+   signcheck and verifies the explicit final signed payload hash; setup and
+   its uninstaller are signed only by the approved signing tool. A missing
+   signer or required notice/build receipt is a build error.
 3. On clean Windows, verify both the installer and the installed EXE and
    uninstaller with `signtool verify /pa /tw /v <path>`. Treat a nonzero
    exit or timestamp warning as failure; confirm the intended publisher.

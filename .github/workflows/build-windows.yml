@@ -56,8 +56,26 @@ jobs:
         env:
           FADDA_CI_EXPECT_DRIVE: "G"
         run: cargo test --workspace
-      - name: Build release fadda.exe
-        run: cargo build --release --bin fadda
+      - name: Build release fadda.exe and bound registry notice stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetRoot = Get-Item -LiteralPath 'target' -Force
+          if (-not $targetRoot.PSIsContainer -or $targetRoot.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Expected ordinary CI target root.' }
+          $workRoot = Join-Path $targetRoot.FullName 'notice-package-work'
+          if (Test-Path -LiteralPath $workRoot) { throw 'Expected fresh notice work root.' }
+          [void](New-Item -ItemType Directory -Path $workRoot)
+          $stage = & ./scripts/native_notice_stage.ps1 -Mode Build -WorkRoot $workRoot
+          $releaseDir = Join-Path $targetRoot.FullName 'release'
+          if (-not (Test-Path -LiteralPath $releaseDir)) { [void](New-Item -ItemType Directory -Path $releaseDir) }
+          $releaseInfo = Get-Item -LiteralPath $releaseDir -Force
+          if (-not $releaseInfo.PSIsContainer -or $releaseInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Expected ordinary legacy release directory.' }
+          $legacyExe = Join-Path $releaseDir 'fadda.exe'
+          if (-not (Test-Path -LiteralPath $legacyExe)) { Copy-Item -LiteralPath $stage.native_path -Destination $legacyExe }
+          $legacyInfo = Get-Item -LiteralPath $legacyExe -Force
+          if ($legacyInfo.PSIsContainer -or $legacyInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -LiteralPath $legacyExe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $stage.native_sha256) { throw 'Legacy CI path does not match this exact staged native build.' }
+          Write-Output "BOUND_NATIVE_NOTICE_STAGE_PASS: $($stage.source_commit) $($stage.native_sha256)"
       - name: Verify packaged cleaner dry run on isolated NTFS data
         shell: pwsh
         run: |
@@ -247,7 +265,9 @@ jobs:
               Select-Object -First 1
           }
           if (-not $iscc) { throw 'Inno Setup 6 compiler is unavailable on the Windows runner' }
-          & $iscc '/DFaddaHostedInternalQA=1' 'installer\fadda.iss'
+          $stage = & ./scripts/native_notice_stage.ps1 -Mode Verify -WorkRoot (Join-Path $PWD.Path 'target\notice-package-work')
+          if ((Get-FileHash -LiteralPath 'target\release\fadda.exe' -Algorithm SHA256).Hash.ToLowerInvariant() -cne $stage.native_sha256) { throw 'Installer source no longer matches verified CI application.' }
+          & $iscc '/DFaddaHostedInternalQA=1' "/DFaddaNoticeRoot=$($stage.payload_root)" "/DFaddaBuildReceipt=$($stage.compiler_receipt)" "/DFaddaBuildReceiptSHA256=$($stage.compiler_receipt_sha256)" "/DFaddaSourceExe=$($stage.native_path)" 'installer\fadda.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno compiler exited $LASTEXITCODE" }
           $installer = @(Get-ChildItem 'installer\Output' -Filter 'Fadda-Setup-*-UNSIGNED.exe')
           if ($installer.Count -ne 1) { throw 'Expected exactly one unsigned internal QA installer' }
