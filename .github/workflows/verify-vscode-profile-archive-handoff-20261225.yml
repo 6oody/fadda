@@ -1,0 +1,45 @@
+name: Verify owned synthetic profile artifact via local Archive
+
+on:
+  push:
+    branches:
+      - dot/fadda-vscode-profile-archive-handoff-20261225
+    paths:
+      - .github/workflows/verify-vscode-profile-archive-handoff-20261225.yml
+      - windows-fadda/crates/fadda-mover/tests/portable_profile_archive_handoff.rs
+
+permissions:
+  contents: read
+
+jobs:
+  owned-profile-archive:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned MSVC Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Compile owned synthetic profile Archive fixture
+        run: cargo test --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc --no-run
+      - name: Require one hosted owned-fixture receipt
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $test = 'windows_hosted_owned_profile_archive_handoff_preserves_bytes_and_receipt'
+          $lines = & cargo test --offline --locked -p fadda-mover --test portable_profile_archive_handoff --target x86_64-pc-windows-msvc $test -- --ignored --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "Owned profile handoff test failed ($code)" }
+          if (-not ($lines | Select-String -SimpleMatch "test $test ... ok")) { throw 'Exact named result missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Nonzero exact count missing' }
+          if (-not ($lines | Select-String -SimpleMatch 'PROFILE_ARCHIVE_HANDOFF_PASS files=1')) { throw 'Missing owned handoff evidence' }
+          Write-Host "NAMED_OWNED_HANDOFF_TEST_PASS=$test"
