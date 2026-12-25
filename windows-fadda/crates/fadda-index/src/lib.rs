@@ -31,6 +31,8 @@ pub mod smart;
 #[cfg(test)]
 mod batched_dir_page_fixture;
 #[cfg(test)]
+mod canonical_index_review;
+#[cfg(test)]
 #[allow(dead_code)] // Standalone witness tests also exercise the relative-path interface.
 #[path = "../tests/support/scoped_path_witness.rs"]
 mod scoped_path_witness;
@@ -193,9 +195,10 @@ impl PersistentIndex {
         }
     }
 
-    /// Atomic write (write temp -> fsync -> rename) with compact Schema v6 layout & CRC32C.
-    pub fn save_atomic(&self, path: &Path) -> io::Result<()> {
-        let order = self.topological_order();
+    // Pure V6 encoding for an already ordered node set. Production keeps
+    // exactly its previous ordering; canonical review tests can independently
+    // request a deterministic order without using a filesystem writer.
+    fn encode_v6_ordered(&self, order: &[u64]) -> Vec<u8> {
         let mut frn_to_idx: FxHashMap<u64, u32> =
             FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
         for (i, &frn) in order.iter().enumerate() {
@@ -291,6 +294,13 @@ impl PersistentIndex {
         let checksum = crc32c(&buf);
         buf.extend_from_slice(&checksum.to_le_bytes());
 
+        buf
+    }
+
+    /// Atomic write (write temp -> fsync -> rename) with compact Schema v6 layout & CRC32C.
+    pub fn save_atomic(&self, path: &Path) -> io::Result<()> {
+        let order = self.topological_order();
+        let buf = self.encode_v6_ordered(&order);
         let tmp = path.with_extension("db.tmp");
         {
             let f = fs::File::create(&tmp)?;
