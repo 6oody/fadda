@@ -1,0 +1,120 @@
+name: Stage9 private cold candidate observation inert QA
+on:
+  push:
+    branches: [dot/fadda-candidate-cold-observer-stage9-fmt-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-cold-observer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Exact stage9 and cfg-test-only source ledger
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-candidate-cold-observer-stage9-fmt-20261225') {
+            throw 'Unexpected inert candidate codec context'
+          }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne '4945b3fdcc018a7d05f78427a6270fc750f87d5c') {
+            throw 'Unexpected stage9 parent'
+          }
+          $expected=@('.github/workflows/fadda-candidate-cold-observer-stage9.yml',
+              'windows-fadda/crates/fadda-index/src/lib.rs',
+              'windows-fadda/crates/fadda-index/src/candidate_cold_observer.rs')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed|Where-Object {$_ -cnotin $expected}).Count -ne 0) { throw 'Unexpected scope' }
+          $pins=[ordered]@{
+            'HEAD:windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'HEAD^:windows-fadda/crates/fadda-index/src/lib.rs'='e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8'
+            'HEAD:windows-fadda/crates/fadda-index/src/smart.rs'='415aa87326d8fc34a097ad7a5a67eb6afca57297'
+            'HEAD:windows-fadda/crates/fadda-index/src/mft.rs'='4b44f3b10c25e14d5f0399d042de5961a71cd094'
+            'HEAD:windows-fadda/crates/fadda-usn/src/lib.rs'='849c08e68dcbbc5dbfdacbb2eaffb88f84b498de'
+            'HEAD:windows-fadda/crates/fadda-core/src/types.rs'='89974a569c30f3064e0e12d6657dbb590fc5d561'
+            'HEAD:windows-fadda/crates/fadda-cli/src/main.rs'='bda79eba5e3bf230d9deffb35970172fd92403ad'
+          }
+          foreach ($target in $pins.Keys) {
+            if ((git rev-parse $target).Trim() -cne $pins[$target]) { throw "Changed pin $target" }
+          }
+          $p='windows-fadda/crates/fadda-index/src/lib.rs'
+          $old=(git show "HEAD^:$p"|Out-String).Replace("`r`n","`n")
+          $new=(git show "HEAD:$p"|Out-String).Replace("`r`n","`n")
+          # Preserve spaces in Rust declaration, exactly one insertion.
+          $registration="#[cfg(test)]`nmod candidate_cold_observer;`n"
+          if ($new.Replace($registration,'') -cne $old -or -not $new.Contains($registration,[StringComparison]::Ordinal)) {
+            throw 'Runtime source changed beyond exact cfg(test) declaration'
+          }
+          Write-Output 'STAGE9_COLD_OBSERVER_TEST_ONLY_REGISTRATION=1'
+
+      - name: Read-only native rustfmt source projection
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain/rustfmt unavailable' }
+          $OutputEncoding=[Text.UTF8Encoding]::new($false)
+          [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+          $file='./crates/fadda-index/src/candidate_cold_observer.rs'
+          $raw=(Get-Content -LiteralPath $file -Raw).Replace("`r`n","`n")
+          $rawBytes=[Text.Encoding]::UTF8.GetBytes($raw)
+          if ($rawBytes.Length -ne 23136 -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawBytes)) -cne 'FDB7FAE9D50ED07FE7A0F939894DC88E9226C1A2276697E6A1ED2D4E02278869') { throw 'Exact verified rustfmt stdout source changed' }
+          # Stdin -> stdout only, no source file modification.
+          $formatted=($raw | & rustup run 1.100.1-x86_64-pc-windows-msvc rustfmt --edition 2021 --emit stdout | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt projection failed' }
+          $formatted=$formatted.Replace("`r`n","`n").TrimEnd([char]10)+"`n"
+          if ($formatted -cne $raw) {
+            $bytes=[Text.Encoding]::UTF8.GetBytes($formatted)
+            $b64=[Convert]::ToBase64String($bytes)
+            $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+            Write-Output "COLD_OBSERVER_FMT_BYTES=$($bytes.Length) SHA256=$sha"
+            for ($i=0;$i -lt $b64.Length;$i+=8000) {
+              $len=[Math]::Min(8000,$b64.Length-$i)
+              Write-Output ('COLD_OBSERVER_FMT_CHUNK_{0:D3}={1}' -f ([int]($i/8000)),$b64.Substring($i,$len))
+            }
+            Write-Output 'COLD_OBSERVER_FMT_NEEDS_BLOB_UPDATE=1'
+          } else {
+            Write-Output 'COLD_OBSERVER_FMT_EXACT=1'
+          }
+
+      - name: Seven exact existing-observation-only pure tests
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($test in @(
+            'candidate_cold_observer::tests::emitted_under_cap_exact_zero_one_and_aggregate_only_unavailable',
+            'candidate_cold_observer::tests::cap_is_lower_bound_not_exact_census_even_for_same_retained_vector_length',
+            'candidate_cold_observer::tests::delivery_record_accounting_and_aggregate_contradictions_not_complete',
+            'candidate_cold_observer::tests::original_full_parent_sequence_mismatch_not_same_identity',
+            'candidate_cold_observer::tests::literal_replacement_character_and_lossy_name_are_indistinguishable',
+            'candidate_cold_observer::tests::zero_extra_names_is_not_verified_one_link_and_nonordinary_or_size_fallback_refuses',
+            'candidate_cold_observer::tests::pre_journal_and_low_level_root_presence_do_not_bind_current_scope_or_v6'
+          )) {
+            $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --lib $test -- --exact --test-threads=1 | Out-String)
+            $exit=$LASTEXITCODE
+            $out|Write-Output
+            if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) { throw "Unqualified pure gate: $test" }
+          }
+          Write-Output 'STAGE9_COLD_OBSERVER_NAMED_COUNT=7'
+
+      - name: Locked native default compile and format check
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo check --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Default product compile failed' }
+          Write-Output 'STAGE9_COLD_OBSERVER_DEFAULT_COMPILE_PASS'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Format check failed; source never modified by workflow' }
+          Write-Output 'STAGE9_COLD_OBSERVER_FMT_PASS'
