@@ -338,12 +338,18 @@ fn begin_ci_mft_profile(
     };
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let sha = env("GITHUB_SHA");
+    use fadda_index::ci_mft_chunk_plan::ChunkMode;
+    let mode = match env("FADDA_CI_MFT_CHUNK").as_str() {
+        "16" if storage.root == Path::new(r"G:\FaddaMftChunk-A1")
+            || storage.root == Path::new(r"G:\FaddaMftChunk-A2") => ChunkMode::MiB16,
+        "32" if storage.root == Path::new(r"G:\FaddaMftChunk-B1")
+            || storage.root == Path::new(r"G:\FaddaMftChunk-B2") => ChunkMode::MiB32,
+        _ => return Err("Reviewed MFT chunk/cache role refused".into()),
+    };
     if request.as_os_str() != std::ffi::OsStr::new("1")
         || args.len() != 3
         || args[1] != "--analyze"
         || args[2] != r"X:\"
-        || (storage.root != Path::new(r"G:\FaddaMftPhase-D1")
-            && storage.root != Path::new(r"G:\FaddaMftPhase-D2"))
         || env("FADDA_CAPTURE_ANALYZE_METRICS") != "1"
         || env("GITHUB_ACTIONS") != "true"
         || env("RUNNER_ENVIRONMENT") != "github-hosted"
@@ -351,8 +357,8 @@ fn begin_ci_mft_profile(
         || env("RUNNER_ARCH") != "X64"
         || env("GITHUB_REPOSITORY") != "6oody/fadda"
         || env("GITHUB_EVENT_NAME") != "push"
-        || env("GITHUB_REF") != "refs/heads/dot/fadda-owned-262k-mft-phase-20261225"
-        || env("GITHUB_WORKFLOW_REF") != "6oody/fadda/.github/workflows/r39-owned-262k-mft-phase.yml@refs/heads/dot/fadda-owned-262k-mft-phase-20261225"
+        || env("GITHUB_REF") != "refs/heads/dot/fadda-owned-262k-chunk-ab-20261225"
+        || env("GITHUB_WORKFLOW_REF") != "6oody/fadda/.github/workflows/r39-owned-262k-chunk-ab.yml@refs/heads/dot/fadda-owned-262k-chunk-ab-20261225"
         || sha.len() != 40
         || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || env("GITHUB_WORKFLOW_SHA") != sha
@@ -361,7 +367,7 @@ fn begin_ci_mft_profile(
     {
         return Err("Reviewed MFT profile context refused".into());
     }
-    fadda_index::ci_mft_profile::Capture::begin()
+    fadda_index::ci_mft_profile::Capture::begin_chunk_review(mode)
         .map(Some)
         .ok_or_else(|| "Reviewed MFT profile already active".into())
 }
@@ -1287,6 +1293,11 @@ impl Engine {
         match PersistentIndex::build_from_mft_with_report(&self.target_root, jid, next_usn) {
             Ok((idx, rep)) => (idx, rep, None),
             Err(e) => {
+                #[cfg(all(windows, feature = "ci-mft-profile"))]
+                if fadda_index::ci_mft_profile::active_chunk_mode().is_some() {
+                    eprintln!("Reviewed chunk acquisition refused: {e}");
+                    std::process::exit(3);
+                }
                 let reason_str = e.to_string();
                 let notice = if e.kind() == std::io::ErrorKind::Unsupported {
                     Some(FallbackReason::JournalNotActiveOrNonNtfs.arabic_notice())

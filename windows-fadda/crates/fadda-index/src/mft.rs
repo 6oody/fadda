@@ -1350,6 +1350,10 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
         return None;
     }
 
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_require_authority = crate::ci_mft_profile::active_chunk_mode().is_some();
+    #[cfg(feature = "ci-mft-profile")]
+    let mut ci_terminal_success = false;
     let mut out_extents: Vec<(u64, u64)> = Vec::new();
     let mut start_vcn: i64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
@@ -1379,6 +1383,17 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
         if (bytes_ret as usize) < 16 {
             break;
         }
+        #[cfg(feature = "ci-mft-profile")]
+        if ci_require_authority
+            && !crate::ci_mft_chunk_plan::retrieval_page_valid(
+                &buf,
+                bytes_ret as usize,
+                start_vcn,
+                out_extents.len(),
+            )
+        {
+            break;
+        }
         let extent_count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
         let mut prev_vcn = i64::from_le_bytes(buf[8..16].try_into().unwrap());
         let mut pos = 16usize;
@@ -1395,6 +1410,8 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
             prev_vcn = next_vcn;
         }
         if ok != 0 {
+            #[cfg(feature = "ci-mft-profile")]
+            { ci_terminal_success = true; }
             break;
         }
         start_vcn = prev_vcn;
@@ -1402,6 +1419,10 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
 
     unsafe {
         CloseHandle(h);
+    }
+    #[cfg(feature = "ci-mft-profile")]
+    if ci_require_authority && !ci_terminal_success {
+        return None;
     }
     if out_extents.is_empty() {
         None
@@ -1426,6 +1447,8 @@ pub fn build_from_mft_with_report(
     ci_mft_profile::begin_scan();
     #[cfg(feature = "ci-mft-profile")]
     let ci_setup = ci_mft_profile::start(Stage::Setup);
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_chunk_mode = ci_mft_profile::active_chunk_mode();
 
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
@@ -1562,6 +1585,11 @@ pub fn build_from_mft_with_report(
         if let Some(rp_extents) = query_mft_retrieval_extents(drive_letter) {
             rp_extents
         } else {
+            #[cfg(feature = "ci-mft-profile")]
+            if ci_chunk_mode.is_some() {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk comparison requires authoritative retrieval extents"));
+            }
             let read0_len = rec_size.max(sector_size).max(4096);
             let mut rec0_buf = vec![0u8; read0_len];
             let mut new_pos: i64 = 0;
@@ -1609,6 +1637,29 @@ pub fn build_from_mft_with_report(
     } else {
         u64::MAX
     };
+    #[cfg(feature = "ci-mft-profile")]
+    let mut ci_coverage = if let Some(mode) = ci_chunk_mode {
+        // Only this opt-in experiment can select another chunk size. The
+        // authoritative retrieval result above is already obtained; no extra read.
+        match crate::ci_mft_chunk_plan::Coverage::new(
+            true,
+            &extents,
+            mft_valid_bytes,
+            rec_size,
+            sector_size,
+            cluster_size,
+            vol_data.total_clusters.max(0) as u64,
+            mode,
+        ) {
+            Some(plan) => Some(plan),
+            None => {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk extent prefix or geometry refused"));
+            }
+        }
+    } else {
+        None
+    };
     let expected_recs = if max_records < u64::MAX {
         max_records as usize
     } else {
@@ -1618,7 +1669,30 @@ pub fn build_from_mft_with_report(
 
     // Stream each MFT extent in 16 MB sequential chunks (4x fewer ReadFile/seek syscalls than 4 MB)
     let chunk_cap = ((16 * 1024 * 1024) / rec_size) * rec_size;
+    #[cfg(feature = "ci-mft-profile")]
+    let chunk_cap = ci_coverage.as_ref().map_or(chunk_cap, |plan| plan.cap());
+    #[cfg(not(feature = "ci-mft-profile"))]
     let mut chunk_buf = vec![0u8; chunk_cap];
+    #[cfg(feature = "ci-mft-profile")]
+    let mut chunk_backing = vec![0u8; chunk_cap + if ci_coverage.is_some() {
+        crate::ci_mft_chunk_plan::BUFFER_ALIGNMENT - 1
+    } else {
+        0
+    }];
+    #[cfg(feature = "ci-mft-profile")]
+    let offset = if ci_coverage.is_some() {
+        match crate::ci_mft_chunk_plan::aligned_buffer_offset(&chunk_backing, chunk_cap) {
+            Some(offset) => offset,
+            None => {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk buffer alignment refused"));
+            }
+        }
+    } else {
+        0
+    };
+    #[cfg(feature = "ci-mft-profile")]
+    let mut chunk_buf = &mut chunk_backing[offset..offset + chunk_cap];
     let mut global_record_idx: u64 = 0;
     let mut cur_file_pos: u64 = u64::MAX;
 
@@ -1643,6 +1717,13 @@ pub fn build_from_mft_with_report(
             #[cfg(feature = "ci-mft-profile")]
             let ci_read = ci_mft_profile::start(Stage::ReadSeek);
             let disk_off = extent_disk_start.saturating_add(offset_in_extent);
+            #[cfg(feature = "ci-mft-profile")]
+            if let Some(plan) = ci_coverage.as_ref() {
+                if !plan.admits(disk_off, to_read, aligned_read) {
+                    unsafe { CloseHandle(h) };
+                    return Err(io::Error::other("Reviewed chunk read coverage refused before I/O"));
+                }
+            }
             if disk_off != cur_file_pos {
                 let s_ok =
                     unsafe { SetFilePointerEx(h, disk_off as i64, &mut new_pos, FILE_BEGIN) };
@@ -1674,6 +1755,13 @@ pub fn build_from_mft_with_report(
                     io::ErrorKind::UnexpectedEof,
                     "Short MFT read",
                 ));
+            }
+            #[cfg(feature = "ci-mft-profile")]
+            if let Some(plan) = ci_coverage.as_mut() {
+                if !plan.delivered(disk_off, aligned_read, nread as usize) {
+                    unsafe { CloseHandle(h) };
+                    return Err(io::Error::other("Reviewed chunk full-delivery coverage refused"));
+                }
             }
             cur_file_pos = cur_file_pos.saturating_add(nread as u64);
 
@@ -1722,6 +1810,16 @@ pub fn build_from_mft_with_report(
         ));
     }
 
+    #[cfg(feature = "ci-mft-profile")]
+    if let Some(plan) = ci_coverage.take() {
+        match plan.witness() {
+            Some(witness) => ci_mft_profile::record_chunk_witness(witness),
+            None => {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk coverage did not complete"));
+            }
+        }
+    }
     #[cfg(feature = "ci-mft-profile")]
     let ci_reconcile = ci_mft_profile::start(Stage::ReconcileVolume);
     // Sample volume capacity a second time at reconciliation time to detect mid-run baseline drift.

@@ -1,5 +1,6 @@
 //! Exact hosted-fixture opt-in coarse MFT phase timing. No path or IO APIs.
 //! Timers surround existing read chunks and aggregate/write calls, never records.
+use crate::ci_mft_chunk_plan::{ChunkMode, ChunkWitness};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -32,6 +33,8 @@ struct State {
     complete_total_records: u64,
     save_attempted: bool,
     save_succeeded: bool,
+    chunk_mode: Option<ChunkMode>,
+    chunk_witness: Option<ChunkWitness>,
 }
 
 thread_local! {
@@ -105,6 +108,18 @@ pub fn record_save(attempted: bool, succeeded: bool) {
     });
 }
 
+pub fn active_chunk_mode() -> Option<ChunkMode> {
+    ACTIVE.with(|slot| slot.borrow().as_ref().and_then(|s| s.chunk_mode))
+}
+
+pub fn record_chunk_witness(witness: ChunkWitness) {
+    ACTIVE.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            state.chunk_witness = Some(witness);
+        }
+    });
+}
+
 pub struct Capture {
     active: bool,
     _not_send: PhantomData<Rc<()>>,
@@ -112,12 +127,20 @@ pub struct Capture {
 
 impl Capture {
     pub fn begin() -> Option<Self> {
+        Self::begin_with_chunk_mode(None)
+    }
+
+    pub fn begin_chunk_review(mode: ChunkMode) -> Option<Self> {
+        Self::begin_with_chunk_mode(Some(mode))
+    }
+
+    fn begin_with_chunk_mode(mode: Option<ChunkMode>) -> Option<Self> {
         ACTIVE.with(|slot| {
             let mut state = slot.borrow_mut();
             if state.is_some() {
                 return None;
             }
-            *state = Some(State::default());
+            *state = Some(State { chunk_mode: mode, ..State::default() });
             Some(Self {
                 active: true,
                 _not_send: PhantomData,
@@ -158,6 +181,17 @@ impl State {
             && self.calls == [1, self.chunks, self.chunks, 1, 1, 1, 1, 1]
             && self.save_attempted
             && self.save_succeeded
+            && match (self.chunk_mode, self.chunk_witness.as_ref()) {
+                (None, None) => true,
+                (Some(mode), Some(witness)) => {
+                    witness.cap_bytes == mode.capacity()
+                        && witness.prefix_bytes == self.chunk_read_bytes
+                        && self.processed_records.checked_mul(witness.record_size as u64)
+                            == Some(witness.prefix_bytes)
+                        && witness.ranges > 0
+                }
+                _ => false,
+            }
     }
 }
 
@@ -179,7 +213,7 @@ impl Profile {
         {
             return None;
         }
-        Some(format!(
+        let mut json = format!(
             concat!(
                 "{{\"schema_version\":1,\"chunks\":{},\"chunk_read_bytes\":{},",
                 "\"processed_records\":{},\"complete_total_records\":{},",
@@ -201,7 +235,25 @@ impl Profile {
             ns[6],
             ns[7],
             inventory_sum
-        ))
+        );
+        if let Some(witness) = state.chunk_witness {
+            let _ = json.pop(); // original closing brace only
+            json.push_str(&format!(
+                concat!(
+                    ",\"chunk_cap_bytes\":{},\"coverage_prefix_bytes\":{},\"coverage_ranges\":{},",
+                    "\"record_bytes\":{},\"sector_bytes\":{},\"cluster_bytes\":{},",
+                    "\"ordered_extent_prefix_sha256\":\"{}\",\"authoritative_extents\":true,\"full_delivery\":true}}"
+                ),
+                witness.cap_bytes,
+                witness.prefix_bytes,
+                witness.ranges,
+                witness.record_size,
+                witness.sector_size,
+                witness.cluster_size,
+                witness.digest
+            ));
+        }
+        Some(json)
     }
 }
 
@@ -285,6 +337,28 @@ mod tests {
         let capture = Capture::begin().unwrap();
         record_complete();
         assert!(capture.finish().unwrap().to_json(2, 1).is_none());
+    }
+
+    #[test]
+    fn chunk_capture_requires_exact_witness_and_mode() {
+        let capture = Capture::begin_chunk_review(ChunkMode::MiB16).unwrap();
+        record_complete();
+        assert!(capture.finish().is_none());
+        let capture = Capture::begin_chunk_review(ChunkMode::MiB16).unwrap();
+        record_complete();
+        record_chunk_witness(ChunkWitness {
+            cap_bytes: ChunkMode::MiB16.capacity(),
+            prefix_bytes: 2048,
+            ranges: 1,
+            record_size: 1024,
+            sector_size: 512,
+            cluster_size: 4096,
+            digest: "a".repeat(64),
+        });
+        let json = capture.finish().unwrap().to_json(u128::MAX / 2, u128::MAX).unwrap();
+        assert!(json.contains("\"chunk_cap_bytes\":16777216"));
+        assert!(json.contains("\"coverage_prefix_bytes\":2048"));
+        assert!(json.contains("\"authoritative_extents\":true"));
     }
 
     #[test]
