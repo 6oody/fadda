@@ -4575,8 +4575,7 @@ fn build_personal_folders_panel(
 }
 
 const ARCHIVE_V1_FOLDER_REVIEW_NOTE: &str = "المجلدات الفاضية مش بتتحفظ.";
-const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str =
-    "المجلدات الفاضية مش محفوظة في الأرشيف؛ دي مش نسخة مطابقة للمجلدات.";
+const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.";
 
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
@@ -4650,7 +4649,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         for (text, height) in [
             ("بيانات الملفات طابقت بصماتها في الأرشيف قبل الحفظ.", 34.0),
             ("الناتج ما اتقراش تاني.", 22.0),
-            (ARCHIVE_V1_FOLDER_RECEIPT_NOTE, 32.0),
+            (ARCHIVE_V1_FOLDER_RECEIPT_NOTE, 26.0),
         ] {
             b.text(
                 text,
@@ -4746,7 +4745,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         // Dedicated receipt line, not dependent on wrapping the backend banner.
         b.text(
             ARCHIVE_V1_FOLDER_RECEIPT_NOTE,
-            Rect::new(x + 12.0, y, w - 24.0, 32.0),
+            Rect::new(x + 12.0, y, w - 24.0, 26.0),
             12.0,
             TextWeight::SemiBold,
             p.ink,
@@ -4755,7 +4754,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Top,
             true,
         );
-        y += 36.0;
+        y += 30.0;
         y = build_recovery_receipt_detail(
             b,
             x,

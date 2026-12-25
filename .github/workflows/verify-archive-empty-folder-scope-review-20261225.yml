@@ -8,6 +8,7 @@ on:
       - .github/workflows/verify-archive-empty-folder-scope-review-20261225.yml
       - windows-fadda/crates/fadda-mover/src/backup.rs
       - windows-fadda/crates/fadda-ui/src/layout.rs
+      - windows-fadda/crates/fadda-ui/src/win_d2d.rs
 
 permissions:
   contents: read
@@ -69,7 +70,7 @@ jobs:
       - name: Require exact synthetic scene tests before approval and on completed receipts
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($name in @('layout::tests::compact_archive_explains_file_fidelity_before_create','layout::tests::archive_positive_receipts_repeat_file_only_scope_without_false_clone','layout::tests::compact_archive_zero_records_is_neutral_but_one_empty_file_is_a_restore','layout::tests::compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately','layout::tests::archive_create_receipt_keeps_returned_file_separate_from_future_paths','layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests')) {
+          foreach ($name in @('layout::tests::compact_archive_explains_file_fidelity_before_create','layout::tests::archive_positive_receipts_repeat_file_only_scope_without_false_clone','layout::tests::compact_archive_zero_records_is_neutral_but_one_empty_file_is_a_restore','layout::tests::compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately','layout::tests::archive_create_receipt_keeps_returned_file_separate_from_future_paths','layout::tests::archive_guidance_distinguishes_receipts_and_pending_list_requests','win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line','win_d2d::tests::compact_archive_created_file_only_scope_receipt_fits_native_text','win_d2d::tests::compact_archive_restore_actual_destination_and_unread_output_caveat_fit')) {
             $lines = & $env:FADDA_ARCHIVE_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
             $code = $LASTEXITCODE
             $lines | ForEach-Object { Write-Host $_ }
