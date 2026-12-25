@@ -36,6 +36,16 @@ VersionInfoDescription=Fadda Setup (Internal QA)
 #endif
 #endif
 
+[Languages]
+Name: "ar"; MessagesFile: "compiler:Languages\Arabic.isl"
+Name: "default"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+ar.FaddaInvalidDestination=اختر قرصًا محليًا قابلًا للكتابة غير القرص (C:) لتثبيت فضّي.
+default.FaddaInvalidDestination=Choose a writable local drive other than C: for Fadda.
+ar.FaddaUnavailableDestination=القرص المحدد غير متاح. اختر قرصًا محليًا موجودًا غير القرص (C:).
+default.FaddaUnavailableDestination=That drive is not available. Choose an existing local drive other than C:.
+
 [Files]
 #ifdef FaddaRelease
 Source: "{#FaddaSourceExe}"; DestDir: "{app}"; DestName: "fadda.exe"; Flags: ignoreversion signcheck
@@ -55,9 +65,9 @@ begin
   Result := '';
   Drive := Uppercase(ExtractFileDrive(Destination));
   if (Length(Drive) <> 2) or (Drive = 'C:') then
-    Result := 'Choose a writable local drive other than C: for Fadda.'
+    Result := CustomMessage('FaddaInvalidDestination')
   else if not DirExists(Drive + '\') then
-    Result := 'That drive is not available. Choose an existing local drive other than C:.';
+    Result := CustomMessage('FaddaUnavailableDestination');
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
