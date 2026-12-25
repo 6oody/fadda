@@ -2294,7 +2294,23 @@ impl WindowHost {
                     return;
                 }
             }
+            let reveal_after = match &action {
+                UiAction::SetCleanerSubTab(sub)
+                    if self.state.tab == ActiveTab::Cleaner
+                        && self.state.cleaner_subtab != *sub
+                        && matches!(*sub, CleanerSubTab::Smart | CleanerSubTab::Tree) =>
+                {
+                    Some(action.clone())
+                }
+                _ => None,
+            };
             self.handle_action(action);
+            // The new read-only keyboard selectors use the existing local
+            // navigation, then reveal their current focus after its scroll reset.
+            if let Some(nav) = reveal_after {
+                let current = self.cleaner_keyboard_scene();
+                self.focus_cleaner_target(&current, &nav);
+            }
         } else {
             // A manual scroll may have moved the focus off screen. First reveal it;
             // a separate press is required to activate it.
@@ -4491,6 +4507,201 @@ mod tests {
     }
 
     #[test]
+    fn native_cleaner_smart_tree_keyboard_navigation_reveals_current_view_without_work() {
+        use crate::duplicate_review::{DuplicateReview, MatchGroup};
+        use crate::state::archive_test_drive;
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            TreeNodeSummary,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let mut cases = 0;
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = stale_pointer_selected_cleaner_state();
+                state.theme = theme;
+                state.apply_drives(
+                    ["C", "D", "E", "F", "G", "H"]
+                        .into_iter()
+                        .map(archive_test_drive)
+                        .collect(),
+                    false,
+                );
+                state.cleaner_subtab = CleanerSubTab::Duplicates;
+                assert!(state.duplicate_review.select(vec![
+                    PathBuf::from(r"C:\Fixture\a.bin"),
+                    PathBuf::from(r"C:\Fixture\b.bin"),
+                ]));
+                let request = state.duplicate_review.begin().unwrap();
+                let report = DuplicateReview {
+                    groups: vec![MatchGroup {
+                        input_numbers: vec![1, 2],
+                        logical_bytes_per_file: 2 * 1024 * 1024,
+                    }],
+                    accepted_inputs: 2,
+                    ..Default::default()
+                };
+                assert!(state
+                    .duplicate_review
+                    .finish(request.id, Ok(report.clone())));
+                let offer = state.duplicate_review.retention_offer(1).unwrap();
+                assert!(state.duplicate_review.apply_retention_intent(offer.intent));
+
+                let finding = SmartFinding {
+                    id: "review-only-keyboard-fixture".into(),
+                    path: PathBuf::from(r"C:\Fixture\review.bin"),
+                    name: "review.bin".into(),
+                    size_bytes: 1,
+                    file_count: 1,
+                    age_days: 1,
+                    category: SmartFileCategory::OldInstaller,
+                    reason_ar: "مراجعة تجريبية".into(),
+                    review_origin: fadda_core::SmartReviewOrigin::Unavailable,
+                    is_dir: false,
+                    selected: false,
+                };
+                let cached = TreeNodeSummary {
+                    frn: 7,
+                    parent_frn: 5,
+                    name: "cached-folder".into(),
+                    full_path: PathBuf::from(r"C:\Fixture\cached-folder"),
+                    size_bytes: 1,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir: true,
+                    mtime_secs: 0,
+                };
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: state.cleaner_drive.clone(),
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![finding],
+                    ..Default::default()
+                });
+                state
+                    .selected_smart_ids
+                    .insert("review-only-keyboard-fixture".into());
+                state.tree_stack = vec![(5, "cached-parent".into())];
+                state.tree_nodes = vec![cached];
+                let safe = state.selected_safe_paths.clone();
+                let smart_ids = state.selected_smart_ids.clone();
+                let stack = state.tree_stack.clone();
+                let nodes = state.tree_nodes.clone();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                host.width_dip = width;
+                host.height_dip = height;
+                let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+                let smart = UiAction::SetCleanerSubTab(CleanerSubTab::Smart);
+                let duplicates = UiAction::SetCleanerSubTab(CleanerSubTab::Duplicates);
+                let tree = UiAction::SetCleanerSubTab(CleanerSubTab::Tree);
+                host.keyboard_focus = Some(smart.clone());
+                let hidden = host.cleaner_keyboard_scene();
+                assert_eq!(hidden.keyboard_activation(&smart, false), None);
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Duplicates);
+                assert_eq!(host.keyboard_focus, Some(smart.clone()));
+                assert!(host.state.current_scroll() > 0.0);
+                assert!(host.state.duplicate_review.retention_offer(1).is_some());
+                let (x, y) = stale_pointer_fixture_hit(&mut host, &smart);
+                host.pressed = Some(smart.clone());
+                host.activate_cleaner_keyboard_focus(true);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Duplicates);
+                assert!(host.last_scene.is_some());
+
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Smart);
+                assert_eq!(host.keyboard_focus, Some(smart.clone()));
+                assert!(host.state.current_scroll() > 0.0);
+                assert!(host.last_scene.is_none() && host.pressed.is_none());
+                assert_eq!(
+                    host.matching_pointer_release(Some(smart.clone()), x, y),
+                    None
+                );
+                assert!(host.state.duplicate_review.retention_offer(1).is_none());
+                assert_eq!(
+                    host.state.duplicate_review.outcome(),
+                    Some(&Ok(report.clone()))
+                );
+                assert_eq!(host.state.selected_safe_paths, safe);
+                assert_eq!(host.state.selected_smart_ids, smart_ids);
+
+                let current = host.cleaner_keyboard_scene();
+                let smart_rect = current.keyboard_target(&smart).unwrap().rect;
+                assert_eq!(
+                    current.content_viewport.intersect(smart_rect),
+                    Some(smart_rect)
+                );
+                assert_eq!(
+                    current.hit_test(
+                        smart_rect.x + smart_rect.w * 0.5,
+                        smart_rect.y + smart_rect.h * 0.5
+                    ),
+                    Some(&smart)
+                );
+                assert!(matches!(current.keyboard_focus_overlay(&smart, theme),
+                    Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == smart_rect));
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus, Some(duplicates.clone()));
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus, Some(tree.clone()));
+                let (x, y) = stale_pointer_fixture_hit(&mut host, &tree);
+                host.pressed = Some(tree.clone());
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Tree);
+                assert_eq!(host.keyboard_focus, Some(tree.clone()));
+                assert!(host.last_scene.is_none() && host.pressed.is_none());
+                assert_eq!(
+                    host.matching_pointer_release(Some(tree.clone()), x, y),
+                    None
+                );
+                assert_eq!(host.state.tree_stack, stack);
+                assert_eq!(host.state.tree_nodes, nodes);
+                assert!(!host.state.tree_loading);
+                assert_eq!(host.state.selected_safe_paths, safe);
+                assert_eq!(host.state.selected_smart_ids, smart_ids);
+                let current = host.cleaner_keyboard_scene();
+                let tree_rect = current.keyboard_target(&tree).unwrap().rect;
+                assert_eq!(
+                    current.content_viewport.intersect(tree_rect),
+                    Some(tree_rect)
+                );
+                assert_eq!(
+                    current.hit_test(
+                        tree_rect.x + tree_rect.w * 0.5,
+                        tree_rect.y + tree_rect.h * 0.5
+                    ),
+                    Some(&tree)
+                );
+                assert!(matches!(current.keyboard_focus_overlay(&tree, theme),
+                    Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == tree_rect));
+                assert!(current.keyboard_target(&UiAction::TreeGoUp).is_some());
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.keyboard_focus, Some(duplicates));
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.keyboard_focus, Some(smart.clone()));
+
+                // A stale navigation focus during a deliberate Safe preview
+                // cannot leave that restricted keyboard list or dispatch work.
+                host.state.cleaner_subtab = CleanerSubTab::Safe;
+                host.state.begin_safe_preview();
+                assert!(host.state.pending_clean.is_some());
+                host.keyboard_focus = Some(smart);
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Safe);
+                assert!(host.state.pending_clean.is_some());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 4);
+        println!("CLEANER_SMART_TREE_KEY_NAV cases={cases} exact_focus_reveal_no_commands_cached_state=true");
+    }
+
+    #[test]
     fn home_focus_survives_synthetic_background_completions() {
         use crate::state::{archive_test_drive, HomeGoal};
         use std::sync::mpsc::{self, TryRecvError};
@@ -6632,6 +6843,302 @@ mod tests {
             );
             assert_eq!(line[0].length as usize, text.len());
         }
+    }
+
+    #[test]
+    fn native_smart_review_origin_captions_fit_existing_geometry() {
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless DirectWrite resources");
+
+        fn accepted(origin: SmartReviewOrigin, theme: ThemeMode) -> AppState {
+            let mut state = AppState::demo_preview("synthetic".into(), false);
+            state.tab = ActiveTab::Cleaner;
+            state.cleaner_subtab = CleanerSubTab::Smart;
+            state.cleaner_drive = "G".into();
+            state.drives.retain(|drive| drive.letter == "G");
+            state.theme = theme;
+            let category = if matches!(
+                &origin,
+                SmartReviewOrigin::AnalyzedObservation | SmartReviewOrigin::IndexedFileMetadata
+            ) {
+                SmartFileCategory::ObservationOnly
+            } else {
+                SmartFileCategory::TempOrCache
+            };
+            let finding = SmartFinding {
+                id: "origin-fixture".into(),
+                path: PathBuf::from("synthetic-origin-path"),
+                name: "origin-fixture-name".into(),
+                size_bytes: 1024 * 1024,
+                file_count: 2,
+                age_days: 0,
+                category,
+                reason_ar: "سبب مسجّل للمراجعة".into(),
+                review_origin: origin,
+                is_dir: true,
+                selected: false,
+            };
+            let eligible = finding.offers_manual_quarantine();
+            let scan_id = state.begin_clean_scan();
+            state.apply_event(WorkerEvent::Analyzed {
+                drive: "G".into(),
+                scan_id,
+                summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+                items: vec![],
+                inventory: Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![finding],
+                    ..Default::default()
+                }),
+                has_quarantine: false,
+            });
+            assert_eq!(state.completed_clean_scan, Some(scan_id));
+            if eligible {
+                state.selected_smart_ids.insert("origin-fixture".into());
+            }
+            state
+        }
+
+        fn draw_index(scene: &Scene, expected: &str) -> usize {
+            let mut matches = scene.cmds.iter().enumerate().filter_map(|(i, cmd)| {
+                matches!(cmd, DrawCmd::Text { text, .. } if text == expected).then_some(i)
+            });
+            let idx = matches
+                .next()
+                .unwrap_or_else(|| panic!("missing caption {expected}"));
+            assert!(matches.next().is_none(), "duplicate caption {expected}");
+            idx
+        }
+
+        fn text_rect(draw: &DrawCmd) -> Rect {
+            let DrawCmd::Text { rect, .. } = draw else {
+                panic!("expected text run");
+            };
+            *rect
+        }
+
+        fn check_fit(d2d: &mut D2dResources, draw: &DrawCmd) {
+            let DrawCmd::Text {
+                text,
+                rect,
+                size,
+                weight,
+                rtl,
+                align,
+                valign,
+                wrap,
+                ..
+            } = draw
+            else {
+                panic!("expected caption text run");
+            };
+            assert_eq!((*size, rect.w, rect.h), (10.5, 114.0, 16.0));
+            assert!(*rtl && !*wrap);
+            let format = d2d
+                .text_format(TextFormatKey {
+                    size_tenths: (*size * 10.0).round() as u32,
+                    weight: *weight,
+                    rtl: *rtl,
+                    align: *align,
+                    valign: *valign,
+                    wrap: *wrap,
+                })
+                .expect("production caption font");
+            let utf16 = to_utf16(text);
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                    .expect("production caption layout");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("caption metrics");
+                let mut lines = [DWRITE_LINE_METRICS::default()];
+                let mut count = 0;
+                layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
+                assert_eq!(count, 1, "{text}");
+                assert_eq!(m.lineCount, 1, "{text}");
+                assert_eq!(lines[0].length as usize, utf16.len(), "{text}");
+                assert!(!lines[0].isTrimmed.as_bool(), "{text}");
+                let ink = layout.GetOverhangMetrics().expect("caption ink");
+                assert!(
+                    m.top >= -EPS
+                        && m.top + m.height <= rect.h + EPS
+                        && m.left >= -EPS
+                        && m.left + m.width <= rect.w + EPS
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|edge| *edge <= EPS),
+                    "origin caption {text} overflows {rect:?}: {m:?}, {ink:?}"
+                );
+            }
+        }
+
+        fn hit_geometry(scene: &Scene) -> Vec<(UiAction, Rect)> {
+            scene
+                .hits
+                .iter()
+                .map(|h| (h.action.clone(), h.rect))
+                .collect()
+        }
+
+        fn keyboard_geometry(scene: &Scene) -> Vec<(UiAction, Rect)> {
+            let mut result = Vec::new();
+            let mut current = None;
+            for _ in 0..64 {
+                let Some(next) = scene.next_keyboard_target(current.as_ref(), false) else {
+                    break;
+                };
+                if result.iter().any(|(action, _)| action == &next.action) {
+                    break;
+                }
+                current = Some(next.action.clone());
+                result.push((next.action.clone(), next.rect));
+            }
+            result
+        }
+
+        let rule_cases = [
+            ("cargo_cache", "قاعدة Cargo", "ناقص: نسخة محلية"),
+            ("pip_cache", "قاعدة pip", "ناقص: نسخة محلية"),
+            ("firefox_cache2", "قاعدة Firefox", "ناقص: مصدر المحتوى"),
+            ("chromium_cache_data", "قاعدة HTTP", "ناقص: مصدر المحتوى"),
+            ("cloud_app_cachestorage", "قاعدة تخزين ويب", "ناقص: الاحتفاظ"),
+            ("win_rdp_bitmap_cache", "قاعدة RDP", "ناقص: الاحتفاظ"),
+            (
+                "chromium_component_crx_cache",
+                "قاعدة CRX",
+                "ناقص: حالة التحديث",
+            ),
+            ("chromium_grshadercache", "قاعدة رسم", "ناقص: مدخلات البناء"),
+            ("chromium_gpucache", "قاعدة GPU", "ناقص: مدخلات البناء"),
+            ("electron_cacheddata", "قاعدة IDE", "ناقص: مصدر متوافق"),
+            ("win_temp", "قاعدة مؤقت", "ناقص: الاستخدام"),
+            ("user_temp", "قاعدة مؤقت", "ناقص: الاستخدام"),
+            ("sys_review_windows_old", "تقرير نظام", "خيار الرجوع؟"),
+            ("sys_review_recycle_bin", "تقرير نظام", "احتياج الاسترجاع؟"),
+            ("sys_review_hiberfil", "تقرير نظام", "الحجم للعرض"),
+            ("sys_review_pagefile", "تقرير نظام", "الحجم للعرض"),
+            ("sys_review_restore_points", "تقرير نظام", "الحجم للعرض"),
+            ("sys_review_winsxs", "تقرير نظام", "مراجعة النظام"),
+            ("sys_review_patchcache", "تقرير نظام", "مراجعة النظام"),
+            ("sys_review_prefetch", "تقرير نظام", "الأثر غير مقاس"),
+            ("unknown_review", "قاعدة مسجّلة", "لا إثبات مستقل"),
+            ("cargo_cache ", "قاعدة مسجّلة", "لا إثبات مستقل"),
+        ];
+        let mut cases: Vec<_> = rule_cases
+            .into_iter()
+            .map(|(id, basis, missing)| {
+                (
+                    SmartReviewOrigin::RecordedReviewRule { rule_id: id.into() },
+                    basis,
+                    missing,
+                )
+            })
+            .collect();
+        cases.extend([
+            (
+                SmartReviewOrigin::AnalyzedObservation,
+                "ملاحظة تحليل",
+                "لا إثبات مستقل",
+            ),
+            (
+                SmartReviewOrigin::IndexedFileMetadata,
+                "فهرس فقط",
+                "الحجم مش دليل",
+            ),
+            (
+                SmartReviewOrigin::Unavailable,
+                "دليل غير متاح",
+                "لا إثبات مستقل",
+            ),
+        ]);
+
+        let mut measured = 0;
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 620.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for (origin, basis, missing) in &cases {
+                    let mut state = accepted(origin.clone(), theme);
+                    let initial = build_scene(&state, width, height, None, None);
+                    state.set_current_scroll(initial.max_scroll);
+                    let scene = build_scene(&state, width, height, None, None);
+                    let basis_idx = draw_index(&scene, basis);
+                    let missing_idx = draw_index(&scene, missing);
+                    let basis_rect = text_rect(&scene.cmds[basis_idx]);
+                    let missing_rect = text_rect(&scene.cmds[missing_idx]);
+                    let name_rect =
+                        text_rect(&scene.cmds[draw_index(&scene, "origin-fixture-name")]);
+                    let row_x = name_rect.x - 230.0;
+                    let row_y = name_rect.y - 8.0;
+                    let badge_rect = Rect::new(row_x + 104.0, row_y + 19.0, 118.0, 24.0);
+                    assert_eq!(
+                        basis_rect,
+                        Rect::new(row_x + 106.0, row_y + 2.0, 114.0, 16.0)
+                    );
+                    assert_eq!(
+                        missing_rect,
+                        Rect::new(row_x + 106.0, row_y + 44.0, 114.0, 16.0)
+                    );
+                    for rect in [basis_rect, missing_rect] {
+                        assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                        assert!(rect.intersect(badge_rect).is_none());
+                        assert!(rect.intersect(name_rect).is_none());
+                    }
+                    check_fit(&mut d2d, &scene.cmds[basis_idx]);
+                    check_fit(&mut d2d, &scene.cmds[missing_idx]);
+                    measured += 2;
+
+                    // Retire only the accepted evidence scope in the cloned
+                    // fixture. The original scene is otherwise unchanged.
+                    let mut prior = state.clone();
+                    prior.completed_clean_scan = None;
+                    let old = build_scene(&prior, width, height, None, None);
+                    let without_captions: Vec<_> = scene
+                        .cmds
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != basis_idx && *i != missing_idx)
+                        .map(|(_, cmd)| cmd.clone())
+                        .collect();
+                    assert_eq!(without_captions, old.cmds);
+                    assert_eq!(hit_geometry(&scene), hit_geometry(&old));
+                    assert_eq!(keyboard_geometry(&scene), keyboard_geometry(&old));
+                    assert_eq!(scene.content_height, old.content_height);
+                    assert_eq!(scene.max_scroll, old.max_scroll);
+                    assert_eq!(scene.scroll_offset, old.scroll_offset);
+                    assert_eq!(state.selected_smart_ids, prior.selected_smart_ids);
+                }
+            }
+        }
+        let current = accepted(
+            SmartReviewOrigin::RecordedReviewRule {
+                rule_id: "cargo_cache".into(),
+            },
+            ThemeMode::Light,
+        );
+        for invalid in 0..4 {
+            let mut stale = current.clone();
+            match invalid {
+                0 => stale.cleaner_busy = true,
+                1 => stale.clean_scan_id = stale.clean_scan_id.wrapping_add(1),
+                2 => stale.inventory.as_mut().unwrap().drive_letter = "C".into(),
+                _ => stale.drives.clear(),
+            }
+            let scene = build_scene(&stale, 820.0, 560.0, None, None);
+            for cmd in &scene.cmds {
+                assert!(
+                    !matches!(cmd, DrawCmd::Text { text, .. } if text == "قاعدة Cargo" || text == "ناقص: نسخة محلية")
+                );
+            }
+        }
+        assert_eq!(measured, cases.len() * 3 * 2 * 2);
+        println!("SMART_ORIGIN_CAPTIONS measured={measured} cases={} viewports=3 themes=2 identical_geometry_and_other_draws=true stale_scope_withheld=true no_new_action=true no_real_io_or_worker=true", cases.len());
     }
 
     #[test]
