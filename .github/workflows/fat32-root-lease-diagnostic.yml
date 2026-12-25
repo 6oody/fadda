@@ -1,0 +1,39 @@
+name: Owned FAT32 root lease metadata diagnostic
+on:
+  push:
+    branches: [dot/fadda-fat32-root-lease-diagnostic-20261225]
+permissions:
+  contents: read
+jobs:
+  root-metadata-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact parent and diagnostic-only changes
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4a104bc7364480fa0094164af42084ca6fdccee0') {throw 'Exact parent required'}
+          $allowed=@('.github/workflows/fat32-root-lease-diagnostic.yml','docs/wayfinder/fat32-root-lease-diagnostic.md','windows-fadda/scripts/recovery_owned_fixture_guard.ps1','windows-fadda/scripts/fat32_root_lease_diagnostic.ps1')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diagnostic diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Product source changed'}}
+          if (@(git status --porcelain --untracked-files=no).Count -ne 0) {throw 'Tracked snapshot not clean'}
+      - name: Require inert root and owner guard tests before any provisioning
+        run: |
+          $out=@(& pwsh -NoProfile -File scripts/fat32_root_lease_diagnostic.ps1 -SelfTest 2>&1)
+          $exit=$LASTEXITCODE
+          $out | ForEach-Object {Write-Output $_}
+          if ($exit -ne 0 -or $out -cnotcontains 'OWNED_PROVISION_GUARD_CASES=34' -or $out -cnotcontains 'OWNED_ROOT_LEASE_CASES=79') {throw 'Guard tests did not execute and pass'}
+      - name: Owned root-only provisioning and identity diagnostic
+        run: |
+          & pwsh -NoProfile -File scripts/fat32_root_lease_diagnostic.ps1 -Acceptance -RunnerEnvironment $env:RUNNER_ENVIRONMENT
+          if ($LASTEXITCODE -ne 0) {throw 'Owned root diagnostic not qualified'}
