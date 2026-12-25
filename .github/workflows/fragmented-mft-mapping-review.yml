@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
-      - name: Exact red-proof parent and bounded mapping-only diff
+      - name: Exact correction/formatter parent and bounded mapping-only diff
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'a3f2ef28c91e0f45294c201806b3ba106809faf8' -or (git rev-parse HEAD^^).Trim() -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') {throw 'Wrong parent'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'e0165582b4ee96f439c76f9e34cbcbd2d4d7e284' -or (git rev-parse HEAD^^).Trim() -cne 'a3f2ef28c91e0f45294c201806b3ba106809faf8' -or (git rev-parse HEAD^^^).Trim() -cne '7f528b1f7a804b47fdabebfacb7e50d1cf7a4026') {throw 'Wrong parent'}
           $allowed=@('.github/workflows/fragmented-mft-mapping-review.yml','windows-fadda/crates/fadda-undelete/src/lib.rs','windows-fadda/crates/fadda-undelete/src/mft_stream.rs','docs/wayfinder/mft-logical-stream-review.md')
-          $files=@(git diff --name-only HEAD^^ HEAD)
+          $files=@(git diff --name-only HEAD^^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $files.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($path in $files) {if ($path -cnotin $allowed) {throw 'Unrelated file changed'}}
       - uses: dtolnay/rust-toolchain@stable

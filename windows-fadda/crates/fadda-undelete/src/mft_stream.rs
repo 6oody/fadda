@@ -46,11 +46,7 @@ fn signed_le(bytes: &[u8]) -> i64 {
 
 /// Unlike the generic deleted-file run decoder, do not drop sparse runs,
 /// negative offsets, or malformed suffixes from this trusted mapping.
-fn decode_extents(
-    runs: &[u8],
-    cluster_bytes: u64,
-    total_clusters: u64,
-) -> io::Result<Vec<Extent>> {
+fn decode_extents(runs: &[u8], cluster_bytes: u64, total_clusters: u64) -> io::Result<Vec<Extent>> {
     let mut extents = Vec::new();
     let mut pos = 0;
     let mut lcn = 0i64;
@@ -75,7 +71,9 @@ fn decode_extents(
         pos += length_size;
         let delta = signed_le(&runs[pos..pos + offset_size]);
         pos += offset_size;
-        lcn = lcn.checked_add(delta).ok_or_else(|| invalid("$MFT LCN overflow"))?;
+        lcn = lcn
+            .checked_add(delta)
+            .ok_or_else(|| invalid("$MFT LCN overflow"))?;
         if lcn <= 0 || count == 0 {
             return Err(invalid("Invalid $MFT LCN or extent length"));
         }
@@ -189,7 +187,9 @@ impl MftStream {
         }
         let flags = u16::from_le_bytes([record[22], record[23]]);
         if flags & 3 != 1 || record[32..40] != [0; 8] {
-            return Err(invalid("$MFT record zero is not an in-use base file record"));
+            return Err(invalid(
+                "$MFT record zero is not an in-use base file record",
+            ));
         }
         let used = u32::from_le_bytes(record[24..28].try_into().unwrap()) as usize;
         if used > record.len() || used < first_attr + 4 {
@@ -213,7 +213,9 @@ impl MftStream {
             }
             let attr = &record[pos..pos + length];
             if kind == ATTR_ATTRIBUTE_LIST {
-                return Err(invalid("$MFT attribute-list mapping is not supported by this reader"));
+                return Err(invalid(
+                    "$MFT attribute-list mapping is not supported by this reader",
+                ));
             }
             if kind == ATTR_DATA && attr[9] == 0 {
                 if mapping.is_some()
@@ -246,7 +248,9 @@ impl MftStream {
                     || extents[0].physical_start != first_physical
                     || extents[0].logical_end < record_size as u64
                 {
-                    return Err(invalid("$MFT root mapping does not cover the declared stream"));
+                    return Err(invalid(
+                        "$MFT root mapping does not cover the declared stream",
+                    ));
                 }
                 mapping = Some(extents);
             }
@@ -277,7 +281,9 @@ impl MftStream {
                 "Read beyond valid logical $MFT stream",
             ));
         }
-        let first = self.extents.partition_point(|extent| extent.logical_end <= logical);
+        let first = self
+            .extents
+            .partition_point(|extent| extent.logical_end <= logical);
         for extent in &self.extents[first..] {
             if buf.is_empty() {
                 return Ok(());

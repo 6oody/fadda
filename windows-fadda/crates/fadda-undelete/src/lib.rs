@@ -554,7 +554,10 @@ pub fn quick_scan_mft(
     let t0 = Instant::now();
     let geom = reader.geometry();
     let rec_size = geom.bytes_per_mft_record as usize;
-    let total_records = geom.mft_valid_bytes.checked_div(rec_size as u64).unwrap_or(0);
+    let total_records = geom
+        .mft_valid_bytes
+        .checked_div(rec_size as u64)
+        .unwrap_or(0);
     let stream = MftStream::open(reader).map_err(|source| {
         io::Error::new(
             source.kind(),
@@ -570,7 +573,9 @@ pub fn quick_scan_mft(
         .trim_end_matches(&[':', '\\', '/'][..])
         .to_ascii_uppercase();
 
-    let bitmap = read_volume_bitmap_mapped(reader, &stream).ok().filter(|b| !b.is_empty());
+    let bitmap = read_volume_bitmap_mapped(reader, &stream)
+        .ok()
+        .filter(|b| !b.is_empty());
 
     let mut dirs: HashMap<u64, (u64, String)> = HashMap::new();
     let mut deleted_raw: Vec<ParsedMftRecord> = Vec::new();
@@ -1565,7 +1570,6 @@ mod tests {
         rec
     }
 
-
     /// Build a record-zero unnamed $DATA mapping for the synthetic MFT itself.
     /// User-file payload data is never opened or saved by these tests.
     fn make_mft_stream_record(runs: &[(u64, u64)], valid_bytes: u64) -> Vec<u8> {
@@ -1626,8 +1630,11 @@ mod tests {
 
         fn read_exact_at(&self, byte_offset: u64, buf: &mut [u8]) -> io::Result<()> {
             self.reads.borrow_mut().push((byte_offset, buf.len()));
-            SliceVolumeReader { data: self.data, geom: self.geom }
-                .read_exact_at(byte_offset, buf)
+            SliceVolumeReader {
+                data: self.data,
+                geom: self.geom,
+            }
+            .read_exact_at(byte_offset, buf)
         }
     }
 
@@ -1657,10 +1664,19 @@ mod tests {
         };
         write(&mut data, 0, &make_mft_stream_record(runs, valid));
         write(&mut data, 5, &make_mft_record(3, 5, ".", None, None));
-        write(&mut data, 6, &make_mft_record(1, 5, "$Bitmap", Some(&bitmap), None));
-        write(&mut data, 16, &make_mft_record(3, 5, "Synthetic", None, None));
         write(
-            &mut data, 17,
+            &mut data,
+            6,
+            &make_mft_record(1, 5, "$Bitmap", Some(&bitmap), None),
+        );
+        write(
+            &mut data,
+            16,
+            &make_mft_record(3, 5, "Synthetic", None, None),
+        );
+        write(
+            &mut data,
+            17,
             &make_mft_record(0, 16, "known-resident.txt", Some(b"known fixture"), None),
         );
 
@@ -1671,8 +1687,13 @@ mod tests {
             // A valid-looking but unrelated bitmap at the WRONG linear address.
             let mut wrong = vec![0xffu8; 8];
             wrong[41 / 8] &= !(1 << (41 % 8));
-            data[linear..linear + TEST_MFT_REC]
-                .copy_from_slice(&make_mft_record(1, 5, "$Bitmap", Some(&wrong), None));
+            data[linear..linear + TEST_MFT_REC].copy_from_slice(&make_mft_record(
+                1,
+                5,
+                "$Bitmap",
+                Some(&wrong),
+                None,
+            ));
         }
         for cluster in [40usize, 41] {
             let signature = b"%PDF-1.7\nsynthetic signature only\n%%EOF";
@@ -1688,7 +1709,11 @@ mod tests {
         // rather than depending on the separate Deep bitmap-location regression.
         for runs in [&[(2u64, 6u64)][..], &[(2, 2), (12, 4)][..]] {
             let (data, geom, _) = mapped_mft_fixture(runs, false);
-            let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+            let reader = MftAuditReader {
+                data: &data,
+                geom,
+                reads: Default::default(),
+            };
             let report = quick_scan_mft(&reader, "X", 100).expect("known synthetic MFT map");
             assert_eq!(report.records_or_clusters_scanned, 24);
             assert_eq!(
@@ -1698,14 +1723,20 @@ mod tests {
             let file = &report.files[0];
             assert_eq!(file.mft_record, Some(17));
             assert_eq!(file.name, "known-resident.txt");
-            assert_eq!(file.original_path.as_deref(), Some(r"X:\Synthetic\known-resident.txt"));
+            assert_eq!(
+                file.original_path.as_deref(),
+                Some(r"X:\Synthetic\known-resident.txt")
+            );
             assert_eq!(file.size_bytes, 13);
             if runs.len() > 1 {
                 let gap_start = 4 * TEST_CLUSTER as u64;
                 let gap_end = 12 * TEST_CLUSTER as u64;
                 assert!(
-                    reader.reads.borrow().iter().all(|&(off, len)|
-                        off + len as u64 <= gap_start || off >= gap_end),
+                    reader
+                        .reads
+                        .borrow()
+                        .iter()
+                        .all(|&(off, len)| off + len as u64 <= gap_start || off >= gap_end),
                     "Quick must not read the physical gap between logical MFT runs"
                 );
             }
@@ -1716,8 +1747,13 @@ mod tests {
     fn deep_bitmap_lookup_uses_mft_stream_not_linear_disk_offset() {
         for runs in [&[(2u64, 6u64)][..], &[(2, 1), (10, 5)][..]] {
             let (data, geom, bitmap) = mapped_mft_fixture(runs, runs.len() > 1);
-            let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
-            let report = deep_scan_carve(&reader, "X", 64, 100).expect("known synthetic bitmap map");
+            let reader = MftAuditReader {
+                data: &data,
+                geom,
+                reads: Default::default(),
+            };
+            let report =
+                deep_scan_carve(&reader, "X", 64, 100).expect("known synthetic bitmap map");
             assert_eq!(report.records_or_clusters_scanned, 64);
             assert_eq!(report.files.len(), 1);
             assert_eq!(
@@ -1727,14 +1763,18 @@ mod tests {
             assert_eq!(read_volume_bitmap(&reader).unwrap(), bitmap);
             let mapped = fixture_mft_physical(runs, 6 * TEST_MFT_REC) as u64;
             let reads = reader.reads.borrow();
-            assert!(reads.iter().any(|&(off, len)| off == mapped && len == TEST_MFT_REC));
+            assert!(reads
+                .iter()
+                .any(|&(off, len)| off == mapped && len == TEST_MFT_REC));
             if runs.len() > 1 {
                 let linear = (2 * TEST_CLUSTER + 6 * TEST_MFT_REC) as u64;
-                assert!(reads.iter().all(|&(off, len)| off + len as u64 <= linear || off >= linear + TEST_MFT_REC as u64));
+                assert!(reads
+                    .iter()
+                    .all(|&(off, len)| off + len as u64 <= linear
+                        || off >= linear + TEST_MFT_REC as u64));
             }
         }
     }
-
 
     #[test]
     fn mft_stream_reads_across_runs_and_backward_lcn_delta() {
@@ -1745,15 +1785,23 @@ mod tests {
             (4 * TEST_CLUSTER - 19, 63usize),
         ];
         for (offset, len) in cases {
-            let expected = (0..len).map(|i| (i as u8).wrapping_mul(17)).collect::<Vec<_>>();
+            let expected = (0..len)
+                .map(|i| (i as u8).wrapping_mul(17))
+                .collect::<Vec<_>>();
             for (i, &byte) in expected.iter().enumerate() {
                 data[fixture_mft_physical(&runs, offset + i)] = byte;
             }
         }
-        let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+        let reader = MftAuditReader {
+            data: &data,
+            geom,
+            reads: Default::default(),
+        };
         let stream = MftStream::open(&reader).unwrap();
         for (offset, len) in cases {
-            let expected = (0..len).map(|i| (i as u8).wrapping_mul(17)).collect::<Vec<_>>();
+            let expected = (0..len)
+                .map(|i| (i as u8).wrapping_mul(17))
+                .collect::<Vec<_>>();
             let mut out = vec![0; len];
             stream.read_at(&reader, offset as u64, &mut out).unwrap();
             assert_eq!(out, expected);
@@ -1773,7 +1821,8 @@ mod tests {
         let record = make_mft_stream_record(&[(2, 6)], valid);
         let mut attr_pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
         while u32::from_le_bytes(record[attr_pos..attr_pos + 4].try_into().unwrap()) != ATTR_DATA {
-            attr_pos += u32::from_le_bytes(record[attr_pos + 4..attr_pos + 8].try_into().unwrap()) as usize;
+            attr_pos +=
+                u32::from_le_bytes(record[attr_pos + 4..attr_pos + 8].try_into().unwrap()) as usize;
         }
         let mut missing = record.clone();
         missing[0..4].fill(0);
@@ -1795,23 +1844,44 @@ mod tests {
             ("sparse run", sparse),
             ("incorrect highest VCN", wrong_highest),
             ("unterminated runlist", no_terminator),
-            ("incomplete coverage", make_mft_stream_record(&[(2, 2)], valid)),
-            ("overlapping physical runs", make_mft_stream_record(&[(2, 2), (3, 4)], valid)),
-            ("outside physical volume", make_mft_stream_record(&[(2, 2), (62, 4)], valid)),
-            ("wrong bootstrap LCN", make_mft_stream_record(&[(4, 6)], valid)),
+            (
+                "incomplete coverage",
+                make_mft_stream_record(&[(2, 2)], valid),
+            ),
+            (
+                "overlapping physical runs",
+                make_mft_stream_record(&[(2, 2), (3, 4)], valid),
+            ),
+            (
+                "outside physical volume",
+                make_mft_stream_record(&[(2, 2), (62, 4)], valid),
+            ),
+            (
+                "wrong bootstrap LCN",
+                make_mft_stream_record(&[(4, 6)], valid),
+            ),
         ];
         for (label, malformed) in variants {
             let mut data = clean.clone();
             data[off..off + TEST_MFT_REC].copy_from_slice(&malformed);
-            let reader = MftAuditReader { data: &data, geom, reads: Default::default() };
+            let reader = MftAuditReader {
+                data: &data,
+                geom,
+                reads: Default::default(),
+            };
             let error = quick_scan_mft(&reader, "X", 100).expect_err(label);
-            let incomplete = error.get_ref()
+            let incomplete = error
+                .get_ref()
                 .and_then(|inner| inner.downcast_ref::<QuickScanIncomplete>())
                 .expect("failed mapping must preserve typed Quick progress");
             assert_eq!(incomplete.records_scanned, 0, "{label}");
             assert_eq!(incomplete.records_planned, 24, "{label}");
             assert!(deep_scan_carve(&reader, "X", 64, 100).is_err(), "{label}");
-            assert_eq!(*reader.reads.borrow(), vec![(off as u64, TEST_MFT_REC); 2], "{label}");
+            assert_eq!(
+                *reader.reads.borrow(),
+                vec![(off as u64, TEST_MFT_REC); 2],
+                "{label}"
+            );
         }
     }
 
