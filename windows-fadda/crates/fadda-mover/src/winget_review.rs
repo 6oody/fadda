@@ -236,7 +236,9 @@ impl<'a> Parser<'a> {
                 Ok(Node::Array(array))
             }
             Some(b'"') => Ok(Node::Text(self.string()?)),
-            Some(b'n' | b't' | b'f' | b'-' | b'0'..=b'9') => Err(WinGetReviewError::UnsupportedJsonValue),
+            Some(b'n' | b't' | b'f' | b'-' | b'0'..=b'9') => {
+                Err(WinGetReviewError::UnsupportedJsonValue)
+            }
             _ => Err(WinGetReviewError::JsonSyntax),
         }
     }
@@ -315,8 +317,7 @@ fn safe_identifier(value: &str, max: usize) -> bool {
         && !value.starts_with('.')
         && !value.ends_with('.')
         && !value.chars().any(|ch| {
-            ch.is_whitespace()
-                || matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            ch.is_whitespace() || matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         })
 }
 fn safe_token(value: &str, max: usize) -> bool {
@@ -330,7 +331,10 @@ fn safe_token(value: &str, max: usize) -> bool {
 }
 /// Recognized package-list schema, not a verification of source authenticity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WinGetExportSchema { V1, V2 }
+pub enum WinGetExportSchema {
+    V1,
+    V2,
+}
 
 /// Exact declared text or explicit absence; never a resolved installer version.
 #[derive(Clone, PartialEq, Eq)]
@@ -352,7 +356,11 @@ impl fmt::Debug for WinGetDeclaredVersion {
 }
 /// Exact optional channel text, not an assumed source default.
 #[derive(Clone, PartialEq, Eq)]
-pub enum WinGetDeclaredChannel { Missing, EmptyDeclared, Named(String) }
+pub enum WinGetDeclaredChannel {
+    Missing,
+    EmptyDeclared,
+    Named(String),
+}
 impl fmt::Debug for WinGetDeclaredChannel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -363,7 +371,11 @@ impl fmt::Debug for WinGetDeclaredChannel {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WinGetDeclaredScope { NotDeclared, User, Machine }
+pub enum WinGetDeclaredScope {
+    NotDeclared,
+    User,
+    Machine,
+}
 
 /// Caller-supplied counts from separate export output, not fields in the JSON.
 /// Unknown and explicitly declared zero are different. Even zero does not
@@ -378,7 +390,12 @@ pub enum WinGetWarningDeclaration {
 }
 /// Absence of verified evidence or operations, never an action permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WinGetReviewEvidence { NotVerified, NotAssessed, NotPerformed, ExportOnlyNotComplete }
+pub enum WinGetReviewEvidence {
+    NotVerified,
+    NotAssessed,
+    NotPerformed,
+    ExportOnlyNotComplete,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WinGetNextReview {
@@ -399,17 +416,27 @@ pub struct WinGetDeclaredSource {
     argument_nonempty: bool,
 }
 impl WinGetDeclaredSource {
-    pub fn name(&self) -> &str { &self.name }
-    pub fn identifier(&self) -> &str { &self.identifier }
-    pub fn source_type(&self) -> &str { &self.source_type }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn identifier(&self) -> &str {
+        &self.identifier
+    }
+    pub fn source_type(&self) -> &str {
+        &self.source_type
+    }
     /// Exact length-framed metadata hash. Not authentication or anonymization.
-    pub fn binding_sha256(&self) -> &str { &self.binding_sha }
-    pub fn argument_nonempty(&self) -> bool { self.argument_nonempty }
+    pub fn binding_sha256(&self) -> &str {
+        &self.binding_sha
+    }
+    pub fn argument_nonempty(&self) -> bool {
+        self.argument_nonempty
+    }
 }
 impl fmt::Debug for WinGetDeclaredSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WinGetDeclaredSource")
-            .field("argument_nonempty",&self.argument_nonempty)
+            .field("argument_nonempty", &self.argument_nonempty)
             .finish_non_exhaustive()
     }
 }
@@ -439,39 +466,84 @@ pub struct WinGetPackageReview {
     command_generated: WinGetReviewEvidence,
 }
 impl WinGetPackageReview {
-    pub fn source(&self) -> &WinGetDeclaredSource { &self.source }
-    pub fn package_identifier(&self) -> &str { &self.id }
-    pub fn declared_version(&self) -> &WinGetDeclaredVersion { &self.version }
-    pub fn declared_channel(&self) -> &WinGetDeclaredChannel { &self.channel }
-    pub fn declared_scope(&self) -> WinGetDeclaredScope { self.scope }
+    pub fn source(&self) -> &WinGetDeclaredSource {
+        &self.source
+    }
+    pub fn package_identifier(&self) -> &str {
+        &self.id
+    }
+    pub fn declared_version(&self) -> &WinGetDeclaredVersion {
+        &self.version
+    }
+    pub fn declared_channel(&self) -> &WinGetDeclaredChannel {
+        &self.channel
+    }
+    pub fn declared_scope(&self) -> WinGetDeclaredScope {
+        self.scope
+    }
     /// Only field presence, never retained or replayed installer arguments.
-    pub fn initial_override_arguments_present(&self) -> bool { self.initial_override_present }
-    pub fn initial_custom_switches_present(&self) -> bool { self.initial_custom_present }
-    pub fn same_id_across_sources_ambiguous(&self) -> bool { self.across_sources_ambiguity }
+    pub fn initial_override_arguments_present(&self) -> bool {
+        self.initial_override_present
+    }
+    pub fn initial_custom_switches_present(&self) -> bool {
+        self.initial_custom_present
+    }
+    pub fn same_id_across_sources_ambiguous(&self) -> bool {
+        self.across_sources_ambiguity
+    }
     /// Exact valid Unicode identifiers are preserved. Full Windows/source
     /// identity equivalence (Unicode normalization/casefold) is not established.
-    pub fn unicode_identity_review_required(&self) -> bool { self.unicode_identity_review_required }
-    pub fn next_review(&self) -> WinGetNextReview { self.next }
-    pub fn source_trust(&self) -> WinGetReviewEvidence { self.source_trust }
-    pub fn version_availability(&self) -> WinGetReviewEvidence { self.version_availability }
-    pub fn target_installation(&self) -> WinGetReviewEvidence { self.target_installation }
-    pub fn offline_package(&self) -> WinGetReviewEvidence { self.offline_package }
-    pub fn installer_digest(&self) -> WinGetReviewEvidence { self.installer_digest }
-    pub fn license_or_activation(&self) -> WinGetReviewEvidence { self.license_or_activation }
-    pub fn credential_store_access(&self) -> WinGetReviewEvidence { self.credential_store_access }
-    pub fn actual_installation(&self) -> WinGetReviewEvidence { self.actual_installation }
-    pub fn binary_transfer(&self) -> WinGetReviewEvidence { self.binary_transfer }
-    pub fn settings_transfer(&self) -> WinGetReviewEvidence { self.settings_transfer }
-    pub fn command_generated(&self) -> WinGetReviewEvidence { self.command_generated }
+    pub fn unicode_identity_review_required(&self) -> bool {
+        self.unicode_identity_review_required
+    }
+    pub fn next_review(&self) -> WinGetNextReview {
+        self.next
+    }
+    pub fn source_trust(&self) -> WinGetReviewEvidence {
+        self.source_trust
+    }
+    pub fn version_availability(&self) -> WinGetReviewEvidence {
+        self.version_availability
+    }
+    pub fn target_installation(&self) -> WinGetReviewEvidence {
+        self.target_installation
+    }
+    pub fn offline_package(&self) -> WinGetReviewEvidence {
+        self.offline_package
+    }
+    pub fn installer_digest(&self) -> WinGetReviewEvidence {
+        self.installer_digest
+    }
+    pub fn license_or_activation(&self) -> WinGetReviewEvidence {
+        self.license_or_activation
+    }
+    pub fn credential_store_access(&self) -> WinGetReviewEvidence {
+        self.credential_store_access
+    }
+    pub fn actual_installation(&self) -> WinGetReviewEvidence {
+        self.actual_installation
+    }
+    pub fn binary_transfer(&self) -> WinGetReviewEvidence {
+        self.binary_transfer
+    }
+    pub fn settings_transfer(&self) -> WinGetReviewEvidence {
+        self.settings_transfer
+    }
+    pub fn command_generated(&self) -> WinGetReviewEvidence {
+        self.command_generated
+    }
 }
 impl fmt::Debug for WinGetPackageReview {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WinGetPackageReview")
-            .field("initial_override_present",&self.initial_override_present)
-            .field("initial_custom_present",&self.initial_custom_present)
-            .field("across_sources_ambiguity",&self.across_sources_ambiguity)
-            .field("unicode_identity_review_required",&self.unicode_identity_review_required)
-            .field("next",&self.next)
+            .field("initial_override_present", &self.initial_override_present)
+            .field("initial_custom_present", &self.initial_custom_present)
+            .field("across_sources_ambiguity", &self.across_sources_ambiguity)
+            .field(
+                "unicode_identity_review_required",
+                &self.unicode_identity_review_required,
+            )
+            .field("next", &self.next)
             .finish_non_exhaustive()
     }
 }
@@ -490,23 +562,39 @@ pub struct WinGetReviewPlan {
     manifest_authentication: WinGetReviewEvidence,
 }
 impl WinGetReviewPlan {
-    pub fn schema(&self) -> WinGetExportSchema { self.schema }
-    pub fn declared_winget_version(&self) -> Option<&str> { self.winget_version.as_deref() }
-    pub fn creation_date_declared(&self) -> bool { self.creation_date_declared }
-    pub fn source_count(&self) -> usize { self.source_count }
-    pub fn rows(&self) -> &[WinGetPackageReview] { &self.rows }
-    pub fn export_coverage(&self) -> WinGetReviewEvidence { self.export_coverage }
-    pub fn warning_declaration(&self) -> WinGetWarningDeclaration { self.warnings }
-    pub fn manifest_authentication(&self) -> WinGetReviewEvidence { self.manifest_authentication }
+    pub fn schema(&self) -> WinGetExportSchema {
+        self.schema
+    }
+    pub fn declared_winget_version(&self) -> Option<&str> {
+        self.winget_version.as_deref()
+    }
+    pub fn creation_date_declared(&self) -> bool {
+        self.creation_date_declared
+    }
+    pub fn source_count(&self) -> usize {
+        self.source_count
+    }
+    pub fn rows(&self) -> &[WinGetPackageReview] {
+        &self.rows
+    }
+    pub fn export_coverage(&self) -> WinGetReviewEvidence {
+        self.export_coverage
+    }
+    pub fn warning_declaration(&self) -> WinGetWarningDeclaration {
+        self.warnings
+    }
+    pub fn manifest_authentication(&self) -> WinGetReviewEvidence {
+        self.manifest_authentication
+    }
 }
 impl fmt::Debug for WinGetReviewPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WinGetReviewPlan")
-            .field("schema",&self.schema)
-            .field("source_count",&self.source_count)
-            .field("candidate_count",&self.rows.len())
-            .field("warnings",&self.warnings)
-            .field("export_coverage",&self.export_coverage)
+            .field("schema", &self.schema)
+            .field("source_count", &self.source_count)
+            .field("candidate_count", &self.rows.len())
+            .field("warnings", &self.warnings)
+            .field("export_coverage", &self.export_coverage)
             .finish_non_exhaustive()
     }
 }
@@ -762,7 +850,9 @@ pub fn review_winget_export_bytes(
                 initial_override_present: override_present,
                 initial_custom_present: custom_present,
                 across_sources_ambiguity: false,
-                unicode_identity_review_required: !source.identifier.is_ascii() || !source.source_type.is_ascii() || !id.is_ascii(),
+                unicode_identity_review_required: !source.identifier.is_ascii()
+                    || !source.source_type.is_ascii()
+                    || !id.is_ascii(),
                 next: WinGetNextReview::PinVersionAndReviewSource,
                 source_trust: WinGetReviewEvidence::NotVerified,
                 version_availability: WinGetReviewEvidence::NotAssessed,
@@ -867,7 +957,11 @@ pub fn review_winget_offline_availability(
     let Some(observed) = observed else {
         return WinGetOfflineNextReview::Unknown;
     };
-    let Some(WinGetTargetReviewContext { target_key, review_epoch: epoch }) = context else {
+    let Some(WinGetTargetReviewContext {
+        target_key,
+        review_epoch: epoch,
+    }) = context
+    else {
         return WinGetOfflineNextReview::Unknown;
     };
     if !safe_token(target_key, 64)
@@ -883,14 +977,17 @@ pub fn review_winget_offline_availability(
         return WinGetOfflineNextReview::StaleOrUnbound;
     }
     match observed.availability {
-        WinGetLocalAvailabilityDeclaration::DeclaredUnavailable => WinGetOfflineNextReview::BlockedOfflinePackageUnavailable,
-        WinGetLocalAvailabilityDeclaration::DeclaredUnverified => WinGetOfflineNextReview::ReviewLocalPackage,
+        WinGetLocalAvailabilityDeclaration::DeclaredUnavailable => {
+            WinGetOfflineNextReview::BlockedOfflinePackageUnavailable
+        }
+        WinGetLocalAvailabilityDeclaration::DeclaredUnverified => {
+            WinGetOfflineNextReview::ReviewLocalPackage
+        }
         WinGetLocalAvailabilityDeclaration::ReviewedLocalAvailabilityDeclared => {
             WinGetOfflineNextReview::UserReinstallAfterSeparateReviewNotPerformed
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -926,8 +1023,14 @@ mod tests {
     }
     fn inspect_plan(input: &str) -> WinGetReviewPlan {
         let p = parse_review(input.as_bytes()).unwrap();
-        assert_eq!(p.export_coverage, WinGetReviewEvidence::ExportOnlyNotComplete);
-        assert_eq!(p.warning_declaration(), WinGetWarningDeclaration::NotProvided);
+        assert_eq!(
+            p.export_coverage,
+            WinGetReviewEvidence::ExportOnlyNotComplete
+        );
+        assert_eq!(
+            p.warning_declaration(),
+            WinGetWarningDeclaration::NotProvided
+        );
         assert_eq!(p.manifest_authentication, WinGetReviewEvidence::NotVerified);
         for row in &p.rows {
             assert_eq!(row.source_trust, WinGetReviewEvidence::NotVerified);
@@ -936,7 +1039,10 @@ mod tests {
             assert_eq!(row.offline_package, WinGetReviewEvidence::NotAssessed);
             assert_eq!(row.installer_digest, WinGetReviewEvidence::NotVerified);
             assert_eq!(row.license_or_activation, WinGetReviewEvidence::NotVerified);
-            assert_eq!(row.credential_store_access, WinGetReviewEvidence::NotPerformed);
+            assert_eq!(
+                row.credential_store_access,
+                WinGetReviewEvidence::NotPerformed
+            );
             assert_eq!(row.actual_installation, WinGetReviewEvidence::NotPerformed);
             assert_eq!(row.binary_transfer, WinGetReviewEvidence::NotPerformed);
             assert_eq!(row.settings_transfer, WinGetReviewEvidence::NotPerformed);
@@ -952,8 +1058,14 @@ mod tests {
     fn error(input: &str, code: WinGetReviewError) {
         assert_eq!(parse_review(input.as_bytes()), Err(code));
     }
-    fn target_context<'a>(target_key: &'a str, review_epoch: &'a str) -> WinGetTargetReviewContext<'a> {
-        WinGetTargetReviewContext { target_key, review_epoch }
+    fn target_context<'a>(
+        target_key: &'a str,
+        review_epoch: &'a str,
+    ) -> WinGetTargetReviewContext<'a> {
+        WinGetTargetReviewContext {
+            target_key,
+            review_epoch,
+        }
     }
     fn observed(row: &WinGetPackageReview) -> WinGetOfflineObservation {
         WinGetOfflineObservation {
@@ -1018,7 +1130,8 @@ mod tests {
 
     #[test]
     fn v1_preview_version_not_in_v1_schema() {
-        let input = v1(&[group(SOURCE_A, r#"{"Id":"Example.App"}"#)]).replace("1.2.3", "1.2.3-preview");
+        let input =
+            v1(&[group(SOURCE_A, r#"{"Id":"Example.App"}"#)]).replace("1.2.3", "1.2.3-preview");
         error(&input, WinGetReviewError::InvalidClientVersion);
     }
 
@@ -1067,7 +1180,10 @@ mod tests {
             p.rows[0].version,
             WinGetDeclaredVersion::ExactDeclaredString("v2026-12 (preview)".into())
         );
-        assert_eq!(p.rows[0].version_availability, WinGetReviewEvidence::NotAssessed);
+        assert_eq!(
+            p.rows[0].version_availability,
+            WinGetReviewEvidence::NotAssessed
+        );
     }
 
     #[test]
@@ -1089,7 +1205,10 @@ mod tests {
         let p = inspect_plan(&input);
         assert!(p.rows[0].initial_override_present);
         assert!(!p.rows[0].initial_custom_present);
-        assert_eq!(p.rows[0].next, WinGetNextReview::ReviewRedactedInstallArguments);
+        assert_eq!(
+            p.rows[0].next,
+            WinGetNextReview::ReviewRedactedInstallArguments
+        );
     }
 
     #[test]
@@ -1158,7 +1277,8 @@ mod tests {
 
     #[test]
     fn duplicate_package_id_same_source_casefold() {
-        let input = pack(r#"{"PackageIdentifier":"Example.App"},{"PackageIdentifier":"example.app"}"#);
+        let input =
+            pack(r#"{"PackageIdentifier":"Example.App"},{"PackageIdentifier":"example.app"}"#);
         error(&input, WinGetReviewError::DuplicatePackage);
     }
 
@@ -1337,8 +1457,14 @@ mod tests {
         let input = v2(&[]);
         let p = inspect_plan(&input);
         assert_eq!((p.source_count, p.rows.len()), (0, 0));
-        assert_eq!(p.export_coverage, WinGetReviewEvidence::ExportOnlyNotComplete);
-        assert_eq!(p.warning_declaration(), WinGetWarningDeclaration::NotProvided);
+        assert_eq!(
+            p.export_coverage,
+            WinGetReviewEvidence::ExportOnlyNotComplete
+        );
+        assert_eq!(
+            p.warning_declaration(),
+            WinGetWarningDeclaration::NotProvided
+        );
     }
 
     #[test]
@@ -1418,7 +1544,11 @@ mod tests {
     fn offline_evidence_absent_not_inferred_from_export() {
         let p = inspect_plan(&current());
         assert_eq!(
-            review_winget_offline_availability(&p.rows[0], Some(target_context("receiver-a", "review-001")), None),
+            review_winget_offline_availability(
+                &p.rows[0],
+                Some(target_context("receiver-a", "review-001")),
+                None
+            ),
             WinGetOfflineNextReview::Unknown
         );
     }
@@ -1430,7 +1560,11 @@ mod tests {
         let mut o = observed(row);
         o.availability = WinGetLocalAvailabilityDeclaration::DeclaredUnavailable;
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::BlockedOfflinePackageUnavailable
         );
     }
@@ -1442,7 +1576,11 @@ mod tests {
         let mut o = observed(row);
         o.availability = WinGetLocalAvailabilityDeclaration::DeclaredUnverified;
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::ReviewLocalPackage
         );
     }
@@ -1453,7 +1591,11 @@ mod tests {
         let row = &p.rows[0];
         let o = observed(row);
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::UserReinstallAfterSeparateReviewNotPerformed
         );
         assert_eq!(row.actual_installation, WinGetReviewEvidence::NotPerformed);
@@ -1466,42 +1608,73 @@ mod tests {
         let row = &p.rows[0];
         let mut o = observed(row);
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-old")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-old")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
-        assert_eq!(review_winget_offline_availability(row, None, Some(&o)), WinGetOfflineNextReview::Unknown);
+        assert_eq!(
+            review_winget_offline_availability(row, None, Some(&o)),
+            WinGetOfflineNextReview::Unknown
+        );
         o.source_sha = "0".repeat(64);
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
         o = observed(row);
         o.version = "2".into();
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
         o = observed(row);
         o.package_id = "example.app".into();
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
 
         o = observed(row);
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-b", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-b", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
         o.channel = WinGetDeclaredChannel::Named("Other".into());
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
         o = observed(row);
         o.scope = WinGetDeclaredScope::User;
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::StaleOrUnbound
         );
     }
@@ -1512,7 +1685,11 @@ mod tests {
         let row = &p.rows[0];
         let o = observed(row);
         assert_eq!(
-            review_winget_offline_availability(row, Some(target_context("receiver-a", "review-001")), Some(&o)),
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
             WinGetOfflineNextReview::SourceOrVersionReviewFirst
         );
         let groups = [
@@ -1577,126 +1754,237 @@ mod tests {
 
     #[test]
     fn authentic_punctuation_package_identifier_preserved() {
-        let input=pack(r#"{"PackageIdentifier":"Synthetic.Editor++","Version":"1.0+rev"}"#);
-        let p=inspect_plan(&input);
-        assert_eq!(p.rows()[0].package_identifier(),"Synthetic.Editor++");
-        assert_eq!(p.rows()[0].declared_version(),&WinGetDeclaredVersion::ExactDeclaredString("1.0+rev".into()));
-        assert_eq!(p.rows()[0].next_review(),WinGetNextReview::VerifySourceVersionAndLocalOfflinePackageBeforeUserReinstall);
+        let input = pack(r#"{"PackageIdentifier":"Synthetic.Editor++","Version":"1.0+rev"}"#);
+        let p = inspect_plan(&input);
+        assert_eq!(p.rows()[0].package_identifier(), "Synthetic.Editor++");
+        assert_eq!(
+            p.rows()[0].declared_version(),
+            &WinGetDeclaredVersion::ExactDeclaredString("1.0+rev".into())
+        );
+        assert_eq!(
+            p.rows()[0].next_review(),
+            WinGetNextReview::VerifySourceVersionAndLocalOfflinePackageBeforeUserReinstall
+        );
     }
 
     #[test]
     fn valid_unicode_package_name_version_channel_exact_review_only() {
-        let detail=SOURCE_A.replace(r#""Name":"synthetic""#,r#""Name":"مصدر تجريبي""#);
-        let input=v2(&[group(&detail,r#"{"PackageIdentifier":"مثال.تطبيق","Version":"إصدار ١٫٢","Channel":"تجريبي","Scope":"user"}"#)]);
-        let p=inspect_plan(&input);let row=&p.rows()[0];
-        assert_eq!(row.package_identifier(),"مثال.تطبيق");
-        assert_eq!(row.source().name(),"مصدر تجريبي");
-        assert_eq!(row.declared_version(),&WinGetDeclaredVersion::ExactDeclaredString("إصدار ١٫٢".into()));
-        assert_eq!(row.declared_channel(),&WinGetDeclaredChannel::Named("تجريبي".into()));
-        assert_eq!(row.declared_scope(),WinGetDeclaredScope::User);
+        let detail = SOURCE_A.replace(r#""Name":"synthetic""#, r#""Name":"مصدر تجريبي""#);
+        let input = v2(&[group(
+            &detail,
+            r#"{"PackageIdentifier":"مثال.تطبيق","Version":"إصدار ١٫٢","Channel":"تجريبي","Scope":"user"}"#,
+        )]);
+        let p = inspect_plan(&input);
+        let row = &p.rows()[0];
+        assert_eq!(row.package_identifier(), "مثال.تطبيق");
+        assert_eq!(row.source().name(), "مصدر تجريبي");
+        assert_eq!(
+            row.declared_version(),
+            &WinGetDeclaredVersion::ExactDeclaredString("إصدار ١٫٢".into())
+        );
+        assert_eq!(
+            row.declared_channel(),
+            &WinGetDeclaredChannel::Named("تجريبي".into())
+        );
+        assert_eq!(row.declared_scope(), WinGetDeclaredScope::User);
         assert!(row.unicode_identity_review_required());
-        assert_eq!(row.next_review(),WinGetNextReview::ReviewUnicodeIdentityBeforeReinstall);
-        let mut o=observed(row); o.version="إصدار ١٫٢".into();
-        assert_eq!(review_winget_offline_availability(row,Some(target_context("receiver-a", "review-001")),Some(&o)),WinGetOfflineNextReview::ReviewUnicodeIdentityFirst);
+        assert_eq!(
+            row.next_review(),
+            WinGetNextReview::ReviewUnicodeIdentityBeforeReinstall
+        );
+        let mut o = observed(row);
+        o.version = "إصدار ١٫٢".into();
+        assert_eq!(
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&o)
+            ),
+            WinGetOfflineNextReview::ReviewUnicodeIdentityFirst
+        );
     }
 
     #[test]
     fn unicode_case_variant_package_rejected_without_normalization() {
-        let input=pack(r#"{"PackageIdentifier":"Éxample.应用"},{"PackageIdentifier":"éxample.应用"}"#);
-        error(&input,WinGetReviewError::DuplicatePackage);
+        let input =
+            pack(r#"{"PackageIdentifier":"Éxample.应用"},{"PackageIdentifier":"éxample.应用"}"#);
+        error(&input, WinGetReviewError::DuplicatePackage);
     }
 
     #[test]
     fn unicode_canonical_equivalence_not_assumed_or_promoted() {
-        let input=pack(r#"{"PackageIdentifier":"Café.App","Version":"1"},{"PackageIdentifier":"Cafe\u0301.App","Version":"1"}"#);
-        let p=inspect_plan(&input);
-        assert_eq!(p.rows().len(),2);
-        assert_ne!(p.rows()[0].package_identifier(),p.rows()[1].package_identifier());
+        let input = pack(
+            r#"{"PackageIdentifier":"Café.App","Version":"1"},{"PackageIdentifier":"Cafe\u0301.App","Version":"1"}"#,
+        );
+        let p = inspect_plan(&input);
+        assert_eq!(p.rows().len(), 2);
+        assert_ne!(
+            p.rows()[0].package_identifier(),
+            p.rows()[1].package_identifier()
+        );
         for row in p.rows() {
             assert!(row.unicode_identity_review_required());
-            assert_eq!(row.next_review(),WinGetNextReview::ReviewUnicodeIdentityBeforeReinstall);
+            assert_eq!(
+                row.next_review(),
+                WinGetNextReview::ReviewUnicodeIdentityBeforeReinstall
+            );
         }
     }
 
     #[test]
     fn hidden_directional_metadata_refused_without_sanitizing() {
-        let p=pack(r#"{"PackageIdentifier":"Example.\u202eApp"}"#);
-        error(&p,WinGetReviewError::InvalidPackageId);
-        let p=pack(r#"{"PackageIdentifier":"Example.App","Version":"1\u200b.2"}"#);
-        error(&p,WinGetReviewError::InvalidVersion);
-        let detail=SOURCE_A.replace(r#""Name":"synthetic""#,r#""Name":"مصدر\u2067مخفي""#);
-        let p=v2(&[group(&detail,r#"{"PackageIdentifier":"Example.App"}"#)]);
-        error(&p,WinGetReviewError::InvalidSourceDeclaration);
+        let p = pack(r#"{"PackageIdentifier":"Example.\u202eApp"}"#);
+        error(&p, WinGetReviewError::InvalidPackageId);
+        let p = pack(r#"{"PackageIdentifier":"Example.App","Version":"1\u200b.2"}"#);
+        error(&p, WinGetReviewError::InvalidVersion);
+        let detail = SOURCE_A.replace(r#""Name":"synthetic""#, r#""Name":"مصدر\u2067مخفي""#);
+        let p = v2(&[group(&detail, r#"{"PackageIdentifier":"Example.App"}"#)]);
+        error(&p, WinGetReviewError::InvalidSourceDeclaration);
     }
 
     #[test]
     fn empty_source_argument_is_declared_not_a_trusted_source() {
-        let detail=SOURCE_A.replace("https://example.invalid/OWNED_SYNTHETIC_SOURCE_MARKER","");
-        let p=inspect_plan(&v2(&[group(&detail,r#"{"PackageIdentifier":"Example.App","Version":"1"}"#)]));
+        let detail = SOURCE_A.replace("https://example.invalid/OWNED_SYNTHETIC_SOURCE_MARKER", "");
+        let p = inspect_plan(&v2(&[group(
+            &detail,
+            r#"{"PackageIdentifier":"Example.App","Version":"1"}"#,
+        )]));
         assert!(!p.rows()[0].source().argument_nonempty());
-        assert_eq!(p.rows()[0].source_trust(),WinGetReviewEvidence::NotVerified);
-        let q=inspect_plan(&current());
+        assert_eq!(
+            p.rows()[0].source_trust(),
+            WinGetReviewEvidence::NotVerified
+        );
+        let q = inspect_plan(&current());
         assert!(q.rows()[0].source().argument_nonempty());
-        assert_ne!(p.rows()[0].source().binding_sha256(),q.rows()[0].source().binding_sha256());
+        assert_ne!(
+            p.rows()[0].source().binding_sha256(),
+            q.rows()[0].source().binding_sha256()
+        );
     }
 
     #[test]
     fn unicode_source_identity_preserved_and_offline_review_held() {
-        let detail=SOURCE_A.replace("Synthetic.Source","مصدر.تجريبي");
-        let p=inspect_plan(&v2(&[group(&detail,r#"{"PackageIdentifier":"Example.App","Version":"1.2.3"}"#)]));
-        let row=&p.rows()[0];assert_eq!(row.source().identifier(),"مصدر.تجريبي");
+        let detail = SOURCE_A.replace("Synthetic.Source", "مصدر.تجريبي");
+        let p = inspect_plan(&v2(&[group(
+            &detail,
+            r#"{"PackageIdentifier":"Example.App","Version":"1.2.3"}"#,
+        )]));
+        let row = &p.rows()[0];
+        assert_eq!(row.source().identifier(), "مصدر.تجريبي");
         assert!(row.unicode_identity_review_required());
-        assert_eq!(review_winget_offline_availability(row,Some(target_context("receiver-a", "review-001")),Some(&observed(row))),WinGetOfflineNextReview::ReviewUnicodeIdentityFirst);
+        assert_eq!(
+            review_winget_offline_availability(
+                row,
+                Some(target_context("receiver-a", "review-001")),
+                Some(&observed(row))
+            ),
+            WinGetOfflineNextReview::ReviewUnicodeIdentityFirst
+        );
     }
 
     #[test]
     fn source_argument_opaque_unicode_and_escape_never_debugged() {
-        let detail=SOURCE_A.replace("OWNED_SYNTHETIC_SOURCE_MARKER",r#"SYNTHETIC-ARG-\u0633\nhidden"#);
-        let p=inspect_plan(&v2(&[group(&detail,r#"{"PackageIdentifier":"Example.App"}"#)]));
-        for rendered in [format!("{p:?}"),format!("{:?}",p.rows()[0]),format!("{:?}",p.rows()[0].source())] {
-            assert!(!rendered.contains("SYNTHETIC-ARG"));assert!(!rendered.contains("hidden"));
+        let detail = SOURCE_A.replace(
+            "OWNED_SYNTHETIC_SOURCE_MARKER",
+            r#"SYNTHETIC-ARG-\u0633\nhidden"#,
+        );
+        let p = inspect_plan(&v2(&[group(
+            &detail,
+            r#"{"PackageIdentifier":"Example.App"}"#,
+        )]));
+        for rendered in [
+            format!("{p:?}"),
+            format!("{:?}", p.rows()[0]),
+            format!("{:?}", p.rows()[0].source()),
+        ] {
+            assert!(!rendered.contains("SYNTHETIC-ARG"));
+            assert!(!rendered.contains("hidden"));
         }
     }
 
     #[test]
     fn warning_declarations_unknown_zero_and_nonzero_never_complete() {
-        let input=current();
-        let zero=WinGetWarningDeclaration::CallerDeclared{warning_count:Some(0),unmatched_application_count:Some(0)};
-        let several=WinGetWarningDeclaration::CallerDeclared{warning_count:Some(3),unmatched_application_count:Some(2)};
-        let unknown=WinGetWarningDeclaration::CallerDeclared{warning_count:None,unmatched_application_count:None};
-        for declaration in [WinGetWarningDeclaration::NotProvided,zero,several,unknown] {
-            let p=review_winget_export_bytes(input.as_bytes(),declaration).unwrap();
-            assert_eq!(p.warning_declaration(),declaration);
-            assert_eq!(p.export_coverage(),WinGetReviewEvidence::ExportOnlyNotComplete);
-            assert_eq!(p.manifest_authentication(),WinGetReviewEvidence::NotVerified);
+        let input = current();
+        let zero = WinGetWarningDeclaration::CallerDeclared {
+            warning_count: Some(0),
+            unmatched_application_count: Some(0),
+        };
+        let several = WinGetWarningDeclaration::CallerDeclared {
+            warning_count: Some(3),
+            unmatched_application_count: Some(2),
+        };
+        let unknown = WinGetWarningDeclaration::CallerDeclared {
+            warning_count: None,
+            unmatched_application_count: None,
+        };
+        for declaration in [
+            WinGetWarningDeclaration::NotProvided,
+            zero,
+            several,
+            unknown,
+        ] {
+            let p = review_winget_export_bytes(input.as_bytes(), declaration).unwrap();
+            assert_eq!(p.warning_declaration(), declaration);
+            assert_eq!(
+                p.export_coverage(),
+                WinGetReviewEvidence::ExportOnlyNotComplete
+            );
+            assert_eq!(
+                p.manifest_authentication(),
+                WinGetReviewEvidence::NotVerified
+            );
         }
     }
 
     #[test]
     fn public_review_reexport_preserves_input_and_redacts_debug() {
-        use crate::{review_winget_export_bytes as public_review, WinGetReviewPlan as PublicPlan,
-            WinGetWarningDeclaration as PublicWarnings, MAX_WINGET_EXPORT_REVIEW_BYTES};
+        use crate::{
+            review_winget_export_bytes as public_review, WinGetReviewPlan as PublicPlan,
+            WinGetWarningDeclaration as PublicWarnings, MAX_WINGET_EXPORT_REVIEW_BYTES,
+        };
         let input=pack(r#"{"PackageIdentifier":"PrivateSyntheticApp","Version":"PrivateVersion","Channel":"PrivateChannel","InitialOverrideArguments":"SYNTHETIC_OVERRIDE_DO_NOT_REPLAY"}"#).into_bytes();
-        let before=input.clone();
-        let p:PublicPlan=public_review(&input,PublicWarnings::NotProvided).unwrap();
-        assert_eq!(input,before);
-        assert_eq!(MAX_WINGET_EXPORT_REVIEW_BYTES,256*1024);
-        let row=&p.rows()[0];
-        assert_eq!(row.package_identifier(),"PrivateSyntheticApp");
-        assert_eq!(row.declared_version(),&WinGetDeclaredVersion::ExactDeclaredString("PrivateVersion".into()));
-        assert_eq!(row.declared_channel(),&WinGetDeclaredChannel::Named("PrivateChannel".into()));
+        let before = input.clone();
+        let p: PublicPlan = public_review(&input, PublicWarnings::NotProvided).unwrap();
+        assert_eq!(input, before);
+        assert_eq!(MAX_WINGET_EXPORT_REVIEW_BYTES, 256 * 1024);
+        let row = &p.rows()[0];
+        assert_eq!(row.package_identifier(), "PrivateSyntheticApp");
+        assert_eq!(
+            row.declared_version(),
+            &WinGetDeclaredVersion::ExactDeclaredString("PrivateVersion".into())
+        );
+        assert_eq!(
+            row.declared_channel(),
+            &WinGetDeclaredChannel::Named("PrivateChannel".into())
+        );
         assert!(row.initial_override_arguments_present());
-        for debug in [format!("{p:?}"),format!("{row:?}"),format!("{:?}",row.declared_version()),format!("{:?}",row.declared_channel())] {
-            for private in ["PrivateSyntheticApp","PrivateVersion","PrivateChannel","SYNTHETIC_OVERRIDE_DO_NOT_REPLAY","OWNED_SYNTHETIC_SOURCE_MARKER"] {
+        for debug in [
+            format!("{p:?}"),
+            format!("{row:?}"),
+            format!("{:?}", row.declared_version()),
+            format!("{:?}", row.declared_channel()),
+        ] {
+            for private in [
+                "PrivateSyntheticApp",
+                "PrivateVersion",
+                "PrivateChannel",
+                "SYNTHETIC_OVERRIDE_DO_NOT_REPLAY",
+                "OWNED_SYNTHETIC_SOURCE_MARKER",
+            ] {
                 assert!(!debug.contains(private));
             }
         }
-        assert_eq!(row.command_generated(),WinGetReviewEvidence::NotPerformed);
+        assert_eq!(row.command_generated(), WinGetReviewEvidence::NotPerformed);
     }
 
     #[test]
     fn rfc3339_lowercase_t_z_allowed_but_no_freshness_claim() {
-        let input=current().replace("2026-01-01T12:00:00Z","2026-01-01t12:00:00z");
-        let p=inspect_plan(&input);assert!(p.creation_date_declared());assert_eq!(p.manifest_authentication(),WinGetReviewEvidence::NotVerified);
+        let input = current().replace("2026-01-01T12:00:00Z", "2026-01-01t12:00:00z");
+        let p = inspect_plan(&input);
+        assert!(p.creation_date_declared());
+        assert_eq!(
+            p.manifest_authentication(),
+            WinGetReviewEvidence::NotVerified
+        );
     }
 }
