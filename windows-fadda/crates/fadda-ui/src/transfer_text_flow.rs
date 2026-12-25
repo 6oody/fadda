@@ -91,6 +91,15 @@ pub enum TransferTextRole {
     TreeOrderedPath,
     TreeShareKnown,
     TreeShareUnknown,
+    DuplicateTitle,
+    DuplicateScope,
+    DuplicateStatus,
+    DuplicateInputOrdinal,
+    DuplicatePath,
+    DuplicateOrderedPath,
+    DuplicateGroupTitle,
+    DuplicateLogicalBytes,
+    DuplicateAction,
     ArchiveFidelityNote,
     ArchivePrivacyWarning,
     ArchivePathLabel,
@@ -217,6 +226,13 @@ impl TransferTextRole {
             }
             TreeShareKnown => (12.0, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
             TreeShareUnknown => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            DuplicateTitle => (14.5,0.8,TextWeight::Bold,true,TextAlign::Right),
+            DuplicateScope | DuplicateStatus => (12.0,1.0,TextWeight::Regular,true,TextAlign::Right),
+            DuplicateInputOrdinal => (12.5,1.0,TextWeight::Bold,false,TextAlign::Center),
+            DuplicatePath | DuplicateOrderedPath => (11.5,1.0,TextWeight::Regular,false,TextAlign::Left),
+            DuplicateGroupTitle => (13.0,1.0,TextWeight::SemiBold,true,TextAlign::Right),
+            DuplicateLogicalBytes => (12.0,1.0,TextWeight::SemiBold,false,TextAlign::Left),
+            DuplicateAction => (13.0,1.0,TextWeight::SemiBold,true,TextAlign::Center),
             ArchiveFidelityNote => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ArchivePrivacyWarning | ArchivePathLabel => {
                 (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right)
@@ -278,6 +294,40 @@ pub(crate) fn indexed_logical_share_display(
         }
     };
     (label, Some(row_bytes as f64 / total as f64))
+}
+
+/// Structural UI projection check against exact current input ordinals.
+/// This cannot establish file identity, contents, match authenticity, or
+/// any retention/deletion authority. It rejects malformed or mismatched
+/// evidence before showing group associations, alongside request-id gating
+/// already enforced by DuplicateReviewState.
+pub(crate) fn duplicate_result_matches_inputs(path_count:usize,result:&crate::duplicate_review::DuplicateReview)->bool{
+    use crate::duplicate_review::MAX_PICKED_FILES;
+    if !(2..=MAX_PICKED_FILES).contains(&path_count){return false;}
+    if result.accepted_inputs.checked_add(result.rejected.len())!=Some(path_count){return false;}
+    let Some(excluded)=result.below_minimum.checked_add(result.above_maximum)else{return false;};
+    let Some(eligible)=result.accepted_inputs.checked_sub(excluded)else{return false;};
+    let mut ordinals=std::collections::BTreeSet::new();
+    for rejected in &result.rejected{
+        if !(1..=path_count).contains(&rejected.input_number)||!ordinals.insert(rejected.input_number){
+            return false;
+        }
+    }
+    let mut members=0usize;
+    for group in &result.groups{
+        // Existing verifier only groups within its documented size bounds;
+        // a match needs at least two distinct admissible input ordinals.
+        if group.input_numbers.len()<2
+            || !(1_048_576..=fadda_core::DUPLICATE_MAX_FILE_BYTES).contains(&group.logical_bytes_per_file){
+            return false;
+        }
+        for &number in &group.input_numbers{
+            if !(1..=path_count).contains(&number)||!ordinals.insert(number){return false;}
+        }
+        let Some(next)=members.checked_add(group.input_numbers.len())else{return false;};
+        members=next;
+    }
+    members.checked_add(result.unverified).is_some_and(|accounted|accounted<=eligible)
 }
 
 /// Preserve logical path component order visually as separate paragraphs.
@@ -664,6 +714,64 @@ mod tests {
             row(RescuePathLabel, "مسار الحفظ المقصود:"),
             row(RescueTargetPath, RESCUE_TARGET),
         ]
+    }
+
+    #[test]
+    fn duplicate_review_ordinals_and_coverage_fail_closed_on_mismatched_result(){
+        use crate::duplicate_review::{DuplicateReview,MatchGroup,RejectedInput};
+        let valid=DuplicateReview{
+            groups:vec![MatchGroup{input_numbers:vec![1,3],logical_bytes_per_file:1_234_567}],
+            rejected:vec![RejectedInput{input_number:2,reason:"synthetic".into()}],
+            accepted_inputs:3,below_minimum:1,above_maximum:0,unverified:0,limit_reached:false,
+        };
+        assert!(duplicate_result_matches_inputs(4,&valid));
+        assert!(!duplicate_result_matches_inputs(3,&valid));
+        assert!(!duplicate_result_matches_inputs(17,&valid));
+        for ordinals in[vec![],vec![1],vec![1,1],vec![1,2],vec![0,3],vec![1,5]]{
+            let mut bad=valid.clone();bad.groups[0].input_numbers=ordinals;
+            assert!(!duplicate_result_matches_inputs(4,&bad));
+        }
+        for bytes in[0,1_048_575,fadda_core::DUPLICATE_MAX_FILE_BYTES+1]{
+            let mut bad=valid.clone();bad.groups[0].logical_bytes_per_file=bytes;
+            assert!(!duplicate_result_matches_inputs(4,&bad));
+        }
+        let mut bad=valid.clone();bad.groups.push(MatchGroup{input_numbers:vec![3,4],logical_bytes_per_file:1_234_567});
+        assert!(!duplicate_result_matches_inputs(4,&bad));
+        let mut bad=valid.clone();bad.rejected.push(bad.rejected[0].clone());bad.accepted_inputs=2;
+        assert!(!duplicate_result_matches_inputs(4,&bad));
+        let mut bad=valid.clone();bad.rejected[0].input_number=5;
+        assert!(!duplicate_result_matches_inputs(4,&bad));
+        let mut bad=valid.clone();bad.below_minimum=usize::MAX;bad.above_maximum=1;
+        assert!(!duplicate_result_matches_inputs(4,&bad));
+        let mut bad=valid.clone();bad.below_minimum=2;
+        assert!(!duplicate_result_matches_inputs(4,&bad));
+        let mut bad=valid.clone();bad.unverified=1;
+        assert!(!duplicate_result_matches_inputs(4,&bad));
+        let none=DuplicateReview{accepted_inputs:3,rejected:valid.rejected.clone(),below_minimum:1,unverified:1,limit_reached:true,..Default::default()};
+        assert!(duplicate_result_matches_inputs(4,&none));
+        let all=DuplicateReview{rejected:(1..=2).map(|input_number|RejectedInput{input_number,reason:"synthetic".into()}).collect(),..Default::default()};
+        assert!(duplicate_result_matches_inputs(2,&all));
+    }
+
+    #[test]
+    fn duplicate_role_sizes_keep_exact_ordinals_paths_bytes_separate_from_scope(){
+        for(i,percent)in[100.0,150.0,225.0,100.0].into_iter().enumerate(){
+            let scale=TextScale::from_percent(percent).unwrap();
+            for(role,expected,rtl,weight,align)in[
+                (DuplicateTitle,[145,203,290,145],true,TextWeight::Bold,TextAlign::Right),
+                (DuplicateScope,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
+                (DuplicateStatus,[120,180,270,120],true,TextWeight::Regular,TextAlign::Right),
+                (DuplicateInputOrdinal,[125,188,281,125],false,TextWeight::Bold,TextAlign::Center),
+                (DuplicatePath,[115,173,259,115],false,TextWeight::Regular,TextAlign::Left),
+                (DuplicateOrderedPath,[115,173,259,115],false,TextWeight::Regular,TextAlign::Left),
+                (DuplicateGroupTitle,[130,195,293,130],true,TextWeight::SemiBold,TextAlign::Right),
+                (DuplicateLogicalBytes,[120,180,270,120],false,TextWeight::SemiBold,TextAlign::Left),
+                (DuplicateAction,[130,195,293,130],true,TextWeight::SemiBold,TextAlign::Center),
+            ]{
+                let style=role.style(scale);
+                assert_eq!((style.size_tenths,style.rtl,style.weight,style.align,style.full_wrap),(expected[i],rtl,weight,align,true));
+            }
+        }
     }
 
     #[test]

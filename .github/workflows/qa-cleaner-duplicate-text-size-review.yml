@@ -1,0 +1,143 @@
+name: QA measured Cleaner Duplicate Review (headless)
+
+on:
+  push:
+    branches:
+      - "dot/fadda-cleaner-duplicate-text-size-review-20261225"
+
+permissions:
+  contents: read
+
+jobs:
+  transfer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+      - name: Verify native Windows toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = rustc -vV
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+      - name: Execute eighteen pure measured roles and share/path tests
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc transfer_text_flow::tests::
+      - name: Execute twenty-five actual scene and native adapter fixtures
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::transfer_text_dwrite_qa:: -- --nocapture
+      - name: Execute enlarged Duplicate Review guarded host lifecycle
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::tests::enlarged_duplicate_host_explicit_picker_and_verify_bind_current_request_without_worker -- --exact --nocapture
+      - name: Exercise original duplicate review state, layout and modal focus fixtures
+        shell: pwsh
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc duplicate_review::tests::
+          if ($LASTEXITCODE -ne 0) { throw 'Duplicate review state gate failed' }
+          $tests = @(
+            'layout::tests::revealing_duplicate_entry_keeps_the_subtab_and_picker_visible',
+            'layout::tests::explicit_duplicate_tab_reports_main_data_only_and_never_exposes_cleanup',
+            'win_d2d::tests::duplicate_dialog_return_restores_only_eligible_keyboard_origin',
+            'win_d2d::tests::synthetic_duplicate_copy_fits_at_small_client_size'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact
+            if ($LASTEXITCODE -ne 0) { throw "Existing duplicate regression failed: $test" }
+          }
+      - name: Execute enlarged Smart and Tree local-only host gate
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::tests::enlarged_smart_local_selection_and_tree_snapshot_never_dispatch_worker_or_quarantine -- --exact --nocapture
+      - name: Execute enlarged Cleaner frozen selection and explicit-only scan gates
+        shell: pwsh
+        run: |
+          $tests = @(
+            'win_d2d::tests::enlarged_cleaner_host_safe_selection_crosses_pages_into_frozen_review_without_cleanup',
+            'win_d2d::tests::enlarged_cleaner_stale_or_failed_frame_refuses_actions_and_explicit_scan_is_inert'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Cleaner host gate failed: $test" }
+          }
+      - name: Execute enlarged Overview explicit-only focus and stale stop gates
+        shell: pwsh
+        run: |
+          $tests = @(
+            'win_d2d::tests::enlarged_overview_host_navigation_focus_scroll_and_synthetic_completion_remain_read_only',
+            'win_d2d::tests::enlarged_overview_stale_or_failed_frame_refuses_starts_but_safe_stop_remains'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Overview host gate failed: $test" }
+          }
+      - name: Execute enlarged Home navigation-only focus and stale-frame host gates
+        shell: pwsh
+        run: |
+          $tests = @(
+            'win_d2d::tests::enlarged_home_host_keyboard_reflows_all_goals_with_no_worker_dispatch',
+            'win_d2d::tests::enlarged_home_host_stale_and_failed_draw_do_not_dispatch_goals_or_disclosure'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Enlarged Home host gate failed: $test" }
+          }
+      - name: Execute independent rail and Home focus host gate
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::tests::shared_sidebar_host_scroll_keeps_home_focus_stale_hits_and_content_scroll_separate -- --exact --nocapture
+      - name: Execute sensitive hold and stale frame host gate
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::tests::enlarged_informational_transfer_routes_keep_secret_and_receiver_actions_held -- --exact --nocapture
+      - name: Verify selected baseline and frame invariants
+        shell: pwsh
+        run: |
+          $tests = @(
+            'win_d2d::tests::measured_restore_requires_current_frame_and_never_gains_keyboard_write',
+            'win_d2d::tests::injected_text_size_host_scene_publication_and_stale_hit_retirement',
+            'layout::tests::smart_observation_only_result_explains_why_there_is_no_quarantine_action',
+            'layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls',
+            'layout::tests::smart_zero_move_error_replaces_old_named_results_with_rescan_guidance',
+            'layout::tests::cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage',
+            'layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy',
+            'layout::tests::cleaner_tree_discloses_display_cap_without_faking_unavailable_counts',
+            'layout::tests::compact_cleaner_rescan_names_selected_drive_after_its_row_scrolls_away',
+            'layout::tests::compact_safe_confirm_focus_mark_contrasts_after_cancel_in_both_themes',
+            'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls',
+            'layout::tests::cleaner_drive_badge_distinguishes_known_zero_from_unavailable_capacity',
+            'layout::tests::cleaner_surfaces_summary_notices_and_undo_only_when_quarantine_exists',
+            'state::tests::safe_preview_only_contains_explicit_rows_across_pages',
+            'layout::tests::overview_scope_replacement_clamps_visual_and_pointer_geometry_in_one_frame',
+            'layout::tests::overview_restores_chooser_or_enabled_start_without_activating_it',
+            'layout::tests::overview_user_actions_reveal_profile_controls_and_first_status',
+            'layout::tests::overview_followed_advisory_reveals_only_the_first_result_at_compact_size',
+            'layout::tests::overview_guides_an_independent_read_only_profile_review_at_minimum_size',
+            'layout::tests::drive_overview_has_no_cleaning_or_elevation_affordance',
+            'layout::tests::native_home_first_frame_has_only_arabic_navigation_goals',
+            'layout::tests::compact_home_more_names_tasks_without_hiding_recovery_or_archive',
+            'layout::tests::expanded_home_reaches_every_goal_by_keyboard_without_activating_hidden_items',
+            'layout::tests::neutral_shell_matches_home_without_moving_sidebar_hits_or_feature_colors',
+            'layout::tests::sidebar_tabs_never_overlap_each_other',
+            'layout::tests::compact_archive_explains_file_fidelity_before_create',
+            'layout::tests::rescue_copy_requires_displayed_g_and_a_current_different_source',
+            'layout::tests::compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately',
+            'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives',
+            'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line',
+            'win_d2d::tests::compact_data_rescue_source_title_fits_one_untrimmed_rtl_line',
+            'win_d2d::tests::compact_archive_restore_actual_destination_and_unread_output_caveat_fit'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact
+            if ($LASTEXITCODE -ne 0) { throw "Existing synthetic regression failed: $test" }
+          }
+      - name: Compile-check native CLI without running it
+        run: cargo check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+      - name: Verify modified Rust source formatting
+        run: rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs crates/fadda-ui/src/win_d2d.rs crates/fadda-ui/src/transfer_text_flow.rs
