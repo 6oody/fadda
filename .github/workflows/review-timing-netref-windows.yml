@@ -1,0 +1,38 @@
+name: Fadda isolated native UI diagnostic tests
+
+on:
+  push:
+    branches:
+      - dot/fadda-review-timing-netref-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  ui-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run named inert timing tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(
+            'win_d2d::tests::first_review_timing_private_trace_boundaries',
+            'win_d2d::tests::first_review_timing_native_duplicate_association'
+          )
+          foreach ($name in $tests) {
+            & cargo test --locked -p fadda-ui --lib $name -- --exact --nocapture 2>&1 | Tee-Object -Variable captured
+            if ($LASTEXITCODE -ne 0) { throw "Test failed: $name" }
+            $report = $captured | Out-String
+            if ($report -notmatch '(?m)^running 1 test\s*$' -or $report -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) {
+              throw "Missing one named passing test: $name"
+            }
+          }

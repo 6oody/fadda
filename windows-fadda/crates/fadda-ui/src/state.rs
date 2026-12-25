@@ -759,20 +759,26 @@ where
 pub(crate) struct DesktopWorkerMessage {
     pub(crate) event: WorkerEvent,
     pub(crate) archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+    pub(crate) analyze_ready_at: Option<std::time::Instant>,
 }
 
 #[cfg(windows)]
 pub(crate) fn spawn_desktop_worker<F>(
     backend: Box<dyn DesktopGuiBackend>,
+    capture_review_timing: bool,
     notify_ui: F,
 ) -> (Sender<WorkerCmd>, Receiver<DesktopWorkerMessage>)
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, true, |event, archive_written_prefix| {
+    spawn_worker_with(backend, notify_ui, true, move |event, archive_written_prefix| {
+        let analyze_ready_at = (capture_review_timing
+            && matches!(&event, WorkerEvent::Analyzed { .. }))
+            .then(std::time::Instant::now);
         DesktopWorkerMessage {
             event,
             archive_written_prefix,
+            analyze_ready_at,
         }
     })
 }

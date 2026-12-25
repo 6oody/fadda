@@ -875,6 +875,103 @@ unsafe fn draw_vector_icon(
 #[cfg(test)]
 type MockUndeletePicker = fn(&mut WindowHost) -> Result<Option<PathBuf>, std::io::ErrorKind>;
 
+// Private, opt-in timing evidence only. It records no file paths, no drive names,
+// and does not assert completeness or permission to remove a recommendation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewTraceStatus {
+    Pending,
+    QueueFailed,
+    ReturnedRows,
+    ReturnedEmpty,
+    Rejected,
+    WorkerDisconnected,
+    RepeatedAcceptedResult,
+}
+
+struct ReviewTiming {
+    // Correlation stays within WindowHost and is not exported.
+    scan_id: u64,
+    origin: std::time::Instant,
+    ready_ns: Option<u128>,
+    accepted_ns: Option<u128>,
+    first_selectable_draw_ns: Option<u128>,
+    last_observed_ns: Option<u128>,
+    clock_valid: bool,
+    retired_for_rescan: bool,
+    status: ReviewTraceStatus,
+}
+
+impl ReviewTiming {
+    fn new(scan_id: u64, origin: std::time::Instant, enqueued: bool) -> Self {
+        Self {
+            scan_id,
+            origin,
+            ready_ns: None,
+            accepted_ns: None,
+            first_selectable_draw_ns: None,
+            last_observed_ns: None,
+            clock_valid: true,
+            retired_for_rescan: false,
+            status: if enqueued { ReviewTraceStatus::Pending } else { ReviewTraceStatus::QueueFailed },
+        }
+    }
+
+    fn observe(&mut self, now: std::time::Instant) -> Option<u128> {
+        if !self.clock_valid {
+            return None;
+        }
+        let elapsed = now.checked_duration_since(self.origin).map(|d| d.as_nanos());
+        let Some(ns) = elapsed else {
+            self.clock_valid = false;
+            return None;
+        };
+        if self.last_observed_ns.is_some_and(|last| ns < last) {
+            self.clock_valid = false;
+            return None;
+        }
+        self.last_observed_ns = Some(ns);
+        Some(ns)
+    }
+
+    fn returned(
+        &mut self,
+        ready_at: Option<std::time::Instant>,
+        accepted: bool,
+        has_rows: bool,
+        observed_at: std::time::Instant,
+    ) {
+        if self.status != ReviewTraceStatus::Pending {
+            // A result was admitted after the diagnostic already left Pending.
+            // Do not retain timings from a different accepted projection.
+            if accepted {
+                self.status = ReviewTraceStatus::RepeatedAcceptedResult;
+                self.ready_ns = None;
+                self.accepted_ns = None;
+                self.first_selectable_draw_ns = None;
+                self.last_observed_ns = None;
+            }
+            return;
+        }
+        self.ready_ns = ready_at.and_then(|t| self.observe(t));
+        if accepted {
+            self.accepted_ns = self.observe(observed_at);
+            self.status = if has_rows {
+                ReviewTraceStatus::ReturnedRows
+            } else {
+                ReviewTraceStatus::ReturnedEmpty
+            };
+        } else {
+            self.status = ReviewTraceStatus::Rejected;
+        }
+    }
+
+    fn selectable_draw(&mut self, now: std::time::Instant) {
+        if self.status == ReviewTraceStatus::ReturnedRows && self.first_selectable_draw_ns.is_none() {
+            self.first_selectable_draw_ns = self.observe(now);
+        }
+    }
+}
+
 struct WindowHost {
     hwnd: HWND,
     dpi: u32,
@@ -883,6 +980,9 @@ struct WindowHost {
     state: AppState,
     cmd_tx: Sender<WorkerCmd>,
     evt_rx: Receiver<DesktopWorkerMessage>,
+    capture_review_timing: bool,
+    review_timing: Option<ReviewTiming>,
+    prior_review_timing: Option<ReviewTiming>,
     d2d: D2dResources,
     render_target: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
@@ -1003,12 +1103,39 @@ impl WindowHost {
                 }
 
                 let mut recreate = false;
+                let mut draw_ok = false;
                 if let (Some(rt), Some(brush)) = (&self.render_target, &self.brush) {
                     rt.BeginDraw();
                     self.d2d.render_scene(rt, brush, &scene);
-                    if let Err(err) = rt.EndDraw(None, None) {
-                        if err.code() == D2DERR_RECREATE_TARGET {
-                            recreate = true;
+                    match rt.EndDraw(None, None) {
+                        Ok(()) => draw_ok = true,
+                        Err(err) => {
+                            if err.code() == D2DERR_RECREATE_TARGET {
+                                recreate = true;
+                            }
+                        }
+                    }
+                }
+                if draw_ok && self.state.tab == ActiveTab::Cleaner
+                    && self.state.cleaner_subtab == CleanerSubTab::Safe
+                    && !self.state.cleaner_busy && self.state.pending_clean.is_none()
+                {
+                    if let Some(timing) = self.review_timing.as_mut() {
+                        if timing.status == ReviewTraceStatus::ReturnedRows
+                            && timing.first_selectable_draw_ns.is_none()
+                            && self.state.completed_clean_scan == Some(timing.scan_id)
+                            && scene.hits.iter().any(|hit| {
+                                let UiAction::ToggleSafeItem(idx) = &hit.action else { return false; };
+                                self.state.safe_page_rows().any(|(i, item)| i == *idx && item.tier == fadda_core::VerdictTier::Safe)
+                                    && scene.keyboard_target(&hit.action).is_some_and(|target| {
+                                        let r = target.rect;
+                                        let vp = scene.content_viewport;
+                                        r.x >= vp.x && r.y >= vp.y && r.right() <= vp.right() && r.bottom() <= vp.bottom()
+                                    })
+                                    && scene.hit_test(hit.rect.x + hit.rect.w * 0.5, hit.rect.y + hit.rect.h * 0.5) == Some(&hit.action)
+                            })
+                        {
+                            timing.selectable_draw(std::time::Instant::now());
                         }
                     }
                 }
@@ -1048,10 +1175,20 @@ impl WindowHost {
             let DesktopWorkerMessage {
                 event: ev,
                 archive_written_prefix,
+                analyze_ready_at,
             } = match self.evt_rx.try_recv() {
                 Ok(event) => event,
                 Err(err) => break err,
             };
+            let timing_event = if self.review_timing.is_some() {
+                match &ev {
+                    WorkerEvent::Analyzed { drive, scan_id, .. } => Some((*scan_id,
+                        *scan_id == self.state.clean_scan_id
+                            && drive.eq_ignore_ascii_case(&self.state.cleaner_drive)
+                            && self.state.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(drive)))),
+                    _ => None,
+                }
+            } else { None };
             let sync_theme = matches!(ev, WorkerEvent::Initialized { .. });
             let overview = self.state.tab == ActiveTab::Overview;
             let overview_busy = self.state.fast_overview.busy();
@@ -1072,6 +1209,12 @@ impl WindowHost {
             }
             self.state
                 .apply_event_with_archive_prefix(ev, archive_written_prefix);
+            if let Some((id, eligible)) = timing_event {
+                if let Some(timing) = self.review_timing.as_mut().filter(|t| t.scan_id == id) {
+                    let accepted = eligible && self.state.completed_clean_scan == Some(id);
+                    timing.returned(analyze_ready_at, accepted, !self.state.analyzed_items.is_empty(), std::time::Instant::now());
+                }
+            }
             if overview {
                 if following_advisory
                     && !self.state.profile_advisory.busy()
@@ -1115,6 +1258,13 @@ impl WindowHost {
             }
             changed = true;
         };
+        if receive_error == std::sync::mpsc::TryRecvError::Disconnected {
+            if let Some(timing) = self.review_timing.as_mut() {
+                if timing.status == ReviewTraceStatus::Pending {
+                    timing.status = ReviewTraceStatus::WorkerDisconnected;
+                }
+            }
+        }
         if receive_error == std::sync::mpsc::TryRecvError::Disconnected
             && self.state.handle_archive_refresh_disconnect()
         {
@@ -1402,7 +1552,16 @@ impl WindowHost {
             UiAction::RunAnalyze => {
                 if !self.state.cleaner_busy && !self.state.drives.is_empty() {
                     self.keyboard_focus = None;
+                    let origin = self.capture_review_timing.then(std::time::Instant::now);
                     self.state.submit_clean_scan(&self.cmd_tx);
+                    if let Some(origin) = origin {
+                        let mut prior = self.review_timing.take();
+                        if let Some(prior) = prior.as_mut() {
+                            prior.retired_for_rescan = true;
+                        }
+                        self.prior_review_timing = prior;
+                        self.review_timing = Some(ReviewTiming::new(self.state.clean_scan_id, origin, self.state.pending_clean_scan_drive().is_some()));
+                    }
                 }
             }
             UiAction::PickDuplicateFiles => {
@@ -2301,7 +2460,8 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
 
     let d2d = D2dResources::new()?;
     let hwnd_raw = hwnd.0 as usize;
-    let (cmd_tx, evt_rx) = spawn_desktop_worker(backend, move || {
+    let capture_review_timing = std::env::var_os("FADDA_DIAGNOSTIC_REVIEW_TIMING").as_deref() == Some(OsStr::new("1"));
+    let (cmd_tx, evt_rx) = spawn_desktop_worker(backend, capture_review_timing, move || {
         let _ = PostMessageW(
             HWND(hwnd_raw as *mut c_void),
             WM_APP_WORKER_EVENT,
@@ -2330,6 +2490,9 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         state,
         cmd_tx,
         evt_rx,
+        capture_review_timing,
+        review_timing: None,
+        prior_review_timing: None,
         d2d,
         render_target: None,
         brush: None,
@@ -2606,6 +2769,130 @@ mod tests {
     use windows::Win32::Graphics::DirectWrite::{DWRITE_OVERHANG_METRICS, DWRITE_TEXT_METRICS};
 
     #[test]
+    fn first_review_timing_private_trace_boundaries() {
+        use std::time::{Duration, Instant};
+
+        let origin = Instant::now();
+        let at = |ms| origin + Duration::from_millis(ms);
+        let mut timing = ReviewTiming::new(7, origin, true);
+        timing.returned(Some(at(140)), true, true, at(150));
+        timing.selectable_draw(at(175));
+        timing.selectable_draw(at(190));
+        assert!(timing.status == ReviewTraceStatus::ReturnedRows);
+        assert_eq!(timing.ready_ns, Some(140_000_000));
+        assert_eq!(timing.accepted_ns, Some(150_000_000));
+        assert_eq!(timing.first_selectable_draw_ns, Some(175_000_000));
+
+        // A rejected repeat must not invalidate the admitted result.
+        timing.returned(Some(at(200)), false, false, at(201));
+        assert_eq!(timing.first_selectable_draw_ns, Some(175_000_000));
+
+        // An admitted repeat can change the product's accepted projection.
+        timing.returned(Some(at(210)), true, true, at(211));
+        timing.selectable_draw(at(220));
+        assert!(timing.status == ReviewTraceStatus::RepeatedAcceptedResult);
+        assert!(timing.clock_valid);
+        assert_eq!((timing.ready_ns, timing.accepted_ns, timing.first_selectable_draw_ns), (None, None, None));
+        assert_eq!(timing.last_observed_ns, None);
+
+        let mut empty = ReviewTiming::new(8, origin, true);
+        empty.returned(Some(at(1)), true, false, at(2));
+        empty.selectable_draw(at(3));
+        assert!(empty.status == ReviewTraceStatus::ReturnedEmpty);
+        assert_eq!(empty.first_selectable_draw_ns, None);
+        empty.returned(Some(at(4)), true, true, at(5));
+        empty.selectable_draw(at(6));
+        assert!(empty.status == ReviewTraceStatus::RepeatedAcceptedResult);
+        assert_eq!((empty.ready_ns, empty.accepted_ns, empty.first_selectable_draw_ns), (None, None, None));
+
+        let mut missing = ReviewTiming::new(9, origin, true);
+        missing.returned(None, true, true, at(0));
+        missing.selectable_draw(at(0));
+        assert_eq!(missing.ready_ns, None);
+        assert_eq!((missing.accepted_ns, missing.first_selectable_draw_ns), (Some(0), Some(0)));
+        let mut regressing = ReviewTiming::new(10, origin, true);
+        regressing.returned(Some(at(2)), true, true, at(1));
+        regressing.selectable_draw(at(3));
+        assert!(!regressing.clock_valid);
+        assert_eq!((regressing.accepted_ns, regressing.first_selectable_draw_ns), (None, None));
+
+        let mut failed = ReviewTiming::new(11, origin, false);
+        failed.selectable_draw(at(1));
+        assert!(failed.status == ReviewTraceStatus::QueueFailed);
+        assert_eq!(failed.first_selectable_draw_ns, None);
+    }
+
+    #[test]
+    fn first_review_timing_native_duplicate_association() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        for first_empty in [false, true] {
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            let row_a = state.analyzed_items[0].clone();
+            let row_b = state.analyzed_items[1].clone();
+            state.analyzed_items.clear();
+            state.summary = None;
+            let (cmd_tx, cmd_rx) = mpsc::channel();
+            let (evt_tx, evt_rx) = mpsc::channel();
+            let mut host = synthetic_host(state, cmd_tx, evt_rx);
+            host.capture_review_timing = true;
+            host.handle_action(UiAction::RunAnalyze);
+            let (scan_id, drive) = match cmd_rx.try_recv().expect("queued synthetic scan") {
+                WorkerCmd::Analyze { drive, scan_id } => (scan_id, drive),
+                _ => panic!("unexpected command"),
+            };
+            let origin = host.review_timing.as_ref().expect("timing trace").origin;
+            let message = |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| {
+                DesktopWorkerMessage {
+                    event: WorkerEvent::Analyzed {
+                        drive: result_drive,
+                        scan_id,
+                        summary: crate::UiSummary::from_items(&items, 1, false, None, None, None),
+                        items,
+                        inventory: None,
+                        has_quarantine: false,
+                    },
+                    archive_written_prefix: None,
+                    analyze_ready_at: Some(origin),
+                }
+            };
+            let first_rows = if first_empty { vec![] } else { vec![row_a.clone()] };
+            evt_tx.send(message(first_rows, drive.clone())).unwrap();
+            host.poll_worker();
+            {
+                let timing = host.review_timing.as_ref().unwrap();
+                assert!(timing.status == if first_empty { ReviewTraceStatus::ReturnedEmpty } else { ReviewTraceStatus::ReturnedRows });
+                assert_eq!(timing.ready_ns, Some(0));
+                assert!(timing.accepted_ns.is_some());
+                assert_eq!(timing.first_selectable_draw_ns, None);
+            }
+            // A wrong-drive result is rejected by the existing AppState admission.
+            evt_tx.send(message(vec![row_b.clone()], "Z".into())).unwrap();
+            host.poll_worker();
+            assert_eq!(host.state.analyzed_items.len(), if first_empty { 0 } else { 1 });
+            assert!(host.review_timing.as_ref().unwrap().accepted_ns.is_some());
+
+            // Same-ID matching-drive result is still admitted by the product.
+            // Only diagnostics are invalidated, never the current projection.
+            evt_tx.send(message(vec![row_b.clone()], drive)).unwrap();
+            host.poll_worker();
+            assert_eq!(host.state.analyzed_items.len(), 1);
+            assert_eq!(host.state.analyzed_items[0].path, row_b.path);
+            let timing = host.review_timing.as_mut().unwrap();
+            timing.selectable_draw(Instant::now());
+            assert!(timing.status == ReviewTraceStatus::RepeatedAcceptedResult);
+            assert!(timing.clock_valid);
+            assert_eq!((timing.ready_ns, timing.accepted_ns, timing.first_selectable_draw_ns), (None, None, None));
+            assert!(cmd_rx.try_recv().is_err());
+
+            host.handle_action(UiAction::RunAnalyze);
+            assert!(host.prior_review_timing.as_ref().unwrap().retired_for_rescan);
+            assert!(host.review_timing.as_ref().unwrap().status == ReviewTraceStatus::Pending);
+        }
+    }
+
+    #[test]
     fn folder_dialog_result_distinguishes_user_cancel_from_shell_failure() {
         use windows::core::{Error, HRESULT};
         assert!(folder_dialog_accepted(Ok(())).unwrap());
@@ -2659,6 +2946,9 @@ mod tests {
             state,
             cmd_tx,
             evt_rx,
+            capture_review_timing: false,
+            review_timing: None,
+            prior_review_timing: None,
             d2d: D2dResources::new().expect("synthetic native resources"),
             render_target: None,
             brush: None,
@@ -2851,6 +3141,7 @@ mod tests {
             .send(DesktopWorkerMessage {
                 event: WorkerEvent::Drives(vec![c, h]),
                 archive_written_prefix: None,
+                analyze_ready_at: None,
             })
             .unwrap();
         host.poll_worker();
@@ -2864,6 +3155,7 @@ mod tests {
                     keys: vec![],
                 },
                 archive_written_prefix: None,
+                analyze_ready_at: None,
             })
             .unwrap();
         host.poll_worker();
