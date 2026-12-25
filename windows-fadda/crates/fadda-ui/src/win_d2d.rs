@@ -1044,6 +1044,9 @@ impl WindowHost {
     fn scaled_appmove_active(&self) -> bool {
         self.text_size.enlarged() && self.state.tab == ActiveTab::AppMove
     }
+    fn scaled_settings_active(&self) -> bool {
+        self.text_size.enlarged()&&self.state.tab==ActiveTab::Settings
+    }
     fn scaled_scene_active(&self) -> bool {
         self.text_size.enlarged()
             && matches!(
@@ -1054,6 +1057,7 @@ impl WindowHost {
                     | ActiveTab::Cleaner
                     | ActiveTab::Undelete
                     | ActiveTab::AppMove
+                    | ActiveTab::Settings
             )
     }
 
@@ -1122,6 +1126,7 @@ impl WindowHost {
             }
             if was_enlarged
                 && (self.state.tab == ActiveTab::AppMove
+                    || self.state.tab == ActiveTab::Settings
                     || self.state.tab == ActiveTab::Undelete
                     || (self.state.tab == ActiveTab::Cleaner
                         && self.state.cleaner_subtab == CleanerSubTab::Duplicates))
@@ -1440,7 +1445,8 @@ impl WindowHost {
             // Measured read-only recovery review: no raw scan, folder picker,
             // elevation, Vault/image, Save, or unrelated worker action.
             let allowed = match &action {
-                UiAction::SwitchTab(_) | UiAction::ToggleTheme => true,
+                UiAction::SwitchTab(_) => true,
+                UiAction::ToggleTheme => self.state.undelete_subtab==crate::state::UndeleteSubTab::Recovery,
                 UiAction::SetUndeleteSubTab(_) => self
                     .interactive_scene()
                     .is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action)),
@@ -1499,6 +1505,11 @@ impl WindowHost {
             if !allowed {
                 return;
             }
+        }
+        if self.scaled_settings_active()&&!matches!(&action,UiAction::SwitchTab(_)){
+            // The enlarged settings screen is a read-only snapshot.
+            // Do not enqueue persisted settings changes or elevation.
+            return;
         }
         let is_measured_safety = (self.scaled_transfer_active()
             && is_transfer_safety_action(&action))
@@ -4652,6 +4663,142 @@ mod tests {
             assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         }
         println!("ENLARGED_APPMOVE_LOCAL_REVIEW_EXACT_IDENTITY_NO_WORKER_PASS");
+    }
+
+
+    #[test]
+    fn enlarged_readout_host_settings_protection_and_health_navigation_never_dispatch_work(){
+        use super::text_size_snapshot::ProbeFailure;
+        use super::transfer_text_dwrite_qa::{synthetic_settings_readout,synthetic_disk_health_readout};
+        use crate::state::UndeleteSubTab;
+        use crate::transfer_text_flow::TextScale;
+        use fadda_undelete::ByteBackupOutcome;
+        use std::sync::mpsc::{self,TryRecvError};
+        use UiAction::*;
+        let _com=init_com();
+        let wic:IWICImagingFactory=unsafe{CoCreateInstance(&CLSID_WICImagingFactory,None,CLSCTX_INPROC_SERVER)}.unwrap();
+        for(percent,width,height)in[(150.0,820.0,560.0),(225.0,640.0,460.0)]{
+            let(cmd_tx,cmd_rx)=mpsc::channel();let(evt_tx,evt_rx)=mpsc::channel();
+            let mut state=synthetic_settings_readout();
+            state.undelete_subtab=UndeleteSubTab::Protection;
+            let original=(state.theme,state.refpack_enabled,state.live_query_opt_in,state.quarantine_days,state.storage_root_display.clone());
+            let mut host=synthetic_host(state,cmd_tx,evt_rx);
+            host.width_dip=width;host.height_dip=height;
+            let scale=TextScale::from_percent(percent).unwrap();
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:1,result:Ok(scale)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().next_keyboard_target(None,false).is_none());
+            assert!(!host.interactive_scene().unwrap().hits.iter().any(|h|matches!(h.action,ToggleTheme|ToggleRefpack|ToggleLiveQuery|SetQuarantineDays(_)|ElevateAdmin)));
+            for action in [ToggleTheme,ToggleRefpack,ToggleLiveQuery,SetQuarantineDays(60),RunVaultSnapshot,RunByteBackup,RefreshDiskHealth]{
+                host.handle_action(action);
+            }
+            assert_eq!((host.state.theme,host.state.refpack_enabled,host.state.live_query_opt_in,host.state.quarantine_days,host.state.storage_root_display.clone()),original);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            let max=host.interactive_scene().unwrap().max_scroll;
+            host.state.set_current_scroll(max);host.retire_scaled_scroll();
+            host.handle_action(ToggleRefpack);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!paint_snapshot_headless(&mut host,&wic,true,false));
+            host.handle_action(SetQuarantineDays(60));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(!paint_snapshot_headless(&mut host,&wic,false,true));
+            host.handle_action(ToggleLiveQuery);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:2,result:Err(ProbeFailure::Read)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().hits.is_empty());
+            host.handle_action(ToggleTheme);
+            assert_eq!((host.state.theme,host.state.refpack_enabled,host.state.live_query_opt_in,host.state.quarantine_days,host.state.storage_root_display.clone()),original);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:3,result:Ok(scale)}));
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            // Navigation only; the existing raw commands remain held.
+            host.handle_action(SwitchTab(ActiveTab::Undelete));
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::Protection);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            for action in [ToggleTheme,RunVaultSnapshot,RunByteBackup,RefreshDiskHealth,RunUndeleteQuick,RunUndeleteDeep,RunUndeleteRecover]{
+                host.handle_action(action);
+            }
+            assert!(!host.state.undelete_busy());
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            // Inert completion of a modeled previous baseline request, not
+            // an actual image operation and not a queued worker command.
+            host.state.note_undelete_enqueue(UndeleteActivity::ByteBackup{source_drive:"D".into()},true);
+            host.retire_geometry(true,true);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("حرف الوجهة المرسَل مع الطلب غير محفوظ هنا"))));
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome{
+                output_path:PathBuf::from(r"G:\Synthetic\old-image.img"),bytes_imaged:123,sha256:"synthetic".into(),message_ar:"synthetic".into()
+            })),archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert!(host.interactive_scene().is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("صورة خام جزئية من وحدة D: (123 بايت)"))));
+            let recovery=SetUndeleteSubTab(UndeleteSubTab::Recovery);
+            let scene=host.interactive_scene().unwrap().clone();
+            assert_eq!(scene.next_keyboard_target(None,false).map(|t|t.action.clone()),Some(recovery.clone()));
+            assert_eq!(scene.next_keyboard_target(None,true).map(|t|t.action.clone()),Some(recovery.clone()));
+            host.focus_cleaner_target(&scene,&recovery);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.interactive_scene().unwrap().keyboard_focus_overlay(&recovery,host.state.theme).is_some());
+            let content_scroll=host.state.current_scroll();
+            host.scroll_sidebar_by(65.0);
+            assert_eq!(host.state.current_scroll(),content_scroll);
+            assert_eq!(host.keyboard_focus,Some(recovery.clone()));
+            host.activate_cleaner_keyboard_focus(false);
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::Protection);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.activate_cleaner_keyboard_focus(true);
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::Protection);
+            host.activate_cleaner_keyboard_focus(false);
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::Recovery);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            let health=SetUndeleteSubTab(UndeleteSubTab::DiskHealth);
+            let scene=host.interactive_scene().unwrap();
+            let rect=scene.cmds.iter().find_map(|cmd|match cmd{
+                DrawCmd::MeasuredTransferText{text,rect,..} if text=="صحة الأقراص (S.M.A.R.T.)"=>Some(*rect),_=>None
+            }).unwrap();
+            let offset=(scene.scroll_offset+rect.y-24.0).clamp(0.0,scene.max_scroll);
+            host.state.set_current_scroll(offset);
+            host.retire_scaled_scroll();
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            host.handle_action(health);
+            assert_eq!(host.state.undelete_subtab,UndeleteSubTab::DiskHealth);
+            assert!(!host.state.undelete_busy()&&!host.state.disk_health_loaded);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            evt_tx.send(DesktopWorkerMessage{event:WorkerEvent::DiskHealthLoaded(synthetic_disk_health_readout().disk_health),archive_written_prefix:None}).unwrap();
+            host.poll_worker();
+            assert!(host.interactive_scene().is_none());
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.state.disk_health_loaded&&host.state.disk_health.len()==3);
+            assert!(host.interactive_scene().unwrap().cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,..}if text.contains("ظهر تحذير S.M.A.R.T. في 1 من 2 قراءة متاحة"))));
+            host.handle_action(RefreshDiskHealth);
+            host.handle_action(ToggleTheme);
+            assert!(!host.state.undelete_busy());
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+            host.handle_action(SwitchTab(ActiveTab::Settings));
+            assert_eq!(host.state.tab,ActiveTab::Settings);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let max=host.interactive_scene().unwrap().max_scroll;
+            host.state.set_current_scroll(max);host.retire_scaled_scroll();
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            assert!(host.apply_text_size_receipt(ScaleReceipt{sequence:4,result:Ok(TextScale::from_percent(100.0).unwrap())}));
+            assert!(host.interactive_scene().is_none());
+            let baseline=build_scene(&host.state,width,height,None,None);
+            assert!(host.state.current_scroll()<=baseline.max_scroll);
+            assert!(paint_snapshot_headless(&mut host,&wic,false,false));
+            let rendered=host.last_scene.as_ref().unwrap();
+            assert_eq!(rendered.cmds,baseline.cmds);
+            assert_eq!(rendered.hits.len(),baseline.hits.len());
+            for(actual,expected)in rendered.hits.iter().zip(&baseline.hits){
+                assert_eq!(actual.action,expected.action);assert_eq!(actual.rect,expected.rect);
+            }
+            assert_eq!((host.state.theme,host.state.refpack_enabled,host.state.live_query_opt_in,host.state.quarantine_days,host.state.storage_root_display.clone()),original);
+            assert!(matches!(cmd_rx.try_recv(),Err(TryRecvError::Empty)));
+        }
+        println!("ENLARGED_READOUT_SETTINGS_PROTECTION_HEALTH_NO_WORKER_PASS");
     }
 
     fn synthetic_safe_cleaner_host_state(count: usize) -> AppState {

@@ -1314,6 +1314,7 @@ pub(crate) fn build_measured_scene_with_sidebar_policy<'a>(
                 | ActiveTab::Cleaner
                 | ActiveTab::Undelete
                 | ActiveTab::AppMove
+                | ActiveTab::Settings
         )
     {
         return build_scene(state, width, height, hovered, pressed);
@@ -1463,6 +1464,8 @@ fn build_scene_at_scroll<'a>(
             let (next, ok) = appmove_status_card(&mut b, col_x, y, col_w, gb);
             y = next;
             b.appmove_scope_ok &= ok;
+        } else if b.transfer_measure.is_some() && state.tab == ActiveTab::Settings {
+            y=readout_status_card(&mut b,col_x,y,col_w,gb).0;
         } else {
             b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
             y += 54.0;
@@ -2105,7 +2108,7 @@ fn build_measured_sidebar(
             p.muted,
             None,
         )
-    } else if matches!(state.tab, ActiveTab::Undelete | ActiveTab::AppMove) {
+    } else if matches!(state.tab, ActiveTab::Undelete | ActiveTab::AppMove | ActiveTab::Settings) {
         (
             "مراجعة فقط • لا طلب صلاحيات في عرض النص المكبّر",
             None,
@@ -2158,7 +2161,8 @@ fn build_measured_sidebar(
         },
     );
     let theme = UiAction::ToggleTheme;
-    let theme_fill = if b.is_hovered(&theme) {
+    let theme_held = state.tab==ActiveTab::Settings||(state.tab==ActiveTab::Undelete&&state.undelete_subtab!=UndeleteSubTab::Recovery);
+    let theme_fill = if b.is_hovered(&theme)&&!theme_held {
         p.ghost_hover
     } else {
         p.ghost_bg
@@ -2171,14 +2175,16 @@ fn build_measured_sidebar(
         y,
         w,
         MeasuredSidebarRow {
-            role: SidebarUtility,
-            text: if state.theme.is_dark() {
+            role: if theme_held{SidebarStatus}else{SidebarUtility},
+            text: if theme_held {
+                if state.theme.is_dark(){"المظهر الحالي: داكن (للقراءة فقط)"}else{"المظهر الحالي: فاتح (للقراءة فقط)"}
+            } else if state.theme.is_dark() {
                 "الوضع الفاتح"
             } else {
                 "الوضع الداكن"
             },
             icon: Some((
-                if state.theme.is_dark() {
+                if state.theme.is_dark()!=theme_held {
                     IconKind::Sun
                 } else {
                     IconKind::Moon
@@ -2188,7 +2194,7 @@ fn build_measured_sidebar(
             fill: Some(theme_fill),
             color: p.ink,
             active: false,
-            action: Some(theme),
+            action: (!theme_held).then_some(theme),
         },
     );
     y = build_measured_sidebar_row(
@@ -4722,6 +4728,14 @@ fn cleaner_measure(
                 | TransferTextRole::AppMoveExactBytes
                 | TransferTextRole::AppMoveEvidence
                 | TransferTextRole::AppMoveAction
+                | TransferTextRole::ReadoutTitle
+                | TransferTextRole::ReadoutHeading
+                | TransferTextRole::ReadoutNarrative
+                | TransferTextRole::ReadoutStatus
+                | TransferTextRole::ReadoutPath
+                | TransferTextRole::ReadoutOrderedPath
+                | TransferTextRole::ReadoutValue
+                | TransferTextRole::ReadoutDrive
         ) || b.clip_rect.is_none_or(|clip| placed.rect.h <= clip.h)
     })
     .map(|placed| (placed.style, placed.rect.h))
@@ -10718,7 +10732,7 @@ fn build_measured_recovery_tab(
         y,
         w,
         RecoveryScope,
-        "مراجعة بيانات نتيجة الفحص فقط في عرض النص المكبّر. لا يبدأ فحص ولا حفظ ولا طلب صلاحيات من هنا.",
+        if state.undelete_subtab==UndeleteSubTab::Recovery{"مراجعة بيانات نتيجة الفحص فقط في عرض النص المكبّر. لا يبدأ فحص ولا حفظ ولا طلب صلاحيات من هنا."}else{"مراجعة معلومات الحماية وصحة الأقراص فقط في عرض النص المكبّر. لا يبدأ فحص ولا حفظ ولا طلب صلاحيات من هنا."},
         p.muted,
     );
     y = next;
@@ -10760,17 +10774,11 @@ fn build_measured_recovery_tab(
         )
         .0;
     }
-    if state.undelete_subtab != UndeleteSubTab::Recovery {
-        return cleaner_heading(
-            b,
-            x,
-            y,
-            w,
-            RecoveryStatus,
-            "مراجعة النص المكبّر لهذا التبويب لسه غير مكتملة. لا يبدأ فحص أو إنشاء نسخة من هنا.",
-            p.warning_fg,
-        )
-        .0;
+    if state.undelete_subtab == UndeleteSubTab::Protection {
+        return build_measured_protection(b,state,x,y,w);
+    }
+    if state.undelete_subtab == UndeleteSubTab::DiskHealth {
+        return build_measured_disk_health(b,state,x,y,w);
     }
     let (next, source_ok) =
         cleaner_heading(b, x, y, w, RecoveryHeading, "١. المصدر ونطاق الفحص", p.ink);
@@ -12581,7 +12589,190 @@ fn build_undelete_save_choices(
     }
 }
 
+
+fn readout_status_card(b:&mut Builder<'_>,x:f32,y:f32,w:f32,status:&StatusBanner)->(f32,bool){
+    let Some((style,height))=cleaner_measure(b,TransferTextRole::ReadoutStatus,&status.text,w-28.0)else{
+        return(cleaner_unavailable(b,x,y,w),false);
+    };
+    let rect=Rect::new(x,y,w,height+12.0);
+    let(bg,fg)=b.p.tone_colors(status.tone);
+    b.fill_rounded(rect,10.0,bg);
+    b.stroke_rounded(rect,10.0,1.0,Color{a:0.35,..fg});
+    cleaner_run(b,&status.text,Rect::new(x+14.0,y+6.0,w-28.0,height),style,fg);
+    (rect.bottom()+12.0,true)
+}
+
+fn readout_path_rows(label:&str,path:Option<&str>,p:Palette)->Vec<(TransferTextRole,String,Color)>{
+    use TransferTextRole::*;
+    let mut rows=vec![(ReadoutHeading,label.into(),p.ink)];
+    if let Some(raw)=path.filter(|v|!v.is_empty()){
+        rows.push((ReadoutPath,path_display(raw),p.ink));
+        if let Some(order)=ordered_path_display(raw).filter(|v|v.contains('\n')){
+            rows.push((ReadoutNarrative,"مكونات المسار بالترتيب من الجذر:".into(),p.muted));
+            rows.push((ReadoutOrderedPath,order,p.muted));
+        }
+    }else{rows.push((ReadoutStatus,"المسار غير متاح للعرض بدقة.".into(),p.warning_fg));}
+    rows
+}
+
+fn build_measured_settings_tab(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+    use TransferTextRole::*;
+    let p=b.p;
+    let fresh=b.transfer_measure.as_ref().is_some_and(|ctx|ctx.allow_safety_actions);
+    y=cleaner_heading(b,x,y,w,ReadoutTitle,"الإعدادات",p.ink).0;
+    y=cleaner_heading(b,x,y,w,ReadoutNarrative,"مراجعة القيم الحالية فقط. لا نغيّر المظهر أو الخصوصية أو مدة الحجر ولا نطلب صلاحيات في عرض النص المكبّر.",p.muted).0;
+    y=cleaner_heading(b,x,y,w,ReadoutNarrative,"هذا العرض لا يثبت دعم حجم النص على مستوى ويندوز، ولا يغيّر إعدادًا للنظام.",p.muted).0;
+    if !fresh{y=cleaner_heading(b,x,y,w,ReadoutStatus,"حجم النص غير مؤكّد؛ القراءة فقط، والتحكم غير متاح.",p.warning_fg).0;}
+    y=cleaner_stacked_card(b,x,y,w,&[
+        (ReadoutHeading,"المظهر".into(),p.ink),
+        (ReadoutStatus,if state.theme.is_dark(){"المظهر الحالي: داكن"}else{"المظهر الحالي: فاتح"}.into(),p.ink),
+        (ReadoutNarrative,"عرض الحالة فقط؛ لا نبدّل المظهر ولا نغيّر إعداد ويندوز.".into(),p.muted),
+    ],false).0;
+    y=cleaner_stacked_card(b,x,y,w,&[
+        (ReadoutHeading,"مرجع التصنيف المحلي".into(),p.ink),
+        (ReadoutStatus,if state.refpack_enabled{"المرجع المحلي: مفعّل في الحالة الحالية"}else{"المرجع المحلي: غير مفعّل في الحالة الحالية"}.into(),p.ink),
+        (ReadoutNarrative,"مطابقة أسماء المجلدات بقواعد ونتائج محفوظة على الجهاز.".into(),p.muted),
+        (ReadoutHeading,"الاستعلام عبر الإنترنت".into(),p.ink),
+        (ReadoutStatus,"غير متاح في النسخة الحالية.".into(),p.warning_fg),
+        (ReadoutNarrative,if state.live_query_opt_in{"قيمة الإذن القديمة المعروضة: مفعّلة؛ ليست إثباتًا لاستعلام أو إرسال بيانات."}else{"قيمة الإذن القديمة المعروضة: غير مفعّلة؛ ليست قياسًا لاتصال الشبكة."}.into(),p.muted),
+        (ReadoutNarrative,"لا يُغيّر هذا العرض قيمة الإذن ولا يبدأ أي استعلام.".into(),p.muted),
+    ],false).0;
+    let retention_note=if [7,14,30,60].contains(&state.quarantine_days){
+        "المدة المذكورة من الحالة الحالية؛ هذه ليست شهادة بأن ملفًا بعينه سيظل قابلًا للاسترجاع."
+    }else{"القيمة الحالية ليست من خيارات المدة المعتادة (7، 14، 30، 60 يومًا). لم نغيّرها."};
+    y=cleaner_stacked_card(b,x,y,w,&[
+        (ReadoutHeading,"مدة الاحتفاظ بالحجر المؤقت".into(),p.ink),
+        (ReadoutValue,format!("{} يوم",state.quarantine_days),p.ink),
+        (ReadoutNarrative,retention_note.into(),p.muted),
+        (ReadoutStatus,"تغيير مدة الاحتفاظ غير متاح في هذا العرض.".into(),p.warning_fg),
+    ],false).0;
+    let mut root_rows=readout_path_rows("مسار تخزين فضّي المبلّغ عنه",Some(&state.storage_root_display),p);
+    root_rows.push((ReadoutNarrative,"سياسة التخزين الحالية G: فقط؛ المسار المعروض لا يثبت هوية القرص أو توفر المجلد للكتابة.".into(),p.muted));
+    y=cleaner_stacked_card(b,x,y,w,&root_rows,false).0;
+    y=cleaner_stacked_card(b,x,y,w,&[
+        (ReadoutHeading,"مستوى الصلاحيات".into(),p.ink),
+        (ReadoutStatus,if state.is_elevated{"حالة الصلاحيات: مسؤول النظام (Administrator)"}else{"حالة الصلاحيات: مستخدم قياسي (Standard)"}.into(),p.ink),
+        (ReadoutNarrative,"لا نطلب صلاحيات جديدة في هذا العرض.".into(),p.muted),
+        (ReadoutHeading,"البنية التقنية".into(),p.ink),
+        (ReadoutValue,"Rust • Win32 + Direct2D + DirectWrite".into(),p.ink),
+        (ReadoutNarrative,"واجهة أصلية بدون WebView؛ هذا الوصف لا يثبت التوافق مع كل إعدادات إمكانية الوصول.".into(),p.muted),
+    ],false).0;
+    y
+}
+
+fn build_measured_protection(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+    use crate::state::ProtectionNoticeDetail;
+    use TransferTextRole::*;
+    let p=b.p;
+    y=cleaner_heading(b,x,y,w,ReadoutTitle,"خزنة الحماية ونسخ القرص",p.ink).0;
+    y=cleaner_heading(b,x,y,w,ReadoutNarrative,"مراجعة النطاق والرسائل السابقة فقط. لا نبدأ نسخًا للخزنة أو صورة خام ولا نقرأ القرص من هذا العرض.",p.muted).0;
+    if state.undelete_busy(){
+        match state.undelete_activity.as_ref(){
+            Some(UndeleteActivity::VaultSnapshot)=>{
+                y=cleaner_heading(b,x,y,w,ReadoutStatus,"طلب نسخ للخزنة قيد المعالجة.",p.ink).0;
+                y=cleaner_heading(b,x,y,w,ReadoutNarrative,"مسارات المجلدات التي اختارها المحرك فعليًا مش محفوظة في حالة الطلب دي.",p.muted).0;
+            }
+            Some(UndeleteActivity::ByteBackup{source_drive})=>{
+                y=cleaner_heading(b,x,y,w,ReadoutStatus,"طلب إنشاء صورة خام جزئية قيد المعالجة.",p.ink).0;
+                y=cleaner_heading(b,x,y,w,ReadoutHeading,"حرف المصدر الثابت للطلب الجاري",p.ink).0;
+                y=cleaner_heading(b,x,y,w,ReadoutDrive,&format!("{source_drive}:"),p.ink).0;
+                y=cleaner_heading(b,x,y,w,ReadoutNarrative,"حرف الوجهة المرسَل مع الطلب غير محفوظ هنا؛ لا نستنتجه من الاختيار الحالي.",p.muted).0;
+            }
+            _=>{y=cleaner_heading(b,x,y,w,ReadoutStatus,"طلب آخر قيد المعالجة؛ لا نعتبره نسخًا للخزنة أو إنشاء صورة خام.",p.muted).0;}
+        }
+        y=cleaner_heading(b,x,y,w,ReadoutNarrative,"الرسائل والاختيارات السابقة للحماية مخفية حتى نتيجة الطلب.",p.muted).0;
+        return y;
+    }
+    if let Some(notice)=&state.protection_notice{
+        y=cleaner_heading(b,x,y,w,ReadoutHeading,"آخر رسالة للحماية كما وصلت من المحرك",p.ink).0;
+        y=readout_status_card(b,x,y,w,&notice.status).0;
+        match &notice.detail{
+            Some(ProtectionNoticeDetail::ImageOutput(path))=>{
+                let mut rows=readout_path_rows("مسار ملف الصورة الذي أبلغه المحرك",path.to_str(),p);
+                rows.push((ReadoutNarrative,"المسار المبلّغ عنه ليس دليلًا على اكتمال الصورة أو عدد البايتات المكتوبة.".into(),p.muted));
+                y=cleaner_stacked_card(b,x,y,w,&rows,false).0;
+            }
+            Some(ProtectionNoticeDetail::ImageError(detail))=>{
+                y=cleaner_stacked_card(b,x,y,w,&[
+                    (ReadoutHeading,"سبب تعذّر إنشاء الصورة كما وصل".into(),p.ink),
+                    (ReadoutNarrative,path_display(detail),p.warning_fg),
+                ],false).0;
+            }
+            None=>{}
+        }
+    }else{y=cleaner_heading(b,x,y,w,ReadoutStatus,"لسه مفيش رسالة حماية معروضة.",p.muted).0;}
+    y=cleaner_stacked_card(b,x,y,w,&[
+        (ReadoutHeading,"الخزنة: نسخة محدودة".into(),p.ink),
+        (ReadoutNarrative,"المستندات وسطح المكتب والصور بتحديد تلقائي من المحرك؛ لا يشمل كل الملفات أو البرامج.".into(),p.muted),
+        (ReadoutValue,"16 MiB / file".into(),p.ink),
+        (ReadoutNarrative,"حد الحجم لكل ملف؛ قد يتخطّى المحرك عنصرًا موجودًا بنفس الحجم من غير مقارنة المحتوى. مش ضمان للاستعادة.".into(),p.muted),
+        (ReadoutStatus,"النسخ للخزنة غير متاح في عرض النص المكبّر.".into(),p.warning_fg),
+    ],false).0;
+    let mut roots=readout_path_rows("جذر التخزين المبلّغ عنه للحماية",Some(&state.storage_root_display),p);
+    roots.push((ReadoutNarrative,"المجلد الفرعي المعتاد للخزنة: recovery_vault. ليس إثباتًا لمكان نسخة سابقة أو لوجود ملفات.".into(),p.muted));
+    if appmove_literal_drive(&state.storage_root_display).is_some_and(|d|d.eq_ignore_ascii_case("G"))
+        && !state.storage_root_display.ends_with(['\\','/']){
+        let proposed=format!(r"{}\recovery_vault",state.storage_root_display);
+        roots.extend(readout_path_rows("مسار الخزنة الاسمي حسب الجذر الحالي (غير متحقّق)",Some(&proposed),p));
+    }
+    y=cleaner_stacked_card(b,x,y,w,&roots,false).0;
+    y=cleaner_stacked_card(b,x,y,w,&[
+        (ReadoutHeading,"صورة خام جزئية".into(),p.ink),
+        (ReadoutValue,"512 MiB (536870912 B)".into(),p.ink),
+        (ReadoutNarrative,"أول جزء من المصدر حتى الحد المذكور فقط؛ لا نعتبرها صورة كاملة للقرص ولا نسخة مضمونة للاستعادة.".into(),p.muted),
+        (ReadoutHeading,"حرف المصدر المختار حاليًا (ليس نطاق طلب سابق)".into(),p.ink),
+        (ReadoutDrive,format!("{}:",state.undelete_source_drive),p.ink),
+        (ReadoutHeading,"حرف الوجهة المقترح حاليًا (ليس وجهة طلب سابق)".into(),p.ink),
+        (ReadoutDrive,format!("{}:",state.appmove_target_drive),p.ink),
+        (ReadoutNarrative,"الحروف المختلفة مش دليلًا على قرصين مختلفين. لا نختبر المصدر أو الوجهة ولا نؤكد صلاحية الحفظ.".into(),p.muted),
+        (ReadoutStatus,"إنشاء صورة خام غير متاح في عرض النص المكبّر.".into(),p.warning_fg),
+    ],false).0;
+    y
+}
+
+fn build_measured_disk_health(b:&mut Builder<'_>,state:&AppState,x:f32,mut y:f32,w:f32)->f32{
+    use TransferTextRole::*;
+    let p=b.p;
+    y=cleaner_heading(b,x,y,w,ReadoutTitle,"صحة الأقراص (S.M.A.R.T.)",p.ink).0;
+    y=cleaner_heading(b,x,y,w,ReadoutNarrative,"مراجعة القراءات التي وصلت فقط. غياب التحذير في قراءة لا يثبت سلامة القرص. تحديث S.M.A.R.T. غير متاح في عرض النص المكبّر.",p.muted).0;
+    if state.undelete_busy(){
+        return cleaner_heading(b,x,y,w,ReadoutStatus,if matches!(state.undelete_activity,Some(UndeleteActivity::DiskHealth)){
+            "طلب قراءة مؤشرات الأقراص قيد المعالجة؛ القراءات القديمة مخفية."
+        }else{"طلب آخر قيد المعالجة؛ لا نعتبره قراءة جديدة لصحة الأقراص."},p.muted).0;
+    }
+    if !state.disk_health_loaded{
+        return cleaner_heading(b,x,y,w,ReadoutStatus,"لسه مفيش قراءة أقراص مؤكدة وصلت للعرض.",p.muted).0;
+    }
+    if let Some(status)=&state.disk_health_status{y=readout_status_card(b,x,y,w,status).0;}
+    if state.disk_health.is_empty(){
+        return cleaner_heading(b,x,y,w,ReadoutStatus,"مفيش قراءات أقراص للعرض؛ صحة الأقراص مش مؤكّدة.",p.muted).0;
+    }
+    for disk in &state.disk_health{
+        let mut rows=vec![
+            (ReadoutHeading,"رقم الوحدة في القراءة المبلّغ عنها".into(),p.ink),
+            (ReadoutValue,disk.index.to_string(),p.ink),
+            (ReadoutNarrative,"اسم الموديل المبلّغ عنه".into(),p.muted),
+            (ReadoutValue,if disk.model.is_empty(){"غير متاح".into()}else{path_display(&disk.model)},p.ink),
+        ];
+        rows.extend(readout_path_rows("معرّف الوحدة كما ظهر في القراءة (لا يثبت هويتها الحالية)",Some(&disk.device_path),p));
+        if disk.size_bytes==0{
+            rows.push((ReadoutStatus,"سعة الوحدة غير متاحة (مش صفرًا معروفًا).".into(),p.muted));
+        }else{
+            rows.push((ReadoutNarrative,"سعة الوحدة المبلّغ عنها في القراءة".into(),p.muted));
+            rows.push((ReadoutValue,format!("{} B • {}",disk.size_bytes,format_bytes_human(disk.size_bytes)),p.ink));
+        }
+        rows.push((ReadoutStatus,match disk.status{
+            DiskHealthStatus::Unavailable=>"القراءة مش متاحة؛ صحة القرص غير مؤكّدة.",
+            DiskHealthStatus::NoWarning=>"مفيش تحذير ظاهر في القراءة دي فقط؛ مش ضمان للسلامة.",
+            DiskHealthStatus::Warning=>"ظهر تحذير S.M.A.R.T.؛ احفظ نسخة من بياناتك المهمة.",
+        }.into(),if disk.status==DiskHealthStatus::Warning{p.danger_fg}else{p.muted}));
+        y=cleaner_stacked_card(b,x,y,w,&rows,false).0;
+    }
+    y
+}
+
 fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
+    if b.transfer_measure.is_some(){return build_measured_settings_tab(b,state,x,y,w);}
     let p = b.p;
     y = build_page_header(
         b,
