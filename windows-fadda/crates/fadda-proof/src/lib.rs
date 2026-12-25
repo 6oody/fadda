@@ -105,8 +105,9 @@ pub struct RebuildRule {
     pub min_age_days: u32,
 }
 
-/// Documented cloud-backed Electron / WebView2 apps whose Service Worker / WebStorage `CacheStorage`
-/// is strictly an HTTP asset cache re-fetched from cloud servers (distinct from IndexedDB / Local Storage).
+/// Legacy app-family path fragments for CacheStorage review observations only.
+/// CacheStorage is app-managed storage, not proof of HTTP cache disposability,
+/// independent ownership, current retention or server/offline regeneration.
 const CLOUD_CACHESTORAGE_APPS: &[&str] = &[
     "\\appdata\\roaming\\notion\\",
     "\\microsoft\\msteams\\",
@@ -263,8 +264,8 @@ pub const RULES: &[RebuildRule] = &[
         id: "cloud_app_cachestorage",
         owner: "Cloud Electron/WebView2 App",
         path_contains: "\\cachestorage",
-        reason_ar: "كاش ملفات التطبيق السحابي (CacheStorage)، بيتحمل تاني من السيرفر",
-        reason_en: "Cloud-backed app Service Worker CacheStorage, re-fetched from server",
+        reason_ar: "مسار مخزن CacheStorage يديره التطبيق وقد تحتاج إلى محتواه بدون إنترنت؛ للمراجعة فقط. الملكية والحاجة إلى الاحتفاظ بالمحتوى وإمكانية إعادة البناء غير متحققة.",
+        reason_en: "CacheStorage-shaped path; app-managed content may be needed offline; review only. Ownership, retention needs, and rebuild availability are unverified.",
         min_age_days: 0,
     },
     // --- Browser-specific & WebView2 caches ---
@@ -722,10 +723,17 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
     norm.contains("\\windows\\temp")
         || norm.contains("\\appdata\\local\\temp")
         || norm.contains("\\appdata\\local\\pip\\cache")
+        // Preserve the existing first-match scope. CacheStorage may support
+        // offline use or app-managed state; a matching name is not proof.
+        // The cheap prefilter avoids a second match for unrelated paths.
+        || (norm.contains("\\cachestorage")
+            && RebuildProof::match_rule_norm(norm)
+                .is_some_and(|rule| rule.id == "cloud_app_cachestorage"))
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
-    rule.min_age_days > 0 || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache")
+    rule.min_age_days > 0
+        || matches!(rule.id, "win_temp" | "user_temp" | "pip_cache" | "cloud_app_cachestorage")
 }
 
 pub struct RebuildProof;
@@ -2902,7 +2910,6 @@ mod tests {
 
         let safe_cases = [
             "C:\\Users\\bodyz\\AppData\\Roaming\\Perplexity\\Cache\\Cache_Data",
-            "C:\\Users\\bodyz\\AppData\\Roaming\\Notion\\Partitions\\notion\\Service Worker\\CacheStorage",
             "C:\\Users\\bodyz\\AppData\\Local\\Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView\\WV2Profile_tfw\\Cache\\Cache_Data",
             "C:\\Users\\bodyz\\AppData\\Local\\Spotify\\component_crx_cache",
             "C:\\Users\\bodyz\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Default\\Service Worker\\ScriptCache",
@@ -2926,6 +2933,18 @@ mod tests {
             );
             assert!(tok.is_none());
         }
+
+        // Historical selector retained: app-managed CacheStorage is now a
+        // review-only matched category. The same C: guard denial still holds.
+        let review_sw = Path::new(
+            "C:\\Users\\bodyz\\AppData\\Roaming\\Notion\\Partitions\\notion\\Service Worker\\CacheStorage",
+        );
+        let (class_r, rule_r) = RebuildProof::classify_path_rules(review_sw, Some(&ai), &nr);
+        assert_eq!(class_r, VerdictTier::Review);
+        assert_eq!(rule_r.map(|r| r.id), Some("cloud_app_cachestorage"));
+        let (tier_r, tok_r, _) = RebuildProof::evaluate_and_mint(review_sw, Some(&ai), &nr);
+        assert_eq!(tier_r, VerdictTier::ProtectedOrUnknown);
+        assert!(tok_r.is_none());
 
         // Unknown app CacheStorage must NOT match cloud_app_cachestorage -> never SAFE
         let unknown_sw = Path::new(
