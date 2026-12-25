@@ -229,8 +229,9 @@ fn observed_exfat_name(secondaries: &[&[u8]], name_len: usize) -> Option<String>
     }
     let mut words = Vec::with_capacity(count * 15);
     for entry in names {
-        for pair in entry[2..32].chunks_exact(2) {
-            words.push(u16::from_le_bytes([pair[0], pair[1]]));
+        for p in 0..15 {
+            let off = 2 + p * 2;
+            words.push(u16::from_le_bytes([entry[off], entry[off + 1]]));
         }
     }
     words.truncate(name_len);
