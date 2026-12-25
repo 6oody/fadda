@@ -19,7 +19,6 @@ jobs:
     timeout-minutes: 12
     env:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
-      FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
     defaults:
       run:
         shell: pwsh
@@ -49,6 +48,8 @@ jobs:
           if (-not ($lines | Select-String -SimpleMatch "test $name ... ok")) { throw 'Exact named result missing' }
           if (-not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Nonzero exact count missing' }
       - name: Require actual local jq Archive and startup library receipt
+        env:
+          FADDA_PROFILE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           $name = 'windows_hosted_real_jq_launches_with_restored_startup_library'
