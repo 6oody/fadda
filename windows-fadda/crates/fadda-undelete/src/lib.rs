@@ -2177,6 +2177,161 @@ mod tests {
         let _ = fs::remove_dir_all(&out_dir);
     }
 
+    fn synthetic_unnamed_data_offset(record: &[u8]) -> usize {
+        let mut pos = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+        loop {
+            let kind = u32::from_le_bytes(record[pos..pos + 4].try_into().unwrap());
+            assert_ne!(kind, ATTR_END);
+            if kind == ATTR_DATA && record[pos + 9] == 0 {
+                return pos;
+            }
+            pos += u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        }
+    }
+
+    fn inspect_unsupported_stream_fixture(record: Vec<u8>) -> DeletedFileEntry {
+        let (mut volume, geom, _, _) = build_synthetic_ntfs_volume();
+        let offset = geom.mft_start_lcn as usize * TEST_CLUSTER + 21 * TEST_MFT_REC;
+        volume[offset..offset + TEST_MFT_REC].copy_from_slice(&record);
+        let reader = SliceVolumeReader { data: &volume, geom };
+        quick_scan_mft(&reader, "X", 100)
+            .expect("bounded synthetic Quick metadata review")
+            .files
+            .into_iter()
+            .find(|entry| entry.mft_record == Some(21))
+            .expect("unsupported stream must remain metadata-visible")
+    }
+
+    fn assert_metadata_only(entry: &DeletedFileEntry, size: u64, case: &str) {
+        assert_eq!(entry.name, "flagged.txt");
+        assert_eq!(entry.original_path.as_deref(), Some(r"X:\Documents\flagged.txt"));
+        assert_eq!(entry.size_bytes, size);
+        assert_eq!(entry.mft_record, Some(21));
+        assert_eq!(
+            entry.recoverability, Recoverability::Unrecoverable,
+            "unsupported unnamed DATA must be review-only: {case}"
+        );
+        assert_eq!(entry.payload, PayloadLocation::Missing, "{case}");
+        assert_eq!(entry.total_clusters, 0, "{case}");
+        assert_eq!(entry.overwritten_clusters, 0, "{case}");
+    }
+
+    fn flagged_resident_record(flags: u16) -> Vec<u8> {
+        let mut record = make_mft_record(0, 16, "flagged.txt", Some(b"fixture only"), None);
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 12..pos + 14].copy_from_slice(&flags.to_le_bytes());
+        record
+    }
+
+    fn flagged_nonresident_record(flags: u16) -> Vec<u8> {
+        let mut record =
+            make_mft_record(0, 16, "flagged.txt", None, Some((5000, &[(20, 2)])));
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 12..pos + 14].copy_from_slice(&flags.to_le_bytes());
+        record
+    }
+
+    #[test]
+    fn quick_resident_unsupported_data_flags_are_review_only() {
+        for flags in [0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff] {
+            let entry = inspect_unsupported_stream_fixture(flagged_resident_record(flags));
+            assert_metadata_only(&entry, 12, &format!("resident flags {flags:#06x}"));
+        }
+    }
+
+    #[test]
+    fn quick_nonresident_unsupported_data_flags_are_review_only() {
+        for flags in [0x0001u16, 0x0002, 0x0080, 0x00ff, 0x0100, 0x2000, 0x4000, 0x8000, 0xc001, 0xffff] {
+            let entry = inspect_unsupported_stream_fixture(flagged_nonresident_record(flags));
+            assert_metadata_only(&entry, 5000, &format!("nonresident flags {flags:#06x}"));
+        }
+    }
+
+    #[test]
+    fn quick_nonzero_compression_unit_without_flags_is_review_only() {
+        let mut record = flagged_nonresident_record(0);
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 34..pos + 36].copy_from_slice(&4u16.to_le_bytes());
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_metadata_only(&entry, 5000, "nonzero compression unit despite clear flags");
+    }
+
+    #[test]
+    fn quick_explicit_sparse_run_without_flag_is_review_only() {
+        let mut record = make_mft_record(0, 16, "flagged.txt", None, Some((8192, &[(20, 1), (21, 1)])));
+        let pos = synthetic_unnamed_data_offset(&record);
+        let offset = u16::from_le_bytes(record[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        // One ordinary allocated cluster, then an explicit sparse run (offset width zero).
+        // No read or reconstruction of either stream is performed by this test.
+        let pairs = [0x22, 1, 0, 20, 0, 0x01, 1, 0];
+        record[pos + offset..pos + offset + pairs.len()].copy_from_slice(&pairs);
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_metadata_only(&entry, 8192, "explicit sparse run despite clear flags");
+    }
+
+    #[test]
+    fn quick_unknown_data_form_is_review_only() {
+        let mut record = flagged_nonresident_record(0);
+        let pos = synthetic_unnamed_data_offset(&record);
+        record[pos + 8] = 2; // Neither documented resident nor nonresident form.
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_eq!(entry.name, "flagged.txt");
+        assert_eq!(entry.mft_record, Some(21));
+        assert_eq!(
+            entry.recoverability, Recoverability::Unrecoverable,
+            "unsupported unnamed DATA must be review-only: unknown form"
+        );
+        assert_eq!(entry.payload, PayloadLocation::Missing);
+    }
+
+    #[test]
+    fn quick_unsupported_unnamed_data_cannot_be_overridden_by_later_ordinary() {
+        let mut record = flagged_resident_record(0x4000);
+        let pos = synthetic_unnamed_data_offset(&record);
+        let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let mut later = record[pos..pos + length].to_vec();
+        later[12..14].copy_from_slice(&0u16.to_le_bytes());
+        let end = pos + length;
+        record[end..end + length].copy_from_slice(&later);
+        record[end + length..end + length + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+        let entry = inspect_unsupported_stream_fixture(record);
+        assert_metadata_only(&entry, 12, "later ordinary unnamed DATA cannot clear unsupported admission");
+    }
+
+    #[test]
+    fn quick_ordinary_unnamed_data_and_ignored_named_stream_remain_supported() {
+        let resident = inspect_unsupported_stream_fixture(flagged_resident_record(0));
+        assert_eq!(resident.size_bytes, 12);
+        assert_eq!(resident.recoverability, Recoverability::Recoverable);
+        assert_eq!(resident.payload, PayloadLocation::Resident(b"fixture only".to_vec()));
+        let nonresident = inspect_unsupported_stream_fixture(flagged_nonresident_record(0));
+        assert_eq!(nonresident.size_bytes, 5000);
+        assert_eq!(nonresident.recoverability, Recoverability::Recoverable);
+        assert_eq!(nonresident.payload, PayloadLocation::DataRuns(vec![(20, 2)]));
+
+        let mut record = flagged_resident_record(0);
+        let pos = synthetic_unnamed_data_offset(&record);
+        let length = u32::from_le_bytes(record[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let end = pos + length;
+        // A distinct named resident stream is not the reviewed unnamed main stream.
+        let mut named = [0u8; 40];
+        named[..4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        named[4..8].copy_from_slice(&40u32.to_le_bytes());
+        named[9] = 1;
+        named[10..12].copy_from_slice(&24u16.to_le_bytes());
+        named[12..14].copy_from_slice(&0x4000u16.to_le_bytes());
+        named[16..20].copy_from_slice(&1u32.to_le_bytes());
+        named[20..22].copy_from_slice(&32u16.to_le_bytes());
+        named[24..26].copy_from_slice(&u16::from(b'n').to_le_bytes());
+        named[32] = b'X';
+        record[end..end + named.len()].copy_from_slice(&named);
+        record[end + named.len()..end + named.len() + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+        let with_named = inspect_unsupported_stream_fixture(record);
+        assert_eq!(with_named.size_bytes, 12);
+        assert_eq!(with_named.recoverability, Recoverability::Recoverable);
+        assert_eq!(with_named.payload, PayloadLocation::Resident(b"fixture only".to_vec()));
+    }
+
     #[test]
     fn recovery_output_name_must_be_an_ordinary_windows_leaf() {
         for name in ["notes.txt", "ملف.txt", ".config", "COM10.txt"] {

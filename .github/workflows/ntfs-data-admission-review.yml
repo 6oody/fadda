@@ -1,0 +1,59 @@
+name: NTFS unnamed DATA admission baseline red proofs
+on:
+  push:
+    branches: [dot/fadda-ntfs-data-admission-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-metadata-only:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact mapped parent and test-only changes
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8b6c9a290d3e53c9119944a5e4efb4a97a2fc0c5') {throw 'Wrong mapped parent'}
+          $allowed=@('.github/workflows/ntfs-data-admission-review.yml','windows-fadda/crates/fadda-undelete/src/lib.rs')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected test diff'}
+          foreach ($path in $changed) {if ($path -cnotin $allowed) {throw 'Unrelated file changed'}}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Six actual expected-red pure metadata tests and ordinary control
+        run: |
+          rustc -Vv
+          function Require-Red($Name) {
+            Write-Output "EXPECTED_RED_BEGIN $Name"
+            $out=@(cargo test --locked -p fadda-undelete --lib $Name -- --exact 2>&1)
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $joined=$out -join [Environment]::NewLine
+            if ($code -eq 0 -or $joined -notmatch 'running 1 test' -or
+                $joined -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or
+                -not $joined.Contains('unsupported unnamed DATA must be review-only')) {throw 'Expected exact regression did not reproduce'}
+            Write-Output "EXPECTED_RED_VERIFIED $Name"
+          }
+          Require-Red 'tests::quick_resident_unsupported_data_flags_are_review_only'
+          Require-Red 'tests::quick_nonresident_unsupported_data_flags_are_review_only'
+          Require-Red 'tests::quick_nonzero_compression_unit_without_flags_is_review_only'
+          Require-Red 'tests::quick_explicit_sparse_run_without_flag_is_review_only'
+          Require-Red 'tests::quick_unknown_data_form_is_review_only'
+          Require-Red 'tests::quick_unsupported_unnamed_data_cannot_be_overridden_by_later_ordinary'
+          $name='tests::quick_ordinary_unnamed_data_and_ignored_named_stream_remain_supported'
+          $out=@(cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1)
+          $code=$LASTEXITCODE
+          $out | ForEach-Object {Write-Output $_}
+          $joined=$out -join [Environment]::NewLine
+          if ($code -ne 0 -or $joined -notmatch 'running 1 test' -or $joined -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw 'Ordinary control failed'}
+          Write-Output "ORDINARY_CONTROL_PASS $name"
+          exit 0
