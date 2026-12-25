@@ -3957,17 +3957,35 @@ fn build_cleaner_tree_panel(
 
         // Use a disclosure cue only where the existing row supports navigation.
         let icon_rect = Rect::new(row_rect.right() - 40.0, ry + 15.0, 24.0, 24.0);
-        b.cmds.push(DrawCmd::Icon {
-            kind: if can_drill {
-                IconKind::ChevronLeft
-            } else if node.is_dir {
-                IconKind::Folder
-            } else {
-                IconKind::Cleaner
-            },
-            rect: icon_rect,
-            color: if node.is_dir { p.accent } else { p.muted },
-        });
+        if node.is_dir {
+            b.cmds.push(DrawCmd::Icon {
+                kind: if can_drill {
+                    IconKind::ChevronLeft
+                } else {
+                    IconKind::Folder
+                },
+                rect: icon_rect,
+                color: p.accent,
+            });
+        } else {
+            // A file observation is not a cleanup recommendation.
+            b.stroke_rounded(
+                Rect::new(icon_rect.x + 5.0, icon_rect.y + 3.0, 14.0, 18.0),
+                2.0,
+                1.5,
+                p.muted,
+            );
+            for (dy, length) in [(10.0, 8.0), (14.0, 6.0)] {
+                b.cmds.push(DrawCmd::Line {
+                    x0: icon_rect.x + 8.0,
+                    y0: icon_rect.y + dy,
+                    x1: icon_rect.x + 8.0 + length,
+                    y1: icon_rect.y + dy,
+                    width: 1.5,
+                    color: p.muted,
+                });
+            }
+        }
 
         // Left: Quarantine button for non-system items + size & %
         let q_btn = Rect::new(row_rect.x + 12.0, ry + 12.0, 74.0, 30.0);
@@ -11547,61 +11565,88 @@ mod tests {
         let drill = UiAction::DrillTreeNode(10, "fixture-folder".into());
         let unavailable = UiAction::DrillTreeNode(0, "fixture-observed-folder".into());
         for (w, first_y) in [(352.0, 126.0), (532.0, 108.0)] {
-            let p = Palette::for_theme(state.theme);
-            for hovered in [None, Some(&drill), Some(&unavailable)] {
-                let mut b = Builder::new(p, hovered, None);
-                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
-                for (index, kind) in [IconKind::ChevronLeft, IconKind::Cleaner, IconKind::Folder]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let row_y = first_y + index as f32 * 54.0;
-                    let rect = Rect::new(w - 42.0, row_y + 15.0, 24.0, 24.0);
-                    let icons: Vec<_> = b
-                        .cmds
-                        .iter()
-                        .filter_map(|cmd| match cmd {
-                            DrawCmd::Icon {
-                                kind, rect: actual, ..
-                            } if *actual == rect => Some(*kind),
-                            _ => None,
-                        })
-                        .collect();
-                    assert_eq!(icons, vec![kind]);
-                    let quarantine =
-                        UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
-                    assert_eq!(
-                        b.hits
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = Palette::for_theme(theme);
+                assert!(text_contrast(p.muted, p.card) >= 3.0);
+                for hovered in [None, Some(&drill), Some(&unavailable)] {
+                    let mut b = Builder::new(p, hovered, None);
+                    build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+                    for index in 0..3 {
+                        let kind = match index {
+                            0 => Some(IconKind::ChevronLeft),
+                            1 => None,
+                            _ => Some(IconKind::Folder),
+                        };
+                        let row_y = first_y + index as f32 * 54.0;
+                        let rect = Rect::new(w - 42.0, row_y + 15.0, 24.0, 24.0);
+                        let icons: Vec<_> = b
+                            .cmds
                             .iter()
-                            .find(|hit| hit.action == quarantine)
-                            .map(|hit| hit.rect),
-                        Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
-                    );
-                }
+                            .filter_map(|cmd| match cmd {
+                                DrawCmd::Icon {
+                                    kind, rect: actual, ..
+                                } if *actual == rect => Some(*kind),
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(icons, kind.into_iter().collect::<Vec<_>>());
+                        if kind.is_none() {
+                            let page = Rect::new(rect.x + 5.0, rect.y + 3.0, 14.0, 18.0);
+                            assert!(b.cmds.iter().any(|cmd| {
+                                matches!(
+                                    cmd, DrawCmd::StrokeRoundedRect {
+                                        rect: actual, radius, width, color
+                                    } if *actual == page && *radius == 2.0
+                                        && *width == 1.5 && *color == p.muted
+                                )
+                            }));
+                            for (dy, length) in [(10.0, 8.0), (14.0, 6.0)] {
+                                assert!(b.cmds.iter().any(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Line { x0, y0, x1, y1, width, color }
+                                            if *x0 == rect.x + 8.0 && *y0 == rect.y + dy
+                                                && *x1 == rect.x + 8.0 + length
+                                                && *y1 == rect.y + dy
+                                                && *width == 1.5 && *color == p.muted
+                                    )
+                                }));
+                            }
+                        }
+                        let quarantine =
+                            UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
+                        assert_eq!(
+                            b.hits
+                                .iter()
+                                .find(|hit| hit.action == quarantine)
+                                .map(|hit| hit.rect),
+                            Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
+                        );
+                    }
 
-                // Only the valid folder has the existing drill region.
-                let drill_hits: Vec<_> = b
-                    .hits
-                    .iter()
-                    .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
-                    .map(|hit| (&hit.action, hit.rect))
-                    .collect();
-                assert_eq!(
-                    drill_hits,
-                    vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
-                );
-                let hover_rect = Rect::new(6.0, first_y + 2.0, w - 12.0, 50.0);
-                let invalid_hover_rect = Rect::new(6.0, first_y + 110.0, w - 12.0, 50.0);
-                let painted = |rect| {
-                    b.cmds.iter().any(|cmd| {
-                        matches!(
-                            cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
-                                if *actual == rect && *color == p.card_alt
-                        )
-                    })
-                };
-                assert_eq!(painted(hover_rect), hovered == Some(&drill));
-                assert!(!painted(invalid_hover_rect));
+                    // Only the valid folder has the existing drill region.
+                    let drill_hits: Vec<_> = b
+                        .hits
+                        .iter()
+                        .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
+                        .map(|hit| (&hit.action, hit.rect))
+                        .collect();
+                    assert_eq!(
+                        drill_hits,
+                        vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
+                    );
+                    let hover_rect = Rect::new(6.0, first_y + 2.0, w - 12.0, 50.0);
+                    let invalid_hover_rect = Rect::new(6.0, first_y + 110.0, w - 12.0, 50.0);
+                    let painted = |rect| {
+                        b.cmds.iter().any(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
+                                    if *actual == rect && *color == p.card_alt
+                            )
+                        })
+                    };
+                    assert_eq!(painted(hover_rect), hovered == Some(&drill));
+                    assert!(!painted(invalid_hover_rect));
+                }
             }
         }
     }
