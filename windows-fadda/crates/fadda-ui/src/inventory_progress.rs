@@ -13,7 +13,9 @@ pub(crate) enum InventoryCoverage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InventoryObservation {
-    Returned { coverage: InventoryCoverage },
+    Returned {
+        coverage: InventoryCoverage,
+    },
     #[cfg(test)]
     Counted {
         coverage: InventoryCoverage,
@@ -42,7 +44,10 @@ pub(crate) struct InventoryReturnedNotice {
 
 impl InventoryReturnedNotice {
     pub(crate) fn new(scan_id: u64, drive: &str) -> Self {
-        Self { scan_id, drive: drive.into() }
+        Self {
+            scan_id,
+            drive: drive.into(),
+        }
     }
 
     pub(crate) fn matches_scope(&self, scan_id: u64, drive: &str) -> bool {
@@ -79,16 +84,28 @@ impl InventoryProgressMessage {
 
     // Synthetic fixture messages only. No production issuer.
     pub(crate) fn returned(scan_id: u64, drive: &str, coverage: InventoryCoverage) -> Self {
-        Self { scan_id, drive: drive.into(), observation: InventoryObservation::Returned { coverage } }
+        Self {
+            scan_id,
+            drive: drive.into(),
+            observation: InventoryObservation::Returned { coverage },
+        }
     }
 
     pub(crate) fn counted(
-        scan_id: u64, drive: &str, coverage: InventoryCoverage,
-        observed_files: u64, observed_logical_bytes: u64,
+        scan_id: u64,
+        drive: &str,
+        coverage: InventoryCoverage,
+        observed_files: u64,
+        observed_logical_bytes: u64,
     ) -> Self {
         Self {
-            scan_id, drive: drive.into(),
-            observation: InventoryObservation::Counted { coverage, observed_files, observed_logical_bytes },
+            scan_id,
+            drive: drive.into(),
+            observation: InventoryObservation::Counted {
+                coverage,
+                observed_files,
+                observed_logical_bytes,
+            },
         }
     }
 }
@@ -109,7 +126,11 @@ pub(crate) struct InventoryProgress {
 
 impl InventoryProgress {
     pub(crate) fn begin(&mut self, scan_id: u64, drive: &str) {
-        self.pending = Some(PendingInventory { scan_id, drive: drive.into(), observation: None });
+        self.pending = Some(PendingInventory {
+            scan_id,
+            drive: drive.into(),
+            observation: None,
+        });
     }
 
     /// Returns true only if there was actually an observation to remove from UI.
@@ -125,25 +146,42 @@ impl InventoryProgress {
     }
 
     pub(crate) fn accept_returned(&mut self, message: InventoryReturnedNotice) -> bool {
-        self.accept_observation(message.scan_id, &message.drive,
-            InventoryObservation::Returned { coverage: InventoryCoverage::Unknown })
+        self.accept_observation(
+            message.scan_id,
+            &message.drive,
+            InventoryObservation::Returned {
+                coverage: InventoryCoverage::Unknown,
+            },
+        )
     }
 
-    fn accept_observation(&mut self, scan_id: u64, drive: &str, observation: InventoryObservation) -> bool {
-        let Some(pending) = self.pending.as_mut() else { return false; };
+    fn accept_observation(
+        &mut self,
+        scan_id: u64,
+        drive: &str,
+        observation: InventoryObservation,
+    ) -> bool {
+        let Some(pending) = self.pending.as_mut() else {
+            return false;
+        };
         if scan_id != pending.scan_id || !drive.eq_ignore_ascii_case(&pending.drive) {
             return false;
         }
         let admissible = match (pending.observation, observation) {
             (None, InventoryObservation::Returned { .. }) => true,
             #[cfg(test)]
-            (Some(InventoryObservation::Returned { coverage: before }),
-                InventoryObservation::Counted { coverage: after, .. }) =>
-                    !(before == InventoryCoverage::Partial && after == InventoryCoverage::Unknown),
+            (
+                Some(InventoryObservation::Returned { coverage: before }),
+                InventoryObservation::Counted {
+                    coverage: after, ..
+                },
+            ) => !(before == InventoryCoverage::Partial && after == InventoryCoverage::Unknown),
             // No counted-first, repeated/replacement, regression or additional counts.
             _ => false,
         };
-        if !admissible { return false; }
+        if !admissible {
+            return false;
+        }
         pending.observation = Some(observation);
         true
     }
@@ -158,7 +196,6 @@ impl InventoryProgress {
 mod tests {
     use super::*;
 
-
     #[test]
     fn native_phase_notice_is_one_shot_scope_bound_and_never_counted() {
         let mut once = InventoryReturnedOnce::new(41, "G");
@@ -171,9 +208,12 @@ mod tests {
         assert!(!progress.accept_returned(notice.clone()));
         progress.begin(41, "G");
         assert!(progress.accept_returned(notice.clone()));
-        assert_eq!(progress.current(41, "G"), Some(&InventoryObservation::Returned {
-            coverage: InventoryCoverage::Unknown,
-        }));
+        assert_eq!(
+            progress.current(41, "G"),
+            Some(&InventoryObservation::Returned {
+                coverage: InventoryCoverage::Unknown,
+            })
+        );
         assert!(!progress.accept_returned(notice.clone()));
         progress.begin(42, "G");
         assert!(!progress.accept_returned(notice));
@@ -195,13 +235,18 @@ mod tests {
         assert!(!state.accept(InventoryProgressMessage::returned(2, "G", Unknown)));
         assert!(!state.accept(InventoryProgressMessage::returned(1, "H", Unknown)));
         assert!(state.accept(InventoryProgressMessage::returned(1, "g", Unknown)));
-        assert_eq!(state.current(1, "G"), Some(&InventoryObservation::Returned { coverage: Unknown }));
+        assert_eq!(
+            state.current(1, "G"),
+            Some(&InventoryObservation::Returned { coverage: Unknown })
+        );
         assert!(state.current(2, "G").is_none());
         assert!(state.current(1, "H").is_none());
         assert!(!state.accept(InventoryProgressMessage::returned(1, "G", Partial)));
         assert!(state.accept(InventoryProgressMessage::counted(1, "G", Partial, 5, 100)));
         let observed = InventoryObservation::Counted {
-            coverage: Partial, observed_files: 5, observed_logical_bytes: 100,
+            coverage: Partial,
+            observed_files: 5,
+            observed_logical_bytes: 100,
         };
         assert_eq!(state.current(1, "G"), Some(&observed));
         assert!(!state.accept(InventoryProgressMessage::counted(1, "G", Partial, 6, 101)));
@@ -213,17 +258,28 @@ mod tests {
         assert!(!state.accept(InventoryProgressMessage::counted(1, "G", Partial, 5, 100)));
         assert!(state.accept(InventoryProgressMessage::returned(2, "H", Partial)));
         assert!(!state.accept(InventoryProgressMessage::counted(2, "H", Unknown, 0, 0)));
-        assert_eq!(state.current(2, "H"), Some(&InventoryObservation::Returned { coverage: Partial }));
+        assert_eq!(
+            state.current(2, "H"),
+            Some(&InventoryObservation::Returned { coverage: Partial })
+        );
         assert!(state.accept(InventoryProgressMessage::counted(2, "H", Partial, 0, 0)));
-        assert_eq!(state.current(2, "H"), Some(&InventoryObservation::Counted {
-            coverage: Partial, observed_files: 0, observed_logical_bytes: 0,
-        }));
+        assert_eq!(
+            state.current(2, "H"),
+            Some(&InventoryObservation::Counted {
+                coverage: Partial,
+                observed_files: 0,
+                observed_logical_bytes: 0,
+            })
+        );
         assert!(state.retire());
         assert!(state.current(2, "H").is_none());
         assert!(!state.accept(InventoryProgressMessage::returned(2, "H", Unknown)));
         assert!(!state.retire());
         state.begin(3, "H");
-        assert!(!state.retire(), "no visible observation but latch still retired");
+        assert!(
+            !state.retire(),
+            "no visible observation but latch still retired"
+        );
         assert!(!state.accept(InventoryProgressMessage::returned(3, "H", Unknown)));
         println!("INVENTORY_PROGRESS_CONTRACT no_provider=true counted_first_refused=true wrong_epoch_drive_refused=true repeated_regressed_refused=true known_partial_not_downgraded=true explicit_zero_distinct=true new_and_retired_reject_late=true");
     }

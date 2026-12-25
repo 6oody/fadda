@@ -1206,7 +1206,12 @@ impl WindowHost {
                         archive_written_prefix,
                         archive_stop_evidence,
                         analyze_ready_at,
-                    }) => (event, archive_written_prefix, archive_stop_evidence, analyze_ready_at),
+                    }) => (
+                        event,
+                        archive_written_prefix,
+                        archive_stop_evidence,
+                        analyze_ready_at,
+                    ),
                     Err(err) => break err,
                 };
             let timing_event = if self.review_timing.is_some() {
@@ -2956,8 +2961,8 @@ mod tests {
                 _ => panic!("unexpected command"),
             };
             let origin = host.review_timing.as_ref().expect("timing trace").origin;
-            let message =
-                |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| DesktopWorkerMessage::Event {
+            let message = |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| {
+                DesktopWorkerMessage::Event {
                     event: WorkerEvent::Analyzed {
                         drive: result_drive,
                         scan_id,
@@ -2969,7 +2974,8 @@ mod tests {
                     archive_written_prefix: None,
                     archive_stop_evidence: None,
                     analyze_ready_at: Some(origin),
-                };
+                }
+            };
             let first_rows = if first_empty {
                 vec![]
             } else {

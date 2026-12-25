@@ -6,9 +6,11 @@
 use crate::batch_scan::ScanCancel;
 use crate::duplicate_review::{DuplicateRequest, DuplicateReview, DuplicateReviewState};
 use crate::fast_overview::{self, OverviewEvent, OverviewJob, OverviewState};
-use crate::inventory_progress::{InventoryObservation, InventoryProgress, InventoryReturnedNotice, InventoryReturnedOnce};
 #[cfg(test)]
 use crate::inventory_progress::InventoryProgressMessage;
+use crate::inventory_progress::{
+    InventoryObservation, InventoryProgress, InventoryReturnedNotice, InventoryReturnedOnce,
+};
 use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryJob, AdvisoryReport, AdvisoryState,
 };
@@ -1938,7 +1940,10 @@ impl AppState {
         let drive = self.pending_clean_scan_drive()?;
         if self.completed_clean_scan.is_some()
             || !drive.eq_ignore_ascii_case(&self.cleaner_drive)
-            || !self.drives.iter().any(|d| d.letter.eq_ignore_ascii_case(drive))
+            || !self
+                .drives
+                .iter()
+                .any(|d| d.letter.eq_ignore_ascii_case(drive))
         {
             return None;
         }
@@ -1960,8 +1965,12 @@ impl AppState {
     /// Apply only the read-only native phase; completion and selection are untouched.
     #[cfg(any(windows, test))]
     pub(crate) fn apply_inventory_returned(&mut self, message: InventoryReturnedNotice) -> bool {
-        let Some((scan_id, drive)) = self.pending_inventory_progress_scope() else { return false; };
-        if !message.matches_scope(scan_id, drive) { return false; }
+        let Some((scan_id, drive)) = self.pending_inventory_progress_scope() else {
+            return false;
+        };
+        if !message.matches_scope(scan_id, drive) {
+            return false;
+        }
         self.inventory_progress.accept_returned(message)
     }
 
@@ -1969,8 +1978,12 @@ impl AppState {
     // until there is an independently verified producer of exact observations.
     #[cfg(test)]
     pub(crate) fn apply_inventory_progress(&mut self, message: InventoryProgressMessage) -> bool {
-        let Some((scan_id, drive)) = self.pending_inventory_progress_scope() else { return false; };
-        if !message.matches_scope(scan_id, drive) { return false; }
+        let Some((scan_id, drive)) = self.pending_inventory_progress_scope() else {
+            return false;
+        };
+        if !message.matches_scope(scan_id, drive) {
+            return false;
+        }
         self.inventory_progress.accept(message)
     }
 
@@ -4036,49 +4049,71 @@ mod tests {
         assert!(st.completed_clean_scan.is_none());
     }
 
-
-
     #[cfg(windows)]
     #[test]
     fn native_inventory_returned_message_is_current_and_never_a_final_receipt() {
         use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
         let drive = |letter: &str| NativeDriveInfo {
-            letter: letter.into(), label: "Synthetic".into(), drive_type: "SSD".into(),
-            filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048,
-            used_bytes: 2048, is_system_drive: false,
+            letter: letter.into(),
+            label: "Synthetic".into(),
+            drive_type: "SSD".into(),
+            filesystem: "NTFS".into(),
+            total_bytes: 4096,
+            free_bytes: 2048,
+            used_bytes: 2048,
+            is_system_drive: false,
         };
         let mut state = AppState::new("synthetic".into(), false, false, false);
         state.apply_event(WorkerEvent::Initialized {
-            drives: vec![drive("G"), drive("H")], has_quarantine: false,
+            drives: vec![drive("G"), drive("H")],
+            has_quarantine: false,
             settings: FaddaSettings::default(),
         });
         let (tx, cmd_rx) = std::sync::mpsc::channel();
         let (evt_tx, evt_rx) = std::sync::mpsc::channel::<DesktopWorkerMessage>();
         let result = |scan_id, letter: &str| WorkerEvent::Analyzed {
-            drive: letter.into(), scan_id,
+            drive: letter.into(),
+            scan_id,
             summary: UiSummary::from_items(&[], 1, false, None, None, None),
-            items: vec![], inventory: None, has_quarantine: false,
+            items: vec![],
+            inventory: None,
+            has_quarantine: false,
         };
         assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(0, "G")));
         state.submit_clean_scan(&tx);
-        let WorkerCmd::Analyze { drive: letter, scan_id: first } = cmd_rx.try_recv().unwrap() else {
+        let WorkerCmd::Analyze {
+            drive: letter,
+            scan_id: first,
+        } = cmd_rx.try_recv().unwrap()
+        else {
             panic!("inert Analyze request missing");
         };
         assert_eq!(letter, "G");
         assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(first, "H")));
         let mut once = InventoryReturnedOnce::new(first, &letter);
-        evt_tx.send(DesktopWorkerMessage::InventoryReturned(once.take().unwrap())).unwrap();
+        evt_tx
+            .send(DesktopWorkerMessage::InventoryReturned(
+                once.take().unwrap(),
+            ))
+            .unwrap();
         assert!(once.take().is_none());
         let DesktopWorkerMessage::InventoryReturned(notice) = evt_rx.try_recv().unwrap() else {
             panic!("phase must remain a separate native envelope variant");
         };
         assert!(state.apply_inventory_returned(notice.clone()));
-        assert_eq!(state.pending_inventory_observation(), Some(&InventoryObservation::Returned {
-            coverage: InventoryCoverage::Unknown,
-        }));
+        assert_eq!(
+            state.pending_inventory_observation(),
+            Some(&InventoryObservation::Returned {
+                coverage: InventoryCoverage::Unknown,
+            })
+        );
         assert!(!state.apply_inventory_returned(notice.clone()));
         assert!(state.cleaner_busy);
-        assert!(state.completed_clean_scan.is_none() && state.summary.is_none() && state.inventory.is_none());
+        assert!(
+            state.completed_clean_scan.is_none()
+                && state.summary.is_none()
+                && state.inventory.is_none()
+        );
         assert!(state.selected_safe_paths.is_empty());
         state.begin_safe_preview();
         assert!(state.pending_clean.is_none());
@@ -4096,7 +4131,10 @@ mod tests {
         assert!(!state.apply_inventory_returned(InventoryReturnedNotice::new(failed, "G")));
 
         state.submit_clean_scan(&tx);
-        let WorkerCmd::Analyze { scan_id: second, .. } = cmd_rx.try_recv().unwrap() else {
+        let WorkerCmd::Analyze {
+            scan_id: second, ..
+        } = cmd_rx.try_recv().unwrap()
+        else {
             panic!("missing inert Analyze");
         };
         assert!(!state.apply_inventory_returned(notice));
@@ -4125,53 +4163,111 @@ mod tests {
 
     #[test]
     fn inventory_progress_lifecycle_retires_on_terminal_new_failed_enqueue_and_drive_loss() {
-        use crate::inventory_progress::{InventoryCoverage, InventoryObservation, InventoryProgressMessage};
+        use crate::inventory_progress::{
+            InventoryCoverage, InventoryObservation, InventoryProgressMessage,
+        };
         let drive = |letter: &str| NativeDriveInfo {
-            letter: letter.into(), label: "Synthetic".into(), drive_type: "SSD".into(),
-            filesystem: "NTFS".into(), total_bytes: 4096, free_bytes: 2048,
-            used_bytes: 2048, is_system_drive: false,
+            letter: letter.into(),
+            label: "Synthetic".into(),
+            drive_type: "SSD".into(),
+            filesystem: "NTFS".into(),
+            total_bytes: 4096,
+            free_bytes: 2048,
+            used_bytes: 2048,
+            is_system_drive: false,
         };
         let mut state = AppState::new("synthetic".into(), false, false, false);
         state.apply_event(WorkerEvent::Initialized {
-            drives: vec![drive("G"), drive("H")], has_quarantine: false,
+            drives: vec![drive("G"), drive("H")],
+            has_quarantine: false,
             settings: FaddaSettings::default(),
         });
         assert_eq!(state.cleaner_drive, "G");
         let (tx, inbox) = std::sync::mpsc::channel();
         let result = |scan_id, letter: &str| WorkerEvent::Analyzed {
-            drive: letter.into(), scan_id,
+            drive: letter.into(),
+            scan_id,
             summary: UiSummary::from_items(&[], 1, false, None, None, None),
-            items: vec![], inventory: None, has_quarantine: false,
+            items: vec![],
+            inventory: None,
+            has_quarantine: false,
         };
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            0, "G", InventoryCoverage::Unknown)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::returned(
+                0,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
         state.submit_clean_scan(&tx);
-        let WorkerCmd::Analyze { drive: letter, scan_id: first } = inbox.try_recv().unwrap() else {
+        let WorkerCmd::Analyze {
+            drive: letter,
+            scan_id: first,
+        } = inbox.try_recv().unwrap()
+        else {
             panic!("missing inert Analyze request");
         };
         assert_eq!(letter, "G");
         assert!(state.pending_inventory_observation().is_none());
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            first, "H", InventoryCoverage::Unknown)));
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
-            first, "G", InventoryCoverage::Unknown, 12, 345)));
-        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
-            first, "G", InventoryCoverage::Unknown)));
-        assert!(state.apply_inventory_progress(InventoryProgressMessage::counted(
-            first, "G", InventoryCoverage::Partial, 12, 345)));
-        assert_eq!(state.pending_inventory_observation(), Some(&InventoryObservation::Counted {
-            coverage: InventoryCoverage::Partial, observed_files: 12, observed_logical_bytes: 345,
-        }));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::returned(
+                first,
+                "H",
+                InventoryCoverage::Unknown
+            ))
+        );
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::counted(
+                first,
+                "G",
+                InventoryCoverage::Unknown,
+                12,
+                345
+            ))
+        );
+        assert!(
+            state.apply_inventory_progress(InventoryProgressMessage::returned(
+                first,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
+        assert!(
+            state.apply_inventory_progress(InventoryProgressMessage::counted(
+                first,
+                "G",
+                InventoryCoverage::Partial,
+                12,
+                345
+            ))
+        );
+        assert_eq!(
+            state.pending_inventory_observation(),
+            Some(&InventoryObservation::Counted {
+                coverage: InventoryCoverage::Partial,
+                observed_files: 12,
+                observed_logical_bytes: 345,
+            })
+        );
         assert!(state.cleaner_busy);
-        assert!(state.completed_clean_scan.is_none() && state.summary.is_none() && state.inventory.is_none());
+        assert!(
+            state.completed_clean_scan.is_none()
+                && state.summary.is_none()
+                && state.inventory.is_none()
+        );
         state.begin_safe_preview();
         assert!(state.pending_clean.is_none());
         assert!(state.selected_safe_paths.is_empty());
         state.apply_event(result(first, "G"));
         assert_eq!(state.completed_clean_scan, Some(first));
         assert!(state.pending_inventory_observation().is_none());
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            first, "G", InventoryCoverage::Unknown)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::returned(
+                first,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
 
         // An enqueue rejection never opens the observation latch.
         let (closed_tx, closed_rx) = std::sync::mpsc::channel();
@@ -4182,24 +4278,49 @@ mod tests {
         assert!(!state.cleaner_busy);
         assert!(state.pending_clean_scan_drive().is_none());
         assert!(state.pending_inventory_observation().is_none());
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            failed, "G", InventoryCoverage::Unknown)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::returned(
+                failed,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
 
         state.submit_clean_scan(&tx);
-        let WorkerCmd::Analyze { scan_id: second, .. } = inbox.try_recv().unwrap() else {
+        let WorkerCmd::Analyze {
+            scan_id: second, ..
+        } = inbox.try_recv().unwrap()
+        else {
             panic!("missing inert Analyze request");
         };
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            first, "G", InventoryCoverage::Unknown)));
-        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
-            second, "G", InventoryCoverage::Partial)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::returned(
+                first,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
+        assert!(
+            state.apply_inventory_progress(InventoryProgressMessage::returned(
+                second,
+                "G",
+                InventoryCoverage::Partial
+            ))
+        );
         // Explicit synthetic failure/cancellation/disconnect retirement; this is
         // not a new selected-Analyze cancel operation and changes no busy/action gate.
         assert!(state.retire_inventory_progress());
         assert!(state.cleaner_busy && state.pending_clean_scan_drive() == Some("G"));
         assert!(state.pending_inventory_observation().is_none());
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
-            second, "G", InventoryCoverage::Partial, 1, 2)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::counted(
+                second,
+                "G",
+                InventoryCoverage::Partial,
+                1,
+                2
+            ))
+        );
         assert!(state.completed_clean_scan.is_none() && state.selected_safe_paths.is_empty());
         state.apply_event(result(second, "G"));
 
@@ -4207,17 +4328,34 @@ mod tests {
         let WorkerCmd::Analyze { scan_id: lost, .. } = inbox.try_recv().unwrap() else {
             panic!("missing inert Analyze request");
         };
-        assert!(state.apply_inventory_progress(InventoryProgressMessage::returned(
-            lost, "G", InventoryCoverage::Unknown)));
+        assert!(
+            state.apply_inventory_progress(InventoryProgressMessage::returned(
+                lost,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
         state.apply_event(WorkerEvent::Drives(vec![drive("H")]));
         assert_eq!(state.cleaner_drive, "H");
         assert!(state.pending_inventory_observation().is_none());
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::counted(
-            lost, "G", InventoryCoverage::Unknown, 9, 99)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::counted(
+                lost,
+                "G",
+                InventoryCoverage::Unknown,
+                9,
+                99
+            ))
+        );
         state.apply_event(WorkerEvent::Drives(vec![drive("G"), drive("H")]));
         assert!(state.pending_inventory_observation().is_none());
-        assert!(!state.apply_inventory_progress(InventoryProgressMessage::returned(
-            lost, "G", InventoryCoverage::Unknown)));
+        assert!(
+            !state.apply_inventory_progress(InventoryProgressMessage::returned(
+                lost,
+                "G",
+                InventoryCoverage::Unknown
+            ))
+        );
         state.apply_event(result(lost, "G"));
         assert!(state.pending_inventory_observation().is_none());
         assert!(state.completed_clean_scan.is_none());

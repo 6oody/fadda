@@ -1442,7 +1442,8 @@ fn attach_parent_console_if_cli() {
 // the already sampled acquisition-start scope. No extra mount/volume query.
 fn selected_inventory_phase_root_matches(drive: &str, root: &Path) -> bool {
     let bytes = drive.as_bytes();
-    bytes.len() == 1 && bytes[0].is_ascii_alphabetic()
+    bytes.len() == 1
+        && bytes[0].is_ascii_alphabetic()
         && root == Path::new(&format!("{}:\\", char::from(bytes[0].to_ascii_uppercase())))
 }
 
@@ -1473,9 +1474,11 @@ impl Engine {
             }
         }
         let initial_scope = CacheScope::for_root(&self.target_root);
-        let root_matches = cfg!(windows) && selected_inventory_phase_root_matches(drive_letter, &self.target_root);
+        let root_matches =
+            cfg!(windows) && selected_inventory_phase_root_matches(drive_letter, &self.target_root);
         let output = self.analyze_with_inventory_observer(|_, acquisition_scope| {
-            if inventory_phase_source_bound(root_matches, initial_scope.as_ref(), acquisition_scope) {
+            if inventory_phase_source_bound(root_matches, initial_scope.as_ref(), acquisition_scope)
+            {
                 on_inventory_returned();
             }
         });
@@ -2511,7 +2514,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn selected_inventory_phase_binding_and_acquisition_boundary_are_pure() {
         use std::cell::Cell;
@@ -2519,19 +2521,37 @@ mod tests {
         assert!(selected_inventory_phase_root_matches("G", root));
         assert!(selected_inventory_phase_root_matches("g", root));
         for (drive, wrong_root) in [
-            ("H", root), ("G:", root), (" G ", root), ("", root), ("GG", root), ("1", root),
-            ("G", Path::new(r"H:\")), ("G", Path::new("synthetic-relative")),
+            ("H", root),
+            ("G:", root),
+            (" G ", root),
+            ("", root),
+            ("GG", root),
+            ("1", root),
+            ("G", Path::new(r"H:\")),
+            ("G", Path::new("synthetic-relative")),
         ] {
             assert!(!selected_inventory_phase_root_matches(drive, wrong_root));
         }
         let start = CacheScope::new(b'G', "synthetic-volume");
         let other = CacheScope::new(b'G', "other-synthetic-volume");
-        assert!(inventory_phase_source_bound(true, Some(&start), Some(&start)));
-        assert!(!inventory_phase_source_bound(false, Some(&start), Some(&start)));
+        assert!(inventory_phase_source_bound(
+            true,
+            Some(&start),
+            Some(&start)
+        ));
+        assert!(!inventory_phase_source_bound(
+            false,
+            Some(&start),
+            Some(&start)
+        ));
         assert!(!inventory_phase_source_bound(true, None, None));
         assert!(!inventory_phase_source_bound(true, Some(&start), None));
         assert!(!inventory_phase_source_bound(true, None, Some(&start)));
-        assert!(!inventory_phase_source_bound(true, Some(&start), Some(&other)));
+        assert!(!inventory_phase_source_bound(
+            true,
+            Some(&start),
+            Some(&other)
+        ));
 
         // Synchronous synthetic acquire/observer. No real index acquisition,
         // drive query, backend, worker or timing measurement.
@@ -2551,9 +2571,14 @@ mod tests {
             assert_eq!(phase.get(), 2);
             phase.set(3);
             AiSuggestion {
-                probs: [0.0; 10], top_class: fadda_core::FolderClass::Cache,
-                top_confidence: 0.0, junk_confidence: 0.0, veto_confidence: 0.0,
-                abstained: true, explanation_ar: String::new(), explanation_en: String::new(),
+                probs: [0.0; 10],
+                top_class: fadda_core::FolderClass::Cache,
+                top_confidence: 0.0,
+                junk_confidence: 0.0,
+                veto_confidence: 0.0,
+                abstained: true,
+                explanation_ar: String::new(),
+                explanation_en: String::new(),
             }
         });
         assert!(suggestion.abstained);
