@@ -1,0 +1,109 @@
+name: Stage13 Smart recorded review origin carry (no geometry or authority)
+on:
+  push:
+    branches: [dot/fadda-stage13-smart-review-origin-carry-20261225]
+permissions:
+  contents: read
+jobs:
+  exact-origin:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated source pins
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '33a0f00f7e4e59af87daa199d82cafaa2e30c2a9') { throw 'Unexpected head or parent' }
+          $changed = @(git diff-tree --no-commit-id --name-only -r HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-stage13-smart-review-origin-carry.yml','windows-fadda/crates/fadda-cli/src/main.rs','windows-fadda/crates/fadda-core/src/types.rs','windows-fadda/crates/fadda-index/src/smart.rs','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/smart_review_display.rs','windows-fadda/crates/fadda-ui/src/state.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed path' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'beba6aadd896d64fdf3b306a49f7a55016abf755') { throw 'Source pin mismatch: windows-fadda/crates/fadda-cli/src/main.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Source pin mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '26bd781bfa1e8a54edd24854f27ddbc724d5efb9') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2d64ebf8a3df96dd1566d2c86c8dc68185cc6d6f') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/smart_review_display.rs').Trim() -cne '455091fc597f85913102228c97f4bb26d4426a50') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/smart_review_display.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '34f1213c0403bb859ebaa716bf592546823b740a') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '3d2f31d9326f4aa846a25beec9e5a9fb3f1eeb4b') { throw 'Source pin mismatch: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.toml').Trim() -cne '1af92a2bbffc3813c2d5ef1ecd8e770234261f8e') { throw 'Source pin mismatch: windows-fadda/Cargo.toml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '710dfa75e76bc6150d251e50c6fc22311a4537e6') { throw 'Source pin mismatch: windows-fadda/crates/fadda-proof/src/lib.rs' }
+      - name: Locked native all-target compile, lint, format and exact pure gates
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          $rustfmt=Join-Path $tc 'rustfmt.exe'
+          $cargoFmt=Join-Path $tc 'cargo-fmt.exe'
+          $cargoClippy=Join-Path $tc 'cargo-clippy.exe'
+          $clippyDriver=Join-Path $tc 'clippy-driver.exe'
+          foreach($f in @($rustc,$cargo,$rustfmt,$cargoFmt,$cargoClippy,$clippyDriver)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain/component unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          Write-Output (& $rustfmt --version)
+          Write-Output (& $clippyDriver --version)
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTFMT=$rustfmt
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          $phases=@()
+          & $cargo fmt --all -- --check
+          if ($LASTEXITCODE -eq 0) { Write-Output 'SMART_ORIGIN_FMT_OK' } else { $phases+='fmt'; Write-Output 'SMART_ORIGIN_FMT_RED' }
+          & $cargo check --locked --workspace --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -eq 0) { Write-Output 'SMART_ORIGIN_ALL_TARGET_CHECK_OK' } else { $phases+='check'; Write-Output 'SMART_ORIGIN_ALL_TARGET_CHECK_RED' }
+          & $cargo clippy --locked -p fadda-core -p fadda-index -p fadda-ui -p fadda --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -eq 0) { Write-Output 'SMART_ORIGIN_CLIPPY_ALL_TARGETS_OK' } else { $phases+='clippy'; Write-Output 'SMART_ORIGIN_CLIPPY_ALL_TARGETS_RED' }
+          $tests=@(
+            @{pkg='fadda-index'; mode='--lib'; name='smart::tests::smart_review_origin_preserves_exact_report_identity_through_dedup_sort_and_cap'},
+            @{pkg='fadda-index'; mode='--lib'; name='smart::tests::smart_report_keeps_unproven_folder_suggestions_observation_only'},
+            @{pkg='fadda-index'; mode='--lib'; name='smart::tests::synthetic_cleanup_smart_observations_do_not_imply_deletion'},
+            @{pkg='fadda-index'; mode='--lib'; name='smart::tests::smart_diagnostic_reason_does_not_promise_safe_cleanup'},
+            @{pkg='fadda-ui'; mode='--lib'; name='layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes'},
+            @{pkg='fadda-ui'; mode='--lib'; name='layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions'},
+            @{pkg='fadda-ui'; mode='--lib'; name='layout::tests::frozen_pending_rescan_never_presents_previous_analysis_as_current'},
+            @{pkg='fadda-ui'; mode='--lib'; name='smart_review_display::tests::smart_review_hints_do_not_infer_retention_age_or_match_from_lexical_inputs'},
+            @{pkg='fadda-ui'; mode='--lib'; name='smart_review_display::tests::smart_review_size_keeps_recorded_values_distinct_from_unproved_zero_and_saturation'},
+            @{pkg='fadda-ui'; mode='--lib'; name='state::tests::undo_invalidates_same_drive_review_until_fresh_analysis'},
+            @{pkg='fadda-ui'; mode='--lib'; name='win_d2d::tests::warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine'},
+            @{pkg='fadda'; mode='--bin'; name='tests::unknown_candidate_projection_refuses_stale_manual_file_selection'}
+          )
+          $passed=0
+          $failed=0
+          foreach($test in $tests) {
+            $argsVector=@('test','--locked','--target','x86_64-pc-windows-msvc','-p',$test.pkg,$test.mode)
+            if ($test.mode -ceq '--bin') { $argsVector += 'fadda' }
+            $argsVector+=@($test.name,'--','--exact','--nocapture')
+            $out=@(& $cargo @argsVector 2>&1)
+            $code=$LASTEXITCODE
+            $out | Write-Output
+            $str=$out | Out-String
+            $nonzero=($str -match 'running 1 test')
+            if ($code -eq 0 -and $nonzero -and $str -match '1 passed; 0 failed;') {
+              $passed+=1
+              Write-Output "SMART_ORIGIN_SELECTOR_OK $($test.name)"
+            } else {
+              $failed+=1
+              Write-Output "SMART_ORIGIN_SELECTOR_RED $($test.name) code=$code nonzero=$nonzero"
+            }
+          }
+          Write-Output "SMART_ORIGIN_CENSUS passed=$passed failed=$failed required=12 phaseFailures=$($phases -join ',')"
+          if ($passed+$failed -ne 12 -or $failed -ne 0 -or $phases.Count -ne 0) { throw 'Exact origin gate failed; preserve red receipt' }

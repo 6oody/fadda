@@ -2600,6 +2600,7 @@ mod tests {
                 category: SmartFileCategory::ObservationOnly,
                 reason_ar: "مراجعة".into(),
                 is_dir: true,
+                review_origin: fadda_core::SmartReviewOrigin::Unavailable,
                 selected: false,
             });
             assert!(!current_manual_review_selection(

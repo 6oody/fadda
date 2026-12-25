@@ -2914,6 +2914,7 @@ mod tests {
             category: SmartFileCategory::LogOrDump,
             reason_ar: "مراجعة".into(),
             is_dir,
+            review_origin: fadda_core::SmartReviewOrigin::Unavailable,
             selected: false,
         };
         state.inventory = Some(DriveInventoryReport {

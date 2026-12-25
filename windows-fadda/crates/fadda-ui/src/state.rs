@@ -4667,6 +4667,7 @@ mod tests {
                         category: SmartFileCategory::TempOrCache,
                         reason_ar: "ملف مؤقت اختباري".into(),
                         is_dir: false,
+                        review_origin: fadda_core::SmartReviewOrigin::Unavailable,
                         selected: false,
                     }],
                     top_dirs: vec![TreeNodeSummary {

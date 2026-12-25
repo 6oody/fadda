@@ -7510,6 +7510,7 @@ mod tests {
             category: SmartFileCategory::LogOrDump,
             reason_ar: "مراجعة".into(),
             is_dir,
+            review_origin: fadda_core::SmartReviewOrigin::Unavailable,
             selected: false,
         };
         let row = |name: &str, is_dir| TreeNodeSummary {
@@ -8037,6 +8038,7 @@ mod tests {
                         category: SmartFileCategory::TempOrCache,
                         reason_ar: "synthetic observation".into(),
                         is_dir: false,
+                        review_origin: fadda_core::SmartReviewOrigin::Unavailable,
                         selected: false,
                     }],
                     top_dirs: vec![TreeNodeSummary {
@@ -12385,6 +12387,7 @@ mod tests {
             category,
             reason_ar: "سبب للمراجعة".into(),
             is_dir: false,
+            review_origin: fadda_core::SmartReviewOrigin::Unavailable,
             selected: false,
         }
     }
