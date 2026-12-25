@@ -11,6 +11,7 @@ pub mod profile_advisory;
 #[cfg(any(windows, test))]
 mod startup_placement;
 pub mod state;
+pub mod transfer_text_flow;
 #[cfg(windows)]
 mod win_d2d;
 
