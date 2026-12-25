@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Exact baseline and narrow scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '9b299ed68a85c3707c53bc21632fa846be01f0df') {throw 'Exact baseline parent required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'bb3b74afa0565e10c7c88b671725e166bada6826' -or (git rev-parse HEAD^^).Trim() -cne '9b299ed68a85c3707c53bc21632fa846be01f0df') {throw 'Exact baseline parent required'}
           $allowed=@('windows-fadda/crates/fadda-undelete/src/fat.rs','.github/workflows/fat-root-bounds-review.yml','docs/wayfinder/fat-root-bounds-review.md')
-          $changed=@(git diff --name-only HEAD^ HEAD)
+          $changed=@(git diff --name-only HEAD^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
           foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source scope'}}
           if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '98620accc37cb6da524bb0f22824bde1e2b11592') {throw 'High-level library changed'}
@@ -33,32 +33,27 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           components: clippy,rustfmt
-      - name: Confirm exact baseline failures from array-only fixtures
+      - name: Require all sixteen exact array-only FAT tests
         run: |
-          $cases=@(
-            @{name='fat::tests::fat32_root_beyond_read_prefix_is_error_not_panic'; marker='FAT32 root outside prefix must return Error'},
-            @{name='fat::tests::fat32_partial_root_cluster_is_error_not_empty_success'; marker='FAT32 incomplete root must return Error'},
-            @{name='fat::tests::exfat_root_beyond_read_prefix_is_error_not_panic'; marker='exFAT root outside prefix must return Error'},
-            @{name='fat::tests::exfat_partial_root_cluster_is_error_not_empty_success'; marker='exFAT incomplete root must return Error'},
-            @{name='fat::tests::fat32_malformed_or_extreme_geometry_refuses_scan'; marker='FAT32 unsupported geometry must return Error'},
-            @{name='fat::tests::exfat_malformed_or_extreme_geometry_refuses_scan'; marker='exFAT unsupported geometry must return Error'}
-          )
-          foreach ($case in $cases) {
-            $name=$case.name
+          foreach ($name in @('fat::tests::fat32_root_beyond_read_prefix_is_error_not_panic','fat::tests::fat32_partial_root_cluster_is_error_not_empty_success','fat::tests::exfat_root_beyond_read_prefix_is_error_not_panic','fat::tests::exfat_partial_root_cluster_is_error_not_empty_success','fat::tests::fat32_malformed_or_extreme_geometry_refuses_scan','fat::tests::exfat_malformed_or_extreme_geometry_refuses_scan','fat::tests::complete_first_root_cluster_remains_valid_bounded_observation','fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only','fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file','fat::tests::parses_synthetic_fat32_and_exfat_deleted_files','fat::tests::root_cluster_range_uses_checked_length_end_and_full_slice','fat::tests::fat32_deleted_alias_does_not_claim_original_name_or_lfn','fat::tests::fat32_unknown_oem_or_forbidden_short_bytes_are_review_only','fat::tests::exfat_residual_name_is_exact_utf16_observation_not_original_path','fat::tests::exfat_missing_ambiguous_or_invalid_name_stays_review_only','fat::tests::fat32_no_surviving_name_bytes_is_only_metadata')) {
             Write-Output "NAMED_TEST_BEGIN $name"
             $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
             $code=$LASTEXITCODE
             $out | ForEach-Object {Write-Output $_}
             $text=$out -join "`n"
-            if ($code -eq 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or -not $text.Contains($case.marker)) {throw "Expected root admission assertion did not execute: $name"}
-            Write-Output "EXPECTED_BASELINE_ASSERTION_FAIL $name"
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Exact nonzero pure test failed: $name"}
+            Write-Output "NAMED_TEST_PASS $name"
           }
-          foreach ($name in @('fat::tests::complete_first_root_cluster_remains_valid_bounded_observation','fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only','fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file','fat::tests::parses_synthetic_fat32_and_exfat_deleted_files')) {
-            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
-            $code=$LASTEXITCODE
-            $out | ForEach-Object {Write-Output $_}
-            $text=$out -join "`n"
-            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Control failed: $name"}
-            Write-Output "NAMED_CONTROL_PASS $name"
+      - name: Lint crate only
+        run: cargo clippy --locked -p fadda-undelete --all-targets -- -D warnings
+      - name: Verify committed formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) {throw 'Formatter failed'}
+            Write-Output "FMT_DIFF_BEGIN"
+            git diff --no-ext-diff --color=never
+            Write-Output "FMT_DIFF_END"
+            throw 'Formatting needed'
           }
-          exit 0

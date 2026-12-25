@@ -94,6 +94,21 @@ fn observed_fat32_alias(entry: &[u8]) -> Option<(String, String)> {
     Some((name, ext))
 }
 
+const ROOT_RANGE_INVALID: &str = "تعذّر حساب نطاق الكلاستر الأول من الدليل الجذري؛ لم يُفحص الدليل.";
+const ROOT_PREFIX_INCOMPLETE: &str =
+    "الكلاستر الأول من الدليل الجذري غير موجود بالكامل في الجزء المقروء؛ لم يُفحص الدليل.";
+
+// A short read prefix is not proof of an empty root. Admit only the full first
+// root cluster; this does not imply the remainder of the root chain was read.
+fn complete_root_cluster(volume: &[u8], start: usize, cluster_size: u64) -> Result<&[u8], String> {
+    let len = usize::try_from(cluster_size).map_err(|_| ROOT_RANGE_INVALID.to_owned())?;
+    if len < 32 || (len & 31) != 0 {
+        return Err(ROOT_RANGE_INVALID.into());
+    }
+    let end = start.checked_add(len).ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
+    volume.get(start..end).ok_or_else(|| ROOT_PREFIX_INCOMPLETE.to_owned())
+}
+
 /// Scans an in-memory or slice-backed FAT32 image for deleted (`0xE5`) files in the root cluster.
 pub fn scan_fat32_image(
     drive_letter: &str,
@@ -112,11 +127,22 @@ pub fn scan_fat32_image(
         u32::from_le_bytes([volume[36], volume[37], volume[38], volume[39]]) as u64;
     let root_cluster = u32::from_le_bytes([volume[44], volume[45], volume[46], volume[47]]) as u64;
 
-    if bytes_per_sector == 0 || sectors_per_cluster == 0 || root_cluster < 2 {
-        return Err("ترويسة FAT32 تالفة أو غير مدعومة".into());
+    // Validate the geometry fields used to address the first root cluster,
+    // not the full FAT specification or allocation chain.
+    if !matches!(bytes_per_sector, 512 | 1024 | 2048 | 4096)
+        || !sectors_per_cluster.is_power_of_two()
+        || sectors_per_cluster > 128
+        || reserved_sectors == 0
+        || num_fats == 0
+        || sectors_per_fat == 0
+        || root_cluster < 2
+    {
+        return Err("ترويسة FAT32 تالفة أو غير مدعومة؛ لم يُفحص الدليل الجذري.".into());
     }
     let cluster_size = bytes_per_sector * sectors_per_cluster;
-    let first_data_sector = reserved_sectors + num_fats * sectors_per_fat;
+    let first_data_sector = num_fats.checked_mul(sectors_per_fat)
+        .and_then(|fat_sectors| reserved_sectors.checked_add(fat_sectors))
+        .ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
     let cluster_to_offset = |c: u64| -> Option<usize> {
         if c < 2 {
             return None;
@@ -126,11 +152,8 @@ pub fn scan_fat32_image(
         usize::try_from(off).ok()
     };
 
-    let Some(root_off) = cluster_to_offset(root_cluster) else {
-        return Err("تعذّر حساب موقع الدليل الجذري في FAT32".into());
-    };
-    let root_end = (root_off + cluster_size as usize).min(volume.len());
-    let root_bytes = &volume[root_off..root_end];
+    let root_off = cluster_to_offset(root_cluster).ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
+    let root_bytes = complete_root_cluster(volume, root_off, cluster_size)?;
 
     let mut files = Vec::new();
     let mut entries_scanned = 0u64;
@@ -222,7 +245,7 @@ pub fn scan_fat32_image(
         partial_count: 0,
         unrecoverable_count: files.len().saturating_sub(recoverable_count),
         files,
-        scope_note_ar: "فحص FAT32 (فلاشات USB وبطاقات SD) — قراءة فقط".into(),
+        scope_note_ar: "فحص FAT32 محدود بأول كلاستر من الدليل الجذري؛ قراءة فقط، اكتمال الفحص مش مؤكد.".into(),
     })
 }
 
@@ -277,8 +300,13 @@ pub fn scan_exfat_image(
     let root_cluster = u32::from_le_bytes([volume[96], volume[97], volume[98], volume[99]]) as u64;
     let bps_shift = volume[108] as u32;
     let spc_shift = volume[109] as u32;
-    if bps_shift > 16 || spc_shift > 20 || root_cluster < 2 {
-        return Err("ترويسة exFAT تالفة أو غير مدعومة".into());
+    // exFAT 3.1.14–15: sector 512..4096 B and cluster at most 32 MiB.
+    if !(9..=12).contains(&bps_shift)
+        || spc_shift > 25 - bps_shift
+        || cluster_heap_offset == 0
+        || root_cluster < 2
+    {
+        return Err("ترويسة exFAT تالفة أو غير مدعومة؛ لم يُفحص الدليل الجذري.".into());
     }
     let bytes_per_sector = 1u64 << bps_shift;
     let sectors_per_cluster = 1u64 << spc_shift;
@@ -293,11 +321,8 @@ pub fn scan_exfat_image(
         usize::try_from(off).ok()
     };
 
-    let Some(root_off) = cluster_to_offset(root_cluster) else {
-        return Err("تعذّر حساب موقع الدليل الجذري في exFAT".into());
-    };
-    let root_end = (root_off + cluster_size as usize).min(volume.len());
-    let root_bytes = &volume[root_off..root_end];
+    let root_off = cluster_to_offset(root_cluster).ok_or_else(|| ROOT_RANGE_INVALID.to_owned())?;
+    let root_bytes = complete_root_cluster(volume, root_off, cluster_size)?;
     let total_ents = root_bytes.len() / 32;
     let entries: Vec<&[u8]> = (0..total_ents)
         .map(|k| &root_bytes[k * 32..(k + 1) * 32])
@@ -412,7 +437,7 @@ pub fn scan_exfat_image(
         partial_count: 0,
         unrecoverable_count: files.len().saturating_sub(recoverable_count),
         files,
-        scope_note_ar: "فحص exFAT (فلاشات USB وبطاقات SD) — قراءة فقط".into(),
+        scope_note_ar: "فحص exFAT محدود بأول كلاستر من الدليل الجذري؛ قراءة فقط، اكتمال الفحص مش مؤكد.".into(),
     })
 }
 
@@ -876,7 +901,21 @@ mod tests {
             let report = if exfat { scan_exfat_image("X", &volume, 10) } else { scan_fat32_image("X", &volume, 10) }.unwrap();
             assert!(report.files.is_empty());
             assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 0));
+            assert!(report.scope_note_ar.contains("أول كلاستر"));
+            assert!(report.scope_note_ar.contains("اكتمال الفحص مش مؤكد"));
             // Empty bounded observation is not full filesystem completeness.
+        }
+    }
+
+    #[test]
+    fn root_cluster_range_uses_checked_length_end_and_full_slice() {
+        let volume = root_prefix_for_bounds(false, 1536);
+        assert_eq!(complete_root_cluster(&volume, 1024, 512).unwrap().len(), 512);
+        for (start, size) in [(usize::MAX - 255, 512u64), (1024, 0), (1024, 31), (1024, 33), (1024, u64::MAX & !31)] {
+            assert_eq!(complete_root_cluster(&volume, start, size).unwrap_err(), ROOT_RANGE_INVALID);
+        }
+        for (start, size) in [(1536usize, 512u64), (1537, 512), (1024, 1024)] {
+            assert_eq!(complete_root_cluster(&volume, start, size).unwrap_err(), ROOT_PREFIX_INCOMPLETE);
         }
     }
 
