@@ -1,0 +1,144 @@
+name: Verify Stage9 WinGet fixture rebase and candidate coverage regressions
+
+on:
+  push:
+    branches:
+      - dot/fadda-winget-native-review-fixture-stage9-20261225
+    paths:
+      - .github/workflows/verify-winget-native-review-fixture-stage9-20261225.yml
+      - windows-fadda/crates/fadda-ui/src/winget_review_pane.rs
+      - windows-fadda/crates/fadda-ui/src/state.rs
+      - windows-fadda/crates/fadda-ui/src/layout.rs
+      - windows-fadda/crates/fadda-ui/src/win_d2d.rs
+      - windows-fadda/crates/fadda-ui/src/lib.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-winget-native-review-fixture-stage9-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_WINGET_REVIEW_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'WINGET_REVIEW_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full UI crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO clippy --offline --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full UI Clippy failed' }
+          Write-Host 'WINGET_REVIEW_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile full UI unit harness (no runtime app)
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure UI model harness compile failed' }
+      - name: Require all 25 exact synthetic pure and headless native review legacy and Stage9 UI tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'winget_review_pane::tests::same_ticket_same_length_different_bytes_reply_refused',
+            'winget_review_pane::tests::cancellation_rebinds_prior_and_old_page_control_is_refused',
+            'winget_review_pane::tests::retirement_and_clear_drop_late_bound_reply',
+            'winget_review_pane::tests::oversized_or_invalid_replacement_retires_previous',
+            'winget_review_pane::tests::maximum_rows_and_page_bound_controls',
+            'winget_review_pane::tests::zero_declared_rows_and_unknown_warning_not_complete',
+            'winget_review_pane::tests::ticket_exhaustion_never_reuses_generation',
+            'win_d2d::tests::winget_review_fixture_route_disabled_by_default_and_legacy_geometry_preserved',
+            'win_d2d::tests::winget_review_fixture_pointer_keyboard_remembered_navigation_no_implicit_hub',
+            'win_d2d::tests::winget_review_fixture_blocks_stale_actions_and_preserves_focus_on_old_replies',
+            'win_d2d::tests::winget_review_fixture_generation_pagination_cancel_and_leave',
+            'win_d2d::tests::winget_review_fixture_native_dwrite_exact_bounded_values_and_confidence',
+            'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives',
+            'layout::tests::compact_transfer_marks_open_archive_without_marking_focused_receive_active',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'layout::tests::rescue_source_centers_select_their_own_drive_without_starting_a_scan',
+            'layout::tests::rescue_copy_requires_displayed_g_and_a_current_different_source',
+            'layout::tests::transfer_outcomes_stay_in_the_origin_tab_when_events_arrive_late',
+            'layout::tests::compact_archive_explains_file_fidelity_before_create',
+            'win_d2d::tests::transfer_keyboard_switches_views_without_loading_or_listening',
+            'win_d2d::tests::synthetic_transfer_guidance_fits_at_small_client_size',
+            'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line',
+            'state::tests::warm_unknown_tree_rejects_stale_candidate_row_and_count_on_root_and_reply',
+            'layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions',
+            'win_d2d::tests::warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine'
+          )
+          if ($names.Count -ne 25 -or @($names | Sort-Object -Unique).Count -ne 25) { throw 'Named gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact synthetic WinGet or legacy native review test failed' }
+            Write-Host "NAMED_WINGET_NATIVE_REVIEW_FIXTURE_TEST_PASS=$name"
+          }
+          Write-Host 'WINGET_NATIVE_REVIEW_FIXTURE_ALL_25_NAMED_PASS fixture_only=true headless=true no_actual_picker_worker_or_io=true no_install=true'
+      - name: Reverify four exact Stage9 index USN and CLI candidate guards
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cases = @(
+            @{ Package = 'fadda-index'; Target = @('--lib'); Name = 'tests::legacy_v6_bytes_do_not_prove_zero_tracked_file_candidates' },
+            @{ Package = 'fadda-index'; Target = @('--lib'); Name = 'smart::tests::aggregate_only_invalidates_file_projection_without_discarding_directories' },
+            @{ Package = 'fadda-usn'; Target = @('--lib'); Name = 'tests::aggregate_only_noop_retires_stale_candidate_vector_without_io' },
+            @{ Package = 'fadda'; Target = @('--bin','fadda'); Name = 'tests::unknown_candidate_projection_refuses_stale_manual_file_selection' }
+          )
+          if ($cases.Count -ne 4 -or @($cases | ForEach-Object { $_.Name } | Sort-Object -Unique).Count -ne 4) { throw 'Stage9 exact gate list changed' }
+          foreach ($case in $cases) {
+            $name = $case.Name
+            $target = $case.Target
+            $lines = & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p $case.Package @target --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact Stage9 candidate guard failed' }
+            Write-Host "NAMED_STAGE9_CANDIDATE_GUARD_PASS=$name"
+          }
+          Write-Host 'STAGE9_CANDIDATE_GUARDS_4_NAMED_PASS synthetic_only=true no_real_scan_or_action=true'
+      - name: Require native UI Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO fmt -p fadda-ui -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'UI Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'WINGET_REVIEW_FORMAT_CHECK_PASS scope=fadda-ui'

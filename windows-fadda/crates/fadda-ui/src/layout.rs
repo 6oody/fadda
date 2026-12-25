@@ -12,6 +12,7 @@ use crate::state::{
     StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
     UndeleteSubTab, LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
 };
+use crate::winget_review_pane::ReviewControl;
 #[cfg(test)]
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
@@ -352,6 +353,10 @@ pub enum UiAction {
 
     // Transfer & Backup Suite (PCTrans Pro)
     SetTransferSubTab(TransferSubTab),
+    WinGetReviewClear(u64),
+    WinGetReviewPrevious(u64, usize),
+    WinGetReviewNext(u64, usize),
+    WinGetReviewRow(u64, usize),
     RefreshTransferHub,
     ConfirmArchiveTarget(String),
     CreatePersonalBackup(String),
@@ -655,8 +660,37 @@ impl Scene {
 
 /// The first pages get a separate allowlist; a newly drawn enabled mouse button
 /// in either flow does not thereby gain keyboard execution.
+pub(crate) fn winget_review_control(action: &UiAction) -> Option<ReviewControl> {
+    match *action {
+        UiAction::WinGetReviewClear(ticket) => Some(ReviewControl::Clear(ticket)),
+        UiAction::WinGetReviewPrevious(ticket, page) => Some(ReviewControl::Previous(ticket, page)),
+        UiAction::WinGetReviewNext(ticket, page) => Some(ReviewControl::Next(ticket, page)),
+        UiAction::WinGetReviewRow(ticket, index) => Some(ReviewControl::Row(ticket, index)),
+        _ => None,
+    }
+}
+
+fn winget_review_action(control: ReviewControl) -> UiAction {
+    match control {
+        ReviewControl::Clear(ticket) => UiAction::WinGetReviewClear(ticket),
+        ReviewControl::Previous(ticket, page) => UiAction::WinGetReviewPrevious(ticket, page),
+        ReviewControl::Next(ticket, page) => UiAction::WinGetReviewNext(ticket, page),
+        ReviewControl::Row(ticket, index) => UiAction::WinGetReviewRow(ticket, index),
+    }
+}
+
 pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) -> bool {
+    if state.in_winget_review() {
+        return match action {
+            UiAction::SetTransferSubTab(sub) => *sub != state.transfer_subtab,
+            _ => winget_review_control(action)
+                .is_some_and(|control| state.winget_review.allowed(control)),
+        };
+    }
     match (state.tab, action) {
+        (ActiveTab::Transfer, UiAction::SetTransferSubTab(TransferSubTab::WinGetReview)) => {
+            state.winget_review_enabled()
+        }
         (ActiveTab::Undelete, UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery)) => {
             state.undelete_subtab != UndeleteSubTab::Recovery
         }
@@ -710,9 +744,11 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::RunUndeleteQuick
             | UiAction::RunUndeleteDeep
             | UiAction::PickUndeleteFolder
-            | UiAction::SetTransferSubTab(
-                TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
-            )
+            | UiAction::SetTransferSubTab(_)
+            | UiAction::WinGetReviewClear(_)
+            | UiAction::WinGetReviewPrevious(..)
+            | UiAction::WinGetReviewNext(..)
+            | UiAction::WinGetReviewRow(..)
             | UiAction::RefreshTransferHub
     )
 }
@@ -959,7 +995,9 @@ pub fn build_scene(
 ) -> Scene {
     let scroll = state.current_scroll();
     let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
-    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
+    if (matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) || state.in_winget_review())
+        && scroll > scene.max_scroll
+    {
         // A scope change or resize can shrink the page. Render and hit-test from the
         // same clamped geometry immediately, even when the animation timer is idle.
         build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll)
@@ -1025,9 +1063,11 @@ fn build_scene_at_scroll(
     let start_y = CONTENT_PAD_Y - raw_scroll;
     let mut y = start_y;
 
-    if let Some(ref gb) = state.global_banner {
-        b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
-        y += 54.0;
+    if !state.in_winget_review() {
+        if let Some(ref gb) = state.global_banner {
+            b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
+            y += 54.0;
+        }
     }
 
     y = match state.tab {
@@ -1255,7 +1295,7 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect, p: Palette) {
 
     // Admin status / Elevate button
     let admin_rect = Rect::new(sb.x + 14.0, footer_y + 14.0, sb.w - 28.0, 36.0);
-    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) {
+    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) || state.in_winget_review() {
         b.fill_rounded(admin_rect, 9.0, p.card_alt);
         b.text(
             if state.tab == ActiveTab::Home {
@@ -4984,32 +5024,56 @@ const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ ال�
 
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
-    y = build_page_header(
-        b,
-        x,
-        y,
-        w,
-        "نسخ الملفات واستعادتها",
-        "مش لنقل ويندوز أو البرامج أو الإعدادات.",
-        Some((
-            if state.transfer_subtab == TransferSubTab::BackupRestore {
-                "تحديث الأقراص"
-            } else {
-                "تحديث القائمة"
-            },
-            state.can_refresh_transfer_hub(),
-            UiAction::RefreshTransferHub,
-        )),
-    );
+    if state.in_winget_review() {
+        y = build_page_header(
+            b,
+            x,
+            y,
+            w,
+            "خطة البرامج",
+            "مراجعة فقط • بدون نقل أو تثبيت.",
+            None,
+        );
+    } else {
+        y = build_page_header(
+            b,
+            x,
+            y,
+            w,
+            "نسخ الملفات واستعادتها",
+            "مش لنقل ويندوز أو البرامج أو الإعدادات.",
+            Some((
+                if state.transfer_subtab == TransferSubTab::BackupRestore {
+                    "تحديث الأقراص"
+                } else {
+                    "تحديث القائمة"
+                },
+                state.can_refresh_transfer_hub(),
+                UiAction::RefreshTransferHub,
+            )),
+        );
+    }
 
-    // 4 sub-tabs
-    let subbar = Rect::new(x, y, w, 46.0);
+    // The original four-route geometry is unchanged unless the explicit
+    // synthetic review fixture enables the fifth route.
+    let fixture = state.winget_review_enabled();
+    let compact = fixture && w < 494.0;
+    let subbar = Rect::new(x, y, w, if compact { 86.0 } else { 46.0 });
     b.card(subbar);
     let gap = 6.0;
-    let btn_w = (w - 20.0 - gap * 3.0) / 4.0;
-    for (idx, sub) in TransferSubTab::ALL.iter().enumerate() {
-        let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
-        let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+    let columns = if fixture && !compact { 5.0 } else { 4.0 };
+    let btn_w = (w - 20.0 - gap * (columns - 1.0)) / columns;
+    for (idx, sub) in TransferSubTab::ALL
+        .iter()
+        .chain(fixture.then_some(&TransferSubTab::WinGetReview))
+        .enumerate()
+    {
+        let brect = if compact && idx == 4 {
+            Rect::new(x + 10.0, subbar.y + 46.0, w - 20.0, 34.0)
+        } else {
+            let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
+            Rect::new(bx, subbar.y + 6.0, btn_w, 34.0)
+        };
         let active = state.transfer_subtab == *sub;
         b.button(
             brect,
@@ -5039,7 +5103,10 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
         }
     }
-    y += 58.0;
+    y += subbar.h + 12.0;
+    if state.in_winget_review() {
+        return build_winget_review_tab(b, state, x, y, w);
+    }
 
     let archive_restore = state.displayed_archive_restore();
     if let Some(receipt) = archive_restore.filter(|receipt| receipt.files_saved > 0) {
@@ -5886,9 +5953,154 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             }
             y += card.h + 12.0;
         }
+        TransferSubTab::WinGetReview => {}
     }
 
     y
+}
+
+// Keep technical values separate from Arabic labels. Wrap rather than trim;
+// allocated line height is deliberately conservative and checked with native
+// DirectWrite on bounded synthetic extremes before enabling a real picker.
+fn winget_review_text(b: &mut Builder<'_>, x: f32, y: f32, w: f32, text: &str, rtl: bool) -> f32 {
+    let per_line = ((w / if rtl { 12.0 } else { 20.0 }).floor() as usize).max(1);
+    let h = 24.0 * text.chars().count().max(1).div_ceil(per_line) as f32 + 4.0;
+    b.text(
+        text,
+        Rect::new(x, y, w, h),
+        12.5,
+        TextWeight::Regular,
+        b.p.ink,
+        rtl,
+        if rtl {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        },
+        VAlign::Top,
+        true,
+    );
+    y + h + 4.0
+}
+
+fn winget_review_button(b: &mut Builder<'_>, rect: Rect, label: &str, control: ReviewControl) {
+    let p = b.p;
+    b.button(
+        rect,
+        label,
+        p.card_alt,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        true,
+        winget_review_action(control),
+    );
+}
+
+fn build_winget_review_tab(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let view = state.winget_review.projection();
+    let tx = x + 12.0;
+    let tw = w - 24.0;
+    for label in [
+        view.headline,
+        "القائمة مش كل البرامج المثبتة.",
+        "أصالة بيانات الملف والمصدر غير متحقّق منها.",
+        "لم يتم نقل أو تثبيت أي برنامج.",
+        "اختيار ملف WinGet غير متاح في النسخة الحالية.",
+    ] {
+        y = winget_review_text(b, tx, y, tw, label, true);
+    }
+    if let Some(count) = view.count {
+        y = winget_review_text(b, tx, y, tw, &format!("عدد العناصر المُعلنة: {count}"), true);
+    }
+    if let Some(warning) = view.warning.as_deref() {
+        y = winget_review_text(b, tx, y, tw, warning, true);
+    }
+    if let Some((page, pages)) = view.page {
+        y = winget_review_text(b, tx, y, tw, &format!("الصفحة {page} من {pages}"), true);
+    }
+    let actions = [
+        (view.clear, "مسح المراجعة"),
+        (view.previous, "السابق"),
+        (view.next, "التالي"),
+    ];
+    if actions.iter().any(|(control, _)| control.is_some()) {
+        let bw = (tw - 12.0) / 3.0;
+        for (idx, (control, label)) in actions.into_iter().enumerate() {
+            if let Some(control) = control {
+                winget_review_button(
+                    b,
+                    Rect::new(tx + idx as f32 * (bw + 6.0), y, bw, 34.0),
+                    label,
+                    control,
+                );
+            }
+        }
+        y += 42.0;
+    }
+    for row in &view.rows {
+        b.hairline(tx, tx + tw, y);
+        y += 10.0;
+        y = winget_review_text(b, tx, y, tw, "المعرّف المُعلن", true);
+        y = winget_review_text(b, tx, y, tw, row.identifier(), false);
+        let (label, value) = row.version();
+        y = winget_review_text(b, tx, y, tw, label, true);
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            y = winget_review_text(b, tx, y, tw, value, false);
+        }
+        let opened = view.detail == Some(row.index);
+        winget_review_button(
+            b,
+            Rect::new(tx, y, 140.0, 34.0),
+            if opened {
+                "إغلاق التفاصيل"
+            } else {
+                "عرض التفاصيل"
+            },
+            ReviewControl::Row(view.ticket, row.index),
+        );
+        y += 42.0;
+        if opened {
+            let (name, identifier, source_type) = row.declared_source();
+            for (label, value) in [
+                ("اسم المصدر المُعلن", name),
+                ("معرّف المصدر المُعلن", identifier),
+                ("نوع المصدر المُعلن", source_type),
+            ] {
+                y = winget_review_text(b, tx, y, tw, label, true);
+                y = winget_review_text(b, tx, y, tw, value, false);
+            }
+            let (label, value) = row.channel();
+            y = winget_review_text(b, tx, y, tw, label, true);
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                y = winget_review_text(b, tx, y, tw, value, false);
+            }
+            y = winget_review_text(b, tx, y, tw, row.scope(), true);
+            let flags = row.flags();
+            for (flag, label) in flags.into_iter().zip([
+                "المعرّف متكرر بين مصادر مختلفة.",
+                "هوية الاسم تحتاج مراجعة.",
+                "خيارات بدء التثبيت موجودة وغير معروضة.",
+                "خيارات تثبيت إضافية موجودة وغير معروضة.",
+            ]) {
+                if flag {
+                    y = winget_review_text(b, tx, y, tw, label, true);
+                }
+            }
+            for (_, label) in row.evidence() {
+                y = winget_review_text(b, tx, y, tw, label, true);
+            }
+            y = winget_review_text(b, tx, y, tw, row.next_review(), true);
+        }
+        y += 8.0;
+    }
+    y + 12.0
 }
 
 const CARVED_SAVE_CAUTION_ROW_H: f32 = 40.0;
