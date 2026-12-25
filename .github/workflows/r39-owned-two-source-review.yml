@@ -1,0 +1,129 @@
+name: R39 reviewed two owned source explicit CLI comparison
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-two-source-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed-two-source:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact checkout and pure two-source guards
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-two-source-review-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed two-source context unavailable'
+          }
+          $head=(& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not event-bound' }
+          $parent=(& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '99162dc45d58ebd28f93e8a3785bc496d9ebef35') {
+            throw 'Checkout not directly based on qualified 1M reviewed benchmark'
+          }
+          $expected=@(
+            '.github/workflows/r39-owned-two-source-review.yml',
+            'windows-fadda/scripts/bench_r39_two_source_review.ps1',
+            'windows-fadda/scripts/assert_r39_two_source_review.ps1'
+          )
+          $changed=@(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unexpected change outside independent two-source harness'
+          }
+          $pins=[ordered]@{
+            'windows-fadda/scripts/bench_windows_ci.ps1'='03f5e9bd97ddbc1a129499140fd96346f40c57dc'
+            'windows-fadda/scripts/assert_r39_owned_perf_scope.ps1'='5e8ae9dbc8633585927eb734f93ead13ecce89c2'
+            'windows-fadda/scripts/assert_r39_review_deadline.ps1'='23f6f197bf8fcec00a0872602ff7bdc8eea75db7'
+            'windows-fadda/scripts/test_r39_multi_source_scope_gate.ps1'='6012fd6b425d39f606658782a343da41bf7e6c32'
+            'windows-fadda/crates/fadda-cli/src/main.rs'='a8a18c49d1bc273b792d895711360495aa7b49ae'
+            'windows-fadda/crates/fadda-cli/src/analyze_all_local.rs'='10f57d233a55efa2181b888fdd293dfcb2f75011'
+            'windows-fadda/crates/fadda-cli/src/analyze_all_local_fast.rs'='1ad197b111caf2147bca529dfedbe72e199cdee3'
+            'windows-fadda/crates/fadda-core/src/storage.rs'='ec66cd30d1fe433a7e690985fd487c610be0804e'
+            'windows-fadda/crates/fadda-proof/src/lib.rs'='0565d9fd770bb990e706f1e0832b835c24a67f8e'
+            'windows-fadda/crates/fadda-index/src/mft.rs'='c0b48c8dfed62091bcff3df180da057acb29ac26'
+            'windows-fadda/crates/fadda-index/src/lib.rs'='9719b92c50032483976e9aec083d4d081c782d19'
+            'windows-fadda/crates/fadda-core/src/drives.rs'='4fb8db890cee009483508f64e77421741be6bc6c'
+            'windows-fadda/crates/fadda-core/src/write_guard.rs'='69892cc2917ffc48bf8b9e6ac51104f518b4772c'
+            'windows-fadda/crates/fadda-netref/src/lib.rs'='5da0f55e66c990114b35db3e834aff6245987a7a'
+          }
+          foreach ($path in $pins.Keys) {
+            $hash=(& git rev-parse ('HEAD:'+ $path) | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $hash -cne $pins[$path]) {
+              throw 'Reviewed runtime/safety guard pin changed; no fixture provisioned'
+            }
+          }
+          $prior=Get-Content -LiteralPath './scripts/bench_windows_ci.ps1' -Raw
+          $review=Get-Content -LiteralPath './scripts/bench_r39_two_source_review.ps1' -Raw
+          $start='function Get-VerifiedFixtureVolume'
+          $end='    Get-VerifiedFixtureVolume $imagePath $label'
+          $i=$prior.IndexOf($start,[StringComparison]::Ordinal)
+          $j=$prior.IndexOf($end,$i,[StringComparison]::Ordinal)
+          $provisioner=$prior.Substring($i,$j+$end.Length-$i)
+          if (-not $review.Contains($provisioner,[StringComparison]::Ordinal)) {
+            throw 'Exact reviewed provisioner changed; no fixture provisioned'
+          }
+          if ($review.Contains('--analyze-all-local',[StringComparison]::Ordinal) -or
+              [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('abc'))) -cne
+              'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+            throw 'Reviewed scope or hash capability invalid; no fixture provisioned'
+          }
+          foreach ($script in @('./scripts/bench_r39_two_source_review.ps1','./scripts/assert_r39_two_source_review.ps1',
+              './scripts/assert_r39_owned_perf_scope.ps1','./scripts/assert_r39_review_deadline.ps1',
+              './scripts/test_r39_multi_source_scope_gate.ps1')) {
+            $tokens=$null;$errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $script).Path,
+                [ref]$tokens,[ref]$errors) | Out-Null
+            if ($errors.Count -ne 0) {
+              $errors | ForEach-Object { Write-Output $_.Message }
+              throw 'Reviewed two-source script parse failed; no fixture provisioned'
+            }
+          }
+          $identity=@(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $identity|Write-Output
+          $deadline=@(& './scripts/assert_r39_review_deadline.ps1' -SelfTest)
+          $deadline|Write-Output
+          $joined=@(& './scripts/test_r39_multi_source_scope_gate.ps1')
+          $joined|Write-Output
+          $two=@(& './scripts/assert_r39_two_source_review.ps1' -SelfTest)
+          $two|Write-Output
+          if ($identity -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13' -or
+              $deadline -cnotcontains 'R39_REVIEW_DEADLINE_CASE_COUNT=11' -or
+              $joined -cnotcontains 'R39_SYNTHETIC_JOINED_SCOPE_CASE_COUNT=13' -or
+              $two -cnotcontains 'R39_TWO_SOURCE_TRIAD_CASE_COUNT=9' -or
+              $two -cnotcontains 'R39_TWO_SOURCE_PHASE_CASE_COUNT=10' -or
+              $two -cnotcontains 'R39_TWO_SOURCE_COVERAGE_CASE_COUNT=12') {
+            throw 'Reviewed pure qualification receipt missing; no fixture provisioned'
+          }
+
+      - name: Build unchanged pinned release fadda.exe
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain installation failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed; no fixture provisioned' }
+
+      - name: Measure bounded explicit two owned source sequential and concurrent CLI
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_r39_two_source_review.ps1' -RunnerEnvironment '${{ runner.environment }}' | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_TWO_SOURCE_REVIEW_PASS') {
+            throw 'Reviewed two-source scope receipt unqualified'
+          }
