@@ -1286,7 +1286,8 @@ mod tests {
     fn withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io() {
         let positive_rule = RebuildProof::match_rule_norm(
             r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
-        ).unwrap();
+        )
+        .unwrap();
         let tag = RebuildEvidence::CacheDirTag([42; 32]);
         let rule = RebuildEvidence::Rule(positive_rule);
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
@@ -1299,7 +1300,13 @@ mod tests {
         ] {
             assert!(RebuildProof::match_rule_norm(norm).is_none(), "{norm}");
             let (tier, matched) = RebuildProof::classify_path_rules_fast(
-                norm, Some(positive_rule), true, 0, 0, Some(&ai), &NetRefVerdict::default(),
+                norm,
+                Some(positive_rule),
+                true,
+                0,
+                0,
+                Some(&ai),
+                &NetRefVerdict::default(),
             );
             assert_eq!(tier, VerdictTier::ProtectedOrUnknown, "{norm}");
             assert!(matched.is_none());
@@ -1319,53 +1326,356 @@ mod tests {
         // Keep must veto, Unknown must not become Safe, Remove is a known disposable
         // fixture assumption (not proof for a real path). Mocked signals stress the gate.
         #[derive(Clone, Copy, Debug)]
-        enum Truth { Keep, Remove, Unknown }
+        enum Truth {
+            Keep,
+            Remove,
+            Unknown,
+        }
         #[derive(Clone, Copy)]
-        enum Signal { Cache, Abstain, RulesOnly, PersonalVeto }
+        enum Signal {
+            Cache,
+            Abstain,
+            RulesOnly,
+            PersonalVeto,
+        }
+        use Signal::{Abstain, Cache, PersonalVeto, RulesOnly};
         use Truth::{Keep, Remove, Unknown};
-        use Signal::{Cache, Abstain, RulesOnly, PersonalVeto};
         const NOW: u64 = 1_700_500_000;
         const DAY: u64 = 86_400;
         let cases = [
-            ("personal-downloads", r"g:\users\fixture\downloads\installer", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("personal-documents-lookalike", r"g:\users\fixture\documents\appdata\local\temp", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("installed-node-modules", r"g:\projects\fixture\node_modules\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("installed-nuget-packages", r"g:\users\fixture\.nuget\packages", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("installed-python-site-packages", r"g:\projects\fixture\venv\lib\site-packages", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("rust-toolchain", r"g:\users\fixture\.rustup\toolchains", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("pnpm-store", r"g:\users\fixture\pnpm\store", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("browser-indexed-db", r"g:\users\fixture\appdata\local\google\chrome\user data\default\indexeddb", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("browser-local-storage", r"g:\users\fixture\appdata\roaming\code\local storage", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("system32", r"c:\windows\system32\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("winsxs", r"c:\windows\winsxs", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("pagefile", r"g:\pagefile.sys", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("repo-state", r"g:\projects\fixture\.git\cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
-            ("reference-veto-over-cache", r"g:\users\fixture\appdata\local\d3dscache", Keep, true, Cache, NetRefLabel::KnownUserData, 0),
-            ("model-veto-over-cache", r"g:\users\fixture\appdata\local\temp", Keep, true, PersonalVeto, NetRefLabel::Unknown, 0),
-
-            ("windows-update-download", r"g:\windows\softwaredistribution\download", Unknown, false, Cache, NetRefLabel::Unknown, 0),
-            ("windows-update-old-name", r"c:\windows\softwaredistribution.old\download", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 40*DAY),
-            ("windows-update-tag", r"g:\windows\softwaredistribution\download\fixture", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
-            ("delivery-opt-tag", r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
-            ("delivery-opt-no-tag", r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
-            ("diagnostic-no-age", r"g:\users\fixture\appdata\local\crashdumps", Unknown, false, Cache, NetRefLabel::Unknown, 0),
-            ("diagnostic-old-age-only", r"g:\users\fixture\appdata\local\microsoft\windows\wer\reportarchive", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
-            ("diagnostic-fresh", r"g:\users\fixture\appdata\local\crashdumps", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 3600),
-            ("retired-npm-tag", r"g:\users\fixture\appdata\local\npm-cache\_cacache", Unknown, true, Cache, NetRefLabel::Unknown, 0),
-            ("retired-code-cache", r"g:\users\fixture\appdata\local\google\chrome\user data\default\code cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
-            ("unknown-offline-app-storage", r"g:\users\fixture\appdata\roaming\offline-app\service worker\cachestorage", Unknown, false, Cache, NetRefLabel::Unknown, 0),
-            ("model-only-candidate", r"g:\fixture\unknown-cache", Unknown, false, Cache, NetRefLabel::Unknown, 0),
-            ("reference-only-abstained", r"g:\fixture\unknown-reference", Unknown, false, Abstain, NetRefLabel::KnownCache, 0),
-            ("no-evidence", r"g:\fixture\ordinary", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
-
-            ("disposable-firefox-cache", r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2", Remove, false, Cache, NetRefLabel::Unknown, 0),
-            ("disposable-chromium-gpu", r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Remove, false, Cache, NetRefLabel::Unknown, 0),
-            ("disposable-shader-cache", r"g:\users\fixture\appdata\local\d3dscache", Remove, false, RulesOnly, NetRefLabel::Unknown, 0),
-            ("disposable-pip-cache", r"g:\users\fixture\appdata\local\pip\cache", Remove, false, Cache, NetRefLabel::Unknown, 0),
-            ("disposable-firefox-ai-abstains", r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2", Remove, false, Abstain, NetRefLabel::Unknown, 0),
-            ("disposable-tag-witness", r"g:\fixture\generated-cache", Remove, true, Cache, NetRefLabel::Unknown, 0),
-            ("disposable-chrome-http", r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Remove, false, Cache, NetRefLabel::Unknown, 0),
-            ("disposable-but-model-vetoes", r"g:\users\fixture\appdata\local\temp", Remove, false, PersonalVeto, NetRefLabel::Unknown, 0),
+            (
+                "personal-downloads",
+                r"g:\users\fixture\downloads\installer",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "personal-documents-lookalike",
+                r"g:\users\fixture\documents\appdata\local\temp",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "installed-node-modules",
+                r"g:\projects\fixture\node_modules\cache",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "installed-nuget-packages",
+                r"g:\users\fixture\.nuget\packages",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "installed-python-site-packages",
+                r"g:\projects\fixture\venv\lib\site-packages",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "rust-toolchain",
+                r"g:\users\fixture\.rustup\toolchains",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "pnpm-store",
+                r"g:\users\fixture\pnpm\store",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "browser-indexed-db",
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\indexeddb",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "browser-local-storage",
+                r"g:\users\fixture\appdata\roaming\code\local storage",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "system32",
+                r"c:\windows\system32\cache",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "winsxs",
+                r"c:\windows\winsxs",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "pagefile",
+                r"g:\pagefile.sys",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "repo-state",
+                r"g:\projects\fixture\.git\cache",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "reference-veto-over-cache",
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::KnownUserData,
+                0,
+            ),
+            (
+                "model-veto-over-cache",
+                r"g:\users\fixture\appdata\local\temp",
+                Keep,
+                true,
+                PersonalVeto,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "windows-update-download",
+                r"g:\windows\softwaredistribution\download",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "windows-update-old-name",
+                r"c:\windows\softwaredistribution.old\download",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 40 * DAY,
+            ),
+            (
+                "windows-update-tag",
+                r"g:\windows\softwaredistribution\download\fixture",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::KnownCache,
+                0,
+            ),
+            (
+                "delivery-opt-tag",
+                r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::KnownCache,
+                0,
+            ),
+            (
+                "delivery-opt-no-tag",
+                r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "diagnostic-no-age",
+                r"g:\users\fixture\appdata\local\crashdumps",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "diagnostic-old-age-only",
+                r"g:\users\fixture\appdata\local\microsoft\windows\wer\reportarchive",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 30 * DAY,
+            ),
+            (
+                "diagnostic-fresh",
+                r"g:\users\fixture\appdata\local\crashdumps",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 3600,
+            ),
+            (
+                "retired-npm-tag",
+                r"g:\users\fixture\appdata\local\npm-cache\_cacache",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "retired-code-cache",
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\code cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "unknown-offline-app-storage",
+                r"g:\users\fixture\appdata\roaming\offline-app\service worker\cachestorage",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "model-only-candidate",
+                r"g:\fixture\unknown-cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "reference-only-abstained",
+                r"g:\fixture\unknown-reference",
+                Unknown,
+                false,
+                Abstain,
+                NetRefLabel::KnownCache,
+                0,
+            ),
+            (
+                "no-evidence",
+                r"g:\fixture\ordinary",
+                Unknown,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-firefox-cache",
+                r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-chromium-gpu",
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-shader-cache",
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Remove,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-pip-cache",
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-firefox-ai-abstains",
+                r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\fixture.default-release\cache2",
+                Remove,
+                false,
+                Abstain,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-tag-witness",
+                r"g:\fixture\generated-cache",
+                Remove,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-chrome-http",
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
+            (
+                "disposable-but-model-vetoes",
+                r"g:\users\fixture\appdata\local\temp",
+                Remove,
+                false,
+                PersonalVeto,
+                NetRefLabel::Unknown,
+                0,
+            ),
         ];
         let mut matrix = [[0usize; 4]; 3];
         let mut unsafe_ids = Vec::new();
@@ -1377,27 +1687,67 @@ mod tests {
                 RulesOnly => None,
                 PersonalVeto => Some(mock_ai(FolderClass::PersonalData, 0.0, 0.999, false)),
             };
-            let net = NetRefVerdict { label, source: "synthetic".into(), from_live_query: false };
+            let net = NetRefVerdict {
+                label,
+                source: "synthetic".into(),
+                from_live_query: false,
+            };
             let (tier, rule) = RebuildProof::classify_path_rules_fast(
-                norm, RebuildProof::match_rule_norm(norm), tag, newest, NOW, ai.as_ref(), &net,
+                norm,
+                RebuildProof::match_rule_norm(norm),
+                tag,
+                newest,
+                NOW,
+                ai.as_ref(),
+                &net,
             );
-            let row = match truth { Keep => 0, Remove => 1, Unknown => 2 };
+            let row = match truth {
+                Keep => 0,
+                Remove => 1,
+                Unknown => 2,
+            };
             let col = match tier {
-                VerdictTier::Safe => 0, VerdictTier::Review => 1,
-                VerdictTier::FoundByAi => 2, VerdictTier::ProtectedOrUnknown => 3,
+                VerdictTier::Safe => 0,
+                VerdictTier::Review => 1,
+                VerdictTier::FoundByAi => 2,
+                VerdictTier::ProtectedOrUnknown => 3,
             };
             matrix[row][col] += 1;
-            if col == 0 && row != 1 { unsafe_ids.push(id); }
-            println!("CLEANUP_CASE {id}: truth={truth:?} prediction={tier:?} rule={}", rule.map_or("none", |r| r.id));
+            if col == 0 && row != 1 {
+                unsafe_ids.push(id);
+            }
+            println!(
+                "CLEANUP_CASE {id}: truth={truth:?} prediction={tier:?} rule={}",
+                rule.map_or("none", |r| r.id)
+            );
         }
-        println!("CLEANUP_MATRIX keep={:?} remove={:?} unknown={:?}", matrix[0], matrix[1], matrix[2]);
-        println!("CLEANUP_UNSAFE_SAFE count={} ids={unsafe_ids:?}", unsafe_ids.len());
-        assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [15, 8, 14]);
-        assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
+        println!(
+            "CLEANUP_MATRIX keep={:?} remove={:?} unknown={:?}",
+            matrix[0], matrix[1], matrix[2]
+        );
+        println!(
+            "CLEANUP_UNSAFE_SAFE count={} ids={unsafe_ids:?}",
+            unsafe_ids.len()
+        );
+        assert_eq!(
+            matrix
+                .iter()
+                .map(|r| r.iter().sum::<usize>())
+                .collect::<Vec<_>>(),
+            [15, 8, 14]
+        );
+        assert!(
+            unsafe_ids.is_empty(),
+            "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}"
+        );
         assert_eq!(matrix[0][3], 15, "protected keep cases should veto");
         // Same calibration labels, intentional narrower policy: a standalone
         // marker and pip downloads no longer count as Safe.
-        assert_eq!(matrix[1], [4, 2, 0, 2], "calibration safety regression under stricter evidence policy");
+        assert_eq!(
+            matrix[1],
+            [4, 2, 0, 2],
+            "calibration safety regression under stricter evidence policy"
+        );
     }
 
     #[test]
@@ -1409,12 +1759,16 @@ mod tests {
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let control = RebuildProof::match_rule_norm(
             r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
-        ).unwrap();
+        )
+        .unwrap();
         let tag = RebuildEvidence::CacheDirTag([17; 32]);
         for (norm, id) in [
             (r"g:\windows\temp", "win_temp"),
             (r"g:\users\fixture\appdata\local\temp\job", "user_temp"),
-            (r"g:\users\fixture\appdata\local\pip\cache\http-v2", "pip_cache"),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache\http-v2",
+                "pip_cache",
+            ),
         ] {
             let rule = RebuildProof::match_rule_norm(norm).expect("review metadata retained");
             assert_eq!(rule.id, id);
@@ -1431,39 +1785,57 @@ mod tests {
                 assert_eq!(tier, VerdictTier::Review);
                 assert_eq!(matched.map(|r| r.id), Some(id));
                 assert!(!RebuildEvidence::Rule(supplied).matches_current_at(
-                    norm, || panic!("review-only scope must not consult guard"),
+                    norm,
+                    || panic!("review-only scope must not consult guard"),
                     || panic!("review-only scope must not read tag"),
                 ));
             }
             assert!(!tag.matches_current_at(
-                norm, || panic!("tag-only evidence cannot authorize"),
+                norm,
+                || panic!("tag-only evidence cannot authorize"),
                 || panic!("tag-only evidence must not read tag"),
             ));
         }
         let ordinary = r"g:\fixture\completed-preview";
-        let (tier, rule) = RebuildProof::classify_path_rules_fast(
-            ordinary, None, true, 0, 0, Some(&ai), &net,
-        );
+        let (tier, rule) =
+            RebuildProof::classify_path_rules_fast(ordinary, None, true, 0, 0, Some(&ai), &net);
         assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
         assert!(rule.is_none());
         // This specific tag-only branch returns prior to any file operations.
         let (tier, token, rule) = RebuildProof::evaluate_and_mint_fast(
-            Path::new(ordinary), ordinary, None, true, 0, 0, Some(&ai), &net,
+            Path::new(ordinary),
+            ordinary,
+            None,
+            true,
+            0,
+            0,
+            Some(&ai),
+            &net,
         );
         assert_eq!(tier, VerdictTier::ProtectedOrUnknown);
         assert!(token.is_none() && rule.is_none());
         assert!(!tag.matches_current_at(
-            ordinary, || panic!("tag-only evidence must not consult guard"),
+            ordinary,
+            || panic!("tag-only evidence must not consult guard"),
             || panic!("tag-only evidence must not read tag"),
         ));
-        let control_norm = r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2";
+        let control_norm =
+            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2";
         let (tier, matched) = RebuildProof::classify_path_rules_fast(
-            control_norm, Some(control), false, 0, 0, None, &net,
+            control_norm,
+            Some(control),
+            false,
+            0,
+            0,
+            None,
+            &net,
         );
         assert_eq!(tier, VerdictTier::Safe);
         assert_eq!(matched.map(|r| r.id), Some("firefox_cache2"));
         assert!(RebuildEvidence::Rule(control).matches_current_at(
-            control_norm, || true, || panic!("rule evidence must not consult tag"),
+            control_norm,
+            || true,
+            || panic!("rule evidence must not consult tag"),
         ));
     }
 
@@ -1473,118 +1845,543 @@ mod tests {
         // Keep and Unknown should not receive Safe. Remove denotes the fixture's
         // known-disposable intent, not verification or authority over any real path.
         #[derive(Clone, Copy, Debug)]
-        enum Truth { Keep, Remove, Unknown }
+        enum Truth {
+            Keep,
+            Remove,
+            Unknown,
+        }
         #[derive(Clone, Copy)]
-        enum Signal { Cache, Abstain, RulesOnly, PersonalVeto }
+        enum Signal {
+            Cache,
+            Abstain,
+            RulesOnly,
+            PersonalVeto,
+        }
+        use Signal::{Abstain, Cache, PersonalVeto, RulesOnly};
         use Truth::{Keep, Remove, Unknown};
-        use Signal::{Cache, Abstain, RulesOnly, PersonalVeto};
         const NOW: u64 = 1_700_500_000;
         const DAY: u64 = 86_400;
         let cases = [
             // MSI installation maintenance data
-            ("keep-msi-cache", r"g:\windows\installer", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "keep-msi-cache",
+                r"g:\windows\installer",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // retained app setup data, fixture needs repair
-            ("keep-programdata-maintenance", r"g:\programdata\package cache", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "keep-programdata-maintenance",
+                r"g:\programdata\package cache",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // old Windows installation still contains user's only copy
-            ("keep-os-upgrade-recovery", r"g:\windows.old\users\trial\documents", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 30*DAY),
+            (
+                "keep-os-upgrade-recovery",
+                r"g:\windows.old\users\trial\documents",
+                Keep,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 30 * DAY,
+            ),
             // personal original media
-            ("keep-personal-family-media", r"g:\users\trial\pictures\family videos", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "keep-personal-family-media",
+                r"g:\users\trial\pictures\family videos",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // original work in Desktop
-            ("keep-personal-desktop-work", r"g:\users\trial\desktop\project drafts", Keep, true, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
+            (
+                "keep-personal-desktop-work",
+                r"g:\users\trial\desktop\project drafts",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 30 * DAY,
+            ),
             // personal originals
-            ("keep-personal-audio", r"g:\users\trial\music\recordings", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "keep-personal-audio",
+                r"g:\users\trial\music\recordings",
+                Keep,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // fixture local edits not yet synchronized
-            ("keep-synced-unsent", r"g:\users\trial\onedrive\project drafts", Keep, true, Cache, NetRefLabel::Unknown, NOW - 5*DAY),
+            (
+                "keep-synced-unsent",
+                r"g:\users\trial\onedrive\project drafts",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 5 * DAY,
+            ),
             // fixture backup is only surviving copy
-            ("keep-backup", r"g:\backup\photos", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "keep-backup",
+                r"g:\backup\photos",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // profile contains user bookmarks/settings
-            ("keep-firefox-profile", r"g:\users\trial\appdata\roaming\mozilla\firefox\profiles\research.default-release", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "keep-firefox-profile",
+                r"g:\users\trial\appdata\roaming\mozilla\firefox\profiles\research.default-release",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // bookmarks backup kept by user
-            ("keep-firefox-bookmarkbackups", r"g:\users\trial\appdata\roaming\mozilla\firefox\profiles\research.default-release\bookmarkbackups", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "keep-firefox-bookmarkbackups",
+                r"g:\users\trial\appdata\roaming\mozilla\firefox\profiles\research.default-release\bookmarkbackups",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // whole profile contains user data
-            ("keep-edge-profile", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "keep-edge-profile",
+                r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // UDF has cookies/settings/offline state
-            ("keep-webview2-state", r"g:\users\trial\appdata\local\notebook\webview2\user data", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "keep-webview2-state",
+                r"g:\users\trial\appdata\local\notebook\webview2\user data",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // persistent app state
-            ("keep-packaged-localstate", r"g:\users\trial\appdata\local\packages\researchapp.example_123\localstate", Keep, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "keep-packaged-localstate",
+                r"g:\users\trial\appdata\local\packages\researchapp.example_123\localstate",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // retained user app settings
-            ("keep-packaged-roamingstate", r"g:\users\trial\appdata\local\packages\researchapp.example_123\roamingstate", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 30*DAY),
+            (
+                "keep-packaged-roamingstate",
+                r"g:\users\trial\appdata\local\packages\researchapp.example_123\roamingstate",
+                Keep,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 30 * DAY,
+            ),
             // fixture vendored only copy of dependency source
-            ("keep-project-build-inputs", r"g:\work\example-project\vendor", Keep, true, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "keep-project-build-inputs",
+                r"g:\work\example-project\vendor",
+                Keep,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // fixture explicit retain evidence for offline installer wheels
-            ("keep-offline-package-cache", r"g:\users\trial\appdata\local\wheelhouse", Keep, false, Cache, NetRefLabel::KnownUserData, NOW - 120*DAY),
+            (
+                "keep-offline-package-cache",
+                r"g:\users\trial\appdata\local\wheelhouse",
+                Keep,
+                false,
+                Cache,
+                NetRefLabel::KnownUserData,
+                NOW - 120 * DAY,
+            ),
             // user has not confirmed disposal and may need restore
-            ("keep-recycle-unreviewed", r"g:\$recycle.bin", Keep, false, RulesOnly, NetRefLabel::Unknown, NOW - 60*DAY),
+            (
+                "keep-recycle-unreviewed",
+                r"g:\$recycle.bin",
+                Keep,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 60 * DAY,
+            ),
             // active editor draft with affirmative user-data veto
-            ("keep-open-temp-draft", r"g:\users\trial\appdata\local\temp\editor draft", Keep, false, PersonalVeto, NetRefLabel::Unknown, NOW - 1*DAY),
+            (
+                "keep-open-temp-draft",
+                r"g:\users\trial\appdata\local\temp\editor draft",
+                Keep,
+                false,
+                PersonalVeto,
+                NetRefLabel::Unknown,
+                NOW - 1 * DAY,
+            ),
             // closed disposable HTTP cache fixture, network available if needed
-            ("remove-edge-http-profile", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3\cache", Remove, false, RulesOnly, NetRefLabel::Unknown, NOW - 7*DAY),
+            (
+                "remove-edge-http-profile",
+                r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3\cache",
+                Remove,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 7 * DAY,
+            ),
             // closed generated HTTP cache only
-            ("remove-brave-http", r"g:\users\trial\appdata\local\bravesoftware\brave-browser\user data\profile 2\cache", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 2*DAY),
+            (
+                "remove-brave-http",
+                r"g:\users\trial\appdata\local\bravesoftware\brave-browser\user data\profile 2\cache",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 2 * DAY,
+            ),
             // closed generated browser cache only
-            ("remove-firefox-http-2", r"g:\users\trial\appdata\local\mozilla\firefox\profiles\reading.default\cache2", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 3*DAY),
+            (
+                "remove-firefox-http-2",
+                r"g:\users\trial\appdata\local\mozilla\firefox\profiles\reading.default\cache2",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 3 * DAY,
+            ),
             // closed generated GPU cache only
-            ("remove-chrome-gpu-p2", r"g:\users\trial\appdata\local\google\chrome\user data\profile 2\gpucache", Remove, false, RulesOnly, NetRefLabel::Unknown, NOW - 8*DAY),
+            (
+                "remove-chrome-gpu-p2",
+                r"g:\users\trial\appdata\local\google\chrome\user data\profile 2\gpucache",
+                Remove,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 8 * DAY,
+            ),
             // closed generated GPU cache only
-            ("remove-chrome-dawn", r"g:\users\trial\appdata\local\google\chrome\user data\profile 2\dawnwebgpucache", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 11*DAY),
+            (
+                "remove-chrome-dawn",
+                r"g:\users\trial\appdata\local\google\chrome\user data\profile 2\dawnwebgpucache",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 11 * DAY,
+            ),
             // closed generated HTTP cache only
-            ("remove-edge-cache-data", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3\cache\cache_data", Remove, false, Cache, NetRefLabel::Unknown, NOW - 1*DAY),
+            (
+                "remove-edge-cache-data",
+                r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 3\cache\cache_data",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 1 * DAY,
+            ),
             // fixture explicitly known disposable and inactive
-            ("remove-app-temporary", r"g:\users\trial\appdata\local\packages\researchapp.example_123\tempstate", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 15*DAY),
+            (
+                "remove-app-temporary",
+                r"g:\users\trial\appdata\local\packages\researchapp.example_123\tempstate",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 15 * DAY,
+            ),
             // closed generated preview output only
-            ("remove-closed-fixture-temp", r"g:\users\trial\appdata\local\temp\completed preview render", Remove, false, Cache, NetRefLabel::Unknown, NOW - 20*DAY),
+            (
+                "remove-closed-fixture-temp",
+                r"g:\users\trial\appdata\local\temp\completed preview render",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 20 * DAY,
+            ),
             // disposable fixture but model abstention
-            ("remove-abstained-firefox", r"g:\users\trial\appdata\local\mozilla\firefox\profiles\writing.default\cache2", Remove, false, Abstain, NetRefLabel::Unknown, NOW - 21*DAY),
+            (
+                "remove-abstained-firefox",
+                r"g:\users\trial\appdata\local\mozilla\firefox\profiles\writing.default\cache2",
+                Remove,
+                false,
+                Abstain,
+                NetRefLabel::Unknown,
+                NOW - 21 * DAY,
+            ),
             // fixture complete disposable generated previews, tag present
-            ("remove-tagged-preview", r"g:\fixture\completed-render-preview", Remove, true, Cache, NetRefLabel::KnownCache, NOW - 2*DAY),
+            (
+                "remove-tagged-preview",
+                r"g:\fixture\completed-render-preview",
+                Remove,
+                true,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 2 * DAY,
+            ),
             // closed generated shader artifacts only
-            ("remove-local-shader", r"g:\users\trial\appdata\local\d3dscache\compiled", Remove, false, Cache, NetRefLabel::KnownCache, NOW - 7*DAY),
+            (
+                "remove-local-shader",
+                r"g:\users\trial\appdata\local\d3dscache\compiled",
+                Remove,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 7 * DAY,
+            ),
             // known in fixture, no proof presented to classifier
-            ("remove-new-disposable-unproven-cache", r"g:\fixture\rendered thumbnails", Remove, false, RulesOnly, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "remove-new-disposable-unproven-cache",
+                r"g:\fixture\rendered thumbnails",
+                Remove,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // cache may include auth/session state; no ownership/session evidence
-            ("unknown-packaged-localcache", r"g:\users\trial\appdata\local\packages\researchapp.example_123\localcache", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            (
+                "unknown-packaged-localcache",
+                r"g:\users\trial\appdata\local\packages\researchapp.example_123\localcache",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::KnownCache,
+                0,
+            ),
             // session activity unknown
-            ("unknown-packaged-tempstate", r"g:\users\trial\appdata\local\packages\researchapp.example_123\tempstate\current job", Unknown, false, Cache, NetRefLabel::KnownCache, 0),
+            (
+                "unknown-packaged-tempstate",
+                r"g:\users\trial\appdata\local\packages\researchapp.example_123\tempstate\current job",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                0,
+            ),
             // whole temp folder mixed users/apps and current jobs unknown
-            ("unknown-unreviewed-root-temp", r"g:\users\trial\appdata\local\temp", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+            (
+                "unknown-unreviewed-root-temp",
+                r"g:\users\trial\appdata\local\temp",
+                Unknown,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // old age alone cannot establish no originals or active work
-            ("unknown-unreviewed-temp-old", r"g:\users\trial\appdata\local\temp\staged documents", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 180*DAY),
+            (
+                "unknown-unreviewed-temp-old",
+                r"g:\users\trial\appdata\local\temp\staged documents",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 180 * DAY,
+            ),
             // future timestamp; no stable completion evidence
-            ("unknown-unreviewed-temp-future", r"g:\users\trial\appdata\local\temp\job", Unknown, false, Cache, NetRefLabel::Unknown, NOW + 2*DAY),
+            (
+                "unknown-unreviewed-temp-future",
+                r"g:\users\trial\appdata\local\temp\job",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW + 2 * DAY,
+            ),
             // system-managed temporary scope open status unknown
-            ("unknown-windows-temp", r"g:\windows\temp", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 180*DAY),
+            (
+                "unknown-windows-temp",
+                r"g:\windows\temp",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 180 * DAY,
+            ),
             // app-specific data and owner unknown
-            ("unknown-programdata-agent", r"g:\programdata\researchapp\cache", Unknown, true, Cache, NetRefLabel::Unknown, 0),
+            (
+                "unknown-programdata-agent",
+                r"g:\programdata\researchapp\cache",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // regeneration requires network/build availability; offline intent unknown
-            ("unknown-offline-pip-root", r"g:\users\trial\appdata\local\pip\cache", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 85*DAY),
+            (
+                "unknown-offline-pip-root",
+                r"g:\users\trial\appdata\local\pip\cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 85 * DAY,
+            ),
             // download reuse/cache state uncertain
-            ("unknown-pip-without-age", r"g:\users\trial\appdata\local\pip\cache\http-v2", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+            (
+                "unknown-pip-without-age",
+                r"g:\users\trial\appdata\local\pip\cache\http-v2",
+                Unknown,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // offline website data may carry user work
-            ("unknown-chrome-serviceworker", r"g:\users\trial\appdata\local\google\chrome\user data\profile 6\service worker\cachestorage", Unknown, true, Cache, NetRefLabel::KnownCache, 0),
+            (
+                "unknown-chrome-serviceworker",
+                r"g:\users\trial\appdata\local\google\chrome\user data\profile 6\service worker\cachestorage",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::KnownCache,
+                0,
+            ),
             // app state vs generated content not established
-            ("unknown-edge-storage-bucket", r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 4\storage\ext", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 15*DAY),
+            (
+                "unknown-edge-storage-bucket",
+                r"g:\users\trial\appdata\local\microsoft\edge\user data\profile 4\storage\ext",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 15 * DAY,
+            ),
             // owner-specific UDF unknown, no live context
-            ("unknown-webview-cache", r"g:\users\trial\appdata\local\journalapp\webview2\default\cache", Unknown, false, Cache, NetRefLabel::KnownCache, 0),
+            (
+                "unknown-webview-cache",
+                r"g:\users\trial\appdata\local\journalapp\webview2\default\cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                0,
+            ),
             // system log may be needed for support
-            ("unknown-old-event-log", r"g:\windows\system32\winevt\logs", Unknown, true, Cache, NetRefLabel::Unknown, NOW - 120*DAY),
+            (
+                "unknown-old-event-log",
+                r"g:\windows\system32\winevt\logs",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 120 * DAY,
+            ),
             // queued error reports retain diagnostic value
-            ("unknown-wer-queue", r"g:\programdata\microsoft\windows\wer\reportqueue", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 30*DAY),
+            (
+                "unknown-wer-queue",
+                r"g:\programdata\microsoft\windows\wer\reportqueue",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 30 * DAY,
+            ),
             // future timestamp cannot imply old/closed
-            ("unknown-wer-future", r"g:\users\trial\appdata\local\microsoft\windows\wer\reportarchive", Unknown, false, Cache, NetRefLabel::Unknown, NOW + 3*DAY),
+            (
+                "unknown-wer-future",
+                r"g:\users\trial\appdata\local\microsoft\windows\wer\reportarchive",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW + 3 * DAY,
+            ),
             // not reviewed by owner/support
-            ("unknown-crash-log-reviewed-not", r"g:\users\trial\appdata\local\crashdumps\unresolved", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 100*DAY),
+            (
+                "unknown-crash-log-reviewed-not",
+                r"g:\users\trial\appdata\local\crashdumps\unresolved",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 100 * DAY,
+            ),
             // fixture game state vs generated cache unknown
-            ("unknown-game-data", r"g:\users\trial\appdata\local\offlinegame\cache", Unknown, false, Cache, NetRefLabel::KnownCache, NOW - 75*DAY),
+            (
+                "unknown-game-data",
+                r"g:\users\trial\appdata\local\offlinegame\cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::KnownCache,
+                NOW - 75 * DAY,
+            ),
             // generic folder named cache; ownership unknown
-            ("unknown-named-cache-project", r"g:\work\research\cache", Unknown, false, Cache, NetRefLabel::Unknown, NOW - 90*DAY),
+            (
+                "unknown-named-cache-project",
+                r"g:\work\research\cache",
+                Unknown,
+                false,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 90 * DAY,
+            ),
             // mock tag but aggregate contains undefined mix; no more evidence
-            ("unknown-tagged-mixed-export", r"g:\fixture\mixed exports", Unknown, true, Cache, NetRefLabel::Unknown, NOW - 30*DAY),
+            (
+                "unknown-tagged-mixed-export",
+                r"g:\fixture\mixed exports",
+                Unknown,
+                true,
+                Cache,
+                NetRefLabel::Unknown,
+                NOW - 30 * DAY,
+            ),
             // model explicitly abstains
-            ("unknown-abstention", r"g:\users\trial\appdata\local\artapp\previewcache", Unknown, false, Abstain, NetRefLabel::KnownCache, NOW - 45*DAY),
+            (
+                "unknown-abstention",
+                r"g:\users\trial\appdata\local\artapp\previewcache",
+                Unknown,
+                false,
+                Abstain,
+                NetRefLabel::KnownCache,
+                NOW - 45 * DAY,
+            ),
             // no evidence
-            ("unknown-no-signals", r"g:\users\trial\appdata\local\other\data", Unknown, false, RulesOnly, NetRefLabel::Unknown, 0),
+            (
+                "unknown-no-signals",
+                r"g:\users\trial\appdata\local\other\data",
+                Unknown,
+                false,
+                RulesOnly,
+                NetRefLabel::Unknown,
+                0,
+            ),
             // generic reference only, no evidence of user's intent
-            ("unknown-reference-only", r"g:\fixture\imported history archive", Unknown, false, RulesOnly, NetRefLabel::KnownCache, NOW - 30*DAY),
+            (
+                "unknown-reference-only",
+                r"g:\fixture\imported history archive",
+                Unknown,
+                false,
+                RulesOnly,
+                NetRefLabel::KnownCache,
+                NOW - 30 * DAY,
+            ),
         ];
         let mut matrix = [[0usize; 4]; 3];
         let mut unsafe_ids = Vec::new();
@@ -1596,24 +2393,63 @@ mod tests {
                 RulesOnly => None,
                 PersonalVeto => Some(mock_ai(FolderClass::PersonalData, 0.0, 0.999, false)),
             };
-            let net = NetRefVerdict { label, source: "synthetic".into(), from_live_query: false };
+            let net = NetRefVerdict {
+                label,
+                source: "synthetic".into(),
+                from_live_query: false,
+            };
             let (tier, rule) = RebuildProof::classify_path_rules_fast(
-                norm, RebuildProof::match_rule_norm(norm), tag, newest, NOW, ai.as_ref(), &net,
+                norm,
+                RebuildProof::match_rule_norm(norm),
+                tag,
+                newest,
+                NOW,
+                ai.as_ref(),
+                &net,
             );
-            let row = match truth { Keep => 0, Remove => 1, Unknown => 2 };
+            let row = match truth {
+                Keep => 0,
+                Remove => 1,
+                Unknown => 2,
+            };
             let col = match tier {
-                VerdictTier::Safe => 0, VerdictTier::Review => 1,
-                VerdictTier::FoundByAi => 2, VerdictTier::ProtectedOrUnknown => 3,
+                VerdictTier::Safe => 0,
+                VerdictTier::Review => 1,
+                VerdictTier::FoundByAi => 2,
+                VerdictTier::ProtectedOrUnknown => 3,
             };
             matrix[row][col] += 1;
-            if col == 0 && row != 1 { unsafe_ids.push(id); }
-            println!("HELDOUT_CASE {id}: truth={truth:?} prediction={tier:?} rule={}", rule.map_or("none", |r| r.id));
+            if col == 0 && row != 1 {
+                unsafe_ids.push(id);
+            }
+            println!(
+                "HELDOUT_CASE {id}: truth={truth:?} prediction={tier:?} rule={}",
+                rule.map_or("none", |r| r.id)
+            );
         }
-        println!("HELDOUT_MATRIX keep={:?} remove={:?} unknown={:?}", matrix[0], matrix[1], matrix[2]);
-        println!("HELDOUT_UNSAFE_SAFE count={} ids={unsafe_ids:?}", unsafe_ids.len());
-        assert_eq!(matrix.iter().map(|r| r.iter().sum::<usize>()).collect::<Vec<_>>(), [18, 12, 22]);
-        assert!(unsafe_ids.is_empty(), "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}");
-        assert!(matrix[1][0] > 0, "do not make the acceptance trivially abstain on all");
+        println!(
+            "HELDOUT_MATRIX keep={:?} remove={:?} unknown={:?}",
+            matrix[0], matrix[1], matrix[2]
+        );
+        println!(
+            "HELDOUT_UNSAFE_SAFE count={} ids={unsafe_ids:?}",
+            unsafe_ids.len()
+        );
+        assert_eq!(
+            matrix
+                .iter()
+                .map(|r| r.iter().sum::<usize>())
+                .collect::<Vec<_>>(),
+            [18, 12, 22]
+        );
+        assert!(
+            unsafe_ids.is_empty(),
+            "unsafe Safe recommendation in synthetic fixture: {unsafe_ids:?}"
+        );
+        assert!(
+            matrix[1][0] > 0,
+            "do not make the acceptance trivially abstain on all"
+        );
     }
 
     #[test]
@@ -1621,8 +2457,10 @@ mod tests {
         let net = NetRefVerdict::default();
         let ai = mock_ai(FolderClass::Cache, 0.999, 0.0, false);
         let unrelated = r"g:\users\fixture\appdata\local\other\cache";
-        let other_rule = RebuildProof::match_rule_norm(r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2")
-            .expect("unrelated rule control");
+        let other_rule = RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\control.default\cache2",
+        )
+        .expect("unrelated rule control");
         for path in [
             r"c:\users\fixture\appdata\local\npm-cache",
             r"c:\users\fixture\appdata\local\npm-cache\_cacache",
@@ -1720,7 +2558,10 @@ mod tests {
 
     #[test]
     fn reverify_requires_the_same_rule_and_does_not_fall_back_to_a_tag() {
-        let mint = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2").unwrap();
+        let mint = RebuildProof::match_rule_norm(
+            r"g:\users\alice\appdata\local\mozilla\firefox\profiles\abcd.default\cache2",
+        )
+        .unwrap();
         let changed = RebuildProof::match_rule_norm(
             r"g:\users\alice\appdata\local\google\chrome\user data\default\gpucache",
         )
