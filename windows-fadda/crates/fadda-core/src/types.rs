@@ -1291,6 +1291,13 @@ pub struct TreeNodeSummary {
     pub mtime_secs: u64,
 }
 
+/// Existing manual Tree offer predicate. This is display eligibility, never
+/// authority to move a path; preserve the prior system-path exclusions.
+pub fn tree_path_offers_manual_quarantine(path: &std::path::Path) -> bool {
+    let path_l = path.to_string_lossy().to_ascii_lowercase();
+    !path_l.contains("\\windows") && !path_l.contains("\\program files")
+}
+
 /// Bounded listing of immediate index-tracked rows, not a filesystem census.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TreeChildrenProjection {
@@ -1324,7 +1331,33 @@ pub struct DuplicateGroup {
     pub paths: Vec<PathBuf>,
 }
 
-/// Complete WizTree-speed drive inventory + smart useless-file analysis snapshot.
+/// Availability of retained, metadata-only file candidates; independent of
+/// the directory aggregate and its scan mode. RecordedBounded is not a census.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileCandidateCoverage {
+    #[default]
+    RequiresFullAnalysis,
+    RecordedBounded { retained: usize },
+}
+impl FileCandidateCoverage {
+    pub fn retained_count(self) -> Option<usize> {
+        match self {
+            Self::RequiresFullAnalysis => None,
+            Self::RecordedBounded { retained } => Some(retained),
+        }
+    }
+
+    pub fn cli_status(self) -> String {
+        match self {
+            Self::RequiresFullAnalysis =>
+                "file_candidates=REQUIRES_FULL_ANALYSIS retained=unavailable".into(),
+            Self::RecordedBounded { retained } =>
+                format!("file_candidates=RECORDED_BOUNDED retained={retained}"),
+        }
+    }
+}
+
+/// Drive inventory and bounded review snapshot; candidate coverage is separate.
 #[derive(Debug, Clone, Default)]
 pub struct DriveInventoryReport {
     pub drive_letter: String,
@@ -1335,10 +1368,23 @@ pub struct DriveInventoryReport {
     pub scan_mode: ScanMode,
     pub top_dirs: Vec<TreeNodeSummary>,
     pub top_dirs_tracked_count: Option<usize>,
+    pub file_candidate_coverage: FileCandidateCoverage,
     pub largest_files: Vec<IndexedFileEntry>,
     pub smart_findings: Vec<SmartFinding>,
     pub duplicate_groups: Vec<DuplicateGroup>,
     pub duplicate_coverage: Option<DuplicateScanCoverage>,
+}
+
+impl DriveInventoryReport {
+    pub fn file_candidates_recorded(&self) -> bool {
+        self.file_candidate_coverage.retained_count().is_some()
+    }
+
+    /// Never offer stale file findings from a directory-only aggregate.
+    /// Existing independently produced folder review keeps its existing policy.
+    pub fn visible_smart_findings(&self) -> impl Iterator<Item = &SmartFinding> {
+        self.smart_findings.iter().filter(|f| f.is_dir || self.file_candidates_recorded())
+    }
 }
 
 #[cfg(test)]

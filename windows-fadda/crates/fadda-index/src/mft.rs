@@ -1038,7 +1038,7 @@ impl MftIndexBuilder {
         }
 
         crate::smart::compact_tracked_files(&mut tracked_files);
-        idx.indexed_files = tracked_files;
+        idx.record_file_candidates(tracked_files);
 
         // 4. Emit DirAggregate for every reachable directory and sum non-resident $INDEX_ALLOCATION
         //    Pre-size idx.nodes and move owned PathBuf/String out of `resolved` and `self.dirs`

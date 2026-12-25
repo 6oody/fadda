@@ -1872,6 +1872,10 @@ impl AppState {
         self.tree_request_id = self.tree_request_id.wrapping_add(1);
     }
 
+    pub(crate) fn file_candidates_require_full_analysis(&self) -> bool {
+        self.inventory.as_ref().is_some_and(|inventory| !inventory.file_candidates_recorded())
+    }
+
     pub(crate) fn show_root_tree(&mut self) {
         self.tree_stack.clear();
         self.clear_tree_projection();
@@ -1880,8 +1884,10 @@ impl AppState {
                 .drive_letter
                 .eq_ignore_ascii_case(&self.cleaner_drive)
             {
-                self.tree_nodes = inventory.top_dirs.clone();
-                self.tree_tracked_count = inventory.top_dirs_tracked_count;
+                let recorded = inventory.file_candidates_recorded();
+                self.tree_nodes = inventory.top_dirs.iter()
+                    .filter(|row| row.is_dir || recorded).cloned().collect();
+                self.tree_tracked_count = if recorded { inventory.top_dirs_tracked_count } else { None };
             }
         }
     }
@@ -2201,8 +2207,10 @@ impl AppState {
                 projection,
             } => {
                 if self.tree_loading && request_id == self.tree_request_id {
-                    self.tree_nodes = projection.rows;
-                    self.tree_tracked_count = projection.tracked_count;
+                    let unknown = self.file_candidates_require_full_analysis();
+                    self.tree_nodes = projection.rows.into_iter()
+                        .filter(|row| row.is_dir || !unknown).collect();
+                    self.tree_tracked_count = if unknown { None } else { projection.tracked_count };
                     self.tree_loading = false;
                 }
             }
@@ -3234,6 +3242,34 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_unknown_tree_rejects_stale_candidate_row_and_count_on_root_and_reply() {
+        use fadda_core::{FileCandidateCoverage,TreeNodeSummary};
+        let mut state=AppState::new("synthetic".into(),false,false,false);
+        state.cleaner_drive="G".into();
+        let row=|name:&str,is_dir| TreeNodeSummary {
+            frn:if is_dir{10}else{0},parent_frn:5,name:name.into(),full_path:PathBuf::from(name),
+            size_bytes:100,pct_of_drive:None,file_count:1,is_dir,mtime_secs:0,
+        };
+        let folders=vec![row("folder",true)];
+        let stale=vec![row("folder",true),row("stale-file",false)];
+        state.inventory=Some(DriveInventoryReport{
+            drive_letter:"G".into(),file_candidate_coverage:FileCandidateCoverage::RequiresFullAnalysis,
+            top_dirs:stale.clone(),top_dirs_tracked_count:Some(2),..Default::default()
+        });
+        state.show_root_tree();
+        assert_eq!(state.tree_nodes,folders);
+        assert_eq!(state.tree_tracked_count,None);
+        let WorkerCmd::TreeChildren{request_id,..}=state.request_tree_children(10) else {unreachable!()};
+        state.apply_event(WorkerEvent::TreeChildrenLoaded{
+            request_id,projection:TreeChildrenProjection{rows:stale,tracked_count:Some(2)},
+        });
+        assert_eq!(state.tree_nodes,folders);
+        assert_eq!(state.tree_tracked_count,None);
+        assert!(!state.tree_loading);
+    }
+
 
     #[test]
     fn paused_native_receive_refuses_queued_start_and_keeps_archive_worker_local() {
@@ -4533,6 +4569,7 @@ mod tests {
         state.inventory = Some(DriveInventoryReport {
             drive_letter: "G".into(),
             top_dirs_tracked_count: Some(151),
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 151 },
             ..Default::default()
         });
         state.show_root_tree();
@@ -4583,6 +4620,7 @@ mod tests {
                 items: vec![],
                 inventory: Some(DriveInventoryReport {
                     drive_letter: "G".into(),
+                    file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded { retained: 1 },
                     smart_findings: vec![SmartFinding {
                         id: id.into(),
                         path: path.clone(),
