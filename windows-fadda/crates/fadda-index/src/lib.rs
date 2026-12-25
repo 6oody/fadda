@@ -1206,6 +1206,7 @@ struct WalkStats {
     hardlink_extra_names_deduped: u64,
     permission_denied_dirs: u64,
     directory_iteration_errors: u64,
+    entry_metadata_errors: u64,
     pagefile_bytes: u64,
     hiberfil_bytes: u64,
     swapfile_bytes: u64,
@@ -1246,6 +1247,7 @@ fn walk_observed_report(
         hardlink_extra_names_deduped: stats.hardlink_extra_names_deduped,
         permission_denied_dirs: stats.permission_denied_dirs,
         walk_directory_iteration_errors: Some(stats.directory_iteration_errors),
+        walk_entry_metadata_errors: Some(stats.entry_metadata_errors),
         pagefile_bytes: stats.pagefile_bytes,
         hiberfil_bytes: stats.hiberfil_bytes,
         swapfile_bytes: stats.swapfile_bytes,
@@ -1283,15 +1285,16 @@ fn observed_walk_entry<T>(entry: io::Result<T>, stats: &mut Option<&mut WalkStat
     }
 }
 
-// Preserve existing acceptance and witness behavior; the pure result seam
-// allows testing an unavailable entry without an actual metadata lookup.
+// Metadata lookup failures are distinct from errors yielded by the directory
+// iterator and from a directory failing to open. Acceptance is unchanged.
 #[inline]
-fn observed_walk_metadata<T>(result: io::Result<T>, _stats: &mut Option<&mut WalkStats>) -> Option<T> {
+fn observed_walk_metadata<T>(result: io::Result<T>, stats: &mut Option<&mut WalkStats>) -> Option<T> {
     match result {
         Ok(entry) => Some(entry),
         Err(_) => {
-            #[cfg(test)]
-            if let Some(st) = _stats.as_deref_mut() {
+            if let Some(st) = stats.as_deref_mut() {
+                st.entry_metadata_errors = st.entry_metadata_errors.saturating_add(1);
+                #[cfg(test)]
                 st.witnessed_input_errors(1);
             }
             None
@@ -1828,6 +1831,75 @@ mod tests {
         assert!(!fault_status.contains('%'));
         assert!(cli.contains("walk coverage is partial"));
         assert!(cli.contains("Allocation basis: unavailable"));
+    }
+
+
+    #[test]
+    fn walk_metadata_error_counter_is_separate_and_preserves_observed_exclusions() {
+        let mut stats = WalkStats::default();
+        let observed = [Ok(5u64), Err(io::ErrorKind::PermissionDenied.into()), Ok(7),
+            Err(io::ErrorKind::NotFound.into())].into_iter()
+            .filter_map(|result| observed_walk_metadata(result, &mut Some(&mut stats)))
+            .collect::<Vec<_>>();
+        assert_eq!(observed, [5, 7]);
+        assert_eq!(stats.entry_metadata_errors, 2);
+        assert_eq!(stats.directory_iteration_errors, 0);
+        assert_eq!(stats.permission_denied_dirs, 0);
+        assert_eq!(observed_walk_entry::<u64>(Err(io::ErrorKind::PermissionDenied.into()),
+            &mut Some(&mut stats)), None);
+        assert_eq!(stats.directory_iteration_errors, 1);
+        assert_eq!(stats.entry_metadata_errors, 2);
+        // Synthetic already-observed non-metadata counters; no traversal or actual paths.
+        stats.permission_denied_dirs = 1;
+        stats.indexed_files = 2;
+        stats.indexed_logical_bytes = 12;
+        stats.reparse_junctions_skipped = 1;
+        stats.cloud_placeholders_skipped = 2;
+        stats.cloud_placeholder_logical_bytes = 128;
+        stats.hardlink_extra_names_deduped = 3;
+        let report = walk_observed_report(&stats, "exFAT".into(), "synthetic-root".into(),
+            None, INDEX_SCHEMA_VERSION, 1);
+        let report = ScanCompletenessReport::from_json(&report.to_json()).unwrap();
+        assert_eq!(report.walk_entry_metadata_errors, Some(2));
+        assert_eq!(report.walk_directory_iteration_errors, Some(1));
+        assert_eq!(report.permission_denied_dirs, 1);
+        assert_eq!(report.indexed_files, 2);
+        assert_eq!(report.indexed_logical_bytes, 12);
+        assert_eq!(report.reparse_junctions_skipped, 1);
+        assert_eq!(report.cloud_placeholders_skipped, 2);
+        assert_eq!(report.cloud_placeholder_logical_bytes, 128);
+        assert_eq!(report.hardlink_extra_names_deduped, 3);
+        let status = report.arabic_status_line();
+        assert!(status.starts_with("فحص جزئي"));
+        assert!(status.contains("مجلدات لم تُفحص: 1"));
+        assert!(status.contains("أخطاء قراءة مدخلات المجلدات: 1"));
+        assert!(status.contains("أخطاء قراءة خصائص المدخلات: 2"));
+        assert!(status.contains("ملفات مرصودة: 2"));
+        assert!(!status.contains('%'));
+        assert!(report.format_cli_report().contains("Walk entry metadata errors: 2"));
+
+        let exclusions_only = WalkStats {
+            reparse_junctions_skipped: 1, cloud_placeholders_skipped: 2,
+            cloud_placeholder_logical_bytes: 128, hardlink_extra_names_deduped: 3,
+            ..Default::default()
+        };
+        let report = walk_observed_report(&exclusions_only, "exFAT".into(), "synthetic-root".into(),
+            None, INDEX_SCHEMA_VERSION, 1);
+        assert_eq!(report.walk_entry_metadata_errors, Some(0));
+        assert_eq!(report.walk_directory_iteration_errors, Some(0));
+        assert_eq!(report.permission_denied_dirs, 0);
+        assert_eq!(report.reparse_junctions_skipped, 1);
+        assert_eq!(report.cloud_placeholders_skipped, 2);
+        assert_eq!(report.hardlink_extra_names_deduped, 3);
+        // Existing intentional skip/alias classification is not changed by this counter.
+        assert!(!report.arabic_status_line().starts_with("فحص جزئي"));
+
+        stats.entry_metadata_errors = u64::MAX;
+        assert_eq!(observed_walk_metadata::<u64>(Err(io::ErrorKind::NotFound.into()),
+            &mut Some(&mut stats)), None);
+        assert_eq!(stats.entry_metadata_errors, u64::MAX);
+        assert_eq!(observed_walk_metadata::<u64>(Err(io::ErrorKind::NotFound.into()), &mut None), None);
+        println!("WALK_METADATA_COUNTER metadata_failures=2 iterator_failures=1 open_failures=1 accepted_observations=2 logical_bytes=12 exclusion_alias_counts_preserved=true saturation=true no_stats_path=true");
     }
 
     #[test]

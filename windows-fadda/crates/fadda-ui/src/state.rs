@@ -4010,10 +4010,15 @@ mod tests {
             target_root: r"D:\".into(),
             indexed_dirs: 2,
             permission_denied_dirs: 1,
+            walk_directory_iteration_errors: Some(0),
+            walk_entry_metadata_errors: Some(2),
             ..Default::default()
         };
         let partial_notice = report.arabic_status_line();
         assert!(partial_notice.contains("مجلدات لم تُفحص: 1"));
+        assert!(partial_notice.contains("أخطاء قراءة خصائص المدخلات: 2"));
+        assert!(partial_notice.contains("التخصيص غير مقاس"));
+        assert!(!partial_notice.contains('%'));
         let scan_id = state.begin_clean_scan();
         state.cleaner_busy = true;
         let analyzed_d = || WorkerEvent::Analyzed {
