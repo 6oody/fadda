@@ -1,0 +1,39 @@
+name: Fadda isolated FAT recovery admission tests
+
+on:
+  push:
+    branches:
+      - dot/fadda-fat-recovery-admission-review-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  inert-fat-fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run named synthetic FAT and exFAT admission tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(
+            'fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only',
+            'fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file',
+            'fat::tests::parses_synthetic_fat32_and_exfat_deleted_files'
+          )
+          foreach ($name in $tests) {
+            & cargo test --locked -p fadda-undelete --lib $name -- --exact --nocapture 2>&1 | Tee-Object -Variable captured
+            if ($LASTEXITCODE -ne 0) { throw "Test failed: $name" }
+            $report = $captured | Out-String
+            if ($report -notmatch '(?m)^running 1 test\s*$' -or $report -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) {
+              throw "Missing one named passing test: $name"
+            }
+          }
