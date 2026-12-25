@@ -121,11 +121,10 @@ fn prepare_native_run(
             .CreateTextLayout(&utf16, &format, inner_w, MAX_LAYOUT_DIP)
             .map_err(|_| "initial layout failed")?;
         let mut initial = DWRITE_TEXT_METRICS::default();
-        probe.GetMetrics(&mut initial).map_err(|_| "initial metrics failed")?;
-        if !initial.top.is_finite()
-            || !initial.height.is_finite()
-            || initial.height <= 0.0
-        {
+        probe
+            .GetMetrics(&mut initial)
+            .map_err(|_| "initial metrics failed")?;
+        if !initial.top.is_finite() || !initial.height.is_finite() || initial.height <= 0.0 {
             return Err("invalid initial metrics");
         }
         let outer_h = (initial.top.max(0.0) + initial.height + INK_PAD * 2.0).ceil();
@@ -140,7 +139,9 @@ fn prepare_native_run(
             .CreateTextLayout(&utf16, &format, inner_w, inner_h)
             .map_err(|_| "final layout failed")?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
-        layout.GetMetrics(&mut metrics).map_err(|_| "final metrics failed")?;
+        layout
+            .GetMetrics(&mut metrics)
+            .map_err(|_| "final metrics failed")?;
         if ![
             metrics.left,
             metrics.top,
@@ -181,7 +182,8 @@ fn prepare_native_run(
         }
         let mut lines = vec![DWRITE_LINE_METRICS::default(); line_count];
         let mut actual = 0;
-        layout.GetLineMetrics(Some(&mut lines), &mut actual)
+        layout
+            .GetLineMetrics(Some(&mut lines), &mut actual)
             .map_err(|_| "line metrics failed")?;
         if actual != metrics.lineCount
             || lines.iter().map(|line| line.length as usize).sum::<usize>() != utf16.len()
@@ -194,11 +196,17 @@ fn prepare_native_run(
         {
             return Err("incomplete or trimmed text");
         }
-        let ink = layout.GetOverhangMetrics().map_err(|_| "ink metrics failed")?;
-        if [ink.left, ink.top, ink.right, ink.bottom].iter().any(|edge| {
-            !edge.is_finite() || *edge > INK_PAD - INK_MARGIN
-        }) {
-            eprintln!("NATIVE_INK_EXTENT_REFUSED role={:?} ink={ink:?}", request.role);
+        let ink = layout
+            .GetOverhangMetrics()
+            .map_err(|_| "ink metrics failed")?;
+        if [ink.left, ink.top, ink.right, ink.bottom]
+            .iter()
+            .any(|edge| !edge.is_finite() || *edge > INK_PAD - INK_MARGIN)
+        {
+            eprintln!(
+                "NATIVE_INK_EXTENT_REFUSED role={:?} ink={ink:?}",
+                request.role
+            );
             return Err("visible ink exceeds outer padding");
         }
 
@@ -282,10 +290,14 @@ fn build_measured<'a>(
                 None
             }
         },
-    ).unwrap_or_else(|error| panic!("native measure {percent}% {width} DIP: {error:?}, {failed:?}"));
+    )
+    .unwrap_or_else(|error| panic!("native measure {percent}% {width} DIP: {error:?}, {failed:?}"));
     assert_eq!(runs.len(), rows.len() + 1);
     for (run, placed) in runs.iter().zip(&flow.text) {
-        assert_eq!((run.role, run.text.as_str(), run.style), (placed.role, placed.text, placed.style));
+        assert_eq!(
+            (run.role, run.text.as_str(), run.style),
+            (placed.role, placed.text, placed.style)
+        );
         assert_eq!(run.utf16_count, placed.text.encode_utf16().count());
         assert_eq!((run.outer_w, run.outer_h), (placed.rect.w, placed.rect.h));
         assert!(run.line_count > 0);
@@ -295,8 +307,14 @@ fn build_measured<'a>(
     assert_eq!(action_run.role, TransferTextRole::ActionLabel);
     assert_eq!(action_run.text, placed.label.text);
     assert_eq!(action_run.style, placed.label.style);
-    assert_eq!(action_run.utf16_count, placed.label.text.encode_utf16().count());
-    assert_eq!((action_run.outer_w, action_run.outer_h), (placed.label.rect.w, placed.label.rect.h));
+    assert_eq!(
+        action_run.utf16_count,
+        placed.label.text.encode_utf16().count()
+    );
+    assert_eq!(
+        (action_run.outer_w, action_run.outer_h),
+        (placed.label.rect.w, placed.label.rect.h)
+    );
     (flow, runs)
 }
 
@@ -314,7 +332,12 @@ fn render_candidate(
     let view = flow.view(height as f32, offset).unwrap();
     unsafe {
         let bitmap = wic
-            .CreateBitmap(width, height, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand)
+            .CreateBitmap(
+                width,
+                height,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnDemand,
+            )
             .expect("synthetic WIC bitmap");
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -327,17 +350,28 @@ fn render_candidate(
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
-        let target = d2d.d2d_factory.CreateWicBitmapRenderTarget(&bitmap, &props)
+        let target = d2d
+            .d2d_factory
+            .CreateWicBitmapRenderTarget(&bitmap, &props)
             .expect("synthetic WIC render target");
         target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        let brush = target.CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
+        let brush = target
+            .CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
             .expect("synthetic brush");
         target.BeginDraw();
         target.FillRectangle(&to_d2d_rect(view.viewport), &brush);
-        target.PushAxisAlignedClip(&to_d2d_rect(view.viewport), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        target.PushAxisAlignedClip(
+            &to_d2d_rect(view.viewport),
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
         for (index, placed) in flow.text.iter().enumerate() {
             if view.visible_text(index).is_some() {
-                let rect = Rect::new(placed.rect.x, placed.rect.y - view.scroll, placed.rect.w, placed.rect.h);
+                let rect = Rect::new(
+                    placed.rect.x,
+                    placed.rect.y - view.scroll,
+                    placed.rect.w,
+                    placed.rect.h,
+                );
                 draw_run(&target, &brush, &runs[index], rect);
             }
         }
@@ -348,10 +382,13 @@ fn render_candidate(
             draw_run(&target, &brush, runs.last().unwrap(), rect);
         }
         target.PopAxisAlignedClip();
-        target.EndDraw(None, None).expect("draw synthetic candidate");
+        target
+            .EndDraw(None, None)
+            .expect("draw synthetic candidate");
         let stride = width * 4;
         let mut pixels = vec![0u8; (stride * height) as usize];
-        bitmap.CopyPixels(core::ptr::null(), stride, &mut pixels)
+        bitmap
+            .CopyPixels(core::ptr::null(), stride, &mut pixels)
             .expect("read synthetic pixels");
         pixels
     }
@@ -392,14 +429,20 @@ fn verify_readout_and_hits(
             if let Some(visible) = view.visible_text(i) {
                 assert!(visible.y + view.scroll <= *end + EPS);
                 *end = end.max(visible.bottom() + view.scroll);
-                assert_eq!(view.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0), None);
+                assert_eq!(
+                    view.hit_test(visible.x + visible.w / 2.0, visible.y + visible.h / 2.0),
+                    None
+                );
                 ink_seen[i] |= has_dark_ink(&pixels, flow.card.w as u32, viewport, visible);
             }
         }
         if let Some((rect, actual)) = view.pointer_target() {
             assert!(enabled);
             assert_eq!(actual, identity);
-            assert_eq!(view.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), Some(identity));
+            assert_eq!(
+                view.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                Some(identity)
+            );
         }
         if offset == max {
             break;
@@ -417,17 +460,27 @@ fn verify_readout_and_hits(
         let view = flow.view(viewport as f32, reveal).unwrap();
         let (rect, actual) = view.pointer_target().unwrap();
         assert_eq!(actual, identity);
-        assert_eq!(view.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), Some(identity));
+        assert_eq!(
+            view.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            Some(identity)
+        );
         let action = flow.action.as_ref().unwrap();
         let partial = action.rect.y + action.rect.h / 2.0 - viewport as f32;
         if partial >= 0.0 && partial <= max {
             let view = flow.view(viewport as f32, partial).unwrap();
             assert!(view.pointer_target().is_none());
-            assert_eq!(view.hit_test(action.rect.x + 1.0, viewport as f32 - 1.0), None);
+            assert_eq!(
+                view.hit_test(action.rect.x + 1.0, viewport as f32 - 1.0),
+                None
+            );
         }
     } else {
         assert!(start.scroll_to_action().is_none());
-        assert!(flow.view(viewport as f32, max).unwrap().pointer_target().is_none());
+        assert!(flow
+            .view(viewport as f32, max)
+            .unwrap()
+            .pointer_target()
+            .is_none());
     }
 }
 
@@ -439,7 +492,10 @@ fn row(role: TransferTextRole, text: &str) -> SafetyText<'_> {
 fn archive_native_measured_warnings_path_100_150_225_100() {
     use TransferTextRole::*;
     let (_com, mut native, wic) = headless();
-    let path = format!(r"H:\FaddaData\backups\مَلَفّات مشروع عربي😀\{}", "LongSyntheticComponent".repeat(10));
+    let path = format!(
+        r"H:\FaddaData\backups\مَلَفّات مشروع عربي😀\{}",
+        "LongSyntheticComponent".repeat(10)
+    );
     let rows = [
         row(CardTitle, "اعمل نسخة من ملفاتك"),
         row(Body, "بيجمع الملفات اللي يقدر يقراها من المستندات وسطح المكتب والصور. انقل ملف النسخة بنفسك."),
@@ -451,15 +507,25 @@ fn archive_native_measured_warnings_path_100_150_225_100() {
     let create = UiAction::CreatePersonalBackup("H".into());
     let confirm = UiAction::ConfirmArchiveTarget("H".into());
     for (width, viewport) in [(532.0, 560), (352.0, 460)] {
-        for (identity, label) in [(&create, "إنشاء نسخة ملفات"), (&confirm, "اعتمد قرص الأرشيف")] {
-            let action = SafetyAction { label, action: identity, enabled: true };
+        for (identity, label) in [
+            (&create, "إنشاء نسخة ملفات"),
+            (&confirm, "اعتمد قرص الأرشيف"),
+        ] {
+            let action = SafetyAction {
+                label,
+                action: identity,
+                enabled: true,
+            };
             let mut layouts = Vec::new();
             for percent in [100.0, 150.0, 225.0, 100.0] {
                 let (flow, runs) = build_measured(&mut native, &rows, action, percent, width);
                 assert!(runs[5].line_count > 1, "long unbroken path really wraps");
                 assert_eq!(flow.text[5].text, path);
                 verify_readout_and_hits(&native, &wic, &flow, &runs, viewport, identity, true);
-                println!("NATIVE_ARCHIVE_REFLOW {width} DIP {percent}% height={} path_lines={}", flow.card.h, runs[5].line_count);
+                println!(
+                    "NATIVE_ARCHIVE_REFLOW {width} DIP {percent}% height={} path_lines={}",
+                    flow.card.h, runs[5].line_count
+                );
                 layouts.push(flow);
             }
             assert!(layouts[0].card.h < layouts[1].card.h);
@@ -473,8 +539,14 @@ fn archive_native_measured_warnings_path_100_150_225_100() {
 fn rescue_native_measured_source_and_target_100_150_225_100() {
     use TransferTextRole::*;
     let (_com, mut native, wic) = headless();
-    let source = format!(r"E:\Users\أحمد\Documents\{}", "SyntheticSourceFolder".repeat(8));
-    let target = format!(r"G:\FaddaRescue\أحمد\مُجَلَّد محلي\{}", "SyntheticDestinationFolder".repeat(10));
+    let source = format!(
+        r"E:\Users\أحمد\Documents\{}",
+        "SyntheticSourceFolder".repeat(8)
+    );
+    let target = format!(
+        r"G:\FaddaRescue\أحمد\مُجَلَّد محلي\{}",
+        "SyntheticDestinationFolder".repeat(10)
+    );
     let rows = [
         row(RescueDestinationWarning, "الحفظ في مجلد جديد:"),
         row(RescueDestinationRoot, r"G:\FaddaRescue"),
@@ -484,7 +556,11 @@ fn rescue_native_measured_source_and_target_100_150_225_100() {
         row(RescueTargetPath, &target),
     ];
     let copy = UiAction::RescueOfflineProfile(3);
-    let action = SafetyAction { label: "نسخ إلى G:", action: &copy, enabled: true };
+    let action = SafetyAction {
+        label: "نسخ إلى G:",
+        action: &copy,
+        enabled: true,
+    };
     for (width, viewport) in [(532.0, 560), (352.0, 460)] {
         let mut layouts = Vec::new();
         for percent in [100.0, 150.0, 225.0, 100.0] {
@@ -507,8 +583,13 @@ fn native_measure_refuses_unavailable_inputs_and_disabled_rescue_hits() {
     use TransferTextRole::*;
     let (_com, mut native, wic) = headless();
     let copy = UiAction::RescueOfflineProfile(3);
-    let disabled = SafetyAction { label: "نسخ إلى G:", action: &copy, enabled: false };
-    for warning in ["قرص الحفظ G: غير متاح.", "اختار مصدر غير G: للحفظ."] {
+    let disabled = SafetyAction {
+        label: "نسخ إلى G:",
+        action: &copy,
+        enabled: false,
+    };
+    for warning in ["قرص الحفظ G: غير متاح.", "اختار مصدر غير G: للحفظ."]
+    {
         let rows = [
             row(RescueDestinationWarning, warning),
             row(RescueDestinationRoot, r"G:\FaddaRescue"),
@@ -518,23 +599,53 @@ fn native_measure_refuses_unavailable_inputs_and_disabled_rescue_hits() {
             let (flow, runs) = build_measured(&mut native, &rows, disabled, percent, 352.0);
             verify_readout_and_hits(&native, &wic, &flow, &runs, 460, &copy, false);
             assert_eq!(
-                measure_safety_flow(&rows, Some(SafetyAction { enabled: true, ..disabled }),
-                    TextScale::from_percent(percent).unwrap(), 352.0,
-                    |_| panic!("missing required safety readout must refuse before measurement")),
+                measure_safety_flow(
+                    &rows,
+                    Some(SafetyAction {
+                        enabled: true,
+                        ..disabled
+                    }),
+                    TextScale::from_percent(percent).unwrap(),
+                    352.0,
+                    |_| panic!("missing required safety readout must refuse before measurement")
+                ),
                 Err(FlowError::MissingRequiredReadout)
             );
         }
     }
 
     let style = ArchivePath.style(TextScale::from_percent(225.0).unwrap());
-    let request = MeasureRequest { role: ArchivePath, text: r"H:\ملفات", style, width: 320.0 };
+    let request = MeasureRequest {
+        role: ArchivePath,
+        text: r"H:\ملفات",
+        style,
+        width: 320.0,
+    };
     let oversized = "x".repeat(MAX_TEXT_UTF16 + 1);
     for invalid in [
-        MeasureRequest { width: 10.0, ..request },
-        MeasureRequest { width: f32::NAN, ..request },
-        MeasureRequest { text: "", ..request },
-        MeasureRequest { text: &oversized, ..request },
-        MeasureRequest { style: TransferTextStyle { full_wrap: false, ..style }, ..request },
+        MeasureRequest {
+            width: 10.0,
+            ..request
+        },
+        MeasureRequest {
+            width: f32::NAN,
+            ..request
+        },
+        MeasureRequest {
+            text: "",
+            ..request
+        },
+        MeasureRequest {
+            text: &oversized,
+            ..request
+        },
+        MeasureRequest {
+            style: TransferTextStyle {
+                full_wrap: false,
+                ..style
+            },
+            ..request
+        },
     ] {
         assert!(prepare_native_run(&mut native, invalid).is_err());
     }
