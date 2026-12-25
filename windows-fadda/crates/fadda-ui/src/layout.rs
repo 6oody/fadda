@@ -6981,7 +6981,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     && state.undelete_preview_id.as_deref() == Some(file.id.as_str());
                 b.button(
                     opener,
-                    if preview_open { "إغلاق" } else { "معاينة" },
+                    if preview_open {
+                        "إغلاق"
+                    } else {
+                        "معاينة"
+                    },
                     if preview_open { p.accent } else { p.ghost_bg },
                     if preview_open {
                         p.accent_hover
@@ -14229,10 +14233,16 @@ mod tests {
         const A: &str = "same-name-a";
         const B: &str = "same-name-b";
         let check_opener = |scene: &Scene, id: &str, open: bool, palette: Palette| {
-            let opener = scene.recovery_preview_opener(id).expect("existing preview opener");
+            let opener = scene
+                .recovery_preview_opener(id)
+                .expect("existing preview opener");
             assert_eq!((opener.w, opener.h), (58.0, 28.0));
             let label = if open { "إغلاق" } else { "معاينة" };
-            let fill = if open { palette.accent } else { palette.ghost_bg };
+            let fill = if open {
+                palette.accent
+            } else {
+                palette.ghost_bg
+            };
             let fg = if open { Color::WHITE } else { palette.accent };
             let text_box = Rect::new(opener.x + 8.0, opener.y, 42.0, 28.0);
             assert!(scene.cmds.iter().any(|cmd| matches!(
@@ -14286,7 +14296,10 @@ mod tests {
                 assert!(open_a.recovery_preview_card.is_some());
                 check_opener(&open_a, A, true, palette);
                 check_opener(&open_a, B, false, palette);
-                assert_eq!(open_a.recovery_preview_openers, open_b.recovery_preview_openers);
+                assert_eq!(
+                    open_a.recovery_preview_openers,
+                    open_b.recovery_preview_openers
+                );
 
                 state.undelete_preview_id = Some(B.into());
                 for id in [A, B] {
@@ -14309,10 +14322,12 @@ mod tests {
                         .find(|hit| hit.action == UiAction::ToggleUndeleteSelect(id.into()))
                         .expect("existing selectable row");
                     let check_rect = Rect::new(row.rect.right() - 33.0, opener.y + 7.0, 14.0, 14.0);
-                    let checked = shown.cmds.iter().any(|cmd| matches!(
-                        cmd,
-                        DrawCmd::Icon { kind: IconKind::Check, rect, .. } if *rect == check_rect
-                    ));
+                    let checked = shown.cmds.iter().any(|cmd| {
+                        matches!(
+                            cmd,
+                            DrawCmd::Icon { kind: IconKind::Check, rect, .. } if *rect == check_rect
+                        )
+                    });
                     assert_eq!(checked, id == A);
                 }
                 assert_eq!(state.selected_undelete_ids.len(), 1);
@@ -14337,10 +14352,10 @@ mod tests {
                 let pending = build(&state);
                 assert!(pending.recovery_preview_card.is_none());
                 assert!(pending.recovery_preview_openers.is_empty());
-                assert!(!pending.hits.iter().any(|hit| matches!(
-                    &hit.action,
-                    UiAction::ToggleUndeletePreview(_)
-                )));
+                assert!(!pending
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(&hit.action, UiAction::ToggleUndeletePreview(_))));
                 state.undelete_activity = None;
             }
         }
