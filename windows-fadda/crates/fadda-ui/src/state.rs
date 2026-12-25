@@ -331,7 +331,7 @@ impl CleanerSubTab {
     pub const ALL: [CleanerSubTab; 4] = [Self::Safe, Self::Smart, Self::Duplicates, Self::Tree];
     pub fn label_ar(self) -> &'static str {
         match self {
-            Self::Safe => "آمن للتنظيف",
+            Self::Safe => "ترشيحات القواعد",
             Self::Smart => "ملفات للمراجعة",
             Self::Duplicates => "التكرار",
             Self::Tree => "شجرة المساحة",
@@ -515,6 +515,28 @@ pub fn default_non_c_drive(drives: &[NativeDriveInfo], exclude: &str) -> String 
 }
 
 pub const SAFE_PAGE_SIZE: usize = 40;
+pub(crate) const ANALYSIS_REVIEW_LIMIT: usize = 6;
+
+// Keep the action projection EXACTLY Safe-only. The bounded, separately
+// displayed Review/FoundByAi sample never participates in either selection.
+fn split_analysis_observations(items: Vec<AnalyzedItem>) -> (Vec<AnalyzedItem>, Vec<AnalyzedItem>) {
+    let mut safe = Vec::new();
+    let mut review = Vec::new();
+    let mut seen = HashSet::new();
+    for mut item in items {
+        match item.tier {
+            VerdictTier::Safe => safe.push(item),
+            VerdictTier::Review | VerdictTier::FoundByAi
+                if review.len() < ANALYSIS_REVIEW_LIMIT && seen.insert(item.path.clone()) =>
+            {
+                item.selected = false;
+                review.push(item);
+            }
+            _ => {}
+        }
+    }
+    (safe, review)
+}
 const UNDELETE_VISIBLE_CAP: usize = 250;
 
 /// A frozen, explicit selection from one completed GUI scan.
@@ -832,8 +854,11 @@ where
                 WorkerCmd::Analyze { drive, scan_id } => {
                     let (summary, mut items) = backend.on_analyze(&drive);
                     let inventory = backend.last_drive_inventory();
-                    items.retain(|i| matches!(i.tier, VerdictTier::Safe));
                     items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
+                    // Preserve the old Safe order, carry only a bounded
+                    // non-actionable observation sample alongside it.
+                    let (mut items, review) = split_analysis_observations(items);
+                    items.extend(review);
                     let has_quarantine = backend.has_quarantine_items();
                     last_scan = Some((scan_id, drive.clone()));
                     Some(WorkerEvent::Analyzed {
@@ -1159,6 +1184,7 @@ pub struct AppState {
     pub cleaner_busy: bool,
     pub summary: Option<UiSummary>,
     pub analyzed_items: Vec<AnalyzedItem>,
+    analysis_review_observations: Vec<AnalyzedItem>,
     pub inventory: Option<DriveInventoryReport>,
     pub tree_stack: Vec<(u64, String)>,
     pub tree_nodes: Vec<TreeNodeSummary>,
@@ -1255,6 +1281,7 @@ impl AppState {
             cleaner_busy: false,
             summary: None,
             analyzed_items: Vec::new(),
+            analysis_review_observations: Vec::new(),
             inventory: None,
             tree_stack: Vec::new(),
             tree_nodes: Vec::new(),
@@ -1638,6 +1665,7 @@ impl AppState {
 
     pub fn reset_safe_selection(&mut self) {
         self.completed_clean_scan = None;
+        self.analysis_review_observations.clear();
         self.selected_safe_paths.clear();
         self.pending_clean = None;
         self.expanded_item_idx = None;
@@ -1715,6 +1743,14 @@ impl AppState {
             .as_ref()
             .filter(|(id, _)| self.cleaner_busy && *id == self.clean_scan_id)
             .map(|(_, drive)| drive.as_str())
+    }
+
+    pub(crate) fn visible_analysis_review(&self) -> Option<&[AnalyzedItem]> {
+        (self.completed_clean_scan.is_some()
+            && self.summary.is_some()
+            && !self.cleaner_busy
+            && self.pending_clean.is_none())
+            .then_some(self.analysis_review_observations.as_slice())
     }
 
     pub fn safe_page_count(&self) -> usize {
@@ -1904,7 +1940,9 @@ impl AppState {
                 self.completed_clean_scan = Some(scan_id);
                 self.cleaner_status = None;
                 self.summary = Some(summary);
-                self.analyzed_items = items;
+                let (safe, review) = split_analysis_observations(items);
+                self.analyzed_items = safe;
+                self.analysis_review_observations = review;
                 self.selected_smart_ids.clear();
                 self.inventory = inventory;
                 self.show_root_tree();
@@ -3634,6 +3672,71 @@ mod tests {
             assert!(!st.undelete_busy() && !st.fast_overview.busy() && !st.profile_advisory.busy());
             assert!(!st.open_home_goal(InspectDrives)); // stale Home click outside Home
         }
+    }
+
+    #[test]
+    fn analysis_review_sample_never_enters_safe_or_smart_selection_and_invalidates() {
+        let mut st = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        let template = st.analyzed_items[0].clone();
+        let safe = AnalyzedItem {
+            path: PathBuf::from(r"C:\known-rule"),
+            tier: VerdictTier::Safe,
+            selected: true,
+            ..template.clone()
+        };
+        let mut items = vec![safe.clone()];
+        let review_item = |i| AnalyzedItem {
+            path: PathBuf::from(format!(r"C:\review-{i}")),
+            tier: if i % 2 == 0 { VerdictTier::Review } else { VerdictTier::FoundByAi },
+            selected: true, // Never selection permission for review observations.
+            ..template.clone()
+        };
+        items.push(review_item(0));
+        items.push(review_item(0)); // exact duplicate path consumes no review slot
+        items.extend((1..ANALYSIS_REVIEW_LIMIT + 3).map(review_item));
+        items.push(AnalyzedItem {
+            path: PathBuf::from(r"C:\protected"),
+            tier: VerdictTier::ProtectedOrUnknown,
+            ..template
+        });
+
+        let scan_id = st.begin_clean_scan();
+        st.apply_event(WorkerEvent::Analyzed {
+            drive: "C".into(), scan_id,
+            summary: UiSummary::from_items(&items, 1, false, None, None, None),
+            items: items.clone(), inventory: None, has_quarantine: false,
+        });
+        assert_eq!(st.analyzed_items.len(), 1);
+        assert_eq!(st.analyzed_items[0].path, safe.path);
+        let review = st.visible_analysis_review().unwrap();
+        assert_eq!(review.len(), ANALYSIS_REVIEW_LIMIT);
+        assert_eq!(review.iter().map(|i| &i.path).collect::<HashSet<_>>().len(), ANALYSIS_REVIEW_LIMIT);
+        assert!(review.iter().all(|i| !i.selected && matches!(i.tier, VerdictTier::Review | VerdictTier::FoundByAi)));
+        assert!(st.selected_smart_ids.is_empty());
+        st.toggle_safe_item(1);
+        assert!(st.selected_safe_paths.is_empty());
+        st.toggle_safe_item(0);
+        assert_eq!(st.selected_safe_paths.iter().next(), Some(&safe.path));
+        st.begin_safe_preview();
+        assert_eq!(st.pending_clean.as_ref().unwrap().paths, vec![safe.path.clone()]);
+        assert!(st.visible_analysis_review().is_none());
+
+        let fresh = st.begin_clean_scan();
+        assert!(st.visible_analysis_review().is_none());
+        st.apply_event(WorkerEvent::Analyzed {
+            drive: "C".into(), scan_id, // stale receipt
+            summary: UiSummary::from_items(&items, 1, false, None, None, None),
+            items: items.clone(), inventory: None, has_quarantine: false,
+        });
+        assert!(st.visible_analysis_review().is_none());
+        st.apply_event(WorkerEvent::Analyzed {
+            drive: "C".into(), scan_id: fresh,
+            summary: UiSummary::from_items(&items, 1, false, None, None, None),
+            items, inventory: None, has_quarantine: false,
+        });
+        assert_eq!(st.visible_analysis_review().unwrap().len(), ANALYSIS_REVIEW_LIMIT);
+        st.reset_safe_selection();
+        assert!(st.visible_analysis_review().is_none());
     }
 
     #[test]

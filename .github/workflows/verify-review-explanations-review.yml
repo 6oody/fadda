@@ -1,0 +1,84 @@
+name: Verify isolated cleanup explanations and review scene on Windows
+
+on:
+  push:
+    branches:
+      - dot/fadda-review-explanations-review-20261225
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: windows-fadda
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+
+jobs:
+  review-explanations:
+    if: github.ref == 'refs/heads/dot/fadda-review-explanations-review-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Execute named inert explanation, state and scene regressions
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Package, [string]$Name) {
+            [string[]]$targetSelector = if ($Package -eq 'fadda') { @('--bin', 'fadda') } else { @('--lib') }
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p $Package @targetSelector $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'fadda-proof' 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations'
+          Invoke-ExactTest 'fadda-proof' 'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations'
+          Invoke-ExactTest 'fadda-proof' 'tests::synthetic_cleanup_third_evidence_explanations_are_review_only'
+          Invoke-ExactTest 'fadda-proof' 'tests::review_evidence_combinations_require_independent_facts_never_index_age_alone'
+          Invoke-ExactTest 'fadda-core' 'review_detail::tests::indexed_review_copy_preserves_uncertainty_and_signal_basis'
+          Invoke-ExactTest 'fadda-ui' 'state::tests::analysis_review_sample_never_enters_safe_or_smart_selection_and_invalidates'
+          Invoke-ExactTest 'fadda-ui' 'state::tests::safe_preview_only_contains_explicit_rows_across_pages'
+          Invoke-ExactTest 'fadda-ui' 'layout::tests::analysis_review_scene_explains_unverified_evidence_without_selection'
+          Invoke-ExactTest 'fadda-ui' 'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage'
+          Invoke-ExactTest 'fadda-server' 'tests::tree_diagnostic_rule_match_is_observation_not_independent_safety'
+          Invoke-ExactTest 'fadda' 'tests::analysis_reason_is_evidence_bounded_without_changing_classification'
+      - name: Frozen independent classifier gate (leave any failure visible)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'tests::synthetic_cleanup_third_evidence_corpus_has_no_unsafe_safe'
+          $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-proof --lib $name -- --exact --nocapture 2>&1)
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_ }
+          $log = $output -join "`n"
+          if ($log -notmatch '(?m)^running 1 test\s*$') {
+            throw 'Frozen classifier gate did not execute exactly one test'
+          }
+          if ($code -ne 0) { throw 'Frozen classifier gate failed; do not claim safe readiness' }
+          if ($log -notmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\s*$')) {
+            throw 'Frozen classifier gate did not pass'
+          }

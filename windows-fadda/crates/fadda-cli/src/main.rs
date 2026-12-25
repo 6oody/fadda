@@ -195,6 +195,19 @@ fn json_escape(s: &str) -> String {
 
 /// Write deduplicated shadow report lines atomically (temp file -> rename) so each Found-by-AI
 /// item is logged exactly once per analyze run without accumulating cross-run duplicates.
+// Display-only. Rule/AI classification and existing Safe token handling
+// are intentionally untouched; optimistic category copy is not evidence.
+fn analysis_observation_reason(
+    rule: Option<&RebuildRule>,
+    newest_mtime_secs: u64,
+    now_secs: u64,
+) -> (String, String) {
+    let (ar, en) = fadda_core::review_detail::indexed_reason_copy(
+        rule.map(|r| r.id), newest_mtime_secs, now_secs,
+    );
+    (ar.into(), en.into())
+}
+
 fn write_shadow_report_atomic(path: &Path, lines: &[String]) {
     let tmp = path.with_extension("jsonl.tmp");
     if let Ok(f) = File::create(&tmp) {
@@ -955,13 +968,9 @@ impl Engine {
                 continue;
             }
 
-            let (reason_ar, reason_en) = if let Some(r) = rule {
-                (r.reason_ar.to_string(), r.reason_en.to_string())
-            } else if let Some(ref a) = ai_res {
-                (a.explanation_ar.clone(), a.explanation_en.clone())
-            } else {
-                ("عنصر قابل للمراجعة".into(), "Review candidate".into())
-            };
+            let (reason_ar, reason_en) = analysis_observation_reason(
+                rule, agg.newest_mtime_secs, now_secs,
+            );
 
             if let Some(t) = tok {
                 tokens.push(t);
@@ -2185,6 +2194,25 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn analysis_reason_is_evidence_bounded_without_changing_classification() {
+        let rule = super::RebuildProof::match_rule_norm(
+            r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+        ).expect("documented category fixture");
+        let (_, en) = super::analysis_observation_reason(Some(rule), 80, 100);
+        assert!(en.contains("unconfirmed"));
+        assert!(!en.contains("automatically"));
+        let (_, en) = super::analysis_observation_reason(None, 0, 100);
+        assert_eq!(en, "The contents are unconfirmed.");
+        // The older classification remains exactly as before this copy helper;
+        // don't treat this test as independent cleanup proof.
+        let (tier, _) = super::RebuildProof::classify_path_rules(
+            std::path::Path::new(r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache"),
+            None, &fadda_core::NetRefVerdict::default(),
+        );
+        assert_eq!(tier, super::VerdictTier::Safe);
+    }
+
     use super::*;
     use fadda_core::NtfsMetadataBreakdown;
 

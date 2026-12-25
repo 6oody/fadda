@@ -2069,7 +2069,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y,
         w,
         "تنظيف القرص",
-        "تحديد تلقائي لملفات الكاش والملفات المؤقتة الآمنة فقط — ملفاتك وبرامجك محمية",
+        "ترشيحات من القواعد والنموذج — الإثبات المستقل غير متاح حاليًا",
         Some(("تحديث الأقراص", !state.drives_busy, UiAction::RefreshDrives)),
     );
 
@@ -2290,7 +2290,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         } else {
             (
                 format!("جارٍ فحص القرص {}: بأمان...", state.cleaner_drive),
-                "يتم التحقق من القواعد الآمنة وفهرس الملفات في الخلفية بدون تجميد الواجهة",
+                "التحليل وفهرسة الملفات في الخلفية.",
             )
         };
         b.text(
@@ -2371,10 +2371,10 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             );
         }
         let sub_text = if state.analyzed_items.is_empty() {
-            "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
+            "ما ظهرش ترشيحات بالقواعد في النتائج دي.".into()
         } else {
             format!(
-                "{} عنصر آمن للحجر • الحجم المنطقي: {}",
+                "{} ترشيح بالقواعد • الحجم المنطقي: {}",
                 state.analyzed_items.len(),
                 format_bytes_human(sum.safe_bytes)
             )
@@ -2403,7 +2403,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
         b.text(
-            "اضغط «فحص الآن» لاكتشاف الكاش والملفات المؤقتة الآمنة فقط — مع إمكانية الاسترجاع لمدة 30 يوماً",
+            "اضغط «فحص الآن» عشان تعرض الترشيحات وتراجع الأدلة.",
             Rect::new(inner_x, hy + 38.0, inner_w, 22.0),
             12.5,
             TextWeight::Regular,
@@ -2582,6 +2582,11 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 CleanerSubTab::Safe if state.summary.is_some() => {
                     format!("{} ({})", sub.label_ar(), state.analyzed_items.len())
                 }
+                CleanerSubTab::Smart if state.visible_analysis_review().is_some_and(|r| !r.is_empty()) => {
+                    // Avoid mixing the bounded read-only sample with the
+                    // independent Smart file-finding count.
+                    sub.label_ar().to_owned()
+                }
                 CleanerSubTab::Smart => smart_count.map_or_else(
                     || sub.label_ar().to_owned(),
                     |count| format!("{} ({count})", sub.label_ar()),
@@ -2624,7 +2629,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     // 3a. Safe items list card
     if state.summary.is_some() {
-        let header_h = 84.0;
+        let header_h = 140.0;
         let rows: Vec<_> = state.safe_page_rows().collect();
         let preview = state.pending_clean.is_some();
         let body_h = if rows.is_empty() {
@@ -2652,7 +2657,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             format!("معاينة العناصر المختارة للحجر ({})", selection.paths.len())
         } else {
             format!(
-                "العناصر الآمنة ({}) — اختر ما تريد مراجعته",
+                "ترشيحات القواعد ({})",
                 state.analyzed_items.len()
             )
         };
@@ -2678,10 +2683,34 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             VAlign::Center,
             false,
         );
+        // Legacy rule eligibility is not independent producer/activity/rebuild
+        // evidence. Warn without altering existing selection or action policy.
+        b.text(
+            fadda_core::review_detail::INDEXED_PROVENANCE_UNCONFIRMED_AR,
+            Rect::new(list_rect.x + 14.0, list_rect.y + 42.0, list_rect.w - 28.0, 24.0),
+            12.0,
+            TextWeight::SemiBold,
+            p.warning_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
+        b.text(
+            fadda_core::review_detail::INDEXED_PROOF_NEEDED_AR,
+            Rect::new(list_rect.x + 14.0, list_rect.y + 66.0, list_rect.w - 28.0, 32.0),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            true,
+        );
         let pages = state.safe_page_count();
         let page = state.safe_page.min(pages - 1);
         if pages > 1 {
-            let nav_y = list_rect.y + 42.0;
+            let nav_y = list_rect.y + 102.0;
             b.button(
                 Rect::new(list_rect.x + 18.0, nav_y, 72.0, 30.0),
                 "السابق",
@@ -2793,7 +2822,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                     .and_then(|n| n.to_str())
                     .unwrap_or("Cache");
                 let primary = match item.owner_app.as_deref() {
-                    Some(owner) if !owner.is_empty() => format!("{owner} — {folder_name}"),
+                    Some(owner) if !owner.is_empty() => format!("فئة: {owner} — {folder_name}"),
                     _ => folder_name.to_string(),
                 };
                 let text_x = row_rect.x + 118.0;
@@ -2810,7 +2839,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                     false,
                 );
                 b.text(
-                    &item.reason_ar,
+                    fadda_core::review_detail::indexed_reason_copy(item.rule_id.as_deref(), 0, 0).0,
                     Rect::new(text_x, ry + 29.0, text_w, 18.0),
                     11.5,
                     TextWeight::Regular,
@@ -3039,6 +3068,106 @@ fn build_cleaner_duplicates_panel(
     y
 }
 
+// Observation-only analysis sample. It has no UiAction, hit target,
+// selection state or storage operation. Current indexed signals cannot
+// establish independent ownership/activity/rebuild facts.
+fn build_analysis_review_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    use fadda_core::review_detail::{
+        indexed_reason_copy, indexed_review_basis, INDEXED_PROOF_NEEDED_AR,
+        INDEXED_PROVENANCE_UNCONFIRMED_AR,
+    };
+    let Some(items) = state.visible_analysis_review() else { return y; };
+    let p = b.p;
+    let narrow = w < 420.0;
+    let header_h = if narrow { 122.0 } else { 104.0 };
+    let row_h = if narrow { 112.0 } else { 100.0 };
+    let card = Rect::new(x, y, w, header_h + row_h * items.len() as f32);
+    b.card(card);
+    let tx = card.x + 14.0;
+    let tw = card.w - 28.0;
+    b.text(
+        format!("ترشيحات التحليل للعرض فقط ({})", items.len()),
+        Rect::new(tx, y + 8.0, tw, 24.0),
+        13.5, TextWeight::SemiBold, p.ink, true,
+        TextAlign::Right, VAlign::Center, true,
+    );
+    b.text(
+        INDEXED_PROVENANCE_UNCONFIRMED_AR,
+        Rect::new(tx, y + 34.0, tw, 22.0),
+        12.0, TextWeight::SemiBold, p.warning_fg, true,
+        TextAlign::Right, VAlign::Center, true,
+    );
+    let proof_h = if narrow { 38.0 } else { 24.0 };
+    b.text(
+        INDEXED_PROOF_NEEDED_AR,
+        Rect::new(tx, y + 58.0, tw, proof_h),
+        11.5, TextWeight::Regular, p.muted, true,
+        TextAlign::Right, VAlign::Center, true,
+    );
+    b.text(
+        if items.is_empty() {
+            "مافيش نتائج تحليل معروضة للمراجعة."
+        } else {
+            "عينة محدودة؛ مفيش اختيار أو حجر من هنا."
+        },
+        Rect::new(tx, y + 60.0 + proof_h, tw, 22.0),
+        11.5, TextWeight::Regular, p.accent_ink, true,
+        TextAlign::Right, VAlign::Center, true,
+    );
+    if !items.is_empty() {
+        b.hairline(card.x, card.right(), card.y + header_h);
+    }
+    let mut ry = y + header_h;
+    for (idx, item) in items.iter().enumerate() {
+        if idx != 0 { b.hairline(tx, card.right() - 14.0, ry); }
+        let folder_name = item.path.file_name()
+            .and_then(|name| name.to_str()).unwrap_or("مجلد");
+        b.text(
+            folder_name,
+            Rect::new(tx + 118.0, ry + 6.0, (tw - 118.0).max(100.0), 24.0),
+            13.0, TextWeight::SemiBold, p.ink, false,
+            TextAlign::Right, VAlign::Center, false,
+        );
+        b.text(
+            format!("{} منطقي", format_bytes_human(item.size_bytes)),
+            Rect::new(tx, ry + 6.0, 112.0, 24.0),
+            11.5, TextWeight::Regular, p.muted, true,
+            TextAlign::Left, VAlign::Center, false,
+        );
+        let basis = indexed_review_basis(
+            item.rule_id.as_deref(), item.ai.is_some(),
+            item.netref.label == fadda_core::NetRefLabel::KnownCache,
+        );
+        b.text(
+            basis.copy_ar(),
+            Rect::new(tx, ry + 31.0, tw, 20.0),
+            11.5, TextWeight::SemiBold, p.muted, true,
+            TextAlign::Right, VAlign::Center, true,
+        );
+        let reason_h = if narrow { 34.0 } else { 24.0 };
+        b.text(
+            indexed_reason_copy(item.rule_id.as_deref(), 0, 0).0,
+            Rect::new(tx, ry + 52.0, tw, reason_h),
+            11.5, TextWeight::Regular, p.ink, true,
+            TextAlign::Right, VAlign::Center, true,
+        );
+        b.text(
+            item.path.to_string_lossy().as_ref(),
+            Rect::new(tx, ry + 53.0 + reason_h, tw, 20.0),
+            10.5, TextWeight::Regular, p.muted, false,
+            TextAlign::Left, VAlign::Center, false,
+        );
+        ry += row_h;
+    }
+    y + card.h + 12.0
+}
+
 fn build_cleaner_smart_panel(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -3047,6 +3176,7 @@ fn build_cleaner_smart_panel(
     w: f32,
 ) -> f32 {
     let p = b.p;
+    y = build_analysis_review_panel(b, state, x, y, w);
     let findings = state
         .inventory
         .as_ref()
@@ -3112,7 +3242,7 @@ fn build_cleaner_smart_panel(
         )
     } else if findings.is_empty() {
         (
-            "مفيش ملاحظات في الفحص الحالي".to_owned(),
+            "مفيش ملاحظات من مراجعة الملفات في الفحص الحالي".to_owned(),
             "مفيش عناصر متاحة للحجر في الفحص ده.",
         )
     } else if selectable_count == 0 {
@@ -7085,6 +7215,96 @@ mod tests {
     }
 
     #[test]
+    fn analysis_review_scene_explains_unverified_evidence_without_selection() {
+        use crate::state::WorkerEvent;
+        use crate::UiSummary;
+        use fadda_core::{AiSuggestion, FolderClass, NetRefLabel, NetRefVerdict, VerdictTier};
+        use fadda_core::review_detail::{
+            INDEXED_PROOF_NEEDED_AR, INDEXED_PROVENANCE_UNCONFIRMED_AR,
+        };
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        let template = st.analyzed_items[0].clone();
+        let make = |path: &str, tier, rule: Option<&str>| fadda_core::AnalyzedItem {
+            path: PathBuf::from(path),
+            tier,
+            rule_id: rule.map(str::to_owned),
+            // Legacy copy is deliberately optimistic; the review projection
+            // must render its own evidence-bounded explanation instead.
+            reason_ar: "آمن تمامًا ويعاد بناؤه تلقائيًا".into(),
+            selected: true,
+            ..template.clone()
+        };
+        let safe = make(r"C:\legacy-cargo-candidate", VerdictTier::Safe, Some("cargo_cache"));
+        let review = make(r"C:\review-pip-candidate", VerdictTier::Review, Some("pip_cache"));
+        let mut model = make(r"C:\review-model-candidate", VerdictTier::FoundByAi, None);
+        model.ai = Some(AiSuggestion {
+            probs: [0.1; 10], top_class: FolderClass::Cache, top_confidence: 0.99,
+            junk_confidence: 0.99, veto_confidence: 0.0, abstained: false,
+            explanation_ar: "تصنيف نموذجي".into(), explanation_en: "Synthetic signal".into(),
+        });
+        let mut reference = make(r"C:\review-ref-candidate", VerdictTier::Review, None);
+        reference.netref = NetRefVerdict {
+            label: NetRefLabel::KnownCache, source: "synthetic".into(), from_live_query: false,
+        };
+        let items = vec![safe, review, model, reference];
+        let scan_id = st.begin_clean_scan();
+        st.apply_event(WorkerEvent::Analyzed {
+            drive: "C".into(), scan_id,
+            summary: UiSummary::from_items(&items, 1, false, None, None, None),
+            items, inventory: None, has_quarantine: false,
+        });
+        st.cleaner_subtab = CleanerSubTab::Smart;
+        let has = |scene: &Scene, needle: &str| scene.cmds.iter()
+            .any(|c| matches!(c, DrawCmd::Text { text, .. } if text.contains(needle)));
+        for (w, h) in [(640.0, 460.0), (1100.0, 900.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                st.theme = theme;
+                let scene = build_scene(&st, w, h, None, None);
+                for text in [
+                    "ترشيحات التحليل للعرض فقط (3)",
+                    INDEXED_PROVENANCE_UNCONFIRMED_AR,
+                    INDEXED_PROOF_NEEDED_AR,
+                    "مفيش اختيار أو حجر من هنا",
+                    "review-pip-candidate",
+                    "review-model-candidate",
+                    "review-ref-candidate",
+                    "كاش pip؛ ممكن تحتاجه من غير إنترنت.",
+                    "إشارة من النموذج",
+                    "إشارة من مرجع التصنيف",
+                    "فئة متوقعة من القاعدة",
+                ] {
+                    assert!(has(&scene, text), "missing review scene text {text}");
+                }
+                assert!(!has(&scene, "آمن تمامًا ويعاد بناؤه تلقائيًا"));
+                for hit in scene.hits.iter().chain(scene.keyboard_targets.iter()) {
+                    assert!(!matches!(&hit.action,
+                        UiAction::ToggleSafeItem(_) | UiAction::ToggleSmartFinding(_)
+                        | UiAction::QuarantineSelectedSmart | UiAction::ToggleSmartSelectAll
+                        | UiAction::RequestConfirmClean | UiAction::ConfirmClean));
+                }
+                assert_eq!(st.analyzed_items.len(), 1);
+                assert!(st.selected_safe_paths.is_empty() && st.selected_smart_ids.is_empty());
+            }
+        }
+        st.cleaner_subtab = CleanerSubTab::Safe;
+        let legacy = build_scene(&st, 1100.0, 900.0, None, None);
+        assert!(has(&legacy, "ترشيحات القواعد (1)"));
+        assert!(has(&legacy, INDEXED_PROVENANCE_UNCONFIRMED_AR));
+        assert!(has(&legacy, "كاش Cargo محتمل"));
+        assert!(!has(&legacy, "آمن تمامًا ويعاد بناؤه تلقائيًا"));
+        assert!(!has(&legacy, "review-pip-candidate"));
+        // The existing legacy Safe row's action contract is not changed by
+        // the copy/review projection; the separate SAFE blocker remains.
+        assert!(legacy.keyboard_target(&UiAction::ToggleSafeItem(0)).is_some());
+
+        st.cleaner_subtab = CleanerSubTab::Smart;
+        st.begin_clean_scan();
+        let pending = build_scene(&st, 1100.0, 900.0, None, None);
+        assert!(!has(&pending, "ترشيحات التحليل للعرض فقط"));
+        assert!(!has(&pending, "review-pip-candidate"));
+    }
+
+    #[test]
     fn cleaner_first_results_do_not_claim_unverified_scan_coverage() {
         use crate::state::{WorkerCmd, WorkerEvent};
         use crate::UiSummary;
@@ -7108,7 +7328,7 @@ mod tests {
         assert!(state.open_home_goal(HomeGoal::Clean));
         let starting = build(&state);
         assert!(!has_text(&starting, "قرص الفحص:"));
-        assert!(!has_text(&starting, "آمن للتنظيف (0)"));
+        assert!(!has_text(&starting, "ترشيحات القواعد (0)"));
         assert!(starting.keyboard_target(&UiAction::RunAnalyze).is_none());
         state.apply_event(WorkerEvent::Initialized {
             drives: vec![NativeDriveInfo {
@@ -7127,7 +7347,7 @@ mod tests {
         let discovered = build(&state);
         assert!(discovered.keyboard_target(&UiAction::RunAnalyze).is_some());
         assert!(!has_text(&discovered, "قرص الفحص:"));
-        assert!(!has_text(&discovered, "آمن للتنظيف (0)"));
+        assert!(!has_text(&discovered, "ترشيحات القواعد (0)"));
         no_unproved_claims(&discovered);
 
         let report = ScanCompletenessReport {
@@ -7171,7 +7391,7 @@ mod tests {
             let result = build(&state);
             assert!(!has_text(&result, "في انتظار نتيجة فحص القرص"));
             assert!(has_text(&result, "قرص الفحص:"));
-            assert!(has_text(&result, "ما ظهرش عناصر آمنة للحجر في النتائج دي."));
+            assert!(has_text(&result, "ما ظهرش ترشيحات بالقواعد في النتائج دي."));
             assert!(has_text(&result, "لا توجد عناصر معروضة للحجر"));
             assert!(has_text(
                 &result,

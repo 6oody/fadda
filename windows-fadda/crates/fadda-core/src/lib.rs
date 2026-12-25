@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod crypto;
 pub mod drives;
+pub mod review_detail;
 pub mod storage;
 pub mod types;
 
