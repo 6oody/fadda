@@ -4557,7 +4557,10 @@ fn cleaner_action_hit(b:&mut Builder<'_>,rect:Rect,action:UiAction,enabled:bool)
     if !enabled{return;}
     if scoped_keyboard_action(&action){b.keyboard_targets.push(HitRegion{rect,action:action.clone()});}
     if b.clip_rect.is_none_or(|clip|rect.x>=clip.x&&rect.y>=clip.y&&rect.right()<=clip.right()&&rect.bottom()<=clip.bottom()){
-        b.push_pointer_hit(rect,action);
+        // Already exactly fully contained; retain the checked geometry
+        // rather than reconstructing a clipped rectangle at fractional
+        // scroll offsets (which can introduce a floating rounding drift).
+        b.hits.push(HitRegion{rect,action});
     }
 }
 

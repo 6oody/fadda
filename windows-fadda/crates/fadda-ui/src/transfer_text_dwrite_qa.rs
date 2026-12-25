@@ -2878,6 +2878,10 @@ fn measured_overview_uncertain_scope_and_stale_never_expose_unreviewed_actions()
 }
 
 
+fn cleaner_contains_exact(outer:Rect,inner:Rect)->bool{
+    inner.x>=outer.x&&inner.y>=outer.y&&inner.right()<=outer.right()&&inner.bottom()<=outer.bottom()
+}
+
 fn synthetic_cleaner_safe_state(count:usize)->AppState{
     use crate::state::{archive_test_drive,CleanerSubTab};
     use fadda_core::{AnalyzedItem,VerdictTier};
@@ -2984,19 +2988,23 @@ fn measured_cleaner_safe_rows_drive_scope_and_preview_hold_are_truthful_and_reac
                             assert_eq!(style.rtl,!ltr);
                             assert_ne!(text,&format_bytes_human(9_876_543),"unavailable capacity cannot show stale free bytes");
                             assert_ne!(text,&format_bytes_human(111_111_111),"used bytes must not be fabricated or displayed");
-                            if scene.content_viewport.intersect(*rect)==Some(*rect){
+                            if cleaner_contains_exact(scene.content_viewport,*rect){
                                 for(i,want)in wanted.iter().enumerate(){if text.contains(*want){readouts[i]=true;}}
                             }
                         }
                     }
                     for hit in scene.hits.iter().filter(|h|scene.content_viewport.intersect(h.rect).is_some()){
                         assert!(allowed.contains(&hit.action),"unexpected {name} {:?}",hit.action);
-                        assert_eq!(scene.content_viewport.intersect(hit.rect),Some(hit.rect));
-                        assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{rect,..}if hit.rect.intersect(*rect)==Some(*rect))));
+                        assert!(cleaner_contains_exact(scene.content_viewport,hit.rect),"clipped hit {name} {width} {percent} {:?}",hit.rect);
+                        assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{rect,..}if cleaner_contains_exact(hit.rect,*rect))));
                         if let SelectCleanerDrive(letter)=&hit.action{
                             let exact=format!("{letter}:");
-                            assert!(cmds.iter().any(|cmd|matches!(cmd,DrawCmd::MeasuredTransferText{text,rect,..}
-                                if text==&exact&&hit.rect.intersect(*rect)==Some(*rect))));
+                            let letter=cmds.iter().find_map(|cmd|match cmd{
+                                DrawCmd::MeasuredTransferText{text,rect,style,..} if text==&exact && !style.rtl && style.align==TextAlign::Center=>Some(*rect),
+                                _=>None
+                            }).expect("separately measured exact LTR drive letter");
+                            assert!(cleaner_contains_exact(hit.rect,letter),
+                                "drive letter outside exact hit {name} {width} {percent} offset={offset} action={:?} hit={:?} letter={letter:?}",hit.action,hit.rect);
                         }
                         assert_eq!(scene.hit_test(hit.rect.x+hit.rect.w/2.0,hit.rect.y+hit.rect.h/2.0),Some(&hit.action));
                         if seen.iter().all(|a|*a!=hit.action){seen.push(hit.action.clone());}
