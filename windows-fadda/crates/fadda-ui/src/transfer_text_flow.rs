@@ -28,6 +28,12 @@ pub enum TransferTextRole {
     PageTitle,
     CardTitle,
     Body,
+    TransferScopeNotice,
+    TransferNavMarker,
+    TransferStatusNotice,
+    RescueSourceChoice,
+    RescueScanSource,
+    ProductName,
     ArchiveFidelityNote,
     ArchivePrivacyWarning,
     ArchivePathLabel,
@@ -81,6 +87,10 @@ impl TransferTextRole {
             PageTitle => (22.0, 0.5, TextWeight::SemiBold, true, TextAlign::Right),
             CardTitle => (16.0, 0.8, TextWeight::SemiBold, true, TextAlign::Right),
             Body => (13.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            TransferScopeNotice | RescueSourceChoice => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
+            TransferNavMarker | TransferStatusNotice => (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right),
+            RescueScanSource => (12.0, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
+            ProductName => (13.0, 1.0, TextWeight::SemiBold, false, TextAlign::Left),
             ArchiveFidelityNote => (12.0, 1.0, TextWeight::Regular, true, TextAlign::Right),
             ArchivePrivacyWarning | ArchivePathLabel => {
                 (12.0, 1.0, TextWeight::SemiBold, true, TextAlign::Right)
@@ -186,6 +196,10 @@ pub struct MeasuredSafetyFlow<'a> {
 fn required_readouts(action: &UiAction) -> Option<&'static [TransferTextRole]> {
     use TransferTextRole::*;
     match action {
+        UiAction::RefreshTransferHub => Some(&[PageTitle, TransferScopeNotice]),
+        UiAction::SetTransferSubTab(_) => Some(&[TransferNavMarker]),
+        UiAction::SelectRescueSourceDrive(_) => Some(&[RescueSourceChoice]),
+        UiAction::ScanOfflineDrive => Some(&[RescueSourceChoice, RescueScanSource, RescueDestinationWarning, RescueDestinationRoot]),
         UiAction::ConfirmArchiveTarget(_) | UiAction::CreatePersonalBackup(_) => Some(&[
             ArchiveFidelityNote,
             ArchivePrivacyWarning,
@@ -983,4 +997,44 @@ mod tests {
             assert!(view.pointer_target().is_none() && view.scroll_to_action().is_none());
         }
     }
+
+    #[test]
+    fn transfer_navigation_refresh_and_scan_require_checked_role_readouts() {
+        use crate::state::TransferSubTab;
+        let refresh = UiAction::RefreshTransferHub;
+        let nav = UiAction::SetTransferSubTab(TransferSubTab::LanTransfer);
+        let choose = UiAction::SelectRescueSourceDrive("E".into());
+        let scan = UiAction::ScanOfflineDrive;
+        let refresh_rows = [row(PageTitle,"نسخ الملفات واستعادتها"),row(TransferScopeNotice,"مش لنقل ويندوز أو البرامج أو الإعدادات.")];
+        let nav_rows = [row(TransferNavMarker, "انتقل للتبويب")];
+        let choose_rows = [row(RescueSourceChoice,"اختار قرص المصدر")];
+        let scan_rows = [
+            row(RescueSourceChoice,"القرص المختار للفحص"),
+            row(RescueScanSource,"E:"),
+            row(RescueDestinationWarning,"الحفظ في مجلد جديد:"),
+            row(RescueDestinationRoot,r"G:\FaddaRescue"),
+        ];
+        for (identity, label, rows) in [
+            (&refresh,"تحديث الأقراص",refresh_rows.as_slice()),
+            (&nav,"استقبال ملفات",nav_rows.as_slice()),
+            (&choose,"E:",choose_rows.as_slice()),
+            (&scan,"فحص القرص",scan_rows.as_slice()),
+        ] {
+            for percent in [100.0,150.0,225.0,100.0] {
+                let action=SafetyAction{label,action:identity,enabled:true};
+                let flow=measure_safety_flow(rows,Some(action),scale(percent),352.0,mock_measure).unwrap();
+                let view=flow.view(460.0,f32::MAX).unwrap();
+                assert_eq!(view.pointer_target().unwrap().1,identity);
+                for required in required_readouts(identity).unwrap() {
+                    let missing:Vec<_>=rows.iter().copied().filter(|r|r.role!=*required).collect();
+                    assert_eq!(measure_safety_flow(&missing,Some(action),scale(percent),352.0,mock_measure),Err(FlowError::MissingRequiredReadout));
+                }
+            }
+        }
+        for blocked in [UiAction::StartLanReceive,UiAction::ExportProductKeys,UiAction::ToggleRevealKey("synthetic".into())] {
+            assert_eq!(measure_safety_flow(&nav_rows,Some(SafetyAction{label:"غير متاح",action:&blocked,enabled:true}),
+                scale(225.0),352.0,mock_measure),Err(FlowError::UnsupportedAction));
+        }
+    }
+
 }

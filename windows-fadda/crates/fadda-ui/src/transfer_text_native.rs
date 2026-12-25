@@ -374,5 +374,8 @@ pub(super) fn is_transfer_safety_action(action: &UiAction) -> bool {
             | UiAction::CreatePersonalBackup(_)
             | UiAction::RestoreBackup(_, _)
             | UiAction::RescueOfflineProfile(_)
+            | UiAction::ExportProductKeys
+            | UiAction::ToggleRevealKey(_)
+            | UiAction::StartLanReceive
     )
 }

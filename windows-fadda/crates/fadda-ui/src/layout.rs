@@ -680,6 +680,7 @@ struct Builder<'a> {
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
     transfer_measure: Option<TransferMeasure<'a>>,
+    transfer_scope_ok: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -696,6 +697,7 @@ impl<'a> Builder<'a> {
             keyboard_targets: Vec::new(),
             duplicate_entry: None,
             transfer_measure: None,
+            transfer_scope_ok: true,
         }
     }
 
@@ -882,13 +884,19 @@ impl<'a> Builder<'a> {
             return (y, false);
         };
         let stale_rows;
-        let (rows, action) = if ctx.allow_safety_actions || action.is_none() {
+        let scope_blocked = !self.transfer_scope_ok && action.is_some_and(|action| matches!(
+            action.action,
+            UiAction::ConfirmArchiveTarget(_) | UiAction::CreatePersonalBackup(_)
+            | UiAction::RestoreBackup(_, _) | UiAction::RescueOfflineProfile(_)
+        ));
+        let (rows, action) = if (ctx.allow_safety_actions && !scope_blocked) || action.is_none() {
             (rows, action)
         } else {
             let mut with_notice = rows.to_vec();
             with_notice.push(SafetyText {
                 role: TransferTextRole::Body,
-                text: "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا.",
+                text: if scope_blocked { "تعذّر عرض معلومات لازمة للعملية. العملية غير متاحة." }
+                    else { "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا." },
             });
             stale_rows = with_notice;
             (
@@ -908,7 +916,7 @@ impl<'a> Builder<'a> {
                 if action.is_some() {
                     "تعذّر عرض تفاصيل العملية. العملية غير متاحة."
                 } else {
-                    "تعذّر عرض التفاصيل كاملة. الاستعادة غير متاحة."
+                    "تعذّر عرض التفاصيل كاملة. الإجراء المعتمد عليها غير متاح."
                 },
                 Rect::new(x + 14.0, y + 8.0, w - 28.0, 48.0),
                 13.0,
@@ -933,6 +941,7 @@ impl<'a> Builder<'a> {
                     | TransferTextRole::RestoreSpaceWarning
                     | TransferTextRole::RestoreReceiptUnread
                     | TransferTextRole::RestoreNotice
+                    | TransferTextRole::TransferStatusNotice
             ) {
                 self.p.warning_fg
             } else {
@@ -969,6 +978,14 @@ impl<'a> Builder<'a> {
             });
             // Only a fully visible, already eligible existing action receives
             // a pointer target; never a readout or a partial/clipped button.
+            if enabled && scoped_keyboard_action(placed.identity) {
+                // Read-only navigation/refresh only, further retained by the
+                // same first-screen allowlist as the default Scene. Full
+                // rectangle supports scroll-to-focus; no new write key path.
+                self.keyboard_targets.push(HitRegion {
+                    rect, action: placed.identity.clone(),
+                });
+            }
             if enabled && fully_visible {
                 self.push_pointer_hit(rect, placed.identity.clone());
             }
@@ -1086,13 +1103,7 @@ pub(crate) fn build_transfer_scene_with_measurement_policy<'a>(
     allow_safety_actions: bool,
     measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
 ) -> Scene {
-    if scale == TextScale::from_percent(100.0).unwrap()
-        || state.tab != ActiveTab::Transfer
-        || !matches!(
-            state.transfer_subtab,
-            TransferSubTab::BackupRestore | TransferSubTab::DataRescue
-        )
-    {
+    if scale == TextScale::from_percent(100.0).unwrap() || state.tab != ActiveTab::Transfer {
         return build_scene(state, width, height, hovered, pressed);
     }
     let scroll = state.current_scroll();
@@ -1188,8 +1199,16 @@ fn build_scene_at_scroll<'a>(
     let mut y = start_y;
 
     if let Some(ref gb) = state.global_banner {
-        b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
-        y += 54.0;
+        if b.transfer_measure.is_some() && state.tab == ActiveTab::Transfer {
+            let (next, ok) = b.transfer_readout_card(col_x, y, col_w, &[SafetyText {
+                role: TransferTextRole::TransferStatusNotice, text: &gb.text,
+            }]);
+            y = next;
+            b.transfer_scope_ok &= ok;
+        } else {
+            b.status_banner(Rect::new(col_x, y, col_w, 42.0), gb);
+            y += 54.0;
+        }
     }
 
     y = match state.tab {
@@ -4839,66 +4858,105 @@ fn build_measured_archive_readouts(
 
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
-    y = build_page_header(
-        b,
-        x,
-        y,
-        w,
-        "نسخ الملفات واستعادتها",
-        "مش لنقل ويندوز أو البرامج أو الإعدادات.",
-        Some((
-            if state.transfer_subtab == TransferSubTab::BackupRestore {
+    if b.transfer_measure.is_some() {
+        use TransferTextRole::*;
+        let refresh = UiAction::RefreshTransferHub;
+        let rows = [
+            SafetyText { role: PageTitle, text: "نسخ الملفات واستعادتها" },
+            SafetyText { role: TransferScopeNotice, text: "مش لنقل ويندوز أو البرامج أو الإعدادات." },
+        ];
+        let (next, ok) = b.transfer_measured_card(x, y, w, &rows, Some(SafetyAction {
+            label: if state.transfer_subtab == TransferSubTab::BackupRestore {
                 "تحديث الأقراص"
-            } else {
-                "تحديث القائمة"
-            },
-            state.can_refresh_transfer_hub(),
-            UiAction::RefreshTransferHub,
-        )),
-    );
+            } else { "تحديث القائمة" },
+            action: &refresh,
+            enabled: state.can_refresh_transfer_hub(),
+        }), p.accent);
+        y = next;
+        b.transfer_scope_ok &= ok;
 
-    // 4 sub-tabs
-    let subbar = Rect::new(x, y, w, 46.0);
-    b.card(subbar);
-    let gap = 6.0;
-    let btn_w = (w - 20.0 - gap * 3.0) / 4.0;
-    for (idx, sub) in TransferSubTab::ALL.iter().enumerate() {
-        let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
-        let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
-        let active = state.transfer_subtab == *sub;
-        b.button(
-            brect,
-            sub.label_ar(),
-            if active { p.accent } else { p.ghost_bg },
-            if active {
-                p.accent_hover
-            } else {
-                p.ghost_hover
-            },
-            if active { Color::WHITE } else { p.ink },
-            if active { None } else { Some(p.border) },
-            true,
-            UiAction::SetTransferSubTab(*sub),
-        );
-        if active {
-            // The open tab keeps its own marker even when another tab has keyboard focus.
-            b.fill_rounded(
-                Rect::new(
-                    brect.x + (brect.w - 18.0) * 0.5,
-                    brect.bottom() + 2.0,
-                    18.0,
-                    2.0,
-                ),
-                1.0,
-                p.accent_ink,
-            );
+        // Full-width measured tab targets avoid cramped fixed chips at
+        // 225%; the active marker is itself a text readout, not color only.
+        for sub in TransferSubTab::ALL {
+            let active = state.transfer_subtab == sub;
+            let rows = [SafetyText { role: TransferNavMarker,
+                text: if active { "التبويب المفتوح حاليًا" } else { "انتقل للتبويب" } }];
+            let identity = UiAction::SetTransferSubTab(sub);
+            y = b.transfer_safety_card(x, y, w, &rows, SafetyAction {
+                label: sub.label_ar(), action: &identity, enabled: true,
+            }, if active { p.accent } else { p.accent_fill });
         }
+    } else {
+        y = build_page_header(
+            b,
+            x,
+            y,
+            w,
+            "نسخ الملفات واستعادتها",
+            "مش لنقل ويندوز أو البرامج أو الإعدادات.",
+            Some((
+                if state.transfer_subtab == TransferSubTab::BackupRestore {
+                    "تحديث الأقراص"
+                } else {
+                    "تحديث القائمة"
+                },
+                state.can_refresh_transfer_hub(),
+                UiAction::RefreshTransferHub,
+            )),
+        );
+    
+        // 4 sub-tabs
+        let subbar = Rect::new(x, y, w, 46.0);
+        b.card(subbar);
+        let gap = 6.0;
+        let btn_w = (w - 20.0 - gap * 3.0) / 4.0;
+        for (idx, sub) in TransferSubTab::ALL.iter().enumerate() {
+            let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
+            let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+            let active = state.transfer_subtab == *sub;
+            b.button(
+                brect,
+                sub.label_ar(),
+                if active { p.accent } else { p.ghost_bg },
+                if active {
+                    p.accent_hover
+                } else {
+                    p.ghost_hover
+                },
+                if active { Color::WHITE } else { p.ink },
+                if active { None } else { Some(p.border) },
+                true,
+                UiAction::SetTransferSubTab(*sub),
+            );
+            if active {
+                // The open tab keeps its own marker even when another tab has keyboard focus.
+                b.fill_rounded(
+                    Rect::new(
+                        brect.x + (brect.w - 18.0) * 0.5,
+                        brect.bottom() + 2.0,
+                        18.0,
+                        2.0,
+                    ),
+                    1.0,
+                    p.accent_ink,
+                );
+            }
+        }
+        y += 58.0;
     }
-    y += 58.0;
 
     let mut restore_readout_ok = true;
-    if b.transfer_measure.is_some() && state.transfer_subtab == TransferSubTab::BackupRestore {
-        (y, restore_readout_ok) = build_measured_archive_readouts(b, state, x, y, w);
+    if b.transfer_measure.is_some() {
+        if state.transfer_subtab == TransferSubTab::BackupRestore {
+            (y, restore_readout_ok) = build_measured_archive_readouts(b, state, x, y, w);
+            b.transfer_scope_ok &= restore_readout_ok;
+        } else if let Some(status) = state.displayed_transfer_status() {
+            let (next, ok) = b.transfer_readout_card(x, y, w, &[SafetyText {
+                role: TransferTextRole::TransferStatusNotice, text: &status.text,
+            }]);
+            y = next;
+            b.transfer_scope_ok &= ok;
+        }
     } else {
         let archive_restore = state.displayed_archive_restore();
         if let Some(receipt) = archive_restore.filter(|receipt| receipt.files_saved > 0) {
@@ -5473,39 +5531,203 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             }
         }
         TransferSubTab::LanTransfer => {
-            let card = Rect::new(x, y, w, 104.0);
-            b.card(card);
-            b.text(
-                LAN_RECEIVE_PAUSED_AR,
-                Rect::new(card.x + 18.0, card.y + 14.0, card.w - 36.0, 28.0),
-                14.5,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                "تقدر تعمل نسخة من ملفاتك أو تستعيدها من تبويب النسخ والاستعادة.",
-                Rect::new(card.x + 18.0, card.y + 48.0, card.w - 36.0, 38.0),
-                12.0,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                true,
-            );
-            y += card.h + 12.0;
+            if b.transfer_measure.is_some() {
+                use TransferTextRole::*;
+                let (next, ok) = b.transfer_readout_card(x,y,w,&[
+                    SafetyText { role: TransferStatusNotice, text: LAN_RECEIVE_PAUSED_AR },
+                    SafetyText { role: Body, text: "تقدر تعمل نسخة من ملفاتك أو تستعيدها من تبويب النسخ والاستعادة." },
+                ]);
+                y = next;
+                b.transfer_scope_ok &= ok;
+            } else {
+                let card = Rect::new(x, y, w, 104.0);
+                b.card(card);
+                b.text(
+                    LAN_RECEIVE_PAUSED_AR,
+                    Rect::new(card.x + 18.0, card.y + 14.0, card.w - 36.0, 28.0),
+                    14.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    "تقدر تعمل نسخة من ملفاتك أو تستعيدها من تبويب النسخ والاستعادة.",
+                    Rect::new(card.x + 18.0, card.y + 48.0, card.w - 36.0, 38.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    true,
+                );
+                y += card.h + 12.0;
+            }
         }
         TransferSubTab::DataRescue => {
-            if let Some(target) = state.displayed_rescue_destination() {
-                let detail = Rect::new(x, y, w, 62.0);
-                b.card(detail);
+            if b.transfer_measure.is_some() {
+                if let Some(target) = state.displayed_rescue_destination() {
+                    let display = path_display(&target.to_string_lossy());
+                    let rows = [
+                        SafetyText { role: TransferTextRole::RescuePathLabel, text: "مجلد النسخة الأخيرة:" },
+                        SafetyText { role: TransferTextRole::RescueTargetPath, text: &display },
+                    ];
+                    let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
+                    y = next;
+                    b.transfer_scope_ok &= ok;
+                }
+            } else {
+                if let Some(target) = state.displayed_rescue_destination() {
+                    let detail = Rect::new(x, y, w, 62.0);
+                    b.card(detail);
+                    b.text(
+                        "مجلد النسخة الأخيرة:",
+                        Rect::new(detail.x + 14.0, detail.y + 5.0, detail.w - 28.0, 18.0),
+                        11.0,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        target.to_string_lossy().as_ref(),
+                        Rect::new(detail.x + 14.0, detail.y + 24.0, detail.w - 28.0, 32.0),
+                        11.0,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Top,
+                        true,
+                    );
+                    y += detail.h + 12.0;
+                }
+            }
+            let destination_visible = state.rescue_destination_visible();
+            let source_is_destination = state.rescue_source_drive.eq_ignore_ascii_case("G");
+            if b.transfer_measure.is_some() {
+                use TransferTextRole::*;
+                let source_listed = state.drives.iter().any(|drive| drive.letter.eq_ignore_ascii_case(&state.rescue_source_drive));
+                let source_text = format!("{}:",state.rescue_source_drive);
+                let destination_message = if !destination_visible {
+                    "قرص الحفظ G: غير متاح."
+                } else if source_is_destination {
+                    "اختار مصدر غير G: للحفظ."
+                } else {
+                    "الحفظ في مجلد جديد:"
+                };
+                let rows = [
+                    SafetyText { role: CardTitle, text: "اختار قرص موصّل وافحصه" },
+                    SafetyText { role: RescueSourceChoice, text: "القرص المختار للفحص" },
+                    SafetyText { role: if source_listed { RescueScanSource } else { Body },
+                        text: if source_listed { &source_text } else { "اختار قرص مصدر موجود قبل الفحص." } },
+                    SafetyText { role: RescueDestinationWarning, text: destination_message },
+                    SafetyText { role: RescueDestinationRoot, text: fadda_mover::RESCUE_DESTINATION_ROOT },
+                ];
+                let (next, ok) = b.transfer_readout_card(x, y, w, &rows);
+                y = next;
+                b.transfer_scope_ok &= ok;
+                for drive in &state.drives {
+                    let active = state.rescue_source_drive.eq_ignore_ascii_case(&drive.letter);
+                    let identity = UiAction::SelectRescueSourceDrive(drive.letter.clone());
+                    let label = format!("{}:",drive.letter);
+                    let rows = [SafetyText { role: RescueSourceChoice, text:
+                        if active { "القرص المختار حاليًا" } else { "اختار قرص المصدر" } }];
+                    y = b.transfer_safety_card(x,y,w,&rows,SafetyAction{
+                        label:&label,action:&identity,enabled:!state.transfer_busy,
+                    },if active {p.accent}else{p.accent_fill});
+                }
+                let identity = UiAction::ScanOfflineDrive;
+                // Re-show exact source and destination readouts adjacent to
+                // Scan, rather than relying on a scrolled-away readout.
+                let rows = [
+                    SafetyText { role: RescueSourceChoice, text: "القرص المختار للفحص" },
+                    SafetyText { role: if source_listed { RescueScanSource } else { Body },
+                        text: if source_listed { &source_text } else { "اختار قرص مصدر موجود قبل الفحص." } },
+                    SafetyText { role: RescueDestinationWarning, text: destination_message },
+                    SafetyText { role: RescueDestinationRoot, text: fadda_mover::RESCUE_DESTINATION_ROOT },
+                ];
+                y = b.transfer_safety_card(x,y,w,&rows,SafetyAction{
+                    label:if state.transfer_busy {"العملية جارية…"}else{"فحص القرص"},
+                    action:&identity, enabled:!state.transfer_busy && source_listed && ok,
+                },p.accent);
+            } else {
+                let scan_rect = Rect::new(x + 14.0, y + 14.0, 136.0, 36.0);
+                let chip_w = 46.0;
+                let chip_gap = 6.0;
+                let chip_pitch = chip_w + chip_gap;
+                let chip_right = x + w - 16.0;
+                let drive_count = state.drives.len();
+                // Keep the one-row arrangement only when every source target clears Scan.
+                let inline_sources = chip_right - drive_count as f32 * chip_pitch >= scan_rect.right();
+                let (columns, source_y, extra_height) = if inline_sources {
+                    (drive_count.max(1), 32.0, 0.0)
+                } else {
+                    let columns = (((w - 32.0 + chip_gap) / chip_pitch).floor() as usize).max(1);
+                    let extra_rows = drive_count.div_ceil(columns).saturating_sub(1);
+                    (columns, 56.0, 24.0 + extra_rows as f32 * 30.0)
+                };
+                let destination_y = y + 64.0 + extra_height;
+                let bar = Rect::new(x, y, w, 88.0 + extra_height);
+                b.card(bar);
                 b.text(
-                    "مجلد النسخة الأخيرة:",
-                    Rect::new(detail.x + 14.0, detail.y + 5.0, detail.w - 28.0, 18.0),
+                    "اختار قرص موصّل وافحصه",
+                    Rect::new(bar.x + 160.0, bar.y + 8.0, (bar.w - 176.0).max(120.0), 22.0),
+                    12.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                for (idx, d) in state.drives.iter().enumerate() {
+                    let chip_x = chip_right - chip_w - (idx % columns) as f32 * chip_pitch;
+                    let chip_y = y + source_y + (idx / columns) as f32 * 30.0;
+                    let active = state.rescue_source_drive.eq_ignore_ascii_case(&d.letter);
+                    b.button(
+                        Rect::new(chip_x, chip_y, chip_w, 24.0),
+                        &format!("{}:", d.letter),
+                        if active { p.accent } else { p.ghost_bg },
+                        if active {
+                            p.accent_hover
+                        } else {
+                            p.ghost_hover
+                        },
+                        if active { Color::WHITE } else { p.ink },
+                        if active { None } else { Some(p.border) },
+                        !state.transfer_busy,
+                        UiAction::SelectRescueSourceDrive(d.letter.clone()),
+                    );
+                }
+                b.button(
+                    scan_rect,
+                    if state.transfer_busy {
+                        "العملية جارية…"
+                    } else {
+                        "فحص القرص"
+                    },
+                    p.accent,
+                    p.accent_hover,
+                    Color::WHITE,
+                    None,
+                    !state.transfer_busy,
+                    UiAction::ScanOfflineDrive,
+                );
+                b.text(
+                    if !destination_visible {
+                        "قرص الحفظ G: غير متاح."
+                    } else if source_is_destination {
+                        "اختار مصدر غير G: للحفظ."
+                    } else {
+                        "الحفظ في مجلد جديد:"
+                    },
+                    Rect::new(bar.x + 170.0, destination_y, (bar.w - 186.0).max(0.0), 20.0),
                     11.0,
                     TextWeight::Regular,
                     p.muted,
@@ -5515,111 +5737,18 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
                 b.text(
-                    target.to_string_lossy().as_ref(),
-                    Rect::new(detail.x + 14.0, detail.y + 24.0, detail.w - 28.0, 32.0),
+                    fadda_mover::RESCUE_DESTINATION_ROOT,
+                    Rect::new(bar.x + 14.0, destination_y, 148.0, 20.0),
                     11.0,
                     TextWeight::SemiBold,
                     p.ink,
                     false,
                     TextAlign::Left,
-                    VAlign::Top,
-                    true,
+                    VAlign::Center,
+                    false,
                 );
-                y += detail.h + 12.0;
+                y += bar.h + 12.0;
             }
-            let scan_rect = Rect::new(x + 14.0, y + 14.0, 136.0, 36.0);
-            let chip_w = 46.0;
-            let chip_gap = 6.0;
-            let chip_pitch = chip_w + chip_gap;
-            let chip_right = x + w - 16.0;
-            let drive_count = state.drives.len();
-            // Keep the one-row arrangement only when every source target clears Scan.
-            let inline_sources = chip_right - drive_count as f32 * chip_pitch >= scan_rect.right();
-            let (columns, source_y, extra_height) = if inline_sources {
-                (drive_count.max(1), 32.0, 0.0)
-            } else {
-                let columns = (((w - 32.0 + chip_gap) / chip_pitch).floor() as usize).max(1);
-                let extra_rows = drive_count.div_ceil(columns).saturating_sub(1);
-                (columns, 56.0, 24.0 + extra_rows as f32 * 30.0)
-            };
-            let destination_y = y + 64.0 + extra_height;
-            let bar = Rect::new(x, y, w, 88.0 + extra_height);
-            b.card(bar);
-            b.text(
-                "اختار قرص موصّل وافحصه",
-                Rect::new(bar.x + 160.0, bar.y + 8.0, (bar.w - 176.0).max(120.0), 22.0),
-                12.5,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            for (idx, d) in state.drives.iter().enumerate() {
-                let chip_x = chip_right - chip_w - (idx % columns) as f32 * chip_pitch;
-                let chip_y = y + source_y + (idx / columns) as f32 * 30.0;
-                let active = state.rescue_source_drive.eq_ignore_ascii_case(&d.letter);
-                b.button(
-                    Rect::new(chip_x, chip_y, chip_w, 24.0),
-                    &format!("{}:", d.letter),
-                    if active { p.accent } else { p.ghost_bg },
-                    if active {
-                        p.accent_hover
-                    } else {
-                        p.ghost_hover
-                    },
-                    if active { Color::WHITE } else { p.ink },
-                    if active { None } else { Some(p.border) },
-                    !state.transfer_busy,
-                    UiAction::SelectRescueSourceDrive(d.letter.clone()),
-                );
-            }
-            b.button(
-                scan_rect,
-                if state.transfer_busy {
-                    "العملية جارية…"
-                } else {
-                    "فحص القرص"
-                },
-                p.accent,
-                p.accent_hover,
-                Color::WHITE,
-                None,
-                !state.transfer_busy,
-                UiAction::ScanOfflineDrive,
-            );
-            let destination_visible = state.rescue_destination_visible();
-            let source_is_destination = state.rescue_source_drive.eq_ignore_ascii_case("G");
-            b.text(
-                if !destination_visible {
-                    "قرص الحفظ G: غير متاح."
-                } else if source_is_destination {
-                    "اختار مصدر غير G: للحفظ."
-                } else {
-                    "الحفظ في مجلد جديد:"
-                },
-                Rect::new(bar.x + 170.0, destination_y, (bar.w - 186.0).max(0.0), 20.0),
-                11.0,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.text(
-                fadda_mover::RESCUE_DESTINATION_ROOT,
-                Rect::new(bar.x + 14.0, destination_y, 148.0, 20.0),
-                11.0,
-                TextWeight::SemiBold,
-                p.ink,
-                false,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
-            y += bar.h + 12.0;
 
             let count = state.offline_profiles.len();
             let row_h = 62.0;
@@ -5640,7 +5769,13 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     fadda_mover::preview_rescue_destination(entry).ok()
                 })
                 .collect();
-            if b.transfer_measure.is_some() && count > 0 {
+            if b.transfer_measure.is_some() && count == 0 {
+                let (next, _) = b.transfer_readout_card(x,y,w,&[SafetyText {
+                    role: TransferTextRole::Body,
+                    text: "وصّل قرص الجهاز المعطّل عبر SATA أو USB ثم اختر حرفه واضغط «فحص القرص»",
+                }]);
+                y = next;
+            } else if b.transfer_measure.is_some() {
                 use TransferTextRole::*;
                 let destination_message = if !destination_visible {
                     "قرص الحفظ G: غير متاح."
@@ -5809,116 +5944,143 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             }
         }
         TransferSubTab::ProductKeys => {
-            let bar = Rect::new(x, y, w, 62.0);
-            b.card(bar);
-            b.text(
-                "عرض مفاتيح التفعيل الموجودة، من غير نقل التفعيل.",
-                Rect::new(bar.x + 186.0, bar.y, (bar.w - 202.0).max(120.0), bar.h),
-                12.5,
-                TextWeight::SemiBold,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            b.button(
-                Rect::new(bar.x + 14.0, bar.y + 14.0, 160.0, 34.0),
-                &format!("تصدير ملف إلى {}:", state.appmove_target_drive),
-                p.accent,
-                p.accent_hover,
-                Color::WHITE,
-                None,
-                !state.transfer_busy && !state.product_keys.is_empty(),
-                UiAction::ExportProductKeys,
-            );
-            y += 74.0;
-
-            let count = state.product_keys.len();
-            let row_h = 62.0;
-            let card = Rect::new(
-                x,
-                y,
-                w,
-                if count == 0 {
-                    94.0
+            if b.transfer_measure.is_some() {
+                use TransferTextRole::*;
+                let (next, _) = b.transfer_readout_card(x,y,w,&[
+                    SafetyText { role: CardTitle, text: "عرض مفاتيح التفعيل الموجودة، من غير نقل التفعيل." },
+                    SafetyText { role: TransferStatusNotice, text: "إظهار أو تصدير المفاتيح غير متاح في عرض النص المكبّر حاليًا. قيم المفاتيح مخفية." },
+                ]);
+                y = next;
+                if state.product_keys.is_empty() {
+                    let (next, _) = b.transfer_readout_card(x,y,w,&[SafetyText {
+                        role: Body, text: "لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام",
+                    }]);
+                    y = next;
                 } else {
-                    count as f32 * row_h
-                },
-            );
-            b.card(card);
-            if count == 0 {
+                    for key in &state.product_keys {
+                        // In the enlarged pilot do not pass any key value,
+                        // masked key, or reveal action to the measured renderer.
+                        let rows = [
+                            SafetyText { role: ProductName, text: &key.product_name },
+                            SafetyText { role: Body, text: &key.source_ar },
+                            SafetyText { role: TransferStatusNotice, text: "قيمة المفتاح مخفية." },
+                        ];
+                        let (next, _) = b.transfer_readout_card(x,y,w,&rows);
+                        y = next;
+                    }
+                }
+            } else {
+                let bar = Rect::new(x, y, w, 62.0);
+                b.card(bar);
                 b.text(
-                    "لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام",
-                    Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
-                    13.0,
-                    TextWeight::Regular,
-                    p.muted,
+                    "عرض مفاتيح التفعيل الموجودة، من غير نقل التفعيل.",
+                    Rect::new(bar.x + 186.0, bar.y, (bar.w - 202.0).max(120.0), bar.h),
+                    12.5,
+                    TextWeight::SemiBold,
+                    p.ink,
                     true,
-                    TextAlign::Center,
+                    TextAlign::Right,
                     VAlign::Center,
                     false,
                 );
-            } else {
-                let mut ry = card.y;
-                for (i, k) in state.product_keys.iter().enumerate() {
-                    if i > 0 {
-                        b.hairline(card.x + 14.0, card.right() - 14.0, ry);
-                    }
-                    let revealed = state.revealed_key_ids.contains(&k.id);
-                    b.button(
-                        Rect::new(card.x + 14.0, ry + 15.0, 86.0, 32.0),
-                        if revealed { "إخفاء" } else { "إظهار" },
-                        p.ghost_bg,
-                        p.ghost_hover,
-                        p.ink,
-                        Some(p.border),
-                        true,
-                        UiAction::ToggleRevealKey(k.id.clone()),
-                    );
+                b.button(
+                    Rect::new(bar.x + 14.0, bar.y + 14.0, 160.0, 34.0),
+                    &format!("تصدير ملف إلى {}:", state.appmove_target_drive),
+                    p.accent,
+                    p.accent_hover,
+                    Color::WHITE,
+                    None,
+                    !state.transfer_busy && !state.product_keys.is_empty(),
+                    UiAction::ExportProductKeys,
+                );
+                y += 74.0;
+    
+                let count = state.product_keys.len();
+                let row_h = 62.0;
+                let card = Rect::new(
+                    x,
+                    y,
+                    w,
+                    if count == 0 {
+                        94.0
+                    } else {
+                        count as f32 * row_h
+                    },
+                );
+                b.card(card);
+                if count == 0 {
                     b.text(
-                        if revealed {
-                            &k.key_value
-                        } else {
-                            &k.masked_key
-                        },
-                        Rect::new(card.x + 108.0, ry, 250.0, row_h),
-                        12.5,
-                        TextWeight::Bold,
-                        p.accent,
-                        false,
-                        TextAlign::Left,
-                        VAlign::Center,
-                        false,
-                    );
-                    let nx = card.x + 366.0;
-                    let nw = (card.right() - 16.0 - nx).max(100.0);
-                    b.text(
-                        &k.product_name,
-                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        "لم يُعثر على مفاتيح مخزّنة في السجل أو BIOS على هذا النظام",
+                        Rect::new(card.x + 20.0, card.y + 32.0, card.w - 40.0, 28.0),
                         13.0,
-                        TextWeight::SemiBold,
-                        p.ink,
-                        false,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        false,
-                    );
-                    b.text(
-                        &k.source_ar,
-                        Rect::new(nx, ry + 34.0, nw, 18.0),
-                        11.0,
                         TextWeight::Regular,
                         p.muted,
                         true,
-                        TextAlign::Right,
+                        TextAlign::Center,
                         VAlign::Center,
                         false,
                     );
-                    ry += row_h;
+                } else {
+                    let mut ry = card.y;
+                    for (i, k) in state.product_keys.iter().enumerate() {
+                        if i > 0 {
+                            b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                        }
+                        let revealed = state.revealed_key_ids.contains(&k.id);
+                        b.button(
+                            Rect::new(card.x + 14.0, ry + 15.0, 86.0, 32.0),
+                            if revealed { "إخفاء" } else { "إظهار" },
+                            p.ghost_bg,
+                            p.ghost_hover,
+                            p.ink,
+                            Some(p.border),
+                            true,
+                            UiAction::ToggleRevealKey(k.id.clone()),
+                        );
+                        b.text(
+                            if revealed {
+                                &k.key_value
+                            } else {
+                                &k.masked_key
+                            },
+                            Rect::new(card.x + 108.0, ry, 250.0, row_h),
+                            12.5,
+                            TextWeight::Bold,
+                            p.accent,
+                            false,
+                            TextAlign::Left,
+                            VAlign::Center,
+                            false,
+                        );
+                        let nx = card.x + 366.0;
+                        let nw = (card.right() - 16.0 - nx).max(100.0);
+                        b.text(
+                            &k.product_name,
+                            Rect::new(nx, ry + 10.0, nw, 22.0),
+                            13.0,
+                            TextWeight::SemiBold,
+                            p.ink,
+                            false,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                        b.text(
+                            &k.source_ar,
+                            Rect::new(nx, ry + 34.0, nw, 18.0),
+                            11.0,
+                            TextWeight::Regular,
+                            p.muted,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                        ry += row_h;
+                    }
                 }
+                y += card.h + 12.0;
             }
-            y += card.h + 12.0;
         }
     }
 
