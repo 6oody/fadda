@@ -10,8 +10,8 @@ const GROUPS: usize = 65_536;
 const FILES: usize = 16;
 const WORKERS: usize = 4;
 const REPARSE_POINT: u32 = 0x400;
-const REF: &str = "refs/heads/dot/fadda-owned-1048576-native-seed-20261225";
-const WORKFLOW_REF: &str = "6oody/fadda/.github/workflows/r39-owned-1048576-native-seed.yml@refs/heads/dot/fadda-owned-1048576-native-seed-20261225";
+const REF: &str = "refs/heads/dot/fadda-owned-1048576-chunk-ab-20261225";
+const WORKFLOW_REF: &str = "6oody/fadda/.github/workflows/r39-owned-1048576-chunk-ab.yml@refs/heads/dot/fadda-owned-1048576-chunk-ab-20261225";
 
 fn refusal(message: &str) -> io::Error { io::Error::other(message) }
 fn context_matches(host: &str, runner_os: &str, runner_arch: &str, repository: &str,

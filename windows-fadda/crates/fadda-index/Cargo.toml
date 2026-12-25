@@ -5,6 +5,7 @@ edition.workspace = true
 
 [features]
 ci-walk-profile = []
+ci-mft-profile = []
 
 [dependencies]
 fadda-core = { path = "../fadda-core" }

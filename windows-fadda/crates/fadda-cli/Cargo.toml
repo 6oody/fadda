@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [features]
 ci-walk-profile = ["fadda-index/ci-walk-profile"]
+ci-mft-profile = ["fadda-index/ci-mft-profile"]
 
 [dependencies]
 fadda-core = { path = "../fadda-core" }

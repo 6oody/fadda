@@ -1350,6 +1350,10 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
         return None;
     }
 
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_require_authority = crate::ci_mft_profile::active_chunk_mode().is_some();
+    #[cfg(feature = "ci-mft-profile")]
+    let mut ci_terminal_success = false;
     let mut out_extents: Vec<(u64, u64)> = Vec::new();
     let mut start_vcn: i64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
@@ -1379,6 +1383,17 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
         if (bytes_ret as usize) < 16 {
             break;
         }
+        #[cfg(feature = "ci-mft-profile")]
+        if ci_require_authority
+            && !crate::ci_mft_chunk_plan::retrieval_page_valid(
+                &buf,
+                bytes_ret as usize,
+                start_vcn,
+                out_extents.len(),
+            )
+        {
+            break;
+        }
         let extent_count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
         let mut prev_vcn = i64::from_le_bytes(buf[8..16].try_into().unwrap());
         let mut pos = 16usize;
@@ -1395,6 +1410,8 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
             prev_vcn = next_vcn;
         }
         if ok != 0 {
+            #[cfg(feature = "ci-mft-profile")]
+            { ci_terminal_success = true; }
             break;
         }
         start_vcn = prev_vcn;
@@ -1402,6 +1419,10 @@ fn query_mft_retrieval_extents(drive_letter: char) -> Option<Vec<(u64, u64)>> {
 
     unsafe {
         CloseHandle(h);
+    }
+    #[cfg(feature = "ci-mft-profile")]
+    if ci_require_authority && !ci_terminal_success {
+        return None;
     }
     if out_extents.is_empty() {
         None
@@ -1420,6 +1441,14 @@ pub fn build_from_mft_with_report(
 ) -> io::Result<(PersistentIndex, ScanCompletenessReport)> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
+    #[cfg(feature = "ci-mft-profile")]
+    use crate::ci_mft_profile::{self, Stage};
+    #[cfg(feature = "ci-mft-profile")]
+    ci_mft_profile::begin_scan();
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_setup = ci_mft_profile::start(Stage::Setup);
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_chunk_mode = ci_mft_profile::active_chunk_mode();
 
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
@@ -1556,6 +1585,11 @@ pub fn build_from_mft_with_report(
         if let Some(rp_extents) = query_mft_retrieval_extents(drive_letter) {
             rp_extents
         } else {
+            #[cfg(feature = "ci-mft-profile")]
+            if ci_chunk_mode.is_some() {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk comparison requires authoritative retrieval extents"));
+            }
             let read0_len = rec_size.max(sector_size).max(4096);
             let mut rec0_buf = vec![0u8; read0_len];
             let mut new_pos: i64 = 0;
@@ -1603,6 +1637,29 @@ pub fn build_from_mft_with_report(
     } else {
         u64::MAX
     };
+    #[cfg(feature = "ci-mft-profile")]
+    let mut ci_coverage = if let Some(mode) = ci_chunk_mode {
+        // Only this opt-in experiment can select another chunk size. The
+        // authoritative retrieval result above is already obtained; no extra read.
+        match crate::ci_mft_chunk_plan::Coverage::new_million_review(
+            true,
+            &extents,
+            mft_valid_bytes,
+            rec_size,
+            sector_size,
+            cluster_size,
+            vol_data.total_clusters.max(0) as u64,
+            mode,
+        ) {
+            Some(plan) => Some(plan),
+            None => {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk extent prefix or geometry refused"));
+            }
+        }
+    } else {
+        None
+    };
     let expected_recs = if max_records < u64::MAX {
         max_records as usize
     } else {
@@ -1612,11 +1669,36 @@ pub fn build_from_mft_with_report(
 
     // Stream each MFT extent in 16 MB sequential chunks (4x fewer ReadFile/seek syscalls than 4 MB)
     let chunk_cap = ((16 * 1024 * 1024) / rec_size) * rec_size;
+    #[cfg(feature = "ci-mft-profile")]
+    let chunk_cap = ci_coverage.as_ref().map_or(chunk_cap, |plan| plan.cap());
+    #[cfg(not(feature = "ci-mft-profile"))]
     let mut chunk_buf = vec![0u8; chunk_cap];
+    #[cfg(feature = "ci-mft-profile")]
+    let mut chunk_backing = vec![0u8; chunk_cap + if ci_coverage.is_some() {
+        crate::ci_mft_chunk_plan::BUFFER_ALIGNMENT - 1
+    } else {
+        0
+    }];
+    #[cfg(feature = "ci-mft-profile")]
+    let offset = if ci_coverage.is_some() {
+        match crate::ci_mft_chunk_plan::aligned_buffer_offset(&chunk_backing, chunk_cap) {
+            Some(offset) => offset,
+            None => {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk buffer alignment refused"));
+            }
+        }
+    } else {
+        0
+    };
+    #[cfg(feature = "ci-mft-profile")]
+    let mut chunk_buf = &mut chunk_backing[offset..offset + chunk_cap];
     let mut global_record_idx: u64 = 0;
     let mut cur_file_pos: u64 = u64::MAX;
 
     let mut new_pos: i64 = 0;
+    #[cfg(feature = "ci-mft-profile")]
+    drop(ci_setup);
     'extents: for (lcn, cluster_cnt) in extents {
         let extent_bytes = cluster_cnt.saturating_mul(cluster_size);
         let mut offset_in_extent: u64 = 0;
@@ -1632,7 +1714,16 @@ pub fn build_from_mft_with_report(
                 break;
             }
 
+            #[cfg(feature = "ci-mft-profile")]
+            let ci_read = ci_mft_profile::start(Stage::ReadSeek);
             let disk_off = extent_disk_start.saturating_add(offset_in_extent);
+            #[cfg(feature = "ci-mft-profile")]
+            if let Some(plan) = ci_coverage.as_ref() {
+                if !plan.admits(disk_off, to_read, aligned_read) {
+                    unsafe { CloseHandle(h) };
+                    return Err(io::Error::other("Reviewed chunk read coverage refused before I/O"));
+                }
+            }
             if disk_off != cur_file_pos {
                 let s_ok =
                     unsafe { SetFilePointerEx(h, disk_off as i64, &mut new_pos, FILE_BEGIN) };
@@ -1665,10 +1756,23 @@ pub fn build_from_mft_with_report(
                     "Short MFT read",
                 ));
             }
+            #[cfg(feature = "ci-mft-profile")]
+            if let Some(plan) = ci_coverage.as_mut() {
+                if !plan.delivered(disk_off, aligned_read, nread as usize) {
+                    unsafe { CloseHandle(h) };
+                    return Err(io::Error::other("Reviewed chunk full-delivery coverage refused"));
+                }
+            }
             cur_file_pos = cur_file_pos.saturating_add(nread as u64);
 
             let valid_bytes = (nread as usize).min(to_read);
             let num_recs = valid_bytes / rec_size;
+            #[cfg(feature = "ci-mft-profile")]
+            drop(ci_read);
+            #[cfg(feature = "ci-mft-profile")]
+            let ci_before = global_record_idx;
+            #[cfg(feature = "ci-mft-profile")]
+            let ci_decode = ci_mft_profile::start(Stage::FixupParseIngest);
             for i in 0..num_recs {
                 if global_record_idx >= max_records {
                     break 'extents;
@@ -1689,6 +1793,11 @@ pub fn build_from_mft_with_report(
                 global_record_idx += 1;
             }
 
+            #[cfg(feature = "ci-mft-profile")]
+            {
+                drop(ci_decode);
+                ci_mft_profile::record_chunk(nread as u64, global_record_idx - ci_before);
+            }
             offset_in_extent += (num_recs * rec_size) as u64;
         }
     }
@@ -1701,6 +1810,18 @@ pub fn build_from_mft_with_report(
         ));
     }
 
+    #[cfg(feature = "ci-mft-profile")]
+    if let Some(plan) = ci_coverage.take() {
+        match plan.witness() {
+            Some(witness) => ci_mft_profile::record_chunk_witness(witness),
+            None => {
+                unsafe { CloseHandle(h) };
+                return Err(io::Error::other("Reviewed chunk coverage did not complete"));
+            }
+        }
+    }
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_reconcile = ci_mft_profile::start(Stage::ReconcileVolume);
     // Sample volume capacity a second time at reconciliation time to detect mid-run baseline drift.
     let mut rec_vol_data = unsafe { core::mem::zeroed::<NtfsVolumeDataBuffer>() };
     let mut rec_bytes_ret = 0u32;
@@ -1739,6 +1860,10 @@ pub fn build_from_mft_with_report(
         global_record_idx
     };
 
+    #[cfg(feature = "ci-mft-profile")]
+    drop(ci_reconcile);
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_aggregate = ci_mft_profile::start(Stage::AggregateFinish);
     let (idx, mut report) = builder.finish_with_report(
         vol_data.volume_serial_number as u64,
         usn_journal_id,
@@ -1749,6 +1874,10 @@ pub fn build_from_mft_with_report(
         volume_used_bytes,
         volume_free_bytes,
     );
+    #[cfg(feature = "ci-mft-profile")]
+    drop(ci_aggregate);
+    #[cfg(feature = "ci-mft-profile")]
+    let ci_mft_report = ci_mft_profile::start(Stage::MftReport);
     report.record_volume_baselines_detailed(
         "FSCTL_GET_NTFS_VOLUME_DATA",
         volume_total_bytes,
@@ -1764,6 +1893,11 @@ pub fn build_from_mft_with_report(
             io::ErrorKind::InvalidData,
             "MFT scan produced 0 directories; falling back to directory walk",
         ));
+    }
+    #[cfg(feature = "ci-mft-profile")]
+    {
+        drop(ci_mft_report);
+        ci_mft_profile::complete_scan(global_record_idx, mft_total_recs);
     }
     Ok((idx, report))
 }
@@ -1867,6 +2001,131 @@ mod tests {
 
         rec[pos..pos + 4].copy_from_slice(&ATTR_END.to_le_bytes());
         rec
+    }
+
+    #[cfg(all(windows, feature = "ci-mft-profile"))]
+    #[test]
+    #[ignore = "hosted pure timing instrumentation overhead; explicit opt-in"]
+    fn r39_pure_coarse_mft_profile_overhead() {
+        use crate::ci_mft_profile::{self, Capture, Stage};
+        use std::time::Instant;
+
+        const GROUPS: u64 = 4096;
+        const FILES: u64 = GROUPS * 16;
+        const DIRS: u64 = GROUPS + 2;
+        const RECORDS: usize = (FILES + DIRS) as usize;
+        const BATCH: usize = 16_384;
+        const RECORD_BYTES: usize = 1024;
+        const SAMPLES: usize = 8;
+        let expected_bytes = RECORDS * RECORD_BYTES;
+        assert!(expected_bytes <= 72 * 1024 * 1024);
+        let root = Path::new("synthetic-root");
+        let root_frn = (5u64 << 48) | 5;
+        let synthetic_frn = (1u64 << 48) | 16;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(expected_bytes).unwrap();
+        let mut ids = Vec::with_capacity(RECORDS);
+        let mut push = |id, seq, is_dir, parent_frn, name: &str, logical| {
+            let mut record = make_synthetic_mft_record(
+                seq, is_dir, parent_frn, name, logical, 1_700_000_000,
+            );
+            assert_eq!(record.len(), RECORD_BYTES);
+            assert!(apply_usa_fixup(&mut record, 512));
+            bytes.extend_from_slice(&record);
+            ids.push(id);
+        };
+        push(5, 5, true, root_frn, "root", 0);
+        push(16, 1, true, root_frn, "synthetic", 0);
+        for group in 0..GROUPS {
+            push(17 + group, 1, true, synthetic_frn, &format!("group-{group:04}"), 0);
+        }
+        for group in 0..GROUPS {
+            let parent = (1u64 << 48) | (17 + group);
+            for file in 0..16 {
+                push(17 + GROUPS + group * 16 + file, 1, false, parent, &format!("item-{file:02}.bin"), 1024);
+            }
+        }
+        drop(push);
+        assert_eq!(bytes.len(), expected_bytes);
+        assert_eq!(ids.len(), RECORDS);
+        let digest = fadda_core::sha256_hex(&bytes);
+        let run = |enabled: bool| -> (u128, String) {
+            let capture = enabled.then(|| Capture::begin().unwrap());
+            let started = Instant::now();
+            ci_mft_profile::begin_scan();
+            let setup = ci_mft_profile::start(Stage::Setup);
+            assert_eq!(setup.is_some(), enabled);
+            let mut builder = MftIndexBuilder::with_capacity_hint(root, RECORDS);
+            drop(setup);
+            // In-memory slicing substitutes for I/O in this overhead fixture;
+            // it is not actual read/seek latency. Same streaming record order.
+            for (batch, ids) in ids.chunks(BATCH).enumerate() {
+                let read = ci_mft_profile::start(Stage::ReadSeek);
+                let offset = batch * BATCH * RECORD_BYTES;
+                let chunk = &bytes[offset..offset + ids.len() * RECORD_BYTES];
+                drop(read);
+                let decode = ci_mft_profile::start(Stage::FixupParseIngest);
+                for (id, record) in ids.iter().zip(chunk.chunks_exact(RECORD_BYTES)) {
+                    builder.ingest_kind(parse_mft_record_full_with_cluster(record, *id, 4096));
+                }
+                drop(decode);
+                ci_mft_profile::record_chunk(chunk.len() as u64, ids.len() as u64);
+            }
+            let finish = ci_mft_profile::start(Stage::AggregateFinish);
+            let (index, report) = builder.finish_with_report(
+                0xAABB, 99, 1234, RECORDS as u64, RECORDS as u64,
+                FILES * 8192, FILES * 4096, FILES * 4096,
+            );
+            drop(finish);
+            ci_mft_profile::complete_scan(RECORDS as u64, RECORDS as u64);
+            let elapsed = started.elapsed().as_nanos();
+            // No save/volume reconcile/actual report persistence in this pure
+            // fixture, so a real completed telemetry receipt must be refused.
+            if let Some(capture) = capture {
+                assert!(capture.finish().is_none());
+            }
+            assert!(ci_mft_profile::start(Stage::Setup).is_none());
+            assert_eq!(index.nodes.len(), DIRS as usize);
+            assert_eq!(index.nodes[&root_frn].subtree_files, FILES as u32);
+            assert_eq!(index.nodes[&root_frn].subtree_bytes, FILES * 1024);
+            assert_eq!(report.indexed_files, FILES);
+            assert_eq!(report.indexed_logical_bytes, FILES * 1024);
+            assert_eq!(report.indexed_allocated_bytes, FILES * 4096);
+            assert_eq!(report.mft_in_use_records, RECORDS as u64);
+            for group in 0..GROUPS {
+                let node = &index.nodes[&((1u64 << 48) | (17 + group))];
+                assert_eq!(
+                    node.full_path,
+                    root.join("synthetic").join(format!("group-{group:04}"))
+                );
+                assert_eq!(node.parent_frn, synthetic_frn);
+                assert_eq!(node.own_files, 16);
+                assert_eq!(node.own_bytes, 16 * 1024);
+                assert_eq!(node.ext_hist[0], 16);
+            }
+            (elapsed, fadda_core::sha256_hex(report.to_json().as_bytes()))
+        };
+        let (_, reference_digest) = run(false);
+        assert_eq!(run(true).1, reference_digest);
+        let mut disabled = Vec::with_capacity(SAMPLES);
+        let mut enabled = Vec::with_capacity(SAMPLES);
+        for pair in 0..SAMPLES {
+            let mut measure = |on: bool| {
+                let (elapsed, result_digest) = run(on);
+                assert_eq!(result_digest, reference_digest);
+                if on { enabled.push(elapsed); } else { disabled.push(elapsed); }
+            };
+            if pair % 2 == 0 {
+                measure(false);
+                measure(true);
+            } else {
+                measure(true);
+                measure(false);
+            }
+        }
+        println!(
+            "R39_PURE_MFT_PROFILE_OVERHEAD_JSON={{\"records\":{RECORDS},\"input_bytes\":{expected_bytes},\"batch_records\":{BATCH},\"input_sha256\":\"{digest}\",\"report_sha256\":\"{reference_digest}\",\"disabled_ns\":{disabled:?},\"enabled_ns\":{enabled:?},\"all_expected_paths_counts_bytes_equal\":true,\"actual_save_or_io_claim\":false}}"
+        );
     }
 
     fn make_extension_data_record(base_idx: u64, file_size: u64, alloc_size: u64) -> Vec<u8> {

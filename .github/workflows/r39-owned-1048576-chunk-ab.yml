@@ -1,0 +1,158 @@
+name: Reviewed new owned 1M synchronous chunk A-B
+
+on:
+  push:
+    branches:
+      - dot/fadda-owned-1048576-chunk-ab-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed-chunk-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Qualify exact prior owned phase checkout and pure extent plan
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-1048576-chunk-ab-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Reviewed hosted chunk context refused'
+          }
+          $head=(& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout not event-bound' }
+          $parent=(& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '99162dc45d58ebd28f93e8a3785bc496d9ebef35') {
+            throw 'Reviewed prior 1M native-seed parent changed'
+          }
+          $expected=@(
+            '.github/workflows/r39-owned-1048576-chunk-ab.yml',
+            'windows-fadda/scripts/bench_r39_owned_million_chunk_ab.ps1',
+            'windows-fadda/scripts/r39_review_seed.rs',
+            'windows-fadda/crates/fadda-index/Cargo.toml',
+            'windows-fadda/crates/fadda-cli/Cargo.toml',
+            'windows-fadda/crates/fadda-index/src/lib.rs',
+            'windows-fadda/crates/fadda-index/src/mft.rs',
+            'windows-fadda/crates/fadda-index/src/ci_mft_profile.rs',
+            'windows-fadda/crates/fadda-index/src/ci_mft_chunk_plan.rs',
+            'windows-fadda/crates/fadda-cli/src/main.rs'
+          )
+          $changed=@(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed|Where-Object { $_ -cnotin $expected }).Count -ne 0) {
+            throw 'Unreviewed changes beyond bounded chunk experiment'
+          }
+          $pins=[ordered]@{
+            'HEAD:windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'HEAD:windows-fadda/scripts/bench_windows_ci.ps1'='03f5e9bd97ddbc1a129499140fd96346f40c57dc'
+            'HEAD:windows-fadda/scripts/assert_r39_owned_perf_scope.ps1'='5e8ae9dbc8633585927eb734f93ead13ecce89c2'
+            'HEAD:windows-fadda/scripts/assert_r39_review_deadline.ps1'='23f6f197bf8fcec00a0872602ff7bdc8eea75db7'
+            'HEAD^:windows-fadda/scripts/r39_review_seed.rs'='0fc4f5d7441edda9a834c615b8eb9243f632844d'
+            'HEAD^:windows-fadda/crates/fadda-index/src/mft.rs'='c0b48c8dfed62091bcff3df180da057acb29ac26'
+            'HEAD^:windows-fadda/crates/fadda-index/src/lib.rs'='9719b92c50032483976e9aec083d4d081c782d19'
+            'HEAD^:windows-fadda/crates/fadda-cli/src/main.rs'='a8a18c49d1bc273b792d895711360495aa7b49ae'
+          }
+          foreach ($target in $pins.Keys) {
+            $hash=(& git rev-parse $target | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $hash -cne $pins[$target]) { throw 'Reviewed prior scope or guard pin changed' }
+          }
+          $prior=Get-Content -LiteralPath './scripts/bench_windows_ci.ps1' -Raw
+          $review=Get-Content -LiteralPath './scripts/bench_r39_owned_million_chunk_ab.ps1' -Raw
+          $start='function Get-VerifiedFixtureVolume'
+          $end='    Get-VerifiedFixtureVolume $imagePath $label'
+          $i=$prior.IndexOf($start,[StringComparison]::Ordinal)
+          $j=$prior.IndexOf($end,$i,[StringComparison]::Ordinal)
+          if (-not $review.Contains($prior.Substring($i,$j+$end.Length-$i),[StringComparison]::Ordinal)) {
+            throw 'Exact prior provisioner changed'
+          }
+          if ([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('abc'))) -cne
+              'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+            throw 'Manifest hash capability unavailable'
+          }
+          # Native seed logic must match prior exact successful 1M generator;
+          # only the hard-bound branch/workflow literals change.
+          $priorSeed=(& git show 'HEAD^:windows-fadda/scripts/r39_review_seed.rs' | Out-String).TrimEnd()
+          $reviewSeed=(Get-Content -LiteralPath './scripts/r39_review_seed.rs' -Raw).TrimEnd()
+          $replayed=$reviewSeed.Replace('dot/fadda-owned-1048576-chunk-ab-20261225','dot/fadda-owned-1048576-native-seed-20261225').Replace('r39-owned-1048576-chunk-ab.yml','r39-owned-1048576-native-seed.yml')
+          if ($replayed.Replace([string][char]13,'') -cne $priorSeed.Replace([string][char]13,'')) {
+            throw 'Prior native seed logic changed; no fixture provisioned'
+          }
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath './scripts/bench_r39_owned_million_chunk_ab.ps1').Path,
+              [ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) {
+            $errors|ForEach-Object { Write-Output $_.Message }
+            throw 'Reviewed chunk script parse failed'
+          }
+          $identity=@(& './scripts/assert_r39_owned_perf_scope.ps1' -SelfTest)
+          $identity|Write-Output
+          if ($identity -cnotcontains 'R39_REVIEWED_PERF_IDENTITY_CASE_COUNT=13') {
+            throw 'Exact owned identity gate did not pass; no fixture provisioned'
+          }
+
+      - name: Pure ordered covered-range parity and fail-closed semantics
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust toolchain unavailable' }
+          foreach ($test in @(
+              'ci_mft_chunk_plan::tests::same_authoritative_prefix_no_coalescing_or_reorder',
+              'ci_mft_chunk_plan::tests::million_exact_count_and_prefix_are_separate_from_262k_cap',
+              'ci_mft_chunk_plan::tests::million_wrong_size_geometry_authority_or_volume_refused',
+              'ci_mft_chunk_plan::tests::unsupported_geometry_authority_and_unbounded_ranges_refuse',
+              'ci_mft_chunk_plan::tests::wrong_range_padding_and_short_delivery_cannot_advance',
+              'ci_mft_chunk_plan::tests::bounded_safe_alignment_for_both_buffer_sizes',
+              'ci_mft_chunk_plan::tests::authoritative_retrieval_page_continuity_and_bounds',
+              'ci_mft_profile::tests::chunk_capture_requires_exact_witness_and_mode',
+              'ci_mft_profile::tests::legacy_json_unchanged_and_opt_in_field_only')) {
+            $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p fadda-index --features ci-mft-profile --lib $test -- --exact --nocapture --test-threads=1 | Out-String)
+            $exit=$LASTEXITCODE
+            $out|Write-Output
+            if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+              throw 'Pure chunk-range/telemetry semantics failed; no fixture provisioned'
+            }
+          }
+          Write-Output 'R39_PURE_CHUNK_PARITY_NAMED_COUNT=9'
+
+      - name: Verify default build and build exact opted-in feature
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo check --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Default no-feature build check failed' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo build --locked --release --bin fadda --features ci-mft-profile
+          if ($LASTEXITCODE -ne 0) { throw 'Explicit feature build failed; no fixture provisioned' }
+
+      - name: Build exact prior native seed writer and run pure gates
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=(Resolve-Path -LiteralPath './scripts/r39_review_seed.rs').Path
+          rustup run 1.100.1-x86_64-pc-windows-msvc rustc --edition=2021 -C opt-level=2 --test $source -o './target/release/r39_review_seed_test.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed seed test build failed' }
+          $tests=(& './target/release/r39_review_seed_test.exe' --test-threads=1 | Out-String)
+          $exit=$LASTEXITCODE
+          $tests|Write-Output
+          if ($exit -ne 0 -or $tests -cnotmatch '5 passed; 0 failed; 0 ignored') { throw 'Reviewed seed pure tests did not qualify' }
+          rustup run 1.100.1-x86_64-pc-windows-msvc rustc --edition=2021 -C opt-level=2 $source -o './target/release/r39_review_seed.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed seed executable build failed' }
+
+      - name: Measure exact new owned 1M read chunk experiment
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:RUSTUP_TOOLCHAIN='1.100.1-x86_64-pc-windows-msvc'
+          & './scripts/bench_r39_owned_million_chunk_ab.ps1' -RunnerEnvironment '${{ runner.environment }}' | Tee-Object -Variable captured
+          if ($captured -cnotcontains 'R39_OWNED_MILLION_CHUNK_AB_PASS') {
+            throw 'Reviewed owned chunk comparison unqualified'
+          }
