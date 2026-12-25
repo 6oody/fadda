@@ -3212,7 +3212,11 @@ mod tests {
         };
         let visible_action = |scene: &Scene, id: &str| {
             let action = UiAction::ToggleUndeletePreview(id.into());
-            let hit = scene.hits.iter().find(|hit| hit.action == action).expect("visible Preview or Close");
+            let hit = scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == action)
+                .expect("visible Preview or Close");
             assert_eq!(
                 scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
                 Some(&action)
@@ -3227,22 +3231,41 @@ mod tests {
         };
         let card_visible = |host: &WindowHost, id: &str, name: &str| {
             let scene = host.cleaner_keyboard_scene();
-            let title = scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, rtl: true, .. } if text == "معاينة دليل الفحص" => Some(*rect),
-                _ => None,
-            }).expect("evidence heading");
-            let shown_name = scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, .. }
-                    if text == name && rect.y >= title.bottom() && rect.y <= title.bottom() + 32.0 => Some(*rect),
-                _ => None,
-            }).expect("name in evidence card");
+            let title = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == "معاينة دليل الفحص" => Some(*rect),
+                    _ => None,
+                })
+                .expect("evidence heading");
+            let shown_name = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. }
+                        if text == name
+                            && rect.y >= title.bottom()
+                            && rect.y <= title.bottom() + 32.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("name in evidence card");
             let (_, close) = visible_action(&scene, id);
             for rect in [title, shown_name, close] {
                 assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
             }
             assert_eq!(host.state.undelete_preview_id.as_deref(), Some(id));
             assert_eq!(host.state.selected_undelete_ids, selected);
-            assert!(scene.reveal_recovery_preview_card()
+            assert!(scene
+                .reveal_recovery_preview_card()
                 .is_some_and(|offset| (offset - host.state.current_scroll()).abs() < 0.5));
         };
 
@@ -3258,7 +3281,9 @@ mod tests {
         assert!(host.state.undelete_preview_id.is_none());
         assert!(host.state.undelete_preview_return.is_none());
         assert!((host.state.current_scroll() - original_scroll).abs() < 0.5);
-        assert!((visible_action(&host.cleaner_keyboard_scene(), late).1.y - original_y).abs() < 0.5);
+        assert!(
+            (visible_action(&host.cleaner_keyboard_scene(), late).1.y - original_y).abs() < 0.5
+        );
         assert_eq!(host.state.selected_undelete_ids, selected);
 
         // Switch to a different row while the earlier card exists. Close must
@@ -3267,7 +3292,13 @@ mod tests {
         position(&mut host, second, 180.0);
         assert!((click(&mut host, second).y - 180.0).abs() < 0.5);
         card_visible(&host, second, "ملف-20.png");
-        assert_eq!(host.state.undelete_preview_return.as_ref().map(|a| a.0.as_str()), Some(second));
+        assert_eq!(
+            host.state
+                .undelete_preview_return
+                .as_ref()
+                .map(|a| a.0.as_str()),
+            Some(second)
+        );
         click(&mut host, second);
         assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 180.0).abs() < 0.5);
         assert_eq!(host.state.selected_undelete_ids, selected);
@@ -3276,7 +3307,8 @@ mod tests {
         // Use a middle row: a late row can be clamped before reaching y=8.
         position(&mut host, second, 8.0);
         assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 8.0).abs() < 0.5);
-        host.state.set_current_scroll(host.state.current_scroll() + 18.0);
+        host.state
+            .set_current_scroll(host.state.current_scroll() + 18.0);
         let clipped = click(&mut host, second);
         assert_eq!(clipped.y, 0.0);
         assert!(clipped.h < 28.0);
@@ -3292,14 +3324,23 @@ mod tests {
         let away_scroll = host.state.current_scroll();
         host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
         assert_eq!(host.state.current_scroll(), away_scroll);
-        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        assert!(
+            host.state.undelete_preview_id.is_none()
+                && host.state.undelete_preview_return.is_none()
+        );
         host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete));
-        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        assert!(host
+            .cleaner_keyboard_scene()
+            .reveal_recovery_preview_card()
+            .is_none());
         position(&mut host, late, 120.0);
         click(&mut host, late);
         host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Protection));
         host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
-        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        assert!(
+            host.state.undelete_preview_id.is_none()
+                && host.state.undelete_preview_return.is_none()
+        );
         host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery));
         assert_eq!(host.state.selected_undelete_ids, selected);
 
@@ -3308,21 +3349,45 @@ mod tests {
         position(&mut host, late, 120.0);
         click(&mut host, late);
         let replacement = host.state.undelete_report.as_ref().unwrap().clone();
-        host.state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, true);
-        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        assert!(
+            host.state.undelete_preview_id.is_none()
+                && host.state.undelete_preview_return.is_none()
+        );
         host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
         assert!(host.state.undelete_preview_id.is_none());
         host.state.undelete_preview_id = Some(late.into()); // Independently test the busy render guard.
-        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
-        host.state.apply_event(WorkerEvent::UndeleteScanned(Ok(replacement)));
-        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
-        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        assert!(host
+            .cleaner_keyboard_scene()
+            .reveal_recovery_preview_card()
+            .is_none());
+        host.state
+            .apply_event(WorkerEvent::UndeleteScanned(Ok(replacement)));
+        assert!(
+            host.state.undelete_preview_id.is_none()
+                && host.state.undelete_preview_return.is_none()
+        );
+        assert!(host
+            .cleaner_keyboard_scene()
+            .reveal_recovery_preview_card()
+            .is_none());
 
         position(&mut host, late, 120.0);
         click(&mut host, late);
         host.handle_action(UiAction::SetUndeleteFilter(UndeleteCategoryFilter::Images));
-        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
-        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        assert!(
+            host.state.undelete_preview_id.is_none()
+                && host.state.undelete_preview_return.is_none()
+        );
+        assert!(host
+            .cleaner_keyboard_scene()
+            .reveal_recovery_preview_card()
+            .is_none());
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
@@ -3341,7 +3406,9 @@ mod tests {
         }
     }
 
-    fn attach_synthetic_focus_window(host: &mut WindowHost) -> (SyntheticFocusWindow, *mut WindowHost) {
+    fn attach_synthetic_focus_window(
+        host: &mut WindowHost,
+    ) -> (SyntheticFocusWindow, *mut WindowHost) {
         use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
 
         let class = to_wide("STATIC");
@@ -3366,7 +3433,10 @@ mod tests {
         host.hwnd = hwnd;
         let ptr = std::ptr::from_mut(host);
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize) };
-        assert_eq!(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) }, ptr as isize);
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) },
+            ptr as isize
+        );
         (SyntheticFocusWindow(hwnd), ptr)
     }
 
@@ -3379,7 +3449,10 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (evt_tx, evt_rx) = mpsc::channel();
         let mut state = AppState::new("synthetic".into(), false, false, false);
-        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("G")], false);
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
         let scan_id = state.begin_clean_scan();
         state.cleaner_busy = true;
         let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
@@ -3457,8 +3530,7 @@ mod tests {
                 _ => unreachable!(),
             }
             assert_eq!(
-                unsafe { (*ptr).cleaner_keyboard_scene() }
-                    .keyboard_activation(&recover, false),
+                unsafe { (*ptr).cleaner_keyboard_scene() }.keyboard_activation(&recover, false),
                 Some(recover.clone())
             );
             move_focus(false);
@@ -3539,7 +3611,10 @@ mod tests {
         }
         assert_eq!(tick(), initial_tick + 4);
         assert_eq!(count(), 0);
-        assert_eq!(unsafe { (*ptr).cleaner_keyboard_scene() }.cmds, static_scene);
+        assert_eq!(
+            unsafe { (*ptr).cleaner_keyboard_scene() }.cmds,
+            static_scene
+        );
         timer(ANIM_TIMER_ID + 1);
         assert_eq!(tick(), initial_tick + 4);
         assert_eq!(count(), 0);
@@ -3572,7 +3647,10 @@ mod tests {
         let before = count();
         timer(ANIM_TIMER_ID);
         assert_eq!(count(), before + 2);
-        assert_eq!(unsafe { (*ptr).state.fast_overview.end() }, Some(OverviewEnd::Complete));
+        assert_eq!(
+            unsafe { (*ptr).state.fast_overview.end() },
+            Some(OverviewEnd::Complete)
+        );
         assert!(!unsafe { (*ptr).state.fast_overview.busy() });
         assert_eq!(focus(), Some(UiAction::RunFastOverview));
 
@@ -3592,7 +3670,10 @@ mod tests {
         post(2, OverviewUpdate::End(OverviewEnd::Cancelled));
         timer(ANIM_TIMER_ID);
         assert_eq!(count(), before + 3);
-        assert_eq!(unsafe { (*ptr).state.fast_overview.end() }, Some(OverviewEnd::Cancelled));
+        assert_eq!(
+            unsafe { (*ptr).state.fast_overview.end() },
+            Some(OverviewEnd::Cancelled)
+        );
 
         // An absent notification is not the only fallback: disconnection
         // still clears pending work and redraws the unavailable state.
@@ -3623,7 +3704,10 @@ mod tests {
         timer(ANIM_TIMER_ID);
         assert_eq!(count(), before + 1);
         assert_eq!(tick(), before_tick + 1);
-        assert_ne!(unsafe { (*ptr).cleaner_keyboard_scene() }.cmds, animated_scene);
+        assert_ne!(
+            unsafe { (*ptr).cleaner_keyboard_scene() }.cmds,
+            animated_scene
+        );
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 

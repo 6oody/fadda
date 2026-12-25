@@ -6056,7 +6056,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Show evidence already carried in the scan result, never open the source file.
-    if let Some(pid) = state.undelete_preview_id.as_ref().filter(|_| !state.undelete_busy()) {
+    if let Some(pid) = state
+        .undelete_preview_id
+        .as_ref()
+        .filter(|_| !state.undelete_busy())
+    {
         if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
             let pcard = Rect::new(x, y, w, 158.0);
             b.recovery_preview_card = Some(pcard);

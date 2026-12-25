@@ -2729,7 +2729,8 @@ impl AppState {
 
     #[cfg(any(windows, test))]
     pub(crate) fn toggle_undelete_preview(&mut self, id: String) -> bool {
-        if !self.can_select_undelete() || !self.visible_undelete_entries().any(|file| file.id == id) {
+        if !self.can_select_undelete() || !self.visible_undelete_entries().any(|file| file.id == id)
+        {
             return false;
         }
         let closing = self.undelete_preview_id.as_deref() == Some(id.as_str());
