@@ -34,6 +34,13 @@ function Assert-OwnedVolumeReceipt($Expected, $Observed, [string]$SystemDrive) {
         if ($Expected[$key] -cne $Observed[$key]) { throw "Owned volume identity changed: $key" }
     }
 }
+function Assert-RunnerAncestorFlags($Flags) {
+    Assert-RecoveryFlag $Flags 'same_component' $true
+    Assert-RecoveryFlag $Flags 'directory_info' $true
+    Assert-RecoveryFlag $Flags 'directory_attribute' $true
+    Assert-RecoveryFlag $Flags 'provider_container_true' $true
+    Assert-RecoveryFlag $Flags 'reparse_attribute' $false
+}
 if ($SelfTest) {
     $good = @{ file_id = 'owned'; attached = $true; disk_count = 1; bus_code = 15; size_bytes = 268435456L
         style = 'RAW'; boot = $false; system = $false; offline = $false; read_only = $false }
@@ -61,7 +68,27 @@ if ($SelfTest) {
         try { Assert-OwnedVolumeReceipt $v $bad 'C:' } catch { $denied = $true }
         if (-not $denied) { throw "Unqualified volume observation accepted: $field" }
     }
-    Write-Output "OWNED_PROVISION_GUARD_CASES=$($cases.Count + 9)"
+    # Raw DirectoryInfo.Parent lacks provider-added PSIsContainer. A fresh
+    # Get-Item of the very same ordinary component supplies that metadata.
+    $ordinary = @{ same_component = $true; directory_info = $true; directory_attribute = $true
+        provider_container_true = $true; reparse_attribute = $false }
+    Assert-RunnerAncestorFlags $ordinary
+    $rawParent = $ordinary.Clone(); $rawParent.provider_container_true = $false
+    $denied = $false
+    try { Assert-RunnerAncestorFlags $rawParent } catch { $denied = $true }
+    if (-not $denied) { throw 'Absent provider container metadata cannot qualify' }
+    $ancestorCases = @(
+        @{ field = 'same_component'; value = $false }, @{ field = 'directory_info'; value = $false }
+        @{ field = 'directory_attribute'; value = $false }, @{ field = 'provider_container_true'; value = $false }
+        @{ field = 'provider_container_true'; value = 'true' }, @{ field = 'reparse_attribute'; value = $true }
+    )
+    foreach ($case in $ancestorCases) {
+        $bad = $ordinary.Clone(); $bad[$case.field] = $case.value
+        $denied = $false
+        try { Assert-RunnerAncestorFlags $bad } catch { $denied = $true }
+        if (-not $denied) { throw "Unqualified ancestor flags accepted: $($case.field)" }
+    }
+    Write-Output "OWNED_PROVISION_GUARD_CASES=$($cases.Count + 9 + $ancestorCases.Count + 2)"
     return
 }
 
@@ -78,19 +105,40 @@ if (-not $ProvisionOnly -or -not $IsWindows -or $RunnerEnvironment -cne 'github-
 $head = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse HEAD | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout identity mismatch' }
 $parent = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse 'HEAD^' | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $parent -cne '1d86fd8de7859eb80cfdcc5e0ffc853128c8fd15') {
+if ($LASTEXITCODE -ne 0 -or $parent -cne 'e0a335369d853e0fecb61966a419cec8156f8a76') {
+    throw 'Not the exact provision-harness representation correction'
+}
+$baseAdapter = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse 'HEAD^^' | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $baseAdapter -cne '1d86fd8de7859eb80cfdcc5e0ffc853128c8fd15') {
     throw 'Provision harness not based on verified adapter'
 }
 if (-not (Test-RecoveryLocalPathSyntax $env:RUNNER_TEMP) -or $env:RUNNER_TEMP -cnotmatch '^[A-Z]:\\[A-Za-z0-9_ .\\-]+$') {
     throw 'Runner temporary path not safe for literal VHDX creation'
 }
 $ancestor = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
+$ancestorDepth = 0
 while ($null -ne $ancestor) {
-    if (-not $ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Runner path component is not an ordinary directory'
+    # DirectoryInfo.Parent is not a provider result. Re-query precisely that
+    # same component so its PSIsContainer evidence is not silently absent.
+    try { $fresh = Get-Item -LiteralPath $ancestor.FullName -Force }
+    catch { throw "Runner ancestor provider requery failed at depth $ancestorDepth" }
+    $container = $fresh.PSObject.Properties['PSIsContainer']
+    $flags = @{
+        same_component = ($fresh.FullName -ceq $ancestor.FullName)
+        directory_info = ($fresh -is [IO.DirectoryInfo])
+        directory_attribute = (($fresh.Attributes -band [IO.FileAttributes]::Directory) -ne 0)
+        provider_container_true = ($null -ne $container -and $container.Value -is [bool] -and $container.Value)
+        reparse_attribute = (($fresh.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
     }
-    $ancestor = $ancestor.Parent
+    try { Assert-RunnerAncestorFlags $flags }
+    catch {
+        [ordered]@{ depth = $ancestorDepth; flags = $flags } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+        throw 'Runner ancestor ordinary nonreparse identity unavailable'
+    }
+    $ancestor = $fresh.Parent
+    $ancestorDepth++
 }
+if ($ancestorDepth -eq 0) { throw 'No runner ancestor evidence' }
 foreach ($letter in @('G','X')) {
     if ((Get-PSDrive -Name $letter -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath ($letter + ':\'))) {
         throw 'Required runner fixture letter already present'

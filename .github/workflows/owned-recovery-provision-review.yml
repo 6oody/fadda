@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Qualify exact checkout and inert provision guard
         run: |
@@ -33,8 +33,12 @@ jobs:
           $head = (& git rev-parse HEAD | Out-String).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
           $parent = (& git rev-parse 'HEAD^' | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $parent -cne '1d86fd8de7859eb80cfdcc5e0ffc853128c8fd15') {
-            throw 'Checkout not directly based on verified adapter'
+          if ($LASTEXITCODE -ne 0 -or $parent -cne 'e0a335369d853e0fecb61966a419cec8156f8a76') {
+            throw 'Checkout not directly based on prior provision review'
+          }
+          $base = (& git rev-parse 'HEAD^^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $base -cne '1d86fd8de7859eb80cfdcc5e0ffc853128c8fd15') {
+            throw 'Prior provision review not based on verified adapter'
           }
           $expected = @(
             '.github/workflows/owned-recovery-provision-review.yml',
@@ -55,7 +59,7 @@ jobs:
           }
           $output = @(& './scripts/owned_recovery_provision_review.ps1' -SelfTest)
           $output | Write-Output
-          if ($output -cnotcontains 'OWNED_PROVISION_GUARD_CASES=21') {
+          if ($output -cnotcontains 'OWNED_PROVISION_GUARD_CASES=29') {
             throw 'Missing inert guard receipt; no fixture created'
           }
       - name: Verify owned source and output provisioning and read-only seal
