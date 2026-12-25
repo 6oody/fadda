@@ -4,7 +4,10 @@
 //! vector icons, and interactive hit-test regions so layout invariants are unit-tested
 //! on both Linux and Windows before rendering with Direct2D + DirectWrite.
 
-use crate::archive_source_review::ARCHIVE_SOURCE_LABELS;
+use crate::archive_path_reader::{
+    compact_summary, display_fragment, is_long, ArchivePathCommand, ArchivePathRow,
+};
+use crate::archive_source_review::{ArchivePathViewer, ARCHIVE_SOURCE_LABELS};
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
@@ -355,6 +358,12 @@ pub enum UiAction {
     SetTransferSubTab(TransferSubTab),
     RefreshTransferHub,
     ReviewArchiveSourcePaths,
+    ArchiveSourcePathReader {
+        request_id: u64,
+        row: ArchivePathRow,
+        page: Option<usize>,
+        command: ArchivePathCommand,
+    },
     ConfirmArchiveTarget(String),
     CreatePersonalBackup(String),
     RestoreBackup(PathBuf, String),
@@ -418,6 +427,8 @@ pub struct Scene {
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
+    archive_path_reader_card: Option<(u64, ArchivePathRow, Rect)>,
+    archive_path_reader_openers: Vec<(u64, ArchivePathRow, Rect)>,
     #[cfg(any(windows, test))]
     selected_recovery_source: Option<String>,
 }
@@ -630,6 +641,36 @@ impl Scene {
         Some((self.scroll_offset + opener.y - target_y).clamp(0.0, self.max_scroll))
     }
 
+    /// Reveal the actual current reader card/opener within the content pane,
+    /// not the whole window. Large cards align at their top and remain scrollable.
+    pub fn reveal_archive_path_reader(
+        &self,
+        request_id: u64,
+        row: ArchivePathRow,
+        opened: bool,
+    ) -> Option<f32> {
+        let rect = if opened {
+            self.archive_path_reader_card
+                .filter(|(generation, source, _)| *generation == request_id && *source == row)?
+                .2
+        } else {
+            self.archive_path_reader_openers
+                .iter()
+                .find(|(generation, source, _)| *generation == request_id && *source == row)?
+                .2
+        };
+        let top = self.content_viewport.y + 8.0;
+        let bottom = self.content_viewport.bottom() - 8.0;
+        let delta = if rect.h > bottom - top || rect.y < top {
+            rect.y - top
+        } else if rect.bottom() > bottom {
+            rect.bottom() - bottom
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
     /// Keyboard activation requires a current, enabled target fully inside the viewport.
     /// A repeated keydown must never activate a newly focused control.
     pub fn keyboard_activation(&self, focus: &UiAction, repeat: bool) -> Option<UiAction> {
@@ -678,6 +719,10 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
         (ActiveTab::Transfer, UiAction::ReviewArchiveSourcePaths) => {
             state.can_request_archive_source_paths()
         }
+        (
+            ActiveTab::Transfer,
+            UiAction::ArchiveSourcePathReader { request_id, row, page, command },
+        ) => state.can_archive_path_reader_action(*request_id, *row, *page, *command),
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
             state.transfer_subtab == TransferSubTab::BackupRestore
                 && state.can_refresh_transfer_hub()
@@ -720,6 +765,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             )
             | UiAction::RefreshTransferHub
             | UiAction::ReviewArchiveSourcePaths
+            | UiAction::ArchiveSourcePathReader { .. }
     )
 }
 
@@ -737,6 +783,8 @@ struct Builder<'a> {
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
+    archive_path_reader_card: Option<(u64, ArchivePathRow, Rect)>,
+    archive_path_reader_openers: Vec<(u64, ArchivePathRow, Rect)>,
 }
 
 impl<'a> Builder<'a> {
@@ -755,6 +803,8 @@ impl<'a> Builder<'a> {
             retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
             recovery_preview_openers: Vec::new(),
+            archive_path_reader_card: None,
+            archive_path_reader_openers: Vec::new(),
         }
     }
 
@@ -1127,6 +1177,8 @@ fn build_scene_at_scroll(
         retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
         recovery_preview_openers: b.recovery_preview_openers,
+        archive_path_reader_card: b.archive_path_reader_card,
+        archive_path_reader_openers: b.archive_path_reader_openers,
         #[cfg(any(windows, test))]
         selected_recovery_source: (state.tab == ActiveTab::Undelete
             && state.undelete_subtab == UndeleteSubTab::Recovery)
@@ -4981,6 +5033,167 @@ const ARCHIVE_SOURCE_PREVIEW_LIMIT: &str =
 const ARCHIVE_SOURCE_PREVIEW_AVAILABILITY: &str =
     "معاينة اختيارية؛ وجود المجلدات وإمكانية القراءة مش متحقق منهم.";
 
+const ARCHIVE_PATH_SHORTENED: &str = "عرض مختصر؛ بقية المسار مش ظاهرة.";
+const ARCHIVE_PATH_OPEN: &str = "عرض المسار بالكامل";
+
+fn archive_path_text_height(w: f32, units: usize) -> f32 {
+    let chars_per_line = (((w - 24.0) / 16.0) as usize).max(1);
+    let lines = units.div_ceil(chars_per_line) + 1;
+    (lines as f32 * 17.0).max(22.0)
+}
+
+fn build_archive_path_reader(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    raw: &str,
+    viewer: &ArchivePathViewer,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let page = viewer.reader.page();
+    let piece_height = |units| archive_path_text_height(w, units);
+    let h = 68.0
+        + page.pieces.iter().map(|piece| 24.0 + piece_height(piece.display_units)).sum::<f32>()
+        + 44.0;
+    let card = Rect::new(x, y, w, h);
+    b.card(card);
+    b.archive_path_reader_card = Some((viewer.request_id, viewer.row, card));
+    b.text(
+        format!("المسار الكامل · جزء {} من {}", viewer.reader.current() + 1, viewer.reader.page_count()),
+        Rect::new(x + 12.0, y + 6.0, w - 24.0, 22.0),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "الأسماء بالترتيب؛ الفواصل محددة.",
+        Rect::new(x + 12.0, y + 30.0, w - 24.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "الرموز غير المرئية معروضة بالصيغة",
+        Rect::new(x + 92.0, y + 48.0, w - 104.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        r"\u{...}",
+        Rect::new(x + 12.0, y + 48.0, 72.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    let mut py = y + 68.0;
+    for piece in &page.pieces {
+        let role = if piece.component == 0 {
+            "جذر المسار".into()
+        } else if piece.part_count == 1 {
+            format!("الاسم {}", piece.component)
+        } else {
+            format!("الاسم {} · جزء {} من {}", piece.component, piece.part + 1, piece.part_count)
+        };
+        let reserve = if piece.separator_after { 108.0 } else { 0.0 };
+        b.text(
+            role,
+            Rect::new(x + 12.0 + reserve, py, w - 24.0 - reserve, 18.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        if piece.separator_after {
+            b.text(
+                "بعده فاصل",
+                Rect::new(x + 34.0, py, 80.0, 18.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                r"\",
+                Rect::new(x + 12.0, py, 18.0, 18.0),
+                11.5,
+                TextWeight::Regular,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        }
+        let value_h = piece_height(piece.display_units);
+        b.text(
+            display_fragment(&raw[piece.start..piece.end]),
+            Rect::new(x + 12.0, py + 20.0, w - 24.0, value_h),
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Top,
+            true,
+        );
+        py += 24.0 + value_h;
+    }
+    let control_w = (w - 24.0 - 16.0) / 5.0;
+    for (index, (label, command)) in [
+        ("أول", ArchivePathCommand::First),
+        ("السابق", ArchivePathCommand::Previous),
+        ("التالي", ArchivePathCommand::Next),
+        ("آخر", ArchivePathCommand::Last),
+        ("إغلاق", ArchivePathCommand::Close),
+    ].into_iter().enumerate() {
+        let action = UiAction::ArchiveSourcePathReader {
+            request_id: viewer.request_id,
+            row: viewer.row,
+            page: Some(viewer.reader.current()),
+            command,
+        };
+        b.button(
+            Rect::new(x + w - 12.0 - control_w * (index as f32 + 1.0) - 4.0 * index as f32,
+                py + 4.0, control_w, 32.0),
+            label,
+            p.ghost_bg,
+            p.ghost_hover,
+            p.ink,
+            Some(p.border),
+            state.can_archive_path_reader_action(
+                viewer.request_id, viewer.row, Some(viewer.reader.current()), command,
+            ),
+            action,
+        );
+    }
+    card.bottom() + 6.0
+}
+
 fn build_archive_source_review(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -5014,15 +5227,29 @@ fn build_archive_source_review(
         true,
     );
     y += note.h + 6.0;
-    if let Some(rows) = state.archive_source_path_rows() {
-        for (label, observation) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows) {
-            let path = observation.display_path().map(path_display);
+    if let (Some(rows), Some(request_id)) = (
+        state.archive_source_path_rows(),
+        state.archive_source_path_generation(),
+    ) {
+        for ((label, observation), row) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows).zip(ArchivePathRow::ALL) {
+            let raw = observation.display_path();
+            let long = raw.is_some_and(is_long);
+            let summary = raw.and_then(compact_summary);
+            let path = if long { None } else { raw.map(path_display) };
             let path_h = path.as_ref().map_or(0.0, |display| {
-                let chars_per_line = (((w - 24.0) / 16.0) as usize).max(1);
-                let lines = display.encode_utf16().count().div_ceil(chars_per_line) + 1;
-                (lines as f32 * 17.0).max(22.0)
+                archive_path_text_height(w, display.encode_utf16().count())
             });
-            let card = Rect::new(x, y, w, 48.0 + path_h);
+            let last_h = summary.as_ref().map_or(0.0, |summary| {
+                archive_path_text_height(w, summary.last_name.encode_utf16().count())
+            });
+            let card_h = if summary.is_some() {
+                158.0 + last_h
+            } else if long {
+                80.0
+            } else {
+                48.0 + path_h
+            };
+            let card = Rect::new(x, y, w, card_h);
             b.card(card);
             b.text(
                 label,
@@ -5059,7 +5286,62 @@ fn build_archive_source_review(
                     true,
                 );
             }
+            if let Some(summary) = summary {
+                b.text(
+                    ARCHIVE_PATH_SHORTENED,
+                    Rect::new(x + 12.0, y + 45.0, w - 24.0, 28.0),
+                    11.5,
+                    TextWeight::SemiBold,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
+                );
+                b.text(
+                    "جذر المسار",
+                    Rect::new(x + 132.0, y + 74.0, w - 144.0, 19.0),
+                    11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Center, false,
+                );
+                b.text(
+                    summary.root,
+                    Rect::new(x + 12.0, y + 74.0, 110.0, 19.0),
+                    11.5, TextWeight::Regular, p.ink, false, TextAlign::Left, VAlign::Center, false,
+                );
+                b.text(
+                    if summary.name_shortened { "بداية آخر اسم (مختصر)" } else { "آخر اسم" },
+                    Rect::new(x + 12.0, y + 94.0, w - 24.0, 19.0),
+                    11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Center, false,
+                );
+                b.text(
+                    summary.last_name,
+                    Rect::new(x + 12.0, y + 114.0, w - 24.0, last_h),
+                    11.5, TextWeight::Regular, p.ink, false, TextAlign::Left, VAlign::Top, true,
+                );
+                let opener = Rect::new(x + 12.0, y + 120.0 + last_h, 160.0, 30.0);
+                b.archive_path_reader_openers.push((request_id, row, opener));
+                let action = UiAction::ArchiveSourcePathReader {
+                    request_id, row, page: None, command: ArchivePathCommand::Open,
+                };
+                let enabled = state.can_archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open);
+                b.button(
+                    opener,
+                    if enabled { ARCHIVE_PATH_OPEN } else { "المسار مفتوح" },
+                    p.ghost_bg, p.ghost_hover, p.ink, Some(p.border), enabled, action,
+                );
+            } else if long {
+                b.text(
+                    "تعذّر عرض المسار بالكامل.",
+                    Rect::new(x + 12.0, y + 46.0, w - 24.0, 30.0),
+                    11.5, TextWeight::Regular, p.muted, true, TextAlign::Right, VAlign::Top, true,
+                );
+            }
             y += card.h + 6.0;
+            if let Some(viewer) = state.archive_path_viewer().filter(|viewer| viewer.row == row && viewer.request_id == request_id) {
+                if let Some(raw) = raw {
+                    y = build_archive_path_reader(b, state, raw, viewer, x, y, w);
+                }
+            }
         }
     } else {
         let card = Rect::new(x, y, w, 42.0);
@@ -10716,7 +10998,7 @@ mod tests {
                     text(&received, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).unwrap();
                 assert!(disclaimer.bottom() <= availability.y);
                 let mut previous_bottom = availability.bottom();
-                for (label, observation) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows) {
+                for ((label, observation), row) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows).zip(ArchivePathRow::ALL) {
                     let role = text(&received, label, true).expect("canonical folder label");
                     assert_finite(role);
                     assert!(previous_bottom <= role.y);
@@ -10738,11 +11020,22 @@ mod tests {
                     assert_finite(status);
                     previous_bottom = status.bottom();
                     if let Some(path) = observation.display_path() {
-                        let path_rect =
-                            text(&received, path, false).expect("exact LTR observation");
-                        assert_finite(path_rect);
-                        assert!(previous_bottom <= path_rect.y);
-                        previous_bottom = path_rect.bottom();
+                        if let Some(summary) = compact_summary(path) {
+                            assert!(text(&received, path, false).is_none());
+                            assert!(text(&received, &summary.root, false).is_some());
+                            assert!(text(&received, &summary.last_name, false).is_some());
+                            let opener = received.archive_path_reader_openers.iter().find(|(id, source, _)| *id == request_id && *source == row).unwrap().2;
+                            assert_finite(opener);
+                            assert!(previous_bottom <= opener.y);
+                            assert!(opener.bottom() - role.y <= 209.0);
+                            previous_bottom = opener.bottom();
+                        } else {
+                            let path_rect =
+                                text(&received, path, false).expect("exact LTR observation");
+                            assert_finite(path_rect);
+                            assert!(previous_bottom <= path_rect.y);
+                            previous_bottom = path_rect.bottom();
+                        }
                     }
                 }
                 let destination = text(&received, "مكان مقترح للنسخة التلقائية", true).unwrap();
@@ -10752,6 +11045,41 @@ mod tests {
                 assert!(received.max_scroll.is_finite());
                 assert!(!received.hits.iter().any(|hit| hit.action == create));
                 assert!(received.keyboard_target(&confirm).is_none());
+
+                // Open one explicitly shortened observation without changing its original.
+                // Reveal against the actual content viewport, then inspect bounded page data.
+                if let Some(row) = ArchivePathRow::ALL.into_iter().find(|row| {
+                    rows[row.index()].display_path().is_some_and(is_long)
+                }) {
+                    assert!(text(&received, ARCHIVE_PATH_SHORTENED, true).is_some());
+                    assert!(!state.archive_path_reader_action(request_id + 1, row, None, ArchivePathCommand::Open));
+                    assert!(state.archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open));
+                    let opened = build(&state);
+                    let (id, active_row, card) = opened.archive_path_reader_card.unwrap();
+                    assert_eq!((id, active_row), (request_id, row));
+                    assert_finite(card);
+                    let raw = rows[row.index()].display_path().unwrap();
+                    let viewer = state.archive_path_viewer().unwrap();
+                    assert_eq!(viewer.reader.current(), 0);
+                    for piece in &viewer.reader.page().pieces {
+                        assert!(text(&opened, &display_fragment(&raw[piece.start..piece.end]), false).is_some());
+                    }
+                    state.set_current_scroll(opened.reveal_archive_path_reader(request_id, row, true).unwrap());
+                    let visible = build(&state);
+                    assert!(visible.content_viewport.intersect(visible.archive_path_reader_card.unwrap().2).is_some());
+                    let close = UiAction::ArchiveSourcePathReader {
+                        request_id, row, page: Some(0), command: ArchivePathCommand::Close,
+                    };
+                    assert!(visible.keyboard_target(&close).is_some());
+                    if state.archive_path_viewer().unwrap().reader.page_count() > 1 {
+                        assert!(state.archive_path_reader_action(request_id, row, Some(0), ArchivePathCommand::Last));
+                        assert!(!state.archive_path_reader_action(request_id, row, Some(0), ArchivePathCommand::Close));
+                    }
+                    let page = state.archive_path_viewer().unwrap().reader.current();
+                    assert!(state.archive_path_reader_action(request_id, row, Some(page), ArchivePathCommand::Close));
+                    assert!(state.archive_path_viewer().is_none());
+                    state.set_current_scroll(0.0);
+                }
 
                 // The destination is scroll-reachable even after a very long
                 // preview. This is numerical scene reachability, not glyph metrics.
@@ -10776,8 +11104,15 @@ mod tests {
                 assert!(confirmed.keyboard_target(&create).is_none());
                 assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
+                if let Some(row) = ArchivePathRow::ALL.into_iter().find(|row| {
+                    rows[row.index()].display_path().is_some_and(is_long)
+                }) {
+                    assert!(state.archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open));
+                    assert!(state.archive_path_viewer().is_some());
+                }
                 state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
                 assert!(!state.archive_source_review_started());
+                assert!(state.archive_path_viewer().is_none());
                 assert!(text(&build(&state), ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
             }
         }
