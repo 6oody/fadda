@@ -22,6 +22,8 @@ use crate::state::{
     WorkerEvent,
 };
 use crate::transfer_text_flow::TransferTextStyle;
+use text_size_snapshot::{ScaleReceipt, TextSizeState};
+use transfer_text_native::{is_transfer_safety_action, NativeTransferFrame};
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -931,6 +933,9 @@ struct WindowHost {
     render_target: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
     last_scene: Option<Scene>,
+    text_size: TextSizeState,
+    scene_epoch: u64,
+    published_epoch: Option<u64>,
     hovered: Option<UiAction>,
     pressed: Option<UiAction>,
     keyboard_focus: Option<UiAction>,
@@ -1019,49 +1024,121 @@ impl WindowHost {
         (px as f32) * 96.0 / (self.dpi.max(96) as f32)
     }
 
+    fn scaled_transfer_active(&self) -> bool {
+        self.text_size.enlarged() && self.state.tab == ActiveTab::Transfer
+            && matches!(self.state.transfer_subtab,
+                crate::state::TransferSubTab::BackupRestore | crate::state::TransferSubTab::DataRescue)
+    }
+
+    fn interactive_scene(&self) -> Option<&Scene> {
+        if self.scaled_transfer_active() && self.published_epoch != Some(self.scene_epoch) {
+            return None;
+        }
+        self.last_scene.as_ref()
+    }
+
+    // Geometry changes retire interactive hits immediately. During scrolling,
+    // retain the prior scrollbar extent only to continue a drag, not to
+    // resolve a button press or keyboard action.
+    fn retire_geometry(&mut self, clear_frame: bool, clear_focus: bool) {
+        self.scene_epoch = self.scene_epoch.wrapping_add(1);
+        self.published_epoch = None;
+        let cancel_capture = self.pressed.is_some() || (clear_frame && self.dragging_scrollbar);
+        self.pressed = None;
+        self.hovered = None;
+        if clear_frame {
+            self.last_scene = None;
+            self.dragging_scrollbar = false;
+        }
+        if clear_focus {
+            self.keyboard_focus = None;
+        }
+        if cancel_capture && !self.hwnd.is_invalid() {
+            unsafe { let _ = ReleaseCapture(); }
+        }
+    }
+
+    fn retire_scaled_scroll(&mut self) {
+        if self.scaled_transfer_active() {
+            self.retire_geometry(false, false);
+        }
+    }
+
+    // The background provider is not activated automatically until the
+    // enlarged scene covers Restore and remaining Transfer controls. This
+    // entry accepts explicit injected receipts; no OS-setting write.
+    #[allow(dead_code)]
+    fn apply_text_size_receipt(&mut self, receipt: ScaleReceipt) -> bool {
+        if !self.text_size.apply(receipt) {
+            return false;
+        }
+        self.retire_geometry(true, true);
+        if !self.hwnd.is_invalid() {
+            self.invalidate();
+        }
+        true
+    }
+
+    fn prepare_scene_frame(&mut self) -> NativeTransferFrame {
+        NativeTransferFrame::build(
+            &mut self.d2d, &self.state, self.width_dip, self.height_dip,
+            self.hovered.as_ref(), self.pressed.as_ref(),
+            self.text_size.effective_scale(), self.text_size.stale(), None,
+        )
+    }
+
+    // A stale generation or any failed drawing must not publish scene hits.
+    fn publish_scene_frame(&mut self, epoch: u64, scene: Scene, rendered: bool) -> bool {
+        if epoch != self.scene_epoch {
+            return false;
+        }
+        if !rendered {
+            self.retire_geometry(true, true);
+            return false;
+        }
+        if self.state.current_scroll() > scene.max_scroll {
+            self.state.set_current_scroll(scene.max_scroll);
+        }
+        self.last_scene = Some(scene);
+        self.published_epoch = Some(epoch);
+        true
+    }
+
     fn on_paint(&mut self) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(self.hwnd, &mut ps);
 
             if self.ensure_render_target().is_ok() {
-                let mut scene = build_scene(
-                    &self.state,
-                    self.width_dip,
-                    self.height_dip,
-                    self.hovered.as_ref(),
-                    self.pressed.as_ref(),
-                );
-                if let Some(overlay) = self
-                    .keyboard_focus
-                    .as_ref()
-                    .and_then(|focus| scene.keyboard_focus_overlay(focus, self.state.theme))
+                let epoch = self.scene_epoch;
+                let mut frame = self.prepare_scene_frame();
+                if let Some(overlay) = self.keyboard_focus.as_ref()
+                    .and_then(|focus| frame.scene.keyboard_focus_overlay(focus, self.state.theme))
                 {
-                    scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
-                    scene.cmds.push(overlay);
-                    scene.cmds.push(DrawCmd::PopClip);
-                }
-                // Commit the Overview's already-clamped geometry to the scroll state.
-                if self.state.current_scroll() > scene.max_scroll {
-                    self.state.set_current_scroll(scene.max_scroll);
+                    frame.scene.cmds.push(DrawCmd::PushClip(frame.scene.content_viewport));
+                    frame.scene.cmds.push(overlay);
+                    frame.scene.cmds.push(DrawCmd::PopClip);
                 }
 
                 let mut recreate = false;
-                let mut scene_valid = true;
+                let mut rendered = false;
                 if let (Some(rt), Some(brush)) = (&self.render_target, &self.brush) {
                     rt.BeginDraw();
-                    scene_valid = self.d2d.render_scene(rt, brush, &scene);
-                    if let Err(err) = rt.EndDraw(None, None) {
-                        if err.code() == D2DERR_RECREATE_TARGET {
-                            recreate = true;
+                    let prepared = frame.render(&mut self.d2d, rt, brush);
+                    match rt.EndDraw(None, None) {
+                        Ok(()) => rendered = prepared,
+                        Err(err) => {
+                            recreate = err.code() == D2DERR_RECREATE_TARGET;
                         }
                     }
                 }
-                self.last_scene = scene_valid.then_some(scene);
+                self.publish_scene_frame(epoch, frame.scene, rendered);
                 if recreate {
                     self.discard_render_target();
                     self.invalidate();
                 }
+            } else {
+                self.retire_geometry(true, true);
             }
 
             let _ = EndPaint(self.hwnd, &ps);
@@ -1084,6 +1161,7 @@ impl WindowHost {
                 }
             }
         }
+        if self.scaled_transfer_active() { self.retire_geometry(true, true); }
         self.invalidate();
     }
 
@@ -1179,6 +1257,7 @@ impl WindowHost {
             changed = true;
         }
         if changed {
+            if self.scaled_transfer_active() { self.retire_geometry(true, true); }
             self.sync_busy_timer();
             self.invalidate();
         }
@@ -1191,6 +1270,13 @@ impl WindowHost {
     }
 
     fn handle_action(&mut self, action: UiAction) {
+        let was_scaled = self.scaled_transfer_active();
+        if was_scaled && is_transfer_safety_action(&action)
+            && !self.interactive_scene().is_some_and(|scene| scene.hits.iter().any(|hit| hit.action == action))
+        {
+            return;
+        }
+        if was_scaled { self.retire_geometry(true, true); }
         match action {
             UiAction::OpenHomeGoal(goal) => {
                 // Unlike SwitchTab, opening a Home goal cannot send work.
@@ -1785,6 +1871,7 @@ impl WindowHost {
                 });
             }
         }
+        if !was_scaled && self.scaled_transfer_active() { self.retire_geometry(true, true); }
         self.sync_busy_timer();
         self.invalidate();
     }
@@ -1898,12 +1985,22 @@ impl WindowHost {
             return;
         };
         self.keyboard_focus = Some(action.clone());
+        let moved = (self.state.current_scroll() - next).abs() > 0.1;
         self.state.set_current_scroll(next);
+        if moved { self.retire_scaled_scroll(); }
         self.invalidate();
     }
 
+    fn keyboard_scene_for_input(&self) -> Option<Scene> {
+        if self.scaled_transfer_active() {
+            self.interactive_scene().cloned()
+        } else {
+            Some(self.cleaner_keyboard_scene())
+        }
+    }
+
     fn move_cleaner_keyboard_focus(&mut self, backward: bool) {
-        let scene = self.cleaner_keyboard_scene();
+        let Some(scene) = self.keyboard_scene_for_input() else { return; };
         if let Some(target) = scene.next_keyboard_target(self.keyboard_focus.as_ref(), backward) {
             self.focus_cleaner_target(&scene, &target.action);
         }
@@ -1916,7 +2013,7 @@ impl WindowHost {
         let Some(focus) = self.keyboard_focus.clone() else {
             return;
         };
-        let scene = self.cleaner_keyboard_scene();
+        let Some(scene) = self.keyboard_scene_for_input() else { return; };
         if let Some(action) = scene.keyboard_activation(&focus, repeat) {
             if matches!(self.state.tab, ActiveTab::Undelete | ActiveTab::Transfer) {
                 if !crate::layout::first_screen_read_only_key(&self.state, &action) {
@@ -1925,6 +2022,7 @@ impl WindowHost {
                 if let UiAction::SetTransferSubTab(sub) = action {
                     // The allowlisted archive/receive selectors only change the view.
                     // Bypass the pointer handler's implicit hub load; no Start action.
+                    if self.scaled_transfer_active() { self.retire_geometry(true, true); }
                     self.state.set_navigation_view(self.state.tab, sub);
                     self.state.set_current_scroll(0.0);
                     self.keyboard_focus = None;
@@ -1949,6 +2047,7 @@ impl WindowHost {
         let next = (self.state.current_scroll() + delta_dip).clamp(0.0, max_scroll);
         if (next - self.state.current_scroll()).abs() > 0.1 {
             self.state.set_current_scroll(next);
+            self.retire_scaled_scroll();
             self.invalidate();
         }
     }
@@ -2027,6 +2126,7 @@ unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             host.dpi = new_dpi.max(96);
+            if host.scaled_transfer_active() { host.retire_geometry(true, true); }
             if let Some(ref rt) = host.render_target {
                 rt.SetDpi(host.dpi as f32, host.dpi as f32);
             }
@@ -2077,15 +2177,13 @@ unsafe extern "system" fn wnd_proc(
                     let next = (host.drag_start_scroll + (dy / travel) * sb.max_scroll)
                         .clamp(0.0, sb.max_scroll);
                     host.state.set_current_scroll(next);
+                    host.retire_scaled_scroll();
                     host.invalidate();
                 }
                 return LRESULT(0);
             }
 
-            let next_hover = host
-                .last_scene
-                .as_ref()
-                .and_then(|s| s.hit_test(x, y).cloned());
+            let next_hover = host.interactive_scene().and_then(|s| s.hit_test(x, y).cloned());
             if next_hover != host.hovered {
                 host.hovered = next_hover;
                 host.invalidate();
@@ -2120,7 +2218,7 @@ unsafe extern "system" fn wnd_proc(
             }
             let x = host.px_to_dip(loword_i16(lparam));
             let y = host.px_to_dip(hiword_i16(lparam));
-            if let Some(ref sb) = host.last_scene.as_ref().and_then(|s| s.scrollbar.clone()) {
+            if let Some(ref sb) = host.interactive_scene().and_then(|s| s.scrollbar.clone()) {
                 let hit_bar = Rect::new(sb.track.x - 4.0, sb.track.y, sb.track.w + 8.0, sb.track.h);
                 if hit_bar.contains(x, y) {
                     host.dragging_scrollbar = true;
@@ -2130,10 +2228,7 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(0);
                 }
             }
-            host.pressed = host
-                .last_scene
-                .as_ref()
-                .and_then(|s| s.hit_test(x, y).cloned());
+            host.pressed = host.interactive_scene().and_then(|s| s.hit_test(x, y).cloned());
             if host.pressed.is_some() {
                 SetCapture(hwnd);
                 host.invalidate();
@@ -2151,10 +2246,7 @@ unsafe extern "system" fn wnd_proc(
             let pressed = host.pressed.take();
             let _ = ReleaseCapture();
             if let Some(act) = pressed {
-                let released_on = host
-                    .last_scene
-                    .as_ref()
-                    .and_then(|s| s.hit_test(x, y).cloned());
+                let released_on = host.interactive_scene().and_then(|s| s.hit_test(x, y).cloned());
                 if released_on.as_ref() == Some(&act) {
                     host.handle_action(act);
                 } else {
@@ -2225,6 +2317,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_KILLFOCUS => {
+            if host.scaled_transfer_active() { host.retire_geometry(true, true); }
             host.keyboard_focus = None;
             host.invalidate();
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2379,6 +2472,9 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         render_target: None,
         brush: None,
         last_scene: None,
+        text_size: TextSizeState::default(),
+        scene_epoch: 0,
+        published_epoch: None,
         hovered: None,
         pressed: None,
         keyboard_focus: None,
@@ -2646,6 +2742,11 @@ unsafe fn render_scene_to_png(
     Ok(())
 }
 
+#[path = "text_size_snapshot.rs"]
+mod text_size_snapshot;
+#[path = "transfer_text_native.rs"]
+mod transfer_text_native;
+
 #[cfg(test)]
 #[path = "transfer_text_dwrite_qa.rs"]
 mod transfer_text_dwrite_qa;
@@ -2715,6 +2816,9 @@ mod tests {
             render_target: None,
             brush: None,
             last_scene: None,
+            text_size: TextSizeState::default(),
+            scene_epoch: 0,
+            published_epoch: None,
             hovered: None,
             pressed: None,
             keyboard_focus: None,
@@ -2727,6 +2831,149 @@ mod tests {
             cursor_arrow: HCURSOR::default(),
             cursor_hand: HCURSOR::default(),
         }
+    }
+
+    /// Actual headless WindowHost frame path: render into WIC, then publish
+    /// only if the same geometry epoch and both draw completion checks pass.
+    fn paint_snapshot_headless(
+        host: &mut WindowHost,
+        wic: &IWICImagingFactory,
+        drop_layouts: bool,
+        inject_end_draw_failure: bool,
+    ) -> bool {
+        let epoch = host.scene_epoch;
+        let mut frame = host.prepare_scene_frame();
+        if drop_layouts {
+            frame.runs.clear();
+        }
+        unsafe {
+            let bitmap = wic.CreateBitmap(frame.scene.width as u32, frame.scene.height as u32,
+                &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand).unwrap();
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0, dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let rt = host.d2d.d2d_factory.CreateWicBitmapRenderTarget(&bitmap, &props).unwrap();
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let brush = rt.CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None).unwrap();
+            rt.BeginDraw();
+            let rendered = frame.render(&mut host.d2d, &rt, &brush);
+            let ended = rt.EndDraw(None, None).is_ok();
+            host.publish_scene_frame(epoch, frame.scene, rendered && ended && !inject_end_draw_failure)
+        }
+    }
+
+    #[test]
+    fn injected_text_size_host_scene_publication_and_stale_hit_retirement() {
+        use crate::state::{archive_test_drive, TransferSubTab};
+        use crate::transfer_text_flow::TextScale;
+        use super::text_size_snapshot::{ProbeFailure, ScaleStatus};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+        }.unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.transfer_loaded = true;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("H")], false);
+        state.confirm_archive_destination("H");
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let create = UiAction::CreatePersonalBackup("H".into());
+
+        // Unknown observation is the unchanged default, not "observed 100".
+        let baseline = build_scene(&host.state, 640.0, 460.0, None, None);
+        assert_eq!(host.text_size.status(), ScaleStatus::Unknown(None));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
+        assert_eq!(host.last_scene.as_ref().unwrap().hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>(),
+            baseline.hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>());
+
+        let scale150 = TextScale::from_percent(150.0).unwrap();
+        let scale225 = TextScale::from_percent(225.0).unwrap();
+        let scale100 = TextScale::from_percent(100.0).unwrap();
+        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 1, result: Ok(scale150) }));
+        assert!(host.interactive_scene().is_none());
+        assert!(host.keyboard_scene_for_input().is_none());
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let scene150 = host.interactive_scene().unwrap().clone();
+        assert!(scene150.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { .. })));
+        assert_eq!(host.keyboard_scene_for_input().unwrap().cmds, scene150.cmds);
+        // Scroll to the measured Create button using this same frame's label
+        // rectangle. No input scene is usable while the new scroll paints.
+        let label = scene150.cmds.iter().find_map(|cmd| match cmd {
+            DrawCmd::MeasuredTransferText { text, rect, .. } if text == "إنشاء نسخة ملفات" => Some(*rect),
+            _ => None,
+        }).unwrap();
+        let scroll = (label.bottom() + 20.0 - scene150.height).clamp(0.0, scene150.max_scroll);
+        host.state.set_current_scroll(scroll);
+        host.retire_scaled_scroll();
+        assert!(host.interactive_scene().is_none());
+        assert!(host.keyboard_scene_for_input().is_none());
+        host.handle_action(create.clone()); // stale/unpainted action must not enqueue
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let visible = host.interactive_scene().unwrap().hits.iter()
+            .find(|hit| hit.action == create).expect("measured action now reachable").rect;
+        assert_eq!(host.interactive_scene().unwrap().hit_test(visible.x + 2.0, visible.y + 2.0), Some(&create));
+        host.pressed = Some(create.clone());
+        host.keyboard_focus = Some(UiAction::SetTransferSubTab(TransferSubTab::BackupRestore));
+
+        // A refresh between preparing and publishing a frame cannot bring its
+        // prior action coordinates or pending pointer press back.
+        let stale_epoch = host.scene_epoch;
+        let stale_frame = host.prepare_scene_frame();
+        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 2, result: Ok(scale225) }));
+        assert!(host.pressed.is_none() && host.keyboard_focus.is_none());
+        assert!(!host.publish_scene_frame(stale_epoch, stale_frame.scene, true));
+        assert!(host.interactive_scene().is_none());
+        assert!(!host.apply_text_size_receipt(ScaleReceipt { sequence: 1, result: Ok(scale150) }));
+        host.state.set_current_scroll(0.0);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(host.interactive_scene().unwrap().content_height > scene150.content_height);
+
+        // Both missing prepared layout and an injected failed EndDraw leave
+        // no pointer/keyboard frame, despite successful construction.
+        assert!(!paint_snapshot_headless(&mut host, &wic, true, false));
+        assert!(host.interactive_scene().is_none() && host.keyboard_scene_for_input().is_none());
+        host.handle_action(create.clone());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert!(!paint_snapshot_headless(&mut host, &wic, false, true));
+        assert!(host.last_scene.is_none());
+
+        // Provider failure keeps the last measured scale but visibly disables
+        // its safety actions. Failure is stale, not fake 100%.
+        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 3, result: Err(ProbeFailure::Read) }));
+        assert_eq!(host.text_size.status(), ScaleStatus::Stale(scale225, ProbeFailure::Read));
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        let stale = host.interactive_scene().unwrap();
+        assert!(stale.hits.iter().all(|h| !is_transfer_safety_action(&h.action)));
+        assert!(stale.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::MeasuredTransferText { text, .. }
+            if text == "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا.")));
+        host.handle_action(create);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        assert!(host.apply_text_size_receipt(ScaleReceipt { sequence: 4, result: Ok(scale100) }));
+        host.state.set_current_scroll(0.0);
+        assert!(paint_snapshot_headless(&mut host, &wic, false, false));
+        assert_eq!(host.last_scene.as_ref().unwrap().cmds, baseline.cmds);
+        assert_eq!(host.last_scene.as_ref().unwrap().hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>(),
+            baseline.hits.iter().map(|h| (&h.action,h.rect)).collect::<Vec<_>>());
+        println!("TEXT_SIZE_HOST_PUBLICATION_AND_EPOCH_PASS");
     }
 
     #[test]

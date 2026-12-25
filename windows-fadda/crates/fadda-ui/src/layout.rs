@@ -664,6 +664,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
 
 struct TransferMeasure<'a> {
     scale: TextScale,
+    allow_safety_actions: bool,
     measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
 }
 
@@ -854,6 +855,18 @@ impl<'a> Builder<'a> {
         let Some(ctx) = self.transfer_measure.as_mut() else {
             return y;
         };
+        let stale_rows;
+        let (rows, action) = if ctx.allow_safety_actions {
+            (rows, action)
+        } else {
+            let mut with_notice = rows.to_vec();
+            with_notice.push(SafetyText {
+                role: TransferTextRole::Body,
+                text: "حجم النص لسه مش متأكدين منه. العملية غير متاحة مؤقتًا.",
+            });
+            stale_rows = with_notice;
+            (stale_rows.as_slice(), SafetyAction { enabled: false, ..action })
+        };
         let measured = measure_safety_flow(rows, Some(action), ctx.scale, w, |request| {
             (ctx.measure)(request)
         });
@@ -1018,6 +1031,20 @@ pub fn build_transfer_scene_with_measurement<'a>(
     scale: TextScale,
     measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
 ) -> Scene {
+    build_transfer_scene_with_measurement_policy(state,width,height,hovered,pressed,scale,true,measure)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_transfer_scene_with_measurement_policy<'a>(
+    state: &AppState,
+    width: f32,
+    height: f32,
+    hovered: Option<&'a UiAction>,
+    pressed: Option<&'a UiAction>,
+    scale: TextScale,
+    allow_safety_actions: bool,
+    measure: &'a mut dyn FnMut(MeasureRequest<'_>) -> Option<TextMeasurement>,
+) -> Scene {
     if scale == TextScale::from_percent(100.0).unwrap()
         || state.tab != ActiveTab::Transfer
         || !matches!(
@@ -1037,6 +1064,7 @@ pub fn build_transfer_scene_with_measurement<'a>(
         scroll,
         Some(TransferMeasure {
             scale,
+            allow_safety_actions,
             measure: &mut *measure,
         }),
     );
@@ -1050,6 +1078,7 @@ pub fn build_transfer_scene_with_measurement<'a>(
             scene.max_scroll,
             Some(TransferMeasure {
                 scale,
+                allow_safety_actions,
                 measure: &mut *measure,
             }),
         )

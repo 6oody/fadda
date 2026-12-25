@@ -1,0 +1,64 @@
+name: QA text-size snapshot frame lifecycle (headless)
+
+on:
+  push:
+    branches:
+      - "dot/fadda-text-size-frame-lifecycle-review-20261225"
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+      - name: Verify native target and unchanged pure reflow module
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = rustc -vV
+          $version | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected x64 MSVC' }
+          $pure = git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/transfer_text_flow.rs'
+          if ($LASTEXITCODE -ne 0 -or $pure -ne '4844440ea9b4e2eb04699791b2c8fd500eee3a6c') { throw 'Pure reflow module changed' }
+      - name: Execute injected async provider and snapshot state tests
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::text_size_snapshot::tests::
+      - name: Execute native host paint publication and stale input gate
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::tests::injected_text_size_host_scene_publication_and_stale_hit_retirement -- --exact --nocapture
+      - name: Re-run six headless measured scene and adapter tests
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::transfer_text_dwrite_qa::
+      - name: Re-run six pure reflow tests
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc transfer_text_flow::tests::
+      - name: Verify selected unchanged baseline scene tests
+        shell: pwsh
+        run: |
+          $tests = @(
+            'layout::tests::compact_archive_explains_file_fidelity_before_create',
+            'layout::tests::rescue_copy_requires_displayed_g_and_a_current_different_source',
+            'layout::tests::compact_archive_restore_shows_the_unread_output_caveat_and_actual_destination_separately',
+            'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line',
+            'win_d2d::tests::compact_data_rescue_source_title_fits_one_untrimmed_rtl_line'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $test -- --exact
+            if ($LASTEXITCODE -ne 0) { throw "Existing synthetic regression failed: $test" }
+          }
+      - name: Compile-check Windows UISettings and native CLI without calling provider
+        run: cargo check --locked -p fadda --bin fadda --target x86_64-pc-windows-msvc
+      - name: Verify modified Rust source formatting
+        run: rustfmt --edition 2021 --check crates/fadda-ui/src/layout.rs crates/fadda-ui/src/win_d2d.rs
