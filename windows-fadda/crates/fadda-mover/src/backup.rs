@@ -1177,7 +1177,10 @@ mod tests {
             let receipt = archive_creation_receipt(2, retained_alias);
             assert!(receipt.starts_with("اتحفظت نسخة ملفات محلية غير مشفّرة (2 ملف)."));
             assert!(receipt.ends_with(NOTE));
-            assert_eq!(receipt.contains("النسخة المؤقتة قد تبقى باسم تاني"), retained_alias);
+            assert_eq!(
+                receipt.contains("النسخة المؤقتة قد تبقى باسم تاني"),
+                retained_alias
+            );
             assert!(!receipt.contains("كل المجلدات"));
         }
         let destination = Path::new("synthetic-restore");

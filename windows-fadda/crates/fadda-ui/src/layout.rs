@@ -9225,12 +9225,18 @@ mod tests {
                         rect,
                         rtl: true,
                         ..
-                    } if text == "ملف النسخة غير مشفّر. احفظه في مكان خاص." => Some(*rect),
+                    } if text == "ملف النسخة غير مشفّر. احفظه في مكان خاص." => {
+                        Some(*rect)
+                    }
                     _ => None,
                 })
                 .expect("unencrypted archive warning remains visible");
-            let button = scene.hits.iter().find(|hit| &hit.action == action)
-                .expect("scope/destination action available").rect;
+            let button = scene
+                .hits
+                .iter()
+                .find(|hit| &hit.action == action)
+                .expect("scope/destination action available")
+                .rect;
             for rect in [source, note, empty, warning] {
                 assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
             }
@@ -9248,7 +9254,10 @@ mod tests {
         assert!(unreviewed.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, .. } if text == "اعتمد النطاق والقرص"
         )));
-        assert!(!unreviewed.hits.iter().any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
+        assert!(!unreviewed
+            .hits
+            .iter()
+            .any(|hit| matches!(&hit.action, UiAction::CreatePersonalBackup(_))));
 
         state.confirm_archive_destination("G");
         let reviewed = build(&state);
@@ -9270,10 +9279,16 @@ mod tests {
         state.transfer_subtab = TransferSubTab::BackupRestore;
         let visible = |state: &AppState| {
             let scene = build_scene(state, 640.0, 460.0, None, None);
-            scene.cmds.iter().filter(|cmd| matches!(
-                cmd, DrawCmd::Text { text, rtl: true, wrap: true, .. }
-                if text == ARCHIVE_V1_FOLDER_RECEIPT_NOTE
-            )).count()
+            scene
+                .cmds
+                .iter()
+                .filter(|cmd| {
+                    matches!(
+                        cmd, DrawCmd::Text { text, rtl: true, wrap: true, .. }
+                        if text == ARCHIVE_V1_FOLDER_RECEIPT_NOTE
+                    )
+                })
+                .count()
         };
         let out = |path: &str, count| BackupOutcome {
             archive_path: PathBuf::from(path),

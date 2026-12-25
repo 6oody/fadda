@@ -5783,11 +5783,21 @@ mod tests {
             &[(SOURCE, true), (FIDELITY, true), (EMPTY, true)],
             true,
         );
-        assert_ordered_text_fits(&scene, "Archive scope and drive approval", &[(CTA, true)], false);
+        assert_ordered_text_fits(
+            &scene,
+            "Archive scope and drive approval",
+            &[(CTA, true)],
+            false,
+        );
 
         state.confirm_archive_destination("H");
         let approved = build_scene(&state, 640.0, 460.0, None, None);
-        assert_ordered_text_fits(&approved, "Archive file-only create", &[(CREATE, true)], false);
+        assert_ordered_text_fits(
+            &approved,
+            "Archive file-only create",
+            &[(CREATE, true)],
+            false,
+        );
     }
 
     #[test]
@@ -5931,7 +5941,11 @@ mod tests {
             backups: vec![],
         });
         let scene = build_scene(&state, 640.0, 460.0, None, None);
-        assert_receipt_text_fits(&scene, "Archive created file-only receipt", &[(NOTE, true), (SAVED, false)]);
+        assert_receipt_text_fits(
+            &scene,
+            "Archive created file-only receipt",
+            &[(NOTE, true), (SAVED, false)],
+        );
     }
 
     #[test]

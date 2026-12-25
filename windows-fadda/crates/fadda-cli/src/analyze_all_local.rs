@@ -652,7 +652,6 @@ mod tests {
         assert_eq!(lines, expected_lines);
     }
 
-
     #[test]
     fn predeclared_unclassified_fixed_scope_never_reports_complete() {
         use fadda_ui::batch_scan::{run_batch, BatchPlan, ScanEpoch};
@@ -664,27 +663,54 @@ mod tests {
         for raw_type in [0, 1, 7] {
             let mut seen = BTreeSet::new();
             let x = slot_for_drive_type(b'X', 3, &mut seen, || Ok("synthetic-fixed-x".into()));
-            let Slot::Verified(key) = &x else { panic!("known fixed control refused"); };
-            let y = slot_for_drive_type(b'Y', raw_type, &mut seen, || panic!("unclassified type must not query GUID"));
+            let Slot::Verified(key) = &x else {
+                panic!("known fixed control refused");
+            };
+            let y = slot_for_drive_type(b'Y', raw_type, &mut seen, || {
+                panic!("unclassified type must not query GUID")
+            });
             let plan = BatchPlan::new(ScanEpoch(1), vec![key.clone()]).unwrap();
             let mut results = BatchView::new(&plan);
-            run_batch(&plan, |_, _, _| Ok(walk::Counts { dirs: 1, ..Default::default() }),
-                |event| assert!(results.apply(event)));
+            run_batch(
+                &plan,
+                |_, _, _| {
+                    Ok(walk::Counts {
+                        dirs: 1,
+                        ..Default::default()
+                    })
+                },
+                |event| assert!(results.apply(event)),
+            );
             let sink = RefCell::new(Vec::new());
-            let exit = emit_receipt(vec![(b'X', x), (b'Y', y)], Some(&results), false,
+            let exit = emit_receipt(
+                vec![(b'X', x), (b'Y', y)],
+                Some(&results),
+                false,
                 |line| sink.borrow_mut().push(format!("{line}")),
-                |line| sink.borrow_mut().push(format!("{line}")));
+                |line| sink.borrow_mut().push(format!("{line}")),
+            );
             let lines = sink.into_inner();
-            assert!(lines.iter().any(|l| l == "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0"));
-            if lines.iter().any(|l| l.starts_with("Y: status=unavailable ")) { unavailable_count += 1; }
-            if exit == 0 || lines.iter().any(|l| l == "batch=complete") { false_complete += 1; }
+            assert!(lines.iter().any(
+                |l| l == "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0"
+            ));
+            if lines
+                .iter()
+                .any(|l| l.starts_with("Y: status=unavailable "))
+            {
+                unavailable_count += 1;
+            }
+            if exit == 0 || lines.iter().any(|l| l == "batch=complete") {
+                false_complete += 1;
+            }
             println!("WALK_DISCOVERY_FROZEN raw={raw_type} exit={exit} receipt={lines:?}");
         }
         println!("WALK_DISCOVERY_ACCEPTANCE unclassified=3 unavailable={unavailable_count} false_complete={false_complete}");
-        assert_eq!(false_complete, 0, "unclassified drive letters cannot certify fixed-local coverage");
+        assert_eq!(
+            false_complete, 0,
+            "unclassified drive letters cannot certify fixed-local coverage"
+        );
         assert_eq!(unavailable_count, 3);
     }
-
 
     #[test]
     fn known_exclusions_alias_and_partial_walk_receipts_preserve_observed_scope() {
@@ -693,7 +719,9 @@ mod tests {
         let mut seen = BTreeSet::new();
 
         for (letter, kind) in [(b'R', 2), (b'S', 4), (b'T', 5), (b'U', 6)] {
-            let slot = slot_for_drive_type(letter, kind, &mut seen, || panic!("known excluded drive must not query GUID"));
+            let slot = slot_for_drive_type(letter, kind, &mut seen, || {
+                panic!("known excluded drive must not query GUID")
+            });
             assert!(matches!(slot, Slot::Skip("not_fixed_local")));
         }
         assert!(seen.is_empty());
@@ -702,15 +730,30 @@ mod tests {
         assert!(matches!(&a, Slot::Skip("volume_alias")));
         assert_eq!(seen.len(), 1);
         let r = slot_for_drive_type(b'R', 4, &mut seen, || panic!("remote volume not opened"));
-        let Slot::Verified(x_key) = &x else { panic!("expected fixed X"); };
+        let Slot::Verified(x_key) = &x else {
+            panic!("expected fixed X");
+        };
         let plan = BatchPlan::new(ScanEpoch(7), vec![x_key.clone()]).unwrap();
         let mut view = BatchView::new(&plan);
-        run_batch(&plan, |_, _, _| Ok(walk::Counts { dirs: 1, ..Default::default() }),
-            |event| assert!(view.apply(event)));
+        run_batch(
+            &plan,
+            |_, _, _| {
+                Ok(walk::Counts {
+                    dirs: 1,
+                    ..Default::default()
+                })
+            },
+            |event| assert!(view.apply(event)),
+        );
         assert_receipt(
-            vec![(b'X', x), (b'A', a), (b'R', r)], Some(&view), 0,
+            vec![(b'X', x), (b'A', a), (b'R', r)],
+            Some(&view),
+            0,
             &[
-                ("stdout", "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0\n"),
+                (
+                    "stdout",
+                    "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0\n",
+                ),
                 ("stdout", "A: status=skipped reason=volume_alias\n"),
                 ("stdout", "R: status=skipped reason=not_fixed_local\n"),
                 ("stdout", "batch=complete\n"),
@@ -722,39 +765,109 @@ mod tests {
         let a = slot_for_drive_type(b'A', 3, &mut seen, || Ok("FIXTURE-x".into()));
         let y = slot_for_drive_type(b'Y', 3, &mut seen, || Ok("fixture-Y".into()));
         let z = slot_for_drive_type(b'Z', 3, &mut seen, || Ok("fixture-Z".into()));
-        let n = slot_for_drive_type(b'N', 0, &mut seen, || panic!("unknown scope must not query GUID"));
-        let r = slot_for_drive_type(b'R', 4, &mut seen, || panic!("remote excluded before GUID query"));
-        let e = slot_for_drive_type(b'E', 3, &mut seen, || Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied, "synthetic volume identity denied")));
-        let slots = vec![(b'X', x), (b'A', a), (b'Y', y), (b'Z', z), (b'N', n), (b'R', r), (b'E', e)];
-        let plan = BatchPlan::new(ScanEpoch(8), slots.iter().filter_map(|(_, slot)| match slot {
-            Slot::Verified(key) => Some(key.clone()), _ => None,
-        }).collect()).unwrap();
+        let n = slot_for_drive_type(b'N', 0, &mut seen, || {
+            panic!("unknown scope must not query GUID")
+        });
+        let r = slot_for_drive_type(b'R', 4, &mut seen, || {
+            panic!("remote excluded before GUID query")
+        });
+        let e = slot_for_drive_type(b'E', 3, &mut seen, || {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "synthetic volume identity denied",
+            ))
+        });
+        let slots = vec![
+            (b'X', x),
+            (b'A', a),
+            (b'Y', y),
+            (b'Z', z),
+            (b'N', n),
+            (b'R', r),
+            (b'E', e),
+        ];
+        let plan = BatchPlan::new(
+            ScanEpoch(8),
+            slots
+                .iter()
+                .filter_map(|(_, slot)| match slot {
+                    Slot::Verified(key) => Some(key.clone()),
+                    _ => None,
+                })
+                .collect(),
+        )
+        .unwrap();
         let mut view = BatchView::new(&plan);
-        run_batch(&plan, |key, _, _| {
-            let counts = match key.identity.as_str() {
-                "fixture-X" => walk::Counts { dirs: 1, ..Default::default() },
-                "fixture-Y" => walk::Counts { dirs: 1, directory_open_errors: 1, ..Default::default() },
-                "fixture-Z" => walk::Counts { files: 2, dirs: 1, logical_bytes: 128, skipped: 1, ..Default::default() },
-                _ => panic!("unexpected scan target"),
-            };
-            Ok(counts)
-        }, |event| assert!(view.apply(event)));
-        assert_receipt(slots, Some(&view), 1, &[
-            ("stdout", "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0\n"),
-            ("stdout", "A: status=skipped reason=volume_alias\n"),
-            ("stdout", "Y: status=partial files=0 dirs=1 logical_bytes=0 skipped=0 errors=1\n"),
-            ("stderr", "Y: inventory_error_detail enumeration=0 metadata=0 directory_open=1\n"),
-            ("stdout", "Z: status=partial files=2 dirs=1 logical_bytes=128 skipped=1 errors=0\n"),
-            ("stdout", "N: status=unavailable detail=drive_type_unclassified code=0\n"),
-            ("stdout", "R: status=skipped reason=not_fixed_local\n"),
-            ("stdout", "E: status=unavailable detail=synthetic volume identity denied\n"),
-            ("stdout", "batch=incomplete\n"),
-        ]);
+        run_batch(
+            &plan,
+            |key, _, _| {
+                let counts = match key.identity.as_str() {
+                    "fixture-X" => walk::Counts {
+                        dirs: 1,
+                        ..Default::default()
+                    },
+                    "fixture-Y" => walk::Counts {
+                        dirs: 1,
+                        directory_open_errors: 1,
+                        ..Default::default()
+                    },
+                    "fixture-Z" => walk::Counts {
+                        files: 2,
+                        dirs: 1,
+                        logical_bytes: 128,
+                        skipped: 1,
+                        ..Default::default()
+                    },
+                    _ => panic!("unexpected scan target"),
+                };
+                Ok(counts)
+            },
+            |event| assert!(view.apply(event)),
+        );
+        assert_receipt(
+            slots,
+            Some(&view),
+            1,
+            &[
+                (
+                    "stdout",
+                    "X: status=complete files=0 dirs=1 logical_bytes=0 skipped=0 errors=0\n",
+                ),
+                ("stdout", "A: status=skipped reason=volume_alias\n"),
+                (
+                    "stdout",
+                    "Y: status=partial files=0 dirs=1 logical_bytes=0 skipped=0 errors=1\n",
+                ),
+                (
+                    "stderr",
+                    "Y: inventory_error_detail enumeration=0 metadata=0 directory_open=1\n",
+                ),
+                (
+                    "stdout",
+                    "Z: status=partial files=2 dirs=1 logical_bytes=128 skipped=1 errors=0\n",
+                ),
+                (
+                    "stdout",
+                    "N: status=unavailable detail=drive_type_unclassified code=0\n",
+                ),
+                ("stdout", "R: status=skipped reason=not_fixed_local\n"),
+                (
+                    "stdout",
+                    "E: status=unavailable detail=synthetic volume identity denied\n",
+                ),
+                ("stdout", "batch=incomplete\n"),
+            ],
+        );
         for label in [
-            "basis=directory_entry_observations", "file_counts=names", "logical_bytes=per_file_name",
-            "unique_objects=not_measured", "allocation=not_measured", "reclaimable=not_measured",
-        ] { assert!(WALK_BASIS.contains(label)); }
+            "basis=directory_entry_observations",
+            "file_counts=names",
+            "logical_bytes=per_file_name",
+            "unique_objects=not_measured",
+            "allocation=not_measured",
+            "reclaimable=not_measured",
+        ] {
+            assert!(WALK_BASIS.contains(label));
+        }
         println!("WALK_MIXED_CONTROL complete_empty_dirs=1 denied_subtree_partial=true reparse_skip_partial=true alias_excluded_once=true remote_no_probe=true unclassified_unavailable=true fixed_identity_error_unavailable=true complete_control_exit=0 mixed_exit=1 per_name_logical=true reclaimable_measured=false");
     }
 
