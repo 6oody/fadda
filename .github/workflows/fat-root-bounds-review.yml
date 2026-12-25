@@ -1,0 +1,64 @@
+name: FAT and exFAT root prefix safety
+on:
+  push:
+    branches: [dot/fadda-fat-root-bounds-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-root-bounds:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact baseline and narrow scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '9b299ed68a85c3707c53bc21632fa846be01f0df') {throw 'Exact baseline parent required'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/fat.rs','.github/workflows/fat-root-bounds-review.yml','docs/wayfinder/fat-root-bounds-review.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source scope'}}
+          if ((git rev-parse HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs).Trim() -cne '98620accc37cb6da524bb0f22824bde1e2b11592') {throw 'High-level library changed'}
+          Write-Output "BASELINE_SHA=9b299ed68a85c3707c53bc21632fa846be01f0df"
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy,rustfmt
+      - name: Confirm exact baseline failures from array-only fixtures
+        run: |
+          $cases=@(
+            @{name='fat::tests::fat32_root_beyond_read_prefix_is_error_not_panic'; marker='FAT32 root outside prefix must return Error'},
+            @{name='fat::tests::fat32_partial_root_cluster_is_error_not_empty_success'; marker='FAT32 incomplete root must return Error'},
+            @{name='fat::tests::exfat_root_beyond_read_prefix_is_error_not_panic'; marker='exFAT root outside prefix must return Error'},
+            @{name='fat::tests::exfat_partial_root_cluster_is_error_not_empty_success'; marker='exFAT incomplete root must return Error'},
+            @{name='fat::tests::fat32_malformed_or_extreme_geometry_refuses_scan'; marker='FAT32 unsupported geometry must return Error'},
+            @{name='fat::tests::exfat_malformed_or_extreme_geometry_refuses_scan'; marker='exFAT unsupported geometry must return Error'}
+          )
+          foreach ($case in $cases) {
+            $name=$case.name
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join "`n"
+            if ($code -eq 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or -not $text.Contains($case.marker)) {throw "Expected root admission assertion did not execute: $name"}
+            Write-Output "EXPECTED_BASELINE_ASSERTION_FAIL $name"
+          }
+          foreach ($name in @('fat::tests::complete_first_root_cluster_remains_valid_bounded_observation','fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only','fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file','fat::tests::parses_synthetic_fat32_and_exfat_deleted_files')) {
+            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join "`n"
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Control failed: $name"}
+            Write-Output "NAMED_CONTROL_PASS $name"
+          }
+          exit 0

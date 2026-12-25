@@ -771,6 +771,115 @@ mod tests {
         }
     }
 
+    // Boot-only synthetic prefix. This exercises bounds admission, not an
+    // on-disk fixture or live scan. The root begins at byte 1024 and is 512 B.
+    fn root_prefix_for_bounds(exfat: bool, len: usize) -> Vec<u8> {
+        let mut volume = vec![0u8; len];
+        if exfat {
+            volume[3..11].copy_from_slice(b"EXFAT   ");
+            volume[88..92].copy_from_slice(&2u32.to_le_bytes());
+            volume[96..100].copy_from_slice(&2u32.to_le_bytes());
+            volume[108] = 9;
+            volume[109] = 0;
+        } else {
+            volume[11..13].copy_from_slice(&512u16.to_le_bytes());
+            volume[13] = 1;
+            volume[14..16].copy_from_slice(&1u16.to_le_bytes());
+            volume[16] = 1;
+            volume[36..40].copy_from_slice(&1u32.to_le_bytes());
+            volume[44..48].copy_from_slice(&2u32.to_le_bytes());
+            volume[82..90].copy_from_slice(b"FAT32   ");
+        }
+        volume
+    }
+
+    #[test]
+    fn fat32_root_beyond_read_prefix_is_error_not_panic() {
+        let volume = root_prefix_for_bounds(false, 512);
+        let result = std::panic::catch_unwind(|| scan_fat32_image("X", &volume, 10));
+        assert!(matches!(result, Ok(Err(_))), "FAT32 root outside prefix must return Error");
+    }
+
+    #[test]
+    fn fat32_partial_root_cluster_is_error_not_empty_success() {
+        for len in [1024usize, 1056, 1535] {
+            let volume = root_prefix_for_bounds(false, len);
+            let result = std::panic::catch_unwind(|| scan_fat32_image("X", &volume, 10));
+            assert!(matches!(result, Ok(Err(_))), "FAT32 incomplete root must return Error");
+        }
+    }
+
+    #[test]
+    fn exfat_root_beyond_read_prefix_is_error_not_panic() {
+        let volume = root_prefix_for_bounds(true, 512);
+        let result = std::panic::catch_unwind(|| scan_exfat_image("X", &volume, 10));
+        assert!(matches!(result, Ok(Err(_))), "exFAT root outside prefix must return Error");
+    }
+
+    #[test]
+    fn exfat_partial_root_cluster_is_error_not_empty_success() {
+        for len in [1024usize, 1056, 1535] {
+            let volume = root_prefix_for_bounds(true, len);
+            let result = std::panic::catch_unwind(|| scan_exfat_image("X", &volume, 10));
+            assert!(matches!(result, Ok(Err(_))), "exFAT incomplete root must return Error");
+        }
+    }
+
+    #[test]
+    fn fat32_malformed_or_extreme_geometry_refuses_scan() {
+        for (bps, spc, reserved, fats, fat_size, root) in [
+            (1u16, 1u8, 1u16, 1u8, 1u32, 2u32),
+            (512, 3, 1, 1, 1, 2), // cluster sectors not power-of-two
+            (512, 1, 0, 1, 1, 2),
+            (512, 1, 1, 0, 1, 2),
+            (512, 1, 1, 1, 0, 2),
+            (512, 1, 1, 1, 1, 1),
+            (4096, 128, u16::MAX, u8::MAX, u32::MAX, u32::MAX),
+        ] {
+            let mut volume = root_prefix_for_bounds(false, 4096);
+            volume[11..13].copy_from_slice(&bps.to_le_bytes());
+            volume[13] = spc;
+            volume[14..16].copy_from_slice(&reserved.to_le_bytes());
+            volume[16] = fats;
+            volume[36..40].copy_from_slice(&fat_size.to_le_bytes());
+            volume[44..48].copy_from_slice(&root.to_le_bytes());
+            let result = std::panic::catch_unwind(|| scan_fat32_image("X", &volume, 10));
+            assert!(matches!(result, Ok(Err(_))), "FAT32 unsupported geometry must return Error");
+        }
+    }
+
+    #[test]
+    fn exfat_malformed_or_extreme_geometry_refuses_scan() {
+        for (heap, bps_shift, spc_shift, root) in [
+            (2u32, 0u8, 0u8, 2u32),
+            (2, 13, 0, 2),
+            (2, 12, 14, 2), // combined shift exceeds documented 32 MiB maximum
+            (0, 9, 0, 2),
+            (2, 9, 0, 1),
+            (u32::MAX, 12, 13, u32::MAX),
+            (2, u8::MAX, u8::MAX, 2),
+        ] {
+            let mut volume = root_prefix_for_bounds(true, 4096);
+            volume[88..92].copy_from_slice(&heap.to_le_bytes());
+            volume[96..100].copy_from_slice(&root.to_le_bytes());
+            volume[108] = bps_shift;
+            volume[109] = spc_shift;
+            let result = std::panic::catch_unwind(|| scan_exfat_image("X", &volume, 10));
+            assert!(matches!(result, Ok(Err(_))), "exFAT unsupported geometry must return Error");
+        }
+    }
+
+    #[test]
+    fn complete_first_root_cluster_remains_valid_bounded_observation() {
+        for exfat in [false, true] {
+            let volume = root_prefix_for_bounds(exfat, 1536);
+            let report = if exfat { scan_exfat_image("X", &volume, 10) } else { scan_fat32_image("X", &volume, 10) }.unwrap();
+            assert!(report.files.is_empty());
+            assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 0));
+            // Empty bounded observation is not full filesystem completeness.
+        }
+    }
+
     #[test]
     fn parses_synthetic_fat32_and_exfat_deleted_files() {
         // Synthetic FAT32: 512 B/sector, 1 sec/cluster, 1 reserved, 1 FAT of 1 sector, root=2
