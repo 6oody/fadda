@@ -3902,8 +3902,11 @@ mod tests {
         let stale_scroll = 100_000.0;
         host.state.set_current_scroll(stale_scroll);
         let old = host.cleaner_keyboard_scene();
-        assert_eq!(old.scroll_offset, stale_scroll);
-        assert!(old.scroll_offset > old.max_scroll);
+        // Cleaner now clamps in shared layout before the host commits the
+        // offset; merely preparing the logical scene does not mutate state.
+        assert!(stale_scroll > old.max_scroll);
+        assert_eq!(old.scroll_offset, old.max_scroll);
+        assert_eq!(host.state.current_scroll(), stale_scroll);
         let clamped = old.max_scroll;
         host.state.set_current_scroll(clamped);
         let mut expected = host.cleaner_keyboard_scene();
