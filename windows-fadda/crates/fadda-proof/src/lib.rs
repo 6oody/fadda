@@ -3252,3 +3252,6 @@ mod lexical_heldout {
         assert!(false_safe.is_empty(), "predeclared false-Safe acceptance failed: {false_safe:?}");
     }
 }
+
+/// Read-only uncertainty diagnostics; separate from cleanup admission and revalidation.
+pub mod review_diagnostic;

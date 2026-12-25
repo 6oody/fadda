@@ -1,4 +1,4 @@
-name: Fourth predeclared lexical ground truth
+name: Lexical evidence diagnostics and frozen acceptance
 
 on:
   push:
@@ -17,6 +17,57 @@ env:
   RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
 
 jobs:
+  read-only-diagnostics:
+    if: github.ref == 'refs/heads/dot/fadda-lexical-evidence-diagnostics-20261225'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify hosted Windows and install pinned Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          Write-Output "Verified checkout SHA: $head"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust install failed' }
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version unavailable' }
+      - name: Compile non-test read-only diagnostics
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --locked --target x86_64-pc-windows-msvc -p fadda-proof --lib
+          if ($LASTEXITCODE -ne 0) { throw 'Non-test diagnostic library compile failed' }
+          Write-Output 'Verified non-test read-only diagnostic check'
+      - name: Verify exact diagnostic and calibration regressions
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-ExactTest([string]$Name) {
+            $output = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-proof --lib $Name -- --exact --nocapture 2>&1)
+            $code = $LASTEXITCODE
+            $output | ForEach-Object { Write-Output $_ }
+            $log = $output -join "`n"
+            if ($code -ne 0) { throw "Test failed: $Name" }
+            if ($log -notmatch '(?m)^running 1 test\s*$' -or
+                $log -notmatch ('(?m)^test ' + [regex]::Escape($Name) + ' \.\.\. ok\s*$')) {
+              throw "Did not execute exactly one named pure test: $Name"
+            }
+            Write-Output "Verified exact test: $Name"
+          }
+          Invoke-ExactTest 'review_diagnostic::tests::actual_adapter_preserves_all_legacy_outputs_and_does_not_claim_independent_proof'
+          Invoke-ExactTest 'review_diagnostic::tests::hypothetical_independent_facts_are_distinct_without_changing_legacy_class'
+          Invoke-ExactTest 'review_diagnostic::tests::veto_age_and_evidence_conflict_are_separate_not_authority'
+          Invoke-ExactTest 'tests::synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations'
+          Invoke-ExactTest 'tests::synthetic_cleanup_heldout_has_no_unsafe_safe_recommendations'
+          Invoke-ExactTest 'tests::heldout_review_only_and_tag_evidence_cannot_reauthorize_without_io'
+          Invoke-ExactTest 'tests::withheld_cleanup_scopes_refuse_stale_rule_and_tag_evidence_without_io'
   fourth-ground-truth:
     if: github.ref == 'refs/heads/dot/fadda-lexical-evidence-diagnostics-20261225'
     runs-on: windows-2025
