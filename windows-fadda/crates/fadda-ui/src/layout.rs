@@ -697,7 +697,12 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::RunProfileAdvisory
             | UiAction::CancelProfileAdvisory
             | UiAction::SelectCleanerDrive(_)
-            | UiAction::SetCleanerSubTab(CleanerSubTab::Safe | CleanerSubTab::Duplicates)
+            | UiAction::SetCleanerSubTab(
+                CleanerSubTab::Safe
+                    | CleanerSubTab::Smart
+                    | CleanerSubTab::Duplicates
+                    | CleanerSubTab::Tree
+            )
             | UiAction::PickDuplicateFiles
             | UiAction::VerifyDuplicateFiles
             | UiAction::SetDuplicateRetentionIntent { .. }
@@ -3441,8 +3446,21 @@ fn build_cleaner_smart_panel(
     mut y: f32,
     w: f32,
 ) -> f32 {
-    use crate::smart_review_display::{ReviewDisplay, SMART_REVIEW_ORDER_AR};
+    use crate::smart_review_display::{ReviewDisplay, ReviewOriginCaption, SMART_REVIEW_ORDER_AR};
     let p = b.p;
+    // A carried origin is historical evidence from the accepted current
+    // analysis only, not live proof of a volume or file's identity.
+    let evidence_current = !state.cleaner_busy
+        && state.completed_clean_scan == Some(state.clean_scan_id)
+        && state.summary.is_some()
+        && state
+            .inventory
+            .as_ref()
+            .is_some_and(|i| i.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+        && state
+            .drives
+            .iter()
+            .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive));
     let unknown_files = state.file_candidates_require_full_analysis();
     let findings: Vec<_> = state
         .inventory
@@ -3719,6 +3737,24 @@ fn build_cleaner_smart_panel(
             p.accent,
             true,
         );
+        if evidence_current {
+            // Use the existing empty strips around the unchanged category
+            // badge. These are text only: no new hit, row or action.
+            let caption = ReviewOriginCaption::of(&f.review_origin);
+            for (text, offset) in [(caption.basis, 2.0), (caption.missing, 44.0)] {
+                b.text(
+                    text,
+                    Rect::new(row_rect.x + 106.0, ry + offset, 114.0, 16.0),
+                    10.5,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Center,
+                    VAlign::Center,
+                    false,
+                );
+            }
+        }
 
         let tx = row_rect.x + 230.0;
         let tw = (cb.x - 10.0 - tx).max(100.0);
@@ -3988,17 +4024,35 @@ fn build_cleaner_tree_panel(
 
         // Use a disclosure cue only where the existing row supports navigation.
         let icon_rect = Rect::new(row_rect.right() - 40.0, ry + 15.0, 24.0, 24.0);
-        b.cmds.push(DrawCmd::Icon {
-            kind: if can_drill {
-                IconKind::ChevronLeft
-            } else if node.is_dir {
-                IconKind::Folder
-            } else {
-                IconKind::Cleaner
-            },
-            rect: icon_rect,
-            color: if node.is_dir { p.accent } else { p.muted },
-        });
+        if node.is_dir {
+            b.cmds.push(DrawCmd::Icon {
+                kind: if can_drill {
+                    IconKind::ChevronLeft
+                } else {
+                    IconKind::Folder
+                },
+                rect: icon_rect,
+                color: p.accent,
+            });
+        } else {
+            // A file observation is not a cleanup recommendation.
+            b.stroke_rounded(
+                Rect::new(icon_rect.x + 5.0, icon_rect.y + 3.0, 14.0, 18.0),
+                2.0,
+                1.5,
+                p.muted,
+            );
+            for (dy, length) in [(10.0, 8.0), (14.0, 6.0)] {
+                b.cmds.push(DrawCmd::Line {
+                    x0: icon_rect.x + 8.0,
+                    y0: icon_rect.y + dy,
+                    x1: icon_rect.x + 8.0 + length,
+                    y1: icon_rect.y + dy,
+                    width: 1.5,
+                    color: p.muted,
+                });
+            }
+        }
 
         // Left: Quarantine button for non-system items + size & %
         let q_btn = Rect::new(row_rect.x + 12.0, ry + 12.0, 74.0, 30.0);
@@ -6738,7 +6792,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .filter(|_| !state.undelete_busy())
     {
         if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
-            let pcard = Rect::new(x, y, w, 158.0);
+            let pcard = Rect::new(x, y, w, 194.0);
             b.recovery_preview_card = Some(pcard);
             b.card(pcard);
             b.text(
@@ -6778,7 +6832,39 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
-            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 58.0, pcard.w - 28.0, 92.0);
+            let recorded_path = entry
+                .original_path
+                .as_deref()
+                .filter(|path| !path.trim().is_empty());
+            b.text(
+                if recorded_path.is_some() {
+                    "المسار المسجّل"
+                } else {
+                    "المسار الأصلي غير معروف"
+                },
+                Rect::new(pcard.x + 14.0, pcard.y + 55.0, pcard.w - 28.0, 16.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            if let Some(path) = recorded_path {
+                b.text(
+                    path_display(path),
+                    Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+            }
+            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 94.0, pcard.w - 28.0, 92.0);
             let (preview_text, rtl) = match &entry.payload {
                 fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
                     ("مفيش عيّنة بايتات للعرض.".into(), true)
@@ -11861,61 +11947,88 @@ mod tests {
         let drill = UiAction::DrillTreeNode(10, "fixture-folder".into());
         let unavailable = UiAction::DrillTreeNode(0, "fixture-observed-folder".into());
         for (w, first_y) in [(352.0, 126.0), (532.0, 108.0)] {
-            let p = Palette::for_theme(state.theme);
-            for hovered in [None, Some(&drill), Some(&unavailable)] {
-                let mut b = Builder::new(p, hovered, None);
-                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
-                for (index, kind) in [IconKind::ChevronLeft, IconKind::Cleaner, IconKind::Folder]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let row_y = first_y + index as f32 * 54.0;
-                    let rect = Rect::new(w - 42.0, row_y + 15.0, 24.0, 24.0);
-                    let icons: Vec<_> = b
-                        .cmds
-                        .iter()
-                        .filter_map(|cmd| match cmd {
-                            DrawCmd::Icon {
-                                kind, rect: actual, ..
-                            } if *actual == rect => Some(*kind),
-                            _ => None,
-                        })
-                        .collect();
-                    assert_eq!(icons, vec![kind]);
-                    let quarantine =
-                        UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
-                    assert_eq!(
-                        b.hits
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = Palette::for_theme(theme);
+                assert!(text_contrast(p.muted, p.card) >= 3.0);
+                for hovered in [None, Some(&drill), Some(&unavailable)] {
+                    let mut b = Builder::new(p, hovered, None);
+                    build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+                    for index in 0..3 {
+                        let kind = match index {
+                            0 => Some(IconKind::ChevronLeft),
+                            1 => None,
+                            _ => Some(IconKind::Folder),
+                        };
+                        let row_y = first_y + index as f32 * 54.0;
+                        let rect = Rect::new(w - 42.0, row_y + 15.0, 24.0, 24.0);
+                        let icons: Vec<_> = b
+                            .cmds
                             .iter()
-                            .find(|hit| hit.action == quarantine)
-                            .map(|hit| hit.rect),
-                        Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
-                    );
-                }
+                            .filter_map(|cmd| match cmd {
+                                DrawCmd::Icon {
+                                    kind, rect: actual, ..
+                                } if *actual == rect => Some(*kind),
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(icons, kind.into_iter().collect::<Vec<_>>());
+                        if kind.is_none() {
+                            let page = Rect::new(rect.x + 5.0, rect.y + 3.0, 14.0, 18.0);
+                            assert!(b.cmds.iter().any(|cmd| {
+                                matches!(
+                                    cmd, DrawCmd::StrokeRoundedRect {
+                                        rect: actual, radius, width, color
+                                    } if *actual == page && *radius == 2.0
+                                        && *width == 1.5 && *color == p.muted
+                                )
+                            }));
+                            for (dy, length) in [(10.0, 8.0), (14.0, 6.0)] {
+                                assert!(b.cmds.iter().any(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Line { x0, y0, x1, y1, width, color }
+                                            if *x0 == rect.x + 8.0 && *y0 == rect.y + dy
+                                                && *x1 == rect.x + 8.0 + length
+                                                && *y1 == rect.y + dy
+                                                && *width == 1.5 && *color == p.muted
+                                    )
+                                }));
+                            }
+                        }
+                        let quarantine =
+                            UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
+                        assert_eq!(
+                            b.hits
+                                .iter()
+                                .find(|hit| hit.action == quarantine)
+                                .map(|hit| hit.rect),
+                            Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
+                        );
+                    }
 
-                // Only the valid folder has the existing drill region.
-                let drill_hits: Vec<_> = b
-                    .hits
-                    .iter()
-                    .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
-                    .map(|hit| (&hit.action, hit.rect))
-                    .collect();
-                assert_eq!(
-                    drill_hits,
-                    vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
-                );
-                let hover_rect = Rect::new(6.0, first_y + 2.0, w - 12.0, 50.0);
-                let invalid_hover_rect = Rect::new(6.0, first_y + 110.0, w - 12.0, 50.0);
-                let painted = |rect| {
-                    b.cmds.iter().any(|cmd| {
-                        matches!(
-                            cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
-                                if *actual == rect && *color == p.card_alt
-                        )
-                    })
-                };
-                assert_eq!(painted(hover_rect), hovered == Some(&drill));
-                assert!(!painted(invalid_hover_rect));
+                    // Only the valid folder has the existing drill region.
+                    let drill_hits: Vec<_> = b
+                        .hits
+                        .iter()
+                        .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
+                        .map(|hit| (&hit.action, hit.rect))
+                        .collect();
+                    assert_eq!(
+                        drill_hits,
+                        vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
+                    );
+                    let hover_rect = Rect::new(6.0, first_y + 2.0, w - 12.0, 50.0);
+                    let invalid_hover_rect = Rect::new(6.0, first_y + 110.0, w - 12.0, 50.0);
+                    let painted = |rect| {
+                        b.cmds.iter().any(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
+                                    if *actual == rect && *color == p.card_alt
+                            )
+                        })
+                    };
+                    assert_eq!(painted(hover_rect), hovered == Some(&drill));
+                    assert!(!painted(invalid_hover_rect));
+                }
             }
         }
     }
@@ -13334,11 +13447,7 @@ mod tests {
                     }]
                 );
                 let key = scene.keyboard_target(&UiAction::SetCleanerSubTab(*sub));
-                if matches!(*sub, CleanerSubTab::Safe | CleanerSubTab::Duplicates) {
-                    assert_eq!(key.unwrap().rect, button);
-                } else {
-                    assert!(key.is_none(), "Smart/Tree remain pointer-only");
-                }
+                assert_eq!(key.unwrap().rect, button);
                 button
             })
             .collect()
@@ -13443,7 +13552,7 @@ mod tests {
                                 _ => None,
                             })
                             .collect();
-                        assert_eq!(order, [CleanerSubTab::Safe, CleanerSubTab::Duplicates]);
+                        assert_eq!(order, CleanerSubTab::ALL);
                         for (i, rect) in visible.iter().enumerate() {
                             let action = UiAction::SetCleanerSubTab(CleanerSubTab::ALL[i]);
                             assert_eq!(shown.content_viewport.intersect(*rect), Some(*rect));
@@ -13453,15 +13562,10 @@ mod tests {
                                 shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
                                 Some(&action)
                             );
-                            let expected_key = if matches!(
-                                CleanerSubTab::ALL[i],
-                                CleanerSubTab::Safe | CleanerSubTab::Duplicates
-                            ) {
+                            assert_eq!(
+                                shown.keyboard_activation(&action, false),
                                 Some(action.clone())
-                            } else {
-                                None
-                            };
-                            assert_eq!(shown.keyboard_activation(&action, false), expected_key);
+                            );
                             assert_eq!(shown.keyboard_activation(&action, true), None);
                         }
                         if sub == CleanerSubTab::Safe {
@@ -13560,6 +13664,85 @@ mod tests {
             assert_eq!(format!("{same:?}"), format!("{direct:?}"));
         }
         println!("CLEANER_FIXED_GRID_DOWNSTREAM deltas=46,138 normal_valid_scroll_exact=true stale_clamped_exact=true");
+    }
+
+    #[test]
+    fn cleaner_read_only_smart_tree_subtab_keys_do_not_expand_action_authority() {
+        for sub in CleanerSubTab::ALL {
+            assert!(scoped_keyboard_action(&UiAction::SetCleanerSubTab(sub)));
+        }
+        for action in [
+            UiAction::ToggleSmartFinding("synthetic".into()),
+            UiAction::ToggleSmartSelectAll,
+            UiAction::QuarantineSelectedSmart,
+            UiAction::DrillTreeNode(7, "synthetic".into()),
+            UiAction::QuarantineTreePath(PathBuf::from(r"C:\Fixture\cached")),
+            UiAction::RunUndo,
+        ] {
+            assert!(!scoped_keyboard_action(&action));
+        }
+        // These two existing keys have not been expanded or removed by the
+        // new read-only view selectors.
+        assert!(scoped_keyboard_action(&UiAction::RunAnalyze));
+        assert!(scoped_keyboard_action(&UiAction::TreeGoUp));
+
+        let mut state = cleaner_count_grid_fixture(4, 4);
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        let finding = &mut state.inventory.as_mut().unwrap().smart_findings[0];
+        finding.category = SmartFileCategory::OldInstaller;
+        let id = finding.id.clone();
+        state.selected_smart_ids.insert(id.clone());
+        let smart = build_scene(&state, 820.0, 2000.0, None, None);
+        for action in [
+            UiAction::ToggleSmartFinding(id),
+            UiAction::QuarantineSelectedSmart,
+        ] {
+            assert!(smart.hits.iter().any(|hit| hit.action == action));
+            assert!(smart.keyboard_target(&action).is_none());
+            assert_eq!(smart.keyboard_activation(&action, false), None);
+        }
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.tree_stack = vec![(5, "cached-parent".into())];
+        let path = PathBuf::from(r"C:\Fixture\cached");
+        state.tree_nodes = vec![fadda_core::TreeNodeSummary {
+            frn: 7,
+            parent_frn: 5,
+            name: "cached".into(),
+            full_path: path.clone(),
+            size_bytes: 1,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir: true,
+            mtime_secs: 0,
+        }];
+        let tree = build_scene(&state, 820.0, 2000.0, None, None);
+        for action in [
+            UiAction::DrillTreeNode(7, "cached".into()),
+            UiAction::QuarantineTreePath(path),
+        ] {
+            assert!(tree.hits.iter().any(|hit| hit.action == action));
+            assert!(tree.keyboard_target(&action).is_none());
+            assert_eq!(tree.keyboard_activation(&action, false), None);
+        }
+        assert!(tree.keyboard_target(&UiAction::TreeGoUp).is_some());
+
+        // Deliberate cleanup preview continues to have its own restricted
+        // keyboard list, including no newly navigable tab.
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.toggle_safe_item(0);
+        state.begin_safe_preview();
+        assert!(state.pending_clean.is_some());
+        let preview = build_scene(&state, 640.0, 2000.0, None, None);
+        for sub in CleanerSubTab::ALL {
+            let action = UiAction::SetCleanerSubTab(sub);
+            assert!(preview.keyboard_target(&action).is_none());
+            assert_eq!(preview.keyboard_activation(&action, false), None);
+        }
+        assert!(preview
+            .keyboard_target(&UiAction::CancelConfirmClean)
+            .is_some());
+        assert!(preview.keyboard_target(&UiAction::ConfirmClean).is_some());
+        println!("CLEANER_SMART_TREE_KEY_SCOPE only_two_new_read_only_selectors=true modal_and_existing_action_authority=true");
     }
 
     fn smart_layout_finding(
@@ -15055,6 +15238,153 @@ mod tests {
             assert_eq!(save.is_some(), can_save);
             if let Some(save) = save {
                 assert!(save.rect.intersect(shortcut).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_preview_shows_only_the_current_recorded_location_or_unknown() {
+        const A: &str = "location-fixture-a";
+        const B: &str = "location-fixture-b";
+        const NAME: &str = "تقرير.pdf";
+        const PATH_A: &str = r"C:\First\تقرير.pdf";
+        const PATH_B: &str = r"C:\Second\تقرير.pdf";
+        const RECORDED: &str = "المسار المسجّل";
+        const UNKNOWN: &str = "المسار الأصلي غير معروف";
+        let in_card = |scene: &Scene, card: Rect, expected: &str, direction: bool| {
+            scene.cmds.iter().find_map(|cmd| {
+                let DrawCmd::Text {
+                    text, rect, rtl, ..
+                } = cmd
+                else {
+                    return None;
+                };
+                let inside = card.intersect(*rect) == Some(*rect);
+                (text == expected && *rtl == direction && inside).then_some(*rect)
+            })
+        };
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].id = A.into();
+        report.files[0].name = NAME.into();
+        report.files[0].original_path = Some(PATH_A.into());
+        let mut duplicate = report.files[0].clone();
+        duplicate.id = B.into();
+        duplicate.original_path = Some(PATH_B.into());
+        report.files.push(duplicate);
+        report.recoverable_count = 2;
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert(A.into());
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+                let build = |state: &AppState| build_scene(state, width, height, None, None);
+                let reveal = |state: &mut AppState| {
+                    let scene = build(state);
+                    state.set_current_scroll(scene.reveal_recovery_preview_card().unwrap());
+                    let shown = build(state);
+                    let card = shown.recovery_preview_card.unwrap();
+                    assert_eq!(card.h, 194.0);
+                    assert_eq!(shown.content_viewport.intersect(card), Some(card));
+                    shown
+                };
+                state.undelete_preview_id = None;
+                state.set_current_scroll(0.0);
+                let initial = build(&state);
+                state.set_current_scroll(
+                    initial
+                        .restore_recovery_preview_row(B, initial.content_viewport.y + 8.0)
+                        .unwrap(),
+                );
+                let positioned = build(&state);
+                let origin = positioned.recovery_preview_origin_y(B).unwrap();
+                let opener = positioned.recovery_preview_opener(B).unwrap();
+                assert_eq!(
+                    positioned.hit_test(opener.x + opener.w / 2.0, opener.y + opener.h / 2.0),
+                    Some(&UiAction::ToggleUndeletePreview(B.into()))
+                );
+
+                for (id, path, other) in [(A, PATH_A, PATH_B), (B, PATH_B, PATH_A)] {
+                    state.undelete_preview_id = Some(id.into());
+                    let scene = reveal(&mut state);
+                    let card = scene.recovery_preview_card.unwrap();
+                    let name = in_card(&scene, card, NAME, false).unwrap();
+                    let label = in_card(&scene, card, RECORDED, true).unwrap();
+                    let value = in_card(&scene, card, path, false).unwrap();
+                    assert_eq!(
+                        label,
+                        Rect::new(card.x + 14.0, card.y + 55.0, card.w - 28.0, 16.0)
+                    );
+                    assert_eq!(
+                        value,
+                        Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0)
+                    );
+                    assert!(name.bottom() <= label.y && label.bottom() <= value.y);
+                    assert!(value.bottom() <= card.y + 94.0);
+                    assert!(in_card(&scene, card, other, false).is_none());
+                    assert!(in_card(&scene, card, UNKNOWN, true).is_none());
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::Text { rect, .. }
+                            if card.intersect(*rect) == Some(*rect)
+                                && rect.y >= card.y + 94.0
+                                && rect.bottom() == card.y + 186.0
+                    )));
+                    let close = Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0);
+                    assert_eq!(
+                        scene.hit_test(close.x + close.w / 2.0, close.y + close.h / 2.0),
+                        Some(&UiAction::ToggleUndeletePreview(id.into()))
+                    );
+                }
+
+                for missing in [None, Some("   ".into())] {
+                    state.undelete_report.as_mut().unwrap().files[1].original_path = missing;
+                    state.undelete_preview_id = Some(B.into());
+                    let scene = reveal(&mut state);
+                    let card = scene.recovery_preview_card.unwrap();
+                    assert!(in_card(&scene, card, UNKNOWN, true).is_some());
+                    assert!(in_card(&scene, card, RECORDED, true).is_none());
+                    let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
+                    assert!(!scene
+                        .cmds
+                        .iter()
+                        .any(|cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)));
+                    assert!(in_card(&scene, card, PATH_A, false).is_none());
+                    assert!(in_card(&scene, card, PATH_B, false).is_none());
+                }
+                let report = state.undelete_report.as_mut().unwrap();
+                report.files[1].original_path = Some(PATH_B.into());
+                state.undelete_preview_id = None;
+                let closed = build(&state);
+                let return_scroll = closed.restore_recovery_preview_row(B, origin).unwrap();
+                state.set_current_scroll(return_scroll);
+                let returned = build(&state);
+                assert!(returned.recovery_preview_card.is_none());
+                assert_eq!(returned.recovery_preview_origin_y(B), Some(origin));
+                let opener = returned.recovery_preview_opener(B).unwrap();
+                assert_eq!(
+                    returned.hit_test(opener.x + opener.w / 2.0, opener.y + opener.h / 2.0),
+                    Some(&UiAction::ToggleUndeletePreview(B.into()))
+                );
+                assert_eq!(state.selected_undelete_ids.len(), 1);
+                assert!(state.selected_undelete_ids.contains(A));
+
+                state.undelete_preview_id = Some("stale-location-fixture".into());
+                let stale = build(&state);
+                assert!(stale.recovery_preview_card.is_none());
+                state.undelete_preview_id = Some(B.into());
+                state.undelete_activity = Some(UndeleteActivity::Scan {
+                    source_drive: "C".into(),
+                });
+                let pending = build(&state);
+                assert!(pending.recovery_preview_card.is_none());
+                state.undelete_activity = None;
             }
         }
     }
