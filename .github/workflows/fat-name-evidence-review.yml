@@ -1,0 +1,61 @@
+name: FAT and exFAT name evidence review
+on:
+  push:
+    branches: [dot/fadda-fat-name-evidence-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-fat-name-evidence:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact source and narrow diff
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 only'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6b6b43610b72e5f04d32a4d008cf22f5c51255d0') {throw 'Exact baseline parent required'}
+          $allowed=@('windows-fadda/crates/fadda-undelete/src/fat.rs','.github/workflows/fat-name-evidence-review.yml','docs/wayfinder/fat-name-evidence-review.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected path'}}
+          Write-Output "BASELINE_SHA=6b6b43610b72e5f04d32a4d008cf22f5c51255d0"
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy,rustfmt
+      - name: Baseline must fail exactly the new metadata contracts
+        run: |
+          $cases=@(
+            @{name='fat::tests::fat32_deleted_alias_does_not_claim_original_name_or_lfn'; marker='erased first byte is not an original path'},
+            @{name='fat::tests::fat32_unknown_oem_or_forbidden_short_bytes_are_review_only'; marker='fat32-entry-0'},
+            @{name='fat::tests::exfat_residual_name_is_exact_utf16_observation_not_original_path'; marker='readable deleted name is not a verified original path'},
+            @{name='fat::tests::exfat_missing_ambiguous_or_invalid_name_stays_review_only'; marker='retain only observed stream metadata'}
+          )
+          foreach ($case in $cases) {
+            $name=$case.name
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join "`n"
+            if ($code -eq 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or -not $text.Contains($case.marker)) {throw "Expected exact assertion did not execute: $name"}
+            Write-Output "EXPECTED_BASELINE_ASSERTION_FAIL $name"
+          }
+          foreach ($name in @('fat::tests::fat32_multi_cluster_and_clipped_payloads_are_review_only','fat::tests::exfat_initialized_prefix_is_not_a_complete_shorter_file','fat::tests::parses_synthetic_fat32_and_exfat_deleted_files')) {
+            $out=cargo test --locked -p fadda-undelete --lib $name -- --exact 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join "`n"
+            if ($code -ne 0 -or $text -notmatch 'running 1 test' -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Control failed: $name"}
+            Write-Output "NAMED_CONTROL_PASS $name"
+          }
+          exit 0

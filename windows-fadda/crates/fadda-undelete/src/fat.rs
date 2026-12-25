@@ -525,6 +525,147 @@ mod tests {
     }
 
     #[test]
+    fn fat32_deleted_alias_does_not_claim_original_name_or_lfn() {
+        let mut volume = synthetic_fat32(12, 3, 4096);
+        let report = scan_fat32_image("E", &volume, 10).unwrap();
+        let entry = &report.files[0];
+        assert_eq!(entry.name, "_HOTO.jpg");
+        assert_eq!(entry.extension, "jpg");
+        assert!(entry.original_path.is_none(), "erased first byte is not an original path");
+        assert!(entry.note_ar.contains("الحرف الأول"));
+        assert_eq!(entry.recoverability, Recoverability::Recoverable);
+
+        // Deleted LFN metadata can exist beside a short alias. Its lost ordinal
+        // and association are not reconstructed in this deliberately bounded scanner.
+        volume.copy_within(1024..1056, 1056);
+        volume[1024..1056].fill(0);
+        volume[1024] = 0xE5;
+        volume[1035] = 0x0F;
+        for (off, word) in [1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
+            .into_iter()
+            .zip("maybe-long-name".encode_utf16())
+        {
+            volume[1024 + off..1024 + off + 2].copy_from_slice(&word.to_le_bytes());
+        }
+        let report = scan_fat32_image("E", &volume, 10).unwrap();
+        assert_eq!(report.files.len(), 1);
+        let entry = &report.files[0];
+        assert_eq!(entry.name, "_HOTO.jpg");
+        assert!(entry.original_path.is_none());
+        assert!(entry.note_ar.contains("الاسم الطويل"));
+        assert_eq!(entry.id, "fat32-1-3");
+
+        // 0x05 represents an active escaped leading byte, not the deletion marker.
+        volume[1056] = 0x05;
+        assert!(scan_fat32_image("E", &volume, 10).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn fat32_unknown_oem_or_forbidden_short_bytes_are_review_only() {
+        for (offset, bytes) in [
+            (1usize, &[0x82][..]),      // OEM byte without known code page
+            (1, &[0xC3, 0xA9][..]),    // valid UTF-8 is still not proof of OEM decoding
+            (2, b"/" as &[u8]),
+            (2, b"\\" as &[u8]),
+            (2, &[0x00][..]),
+            (2, &[0x09][..]),
+            (8, b"?" as &[u8]),
+            (8, &[0xE9][..]),
+        ] {
+            let mut volume = synthetic_fat32(12, 3, 4096);
+            volume[1024 + offset..1024 + offset + bytes.len()].copy_from_slice(bytes);
+            let report = scan_fat32_image("E", &volume, 10).unwrap();
+            let entry = &report.files[0];
+            assert_eq!(entry.id, "fat32-0-3");
+            assert_eq!(entry.name, "fat32-entry-0");
+            assert!(entry.original_path.is_none());
+            assert!(entry.extension.is_empty());
+            assert_eq!(entry.category, "Other");
+            assert_eq!(entry.size_bytes, 12);
+            assert_eq!(entry.payload, PayloadLocation::Missing);
+            assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
+            assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 1));
+        }
+    }
+
+    fn exfat_with_name_entries(name_len: u8, chunks: &[(u8, Vec<u16>)]) -> Vec<u8> {
+        let mut volume = synthetic_exfat(11, 11, 1, 3, 4096);
+        volume[1025] = (1 + chunks.len()) as u8;
+        volume[1059] = name_len;
+        volume[1088..1536].fill(0);
+        for (idx, (kind, words)) in chunks.iter().enumerate() {
+            assert!(words.len() <= 15);
+            let offset = 1088 + idx * 32;
+            volume[offset] = *kind;
+            for (n, word) in words.iter().enumerate() {
+                let p = offset + 2 + n * 2;
+                volume[p..p + 2].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        volume
+    }
+
+    #[test]
+    fn exfat_residual_name_is_exact_utf16_observation_not_original_path() {
+        for name in ["note.pdf", "تقرير-تجربة-ملف.txt", "abcdefghijklmn😀.png", "literal-\u{fffd}.txt"] {
+            let utf16: Vec<_> = name.encode_utf16().collect();
+            let chunks: Vec<_> = utf16.chunks(15).map(|part| (0x41, part.to_vec())).collect();
+            let volume = exfat_with_name_entries(utf16.len() as u8, &chunks);
+            let report = scan_exfat_image("F", &volume, 10).unwrap();
+            assert_eq!(report.files.len(), 1);
+            let entry = &report.files[0];
+            assert_eq!(entry.name, name);
+            assert!(entry.original_path.is_none(), "readable deleted name is not a verified original path");
+            assert!(entry.note_ar.contains("سجل محذوف"));
+            assert_eq!(entry.size_bytes, 11);
+            assert_eq!(entry.recoverability, Recoverability::Recoverable);
+        }
+        // A trailing benign deleted secondary need not be interpreted as a name.
+        let words: Vec<_> = "note.pdf".encode_utf16().collect();
+        let volume = exfat_with_name_entries(8, &[(0x41, words), (0x60, vec![])]);
+        let report = scan_exfat_image("F", &volume, 10).unwrap();
+        assert_eq!(report.files[0].name, "note.pdf");
+        assert!(report.files[0].original_path.is_none());
+        assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
+    }
+
+    #[test]
+    fn exfat_missing_ambiguous_or_invalid_name_stays_review_only() {
+        let short: Vec<_> = "note.pdf".encode_utf16().collect();
+        let cases = vec![
+            (0u8, vec![(0x41, short.clone())]),
+            (16, vec![(0x41, vec![u16::from(b'a'); 15])]),
+            (255, vec![(0x41, short.clone())]),
+            (8, vec![(0xC1, short.clone())]), // active not deleted
+            (8, vec![(0x60, vec![]), (0x41, short.clone())]), // not consecutive after stream
+            (8, vec![(0x41, short.clone()), (0x41, short.clone())]), // extra name entry
+            (8, vec![(0x41, short.clone()), (0x40, vec![])]), // second critical stream
+            (2, vec![(0x41, vec![u16::from(b'a'), 0xD800])]), // isolated high surrogate
+            (1, vec![(0x41, vec![0xDC00])]), // isolated low surrogate
+            (3, vec![(0x41, vec![u16::from(b'a'), 0, u16::from(b'b')])]),
+            (3, vec![(0x41, "a/b".encode_utf16().collect())]),
+            (3, vec![(0x41, "a\\b".encode_utf16().collect())]),
+            (3, vec![(0x41, "a:b".encode_utf16().collect())]),
+            (2, vec![(0x41, "..".encode_utf16().collect())]),
+            (1, vec![(0x41, ".".encode_utf16().collect())]),
+        ];
+        for (name_len, chunks) in cases {
+            let volume = exfat_with_name_entries(name_len, &chunks);
+            let report = scan_exfat_image("F", &volume, 10).unwrap();
+            assert_eq!(report.files.len(), 1, "retain only observed stream metadata");
+            let entry = &report.files[0];
+            assert_eq!(entry.id, "exfat-0-3");
+            assert_eq!(entry.name, "exfat-entry-0");
+            assert!(entry.original_path.is_none());
+            assert!(entry.extension.is_empty());
+            assert_eq!(entry.size_bytes, 11);
+            assert_eq!(entry.payload, PayloadLocation::Missing);
+            assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
+            assert_eq!((report.recoverable_count, report.unrecoverable_count), (0, 1));
+        }
+    }
+
+    #[test]
     fn parses_synthetic_fat32_and_exfat_deleted_files() {
         // Synthetic FAT32: 512 B/sector, 1 sec/cluster, 1 reserved, 1 FAT of 1 sector, root=2
         let mut fat32 = vec![0u8; 4096];
