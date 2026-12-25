@@ -1,0 +1,75 @@
+name: FAT bounded scope and Quick receipt expected-red review
+on:
+  push:
+    branches: [dot/fadda-fat-scope-receipt-review-20261225]
+permissions:
+  contents: read
+jobs:
+  pure-scope-receipt:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact parent and pure consumer-only diff
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Hosted Windows x64 required'}
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD~1).Trim() -cne '4a104bc7364480fa0094164af42084ca6fdccee0') {throw 'Wrong exact parent'}
+          $allowed=@('windows-fadda/crates/fadda-cli/src/main.rs','windows-fadda/crates/fadda-ui/src/layout.rs','.github/workflows/fat-scope-receipt-review.yml','docs/wayfinder/fat-scope-receipt-review.md')
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count) {throw 'Unexpected consumer diff'}
+          foreach ($name in $changed) {if ($name -cnotin $allowed) {throw 'Unexpected source change'}}
+          $pins=@{
+            'windows-fadda/crates/fadda-undelete/src/fat.rs'='de4b4b284f52395872313fbeafedd0e9f1219917'
+            'windows-fadda/crates/fadda-undelete/src/lib.rs'='98620accc37cb6da524bb0f22824bde1e2b11592'
+            'windows-fadda/crates/fadda-undelete/src/mft_stream.rs'='1763fce3981e8fa32d1f207ef4807af6fe323e62'
+            'windows-fadda/crates/fadda-ui/src/state.rs'='22463559cc49df85d18158d605f93d528ef6690a'
+          }
+          foreach ($path in $pins.Keys) {if ((git rev-parse ("HEAD:"+$path)).Trim() -cne $pins[$path]) {throw 'Recovery/writer/worker source changed'}}
+      - name: Install stable Rust MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy,rustfmt
+      - name: Require exact nonzero pure UI and CLI receipt tests
+        run: |
+          function Invoke-Exact($package,$target,$name,[bool]$expectRed) {
+            Write-Output "NAMED_TEST_BEGIN $package $name"
+            $argsList=@('test','--locked','-p',$package)+$target+@($name,'--','--exact')
+            $out=cargo @argsList 2>&1
+            $code=$LASTEXITCODE
+            $out | ForEach-Object {Write-Output $_}
+            $text=$out -join [Environment]::NewLine
+            if ($text -notmatch 'running 1 test') {throw "No exact named test executed: $name"}
+            if ($expectRed) {
+              if ($code -eq 0 -or $text -notmatch 'test result: FAILED\. 0 passed; 1 failed; 0 ignored' -or $text -notmatch ('(?m)test '+[regex]::Escape($name)+' \.\.\. FAILED')) {throw "Expected actual red test not reproduced: $name"}
+              Write-Output "NAMED_TEST_EXPECTED_RED $package $name"
+            } else {
+              if ($code -ne 0 -or $text -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {throw "Pure exact test failed: $name"}
+              Write-Output "NAMED_TEST_PASS $package $name"
+            }
+          }
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::quick_cli_failure_receipt_has_nonzero_status_and_no_stdout' $true
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::quick_cli_success_receipt_keeps_exact_header_rows_and_provenance' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::recovery_current_idle_fat_scope_is_visible_even_when_empty' $true
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::recovery_scope_stays_hidden_for_pending_stale_or_error_reports' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::recovery_scan_error_shows_wrapped_full_detail_without_any_review' $true
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::quick_cli_residual_names_keep_five_fields_and_separate_notice' $false
+          Invoke-Exact 'fadda' @('--bin','fadda') 'tests::cli_reviewed_lookup_refuses_unavailable_data_before_wrapper' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::fat_exfat_residual_names_are_notes_not_original_paths_or_metadata_actions' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'state::tests::undelete_discards_a_stale_source_or_mismatched_scan_response' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_empty_results_explain_why_without_offering_save' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::compact_recovery_preview_labels_scan_evidence_without_expanding_the_sample' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::recovery_badge_distinguishes_deep_fragment_from_quick_candidate' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::compact_completed_recovery_keeps_warning_separate_from_details' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::compact_pending_recovery_wraps_status_and_frozen_destination_separately' $false
+          Invoke-Exact 'fadda-ui' @('--lib') 'layout::tests::undelete_scene_names_the_pending_operation_and_freezes_its_scope' $false
+

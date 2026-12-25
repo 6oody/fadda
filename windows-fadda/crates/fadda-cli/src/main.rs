@@ -1822,6 +1822,39 @@ fn quick_undelete_name_notice(
     )
 }
 
+
+// The receipt writer has no scan/reader dependency. Main selects the process
+// exit status from this exact writer; tests inject only inert reports.
+fn emit_quick_undelete_receipt(
+    result: Result<fadda_undelete::UndeleteScanReport, String>,
+    mut stdout: impl FnMut(&str),
+    mut stderr: impl FnMut(&str),
+) -> i32 {
+    match result {
+        Ok(rep) => {
+            stdout(&format!(
+                "UNDELETE QUICK ({}:): recoverable={} partial={} unrecoverable={} ({} ms)",
+                rep.drive_letter,
+                rep.recoverable_count,
+                rep.partial_count,
+                rep.unrecoverable_count,
+                rep.elapsed_ms
+            ));
+            for f in &rep.files {
+                stdout(&format_quick_undelete_row(f));
+            }
+            if let Some(note) = quick_undelete_name_notice(&rep.files) {
+                stderr(note);
+            }
+            0
+        }
+        Err(err) => {
+            stderr(&format!("ERR: {err}"));
+            0
+        }
+    }
+}
+
 // This is a pure second-stage CLI consumer gate on the current report. The
 // public recovery wrapper is not entered for known absent/unsupported data.
 fn admitted_undelete_entry<'a>(
@@ -2004,25 +2037,14 @@ fn main() {
         }
         Some("--undelete-quick") => {
             let drv = args.get(2).map(|s| s.as_str()).unwrap_or("C");
-            match fadda_undelete::scan_drive_quick(drv, 200) {
-                Ok(rep) => {
-                    println!(
-                        "UNDELETE QUICK ({}:): recoverable={} partial={} unrecoverable={} ({} ms)",
-                        rep.drive_letter,
-                        rep.recoverable_count,
-                        rep.partial_count,
-                        rep.unrecoverable_count,
-                        rep.elapsed_ms
-                    );
-                    for f in &rep.files {
-                        println!("{}", format_quick_undelete_row(f));
-                    }
-                    // Inform a human without changing stdout's header or five-field rows.
-                    if let Some(note) = quick_undelete_name_notice(&rep.files) {
-                        eprintln!("{note}");
-                    }
-                }
-                Err(err) => eprintln!("ERR: {err}"),
+            let status = emit_quick_undelete_receipt(
+                fadda_undelete::scan_drive_quick(drv, 200),
+                |line| println!("{line}"),
+                |line| eprintln!("{line}"),
+            );
+            if status != 0 {
+                let _ = std::io::stderr().flush();
+                std::process::exit(status);
             }
             return;
         }
@@ -2282,6 +2304,95 @@ mod tests {
             assert!(quick_undelete_name_notice(&[ordinary]).is_none());
         }
         assert!(quick_undelete_name_notice(&[]).is_none());
+    }
+
+
+    #[test]
+    fn quick_cli_failure_receipt_has_nonzero_status_and_no_stdout() {
+        for detail in [
+            "الكلاستر الأول من الدليل الجذري غير موجود بالكامل في الجزء المقروء؛ لم يُفحص الدليل.",
+            "تعذّر حساب نطاق الكلاستر الأول من الدليل الجذري؛ لم يُفحص الدليل.",
+            "تعذّرت قراءة بيانات نظام الملفات",
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let status = emit_quick_undelete_receipt(
+                Err(detail.into()),
+                |line| out.push(line.to_owned()),
+                |line| err.push(line.to_owned()),
+            );
+            assert!(out.is_empty());
+            assert_eq!(err, [format!("ERR: {detail}")]);
+            assert_eq!(status, 1);
+        }
+    }
+
+    #[test]
+    fn quick_cli_success_receipt_keeps_exact_header_rows_and_provenance() {
+        for mut report in fat_name_consumer_fixture::residual_name_reports() {
+            report.elapsed_ms = 7;
+            let expected = if report.drive_letter == "E" {
+                [
+                    "  fat32-0-3 | recoverable | 12 bytes | _HOTO.jpg | -",
+                    "  fat32-1-4 | unrecoverable | 12 bytes | fat32-entry-1 | -",
+                ]
+            } else {
+                [
+                    "  exfat-0-3 | recoverable | 12 bytes | تقرير.txt | -",
+                    "  exfat-3-4 | unrecoverable | 12 bytes | exfat-entry-3 | -",
+                ]
+            };
+            let header = format!("UNDELETE QUICK ({}:): recoverable=1 partial=0 unrecoverable=1 (7 ms)", report.drive_letter);
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let status = emit_quick_undelete_receipt(
+                Ok(report.clone()),
+                |line| out.push(line.to_owned()),
+                |line| err.push(line.to_owned()),
+            );
+            assert_eq!(status, 0);
+            assert_eq!(out, [header, expected[0].into(), expected[1].into()]);
+            assert_eq!(err, ["NOTE: '-' in the original-path field means unverified or unavailable. Names on those rows are residual or generated labels, not confirmed originals."]);
+
+            // Ordinary path-bearing row and empty result keep stderr empty.
+            let mut ordinary = report.files[0].clone();
+            ordinary.id = "mft-X-42".into();
+            ordinary.name = "synthetic.txt".into();
+            ordinary.original_path = Some(r"X:\Synthetic\synthetic.txt".into());
+            report.drive_letter = "X".into();
+            report.files = vec![ordinary];
+            report.recoverable_count = 1;
+            report.unrecoverable_count = 0;
+            out.clear();
+            err.clear();
+            assert_eq!(
+                emit_quick_undelete_receipt(
+                    Ok(report.clone()),
+                    |line| out.push(line.to_owned()),
+                    |line| err.push(line.to_owned()),
+                ),
+                0
+            );
+            assert_eq!(out, [
+                "UNDELETE QUICK (X:): recoverable=1 partial=0 unrecoverable=0 (7 ms)",
+                r"  mft-X-42 | recoverable | 12 bytes | synthetic.txt | X:\Synthetic\synthetic.txt",
+            ]);
+            assert!(err.is_empty());
+
+            report.files.clear();
+            report.recoverable_count = 0;
+            out.clear();
+            assert_eq!(
+                emit_quick_undelete_receipt(
+                    Ok(report),
+                    |line| out.push(line.to_owned()),
+                    |line| err.push(line.to_owned()),
+                ),
+                0
+            );
+            assert_eq!(out, ["UNDELETE QUICK (X:): recoverable=0 partial=0 unrecoverable=0 (7 ms)"]);
+            assert!(err.is_empty());
+        }
     }
 
     #[test]
