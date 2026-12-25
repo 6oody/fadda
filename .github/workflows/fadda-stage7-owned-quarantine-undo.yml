@@ -1,0 +1,41 @@
+name: Exact stage7 owned one-file manual quarantine and Undo (private QA)
+on:
+  push:
+    branches:
+      - dot/fadda-stage7-owned-quarantine-undo-20261225
+permissions:
+  contents: read
+jobs:
+  exact-owned-quarantine-undo:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 130b9a5550c4ad5009d74eb629774e39a5ec1f21
+          path: candidate
+          persist-credentials: false
+      - name: Exact authorized official Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+      - name: Two exact owned quarantine selectors and safe image detach only
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: |
+          $script = (Resolve-Path -LiteralPath '../../gate/windows-fadda/scripts/qa_owned_quarantine_compat.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$parseErrors)
+          if (@($parseErrors).Count) { $parseErrors | ForEach-Object { Write-Output $_ }; throw 'QA source parse failed before fixture' }
+          Write-Output 'OWNED_QUARANTINE_QA_PARSE_0_ERRORS'
+          & $script
