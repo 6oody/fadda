@@ -1,0 +1,103 @@
+name: Stage15 optional Archive preview before independent destination (isolated UI QA)
+on:
+  push:
+    branches: [dot/fadda-stage15-archive-preview-first-20261226]
+    paths:
+      - '.github/workflows/fadda-stage15-archive-preview-first.yml'
+permissions:
+  contents: read
+jobs:
+  preview-first:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify exact product and isolated hosted source scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-stage15-archive-preview-first-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'fd9c1caee84822bc3d51f2dac71364a12c9773a8') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse HEAD~3).Trim() -cne '74ab2076e9b58da2c2070d4bdea26406b7111fd2') { throw 'Unexpected integrated base' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b242f1c5859a6ab86a27c887a23bb162337d2591') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'f0e09a0494d0e384322e344c7af76aa5b5b491ae') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne 'fbe541b35cff1545c850d18c8fff3ffef2f32ae4') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '14db25fcca592ec4160fd565a218fc30c34b34be') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected windows-fadda/Cargo.lock' }
+          $actual = @(git diff --name-only '74ab2076e9b58da2c2070d4bdea26406b7111fd2' HEAD | Sort-Object)
+          $expected = @('windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/fadda-stage15-archive-preview-first.yml') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected product scope' }
+          Write-Output 'EXACT_PREVIEW_FIRST_PINS=5'
+      - name: Use pinned official Rust
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Formatting (independent immutable checkout)
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting must be committed before acceptance' }
+      - name: Native UI all-target compile
+        id: compile
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI all-target compile failed' }
+      - name: Strict native UI Clippy
+        id: lint
+        continue-on-error: true
+        run: |
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict UI Clippy failed' }
+      - name: Compact scene, owned message-only synthetic host and exact boundary regressions
+        id: tests
+        run: |
+          $tests = @(
+            'layout::tests::archive_source_path_review_displays_only_observed_paths_and_limitations',
+            'win_d2d::tests::native_archive_preview_first_retires_moved_destination_hit_and_preserves_review_focus',
+            'layout::tests::compact_archive_explains_file_fidelity_before_create',
+            'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line',
+            'win_d2d::tests::native_pointer_frame_retires_resize_async_and_failed_publication',
+            'win_d2d::tests::native_pointer_sync_transfer_keyboard_bypass_retires_old_view',
+            'state::tests::archive_source_path_review_rejects_stale_request_and_never_approves_create'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $lines = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Output $_ }
+            $raw = $lines -join "`n"
+            if ($code -ne 0 -or $raw -notmatch 'running 1 test\b' -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+              $failed += $name
+              Write-Output "NAMED_TEST_FAILED $name"
+            } else {
+              Write-Output "NAMED_TEST_OK $name"
+            }
+          }
+          if ($failed.Count -ne 0) { throw "Exact tests failed: $($failed -join ', ')" }
+          Write-Output "NAMED_TESTS_VERIFIED=$($tests.Count)"
+          if ((git status --porcelain).Length -ne 0) { throw 'Checkout unexpectedly changed' }
+      - name: Require all independent gates
+        if: always()
+        env:
+          FMT_RESULT: ${{ steps.fmt.outcome }}
+          COMPILE_RESULT: ${{ steps.compile.outcome }}
+          LINT_RESULT: ${{ steps.lint.outcome }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          foreach ($result in @($env:FMT_RESULT, $env:COMPILE_RESULT, $env:LINT_RESULT, $env:TEST_RESULT)) {
+            if ($result -cne 'success') { throw "Gate not green: $result" }
+          }
+          Write-Output 'PREVIEW_FIRST_COMPACT_HEADLESS_POINTER_GATES=VERIFIED'
