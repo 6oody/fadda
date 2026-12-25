@@ -1,0 +1,21 @@
+name: Verify SQLite exact publisher admission
+on:
+  push:
+    branches:
+      - dot/fadda-sqlite-publisher-admission-20261225
+permissions:
+  contents: read
+jobs:
+  admission:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Exact approved publisher admission, no app execution
+        shell: pwsh
+        env:
+          EXPECTED_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./windows-fadda/scripts/sqlite_publisher_admission_ci.ps1 -RunnerEnvironment $env:EXPECTED_RUNNER_ENVIRONMENT
