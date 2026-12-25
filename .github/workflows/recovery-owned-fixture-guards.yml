@@ -1,0 +1,37 @@
+name: Fadda isolated owned recovery guard tests
+
+on:
+  push:
+    branches:
+      - dot/fadda-recovery-owned-fixture-guards-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  inert-recovery-guards:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run named inert descriptor and oracle tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'owned_context_guard',
+            'owned_image_identity_guard',
+            'predeclared_synthetic_hashes',
+            'recovery_output_oracle'
+          )
+          foreach ($name in $names) {
+            & pwsh -NoProfile -File scripts/test_recovery_owned_fixture_guard.ps1 -TestName $name 2>&1 | Tee-Object -Variable captured
+            if ($LASTEXITCODE -ne 0) { throw "Test failed: $name" }
+            $report = $captured | Out-String
+            if ($report -notmatch ('(?m)^PASS ' + [regex]::Escape($name) + ' assertions=[1-9][0-9]*\s*$')) {
+              throw "No nonzero named passing assertions: $name"
+            }
+          }
