@@ -965,9 +965,13 @@ pub fn build_scene(
 ) -> Scene {
     let scroll = state.current_scroll();
     let scene = build_scene_at_scroll(state, width, height, hovered, pressed, scroll);
-    if matches!(state.tab, ActiveTab::Home | ActiveTab::Overview) && scroll > scene.max_scroll {
-        // A scope change or resize can shrink the page. Render and hit-test from the
-        // same clamped geometry immediately, even when the animation timer is idle.
+    if matches!(
+        state.tab,
+        ActiveTab::Home | ActiveTab::Overview | ActiveTab::Cleaner
+    ) && scroll > scene.max_scroll
+    {
+        // A scope change, compact Cleaner grid or resize can shrink the page.
+        // Render and hit-test from the same clamped geometry immediately.
         build_scene_at_scroll(state, width, height, hovered, pressed, scene.max_scroll)
     } else {
         scene
@@ -2151,7 +2155,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         y,
         w,
         "تنظيف القرص",
-        "تحديد تلقائي لملفات الكاش والملفات المؤقتة الآمنة فقط — ملفاتك وبرامجك محمية",
+        "قرص واحد • راجع قبل الحجر",
         Some(("تحديث الأقراص", !state.drives_busy, UiAction::RefreshDrives)),
     );
 
@@ -2649,15 +2653,34 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             .as_ref()
             .filter(|i| !analyze_pending && i.file_candidates_recorded())
             .map(|i| i.visible_smart_findings().count());
-        let subbar = Rect::new(x, y, w, 46.0);
+        let safe_count = if !analyze_pending && state.summary.is_some() {
+            state.analyzed_items.len()
+        } else {
+            0
+        };
+        let largest_count = safe_count.max(smart_count.unwrap_or(0));
+        // Conservative fixed-label boxes: native 100% count fit was checked
+        // exhaustively through 9 (four columns) and 9999 (two columns).
+        // Keep the full count in a wider one-column fallback above that range.
+        let columns = if w >= 532.0 && largest_count <= 9 {
+            4
+        } else if largest_count <= 9999 {
+            2
+        } else {
+            1
+        };
+        let rows = CleanerSubTab::ALL.len().div_ceil(columns);
+        let subbar = Rect::new(x, y, w, 46.0 * rows as f32);
         b.card(subbar);
         let gap = 8.0;
-        let tabs = CleanerSubTab::ALL.len() as f32;
-        let btn_w = (w - 20.0 - gap * (tabs - 1.0)) / tabs;
+        let cols = columns as f32;
+        let btn_w = (w - 20.0 - gap * (cols - 1.0)) / cols;
         for (idx, sub) in CleanerSubTab::ALL.iter().enumerate() {
-            // RTL right-to-left placement
-            let bx = subbar.right() - 10.0 - (idx as f32 + 1.0) * btn_w - (idx as f32) * gap;
-            let brect = Rect::new(bx, subbar.y + 6.0, btn_w, 34.0);
+            // RTL row-major: right then left, followed by the next row.
+            let col = (idx % columns) as f32;
+            let row = (idx / columns) as f32;
+            let bx = subbar.right() - 10.0 - (col + 1.0) * btn_w - col * gap;
+            let brect = Rect::new(bx, subbar.y + 6.0 + row * 46.0, btn_w, 34.0);
             let active = state.cleaner_subtab == *sub;
             let lbl = match sub {
                 CleanerSubTab::Safe if !analyze_pending && state.summary.is_some() => {
@@ -2686,7 +2709,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
                 UiAction::SetCleanerSubTab(*sub),
             );
         }
-        y += 58.0;
+        y += subbar.h + 12.0;
     }
 
     if state.cleaner_subtab == CleanerSubTab::Duplicates {
@@ -2736,12 +2759,9 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             |s| s.estimated_bytes,
         );
         let title = if let Some(ref selection) = state.pending_clean {
-            format!("معاينة العناصر المختارة للحجر ({})", selection.paths.len())
+            format!("المختار للحجر ({})", selection.paths.len())
         } else {
-            format!(
-                "العناصر الآمنة ({}) — اختر ما تريد مراجعته",
-                state.analyzed_items.len()
-            )
+            format!("كل العناصر الآمنة ({})", state.analyzed_items.len())
         };
         b.text(
             title,
@@ -2755,8 +2775,19 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
         b.text(
+            "حجم منطقي",
+            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, 18.0),
+            10.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.text(
             format_bytes_human(total_safe),
-            Rect::new(list_rect.x + 18.0, list_rect.y, 110.0, 42.0),
+            Rect::new(list_rect.x + 18.0, list_rect.y + 18.0, 110.0, 24.0),
             13.0,
             TextWeight::Bold,
             p.accent,
@@ -3946,7 +3977,8 @@ fn build_cleaner_tree_panel(
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
         let drill_act = UiAction::DrillTreeNode(node.frn, node.name.clone());
-        if node.is_dir && b.is_hovered(&drill_act) {
+        let can_drill = node.is_dir && node.frn > 0;
+        if can_drill && b.is_hovered(&drill_act) {
             b.fill_rounded(
                 Rect::new(row_rect.x + 4.0, ry + 2.0, row_rect.w - 8.0, row_h - 4.0),
                 8.0,
@@ -3954,10 +3986,12 @@ fn build_cleaner_tree_panel(
             );
         }
 
-        // Rightmost folder/file badge
+        // Use a disclosure cue only where the existing row supports navigation.
         let icon_rect = Rect::new(row_rect.right() - 40.0, ry + 15.0, 24.0, 24.0);
         b.cmds.push(DrawCmd::Icon {
-            kind: if node.is_dir {
+            kind: if can_drill {
+                IconKind::ChevronLeft
+            } else if node.is_dir {
                 IconKind::Folder
             } else {
                 IconKind::Cleaner
@@ -4042,7 +4076,7 @@ fn build_cleaner_tree_panel(
             }
         }
 
-        if node.is_dir && node.frn > 0 {
+        if can_drill {
             let hit = Rect::new(mid_x, ry, row_rect.right() - mid_x, row_h);
             b.push_hit(hit, drill_act);
         }
@@ -4978,6 +5012,8 @@ const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ ال�
 
 const ARCHIVE_SOURCE_PREVIEW_LIMIT: &str =
     "المراجعة بتعرض مسارات ويندوز المسجلة فقط، مش قائمة الملفات اللي هتدخل النسخة ولا موافقة على النسخ.";
+const ARCHIVE_SOURCE_PREVIEW_AVAILABILITY: &str =
+    "معاينة اختيارية؛ وجود المجلدات وإمكانية القراءة مش متحقق منهم.";
 
 fn build_archive_source_review(
     b: &mut Builder<'_>,
@@ -4987,11 +5023,22 @@ fn build_archive_source_review(
     w: f32,
 ) -> f32 {
     let p = b.p;
-    let note = Rect::new(x, y, w, 62.0);
+    let note = Rect::new(x, y, w, 94.0);
     b.card(note);
     b.text(
         ARCHIVE_SOURCE_PREVIEW_LIMIT,
         Rect::new(x + 12.0, y + 7.0, w - 24.0, 48.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    b.text(
+        ARCHIVE_SOURCE_PREVIEW_AVAILABILITY,
+        Rect::new(x + 12.0, y + 55.0, w - 24.0, 32.0),
         12.0,
         TextWeight::Regular,
         p.muted,
@@ -5313,7 +5360,13 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             const FIDELITY_ROW_H: f32 = 32.0;
             const EMPTY_FOLDER_ROW_H: f32 = 22.0;
             let review_rows_h = FIDELITY_ROW_H + EMPTY_FOLDER_ROW_H;
-            let hero = Rect::new(x, y, w, 150.0 + review_rows_h);
+            let preview_started = state.archive_source_review_started();
+            let hero = Rect::new(
+                x,
+                y,
+                w,
+                (if preview_started { 100.0 } else { 150.0 }) + review_rows_h,
+            );
             b.card(hero);
             let right_line = |dy, h| Rect::new(x + 16.0, y + dy, w - 32.0, h);
             b.text(
@@ -5381,18 +5434,56 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 true,
             );
+            // When the optional preview is open, the destination and its unchanged
+            // action come after the source observations, not above an unseen reply.
+            // This changes presentation only; the preview is not an admission gate.
+            let (destination_label_rect, destination_path_rect, create_rect) = if preview_started {
+                y += hero.h + 12.0;
+                y = build_archive_source_review(b, state, x, y, w);
+                let destination = Rect::new(x, y, w, 100.0);
+                b.card(destination);
+                y += destination.h + 12.0;
+                (
+                    Rect::new(
+                        destination.x + 16.0,
+                        destination.y + 8.0,
+                        destination.w - 32.0,
+                        19.0,
+                    ),
+                    Rect::new(
+                        destination.x + 16.0,
+                        destination.y + 30.0,
+                        destination.w - 32.0,
+                        18.0,
+                    ),
+                    Rect::new(destination.x + 16.0, destination.y + 54.0, 160.0, 36.0),
+                )
+            } else {
+                y += hero.h + 12.0;
+                (
+                    Rect::new(
+                        hero.x + 192.0,
+                        hero.y + 98.0 + review_rows_h,
+                        hero.w - 208.0,
+                        19.0,
+                    ),
+                    Rect::new(
+                        hero.x + 192.0,
+                        hero.y + 120.0 + review_rows_h,
+                        hero.w - 208.0,
+                        18.0,
+                    ),
+                    Rect::new(hero.x + 16.0, hero.y + 100.0 + review_rows_h, 160.0, 36.0),
+                )
+            };
             b.text(
-                if candidate.is_some() && reviewed.is_none() {
-                    "مكان مقترح للنسخة"
-                } else {
-                    "مكان حفظ النسخة الجاية"
+                match (preview_started, candidate.is_some() && reviewed.is_none()) {
+                    (false, true) => "مكان مقترح للنسخة",
+                    (false, false) => "مكان حفظ النسخة الجاية",
+                    (true, true) => "مكان مقترح للنسخة التلقائية",
+                    (true, false) => "مكان حفظ النسخة التلقائية",
                 },
-                Rect::new(
-                    hero.x + 192.0,
-                    hero.y + 98.0 + review_rows_h,
-                    hero.w - 208.0,
-                    19.0,
-                ),
+                destination_label_rect,
                 12.0,
                 TextWeight::SemiBold,
                 p.ink,
@@ -5406,12 +5497,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     || "مفيش وجهة محددة".into(),
                     |(save_dir, _)| save_dir.to_string_lossy(),
                 ),
-                Rect::new(
-                    hero.x + 192.0,
-                    hero.y + 120.0 + review_rows_h,
-                    hero.w - 208.0,
-                    18.0,
-                ),
+                destination_path_rect,
                 12.0,
                 TextWeight::Regular,
                 p.ink,
@@ -5432,7 +5518,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
             };
             b.button(
-                Rect::new(hero.x + 16.0, hero.y + 100.0 + review_rows_h, 160.0, 36.0),
+                create_rect,
                 if state.transfer_busy {
                     "جارٍ العمل..."
                 } else if candidate.is_none() {
@@ -5447,11 +5533,6 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 !state.transfer_busy && candidate.is_some(),
                 create_action,
             );
-            y += hero.h + 12.0;
-            if state.archive_source_review_started() {
-                y = build_archive_source_review(b, state, x, y, w);
-            }
-
             let count = state.backups.len();
             let row_h = 74.0;
             let heading_h = if count == 0 { 108.0 } else { 130.0 };
@@ -6977,13 +7058,23 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 // if the row will be off-screen after the evidence card appears.
                 let opener = Rect::new(row_rect.x + 12.0, ry + 15.0, 58.0, 28.0);
                 b.recovery_preview_openers.push((file.id.clone(), opener));
+                let preview_open = !state.undelete_busy()
+                    && state.undelete_preview_id.as_deref() == Some(file.id.as_str());
                 b.button(
                     opener,
-                    "معاينة",
-                    p.ghost_bg,
-                    p.ghost_hover,
-                    p.accent,
-                    Some(p.border),
+                    if preview_open {
+                        "إغلاق"
+                    } else {
+                        "معاينة"
+                    },
+                    if preview_open { p.accent } else { p.ghost_bg },
+                    if preview_open {
+                        p.accent_hover
+                    } else {
+                        p.ghost_hover
+                    },
+                    if preview_open { Color::WHITE } else { p.accent },
+                    if preview_open { None } else { Some(p.border) },
                     true,
                     UiAction::ToggleUndeletePreview(file.id.clone()),
                 );
@@ -7329,7 +7420,7 @@ fn build_undelete_save_choices(
         if selected > 0 {
             "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة."
         } else {
-            "٤. حدّد ملفات عشان تقدر تحفظ"
+            "٤. المعاينة مش حفظ. حدّد المتاح."
         },
         Rect::new(guide_x, action.y, guide_w, action.h),
         12.0,
@@ -10568,82 +10659,172 @@ mod tests {
         };
         use std::sync::mpsc;
 
-        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
-        state.tab = ActiveTab::Transfer;
-        state.apply_drives(
-            vec![
-                crate::state::archive_test_drive("C"),
-                crate::state::archive_test_drive("G"),
-            ],
-            false,
-        );
-        let (tx, rx) = mpsc::channel();
-        let build = |state: &AppState| build_scene(state, 820.0, 600.0, None, None);
-        let text = |scene: &Scene, expected: &str, direction: bool| {
+        // All strings are fabricated, not queried or opened. Keep nested
+        // components short even in maximum-length lexical path fixtures.
+        fn synthetic_path(letter: char, units: usize) -> String {
+            let mut path = format!("{letter}:\\مستندات\\");
+            let mut remaining = units - path.encode_utf16().count();
+            while remaining > 128 {
+                path.push_str(&"x".repeat(127));
+                path.push('\\');
+                remaining -= 128;
+            }
+            path.push_str(&"x".repeat(remaining));
+            assert_eq!(path.encode_utf16().count(), units);
+            path
+        }
+
+        fn text(scene: &Scene, expected: &str, rtl: bool) -> Option<Rect> {
             scene.cmds.iter().find_map(|cmd| match cmd {
                 DrawCmd::Text {
-                    text, rect, rtl, ..
-                } if text == expected && *rtl == direction => Some(*rect),
+                    text,
+                    rect,
+                    rtl: direction,
+                    ..
+                } if text == expected && *direction == rtl => Some(*rect),
                 _ => None,
             })
-        };
-        const FIRST: &str = r"D:\Synthetic\مستندات";
-        const THIRD: &str = r"E:\Synthetic\صور";
+        }
+
+        fn button(scene: &Scene, label: &str) -> Rect {
+            let r = text(scene, label, true).expect("exact button label");
+            Rect::new(r.x - 8.0, r.y, r.w + 16.0, r.h)
+        }
+
+        fn assert_finite(rect: Rect) {
+            assert!([rect.x, rect.y, rect.w, rect.h]
+                .into_iter()
+                .all(f32::is_finite));
+            assert!(rect.w > 0.0 && rect.h > 0.0);
+        }
+
         let review = UiAction::ReviewArchiveSourcePaths;
-        let initial = build(&state);
-        assert!(initial.keyboard_target(&review).is_some());
-        assert!(initial.hits.iter().any(|hit| hit.action == review));
-        assert!(text(&initial, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
+        let confirm = UiAction::ConfirmArchiveTarget("G".into());
+        let create = UiAction::CreatePersonalBackup("G".into());
+        let unresolved =
+            ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed);
+        let mut cases = Vec::new();
+        for units in [18, 127, 255, 1024, 4096, 32_767] {
+            cases.push([
+                ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path('D', units)),
+                unresolved.clone(),
+                ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path('E', 18)),
+            ]);
+        }
+        cases.push(std::array::from_fn(|_| unresolved.clone()));
+        cases.push(['D', 'E', 'F'].map(|letter| {
+            ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path(letter, 32_767))
+        }));
 
-        state.request_archive_source_paths(&tx);
-        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
-            panic!("expected only preview request");
-        };
-        let pending = build(&state);
-        assert!(text(&pending, "جار تحديد المسارات...", true).is_some());
-        assert!(!pending.hits.iter().any(|hit| hit.action == review));
-        assert!(pending.keyboard_target(&review).is_none());
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            let build = |state: &AppState| build_scene(state, width, height, None, None);
+            for rows in &cases {
+                let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+                state.tab = ActiveTab::Transfer;
+                state.apply_drives(
+                    vec![
+                        crate::state::archive_test_drive("C"),
+                        crate::state::archive_test_drive("G"),
+                    ],
+                    false,
+                );
+                let (tx, rx) = mpsc::channel();
+                let initial = build(&state);
+                assert_eq!(
+                    button(&initial, "اعتمد قرص الحفظ"),
+                    Rect::new(44.0, 302.0, 160.0, 36.0)
+                );
+                assert!(initial.hits.iter().any(|hit| hit.action == confirm));
+                assert!(initial.keyboard_target(&review).is_some());
+                assert!(initial.hits.iter().any(|hit| hit.action == review));
+                assert!(text(&initial, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
 
-        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
-            request_id,
-            rows: [
-                ArchiveSourcePathObservation::ResolvedPathOnly(FIRST.into()),
-                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
-                ArchiveSourcePathObservation::ResolvedPathOnly(THIRD.into()),
-            ],
-        });
-        let received = build(&state);
-        let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
-        let first_label = text(&received, ARCHIVE_SOURCE_LABELS[0], true).unwrap();
-        let first = text(&received, FIRST, false).unwrap();
-        let second_label = text(&received, ARCHIVE_SOURCE_LABELS[1], true).unwrap();
-        let unresolved = text(&received, "تعذّر تحديد المسار.", true).unwrap();
-        let third_label = text(&received, ARCHIVE_SOURCE_LABELS[2], true).unwrap();
-        let third = text(&received, THIRD, false).unwrap();
-        assert!(disclaimer.bottom() <= first_label.y);
-        assert!(first_label.bottom() <= first.y && first.bottom() <= second_label.y);
-        assert!(second_label.bottom() <= unresolved.y && unresolved.bottom() <= third_label.y);
-        assert!(third_label.bottom() <= third.y);
-        assert!(text(&received, "المسار معروف فقط؛ الملفات ما اتحصرتش.", true).is_some());
-        assert!(received
-            .hits
-            .iter()
-            .any(|hit| hit.action == UiAction::ConfirmArchiveTarget("G".into())));
-        assert!(!received
-            .hits
-            .iter()
-            .any(|hit| matches!(hit.action, UiAction::CreatePersonalBackup(_))));
-        state.confirm_archive_destination("G");
-        let confirmed = build(&state);
-        assert!(confirmed
-            .hits
-            .iter()
-            .any(|hit| hit.action == UiAction::CreatePersonalBackup("G".into())));
-        assert!(confirmed
-            .keyboard_target(&UiAction::CreatePersonalBackup("G".into()))
-            .is_none());
-        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
-        assert!(text(&build(&state), FIRST, false).is_none());
+                state.request_archive_source_paths(&tx);
+                let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
+                    panic!("expected only preview request");
+                };
+                let pending = build(&state);
+                let pending_status = text(&pending, "جار تحديد المسارات...", true).unwrap();
+                assert!(pending_status.bottom() <= button(&pending, "اعتمد قرص الحفظ").y);
+                assert!(text(&pending, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).is_some());
+                assert!(!pending.hits.iter().any(|hit| hit.action == review));
+                assert!(pending.keyboard_target(&review).is_none());
+
+                state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+                    request_id,
+                    rows: (*rows).clone(),
+                });
+                let received = build(&state);
+                let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
+                let availability =
+                    text(&received, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).unwrap();
+                assert!(disclaimer.bottom() <= availability.y);
+                let mut previous_bottom = availability.bottom();
+                for (label, observation) in ARCHIVE_SOURCE_LABELS.into_iter().zip(rows) {
+                    let role = text(&received, label, true).expect("canonical folder label");
+                    assert_finite(role);
+                    assert!(previous_bottom <= role.y);
+                    let status = received
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                rtl: true,
+                                ..
+                            } if text == observation.status_ar() && rect.y >= role.bottom() => {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("exact path-only or unresolved status");
+                    assert_finite(status);
+                    previous_bottom = status.bottom();
+                    if let Some(path) = observation.display_path() {
+                        let path_rect =
+                            text(&received, path, false).expect("exact LTR observation");
+                        assert_finite(path_rect);
+                        assert!(previous_bottom <= path_rect.y);
+                        previous_bottom = path_rect.bottom();
+                    }
+                }
+                let destination = text(&received, "مكان مقترح للنسخة التلقائية", true).unwrap();
+                let confirm_rect = button(&received, "اعتمد قرص الحفظ");
+                assert_finite(destination);
+                assert!(previous_bottom <= destination.y && destination.bottom() <= confirm_rect.y);
+                assert!(received.max_scroll.is_finite());
+                assert!(!received.hits.iter().any(|hit| hit.action == create));
+                assert!(received.keyboard_target(&confirm).is_none());
+
+                // The destination is scroll-reachable even after a very long
+                // preview. This is numerical scene reachability, not glyph metrics.
+                let scroll = (confirm_rect.bottom() + 8.0 - received.content_viewport.bottom())
+                    .clamp(0.0, received.max_scroll);
+                state.set_current_scroll(scroll);
+                let scrolled = build(&state);
+                let current = button(&scrolled, "اعتمد قرص الحفظ");
+                assert_eq!(scrolled.content_viewport.intersect(current), Some(current));
+                assert_eq!(
+                    scrolled.hit_test(current.x + current.w * 0.5, current.y + current.h * 0.5),
+                    Some(&confirm)
+                );
+                state.confirm_archive_destination("G");
+                let confirmed = build(&state);
+                let current = button(&confirmed, "إنشاء نسخة ملفات فقط");
+                assert_eq!(confirmed.content_viewport.intersect(current), Some(current));
+                assert_eq!(
+                    confirmed.hit_test(current.x + current.w * 0.5, current.y + current.h * 0.5),
+                    Some(&create)
+                );
+                assert!(confirmed.keyboard_target(&create).is_none());
+                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+                state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::LanTransfer);
+                assert!(!state.archive_source_review_started());
+                assert!(text(&build(&state), ARCHIVE_SOURCE_PREVIEW_LIMIT, true).is_none());
+            }
+        }
     }
 
     #[test]
@@ -11282,6 +11463,142 @@ mod tests {
     }
 
     #[test]
+    fn cleaner_safe_totals_label_all_vs_selected_logical_not_measured() {
+        use crate::state::CleanupSelection;
+        use fadda_core::{
+            drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FileCandidateCoverage,
+            VerdictTier,
+        };
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.drives = vec![NativeDriveInfo {
+            letter: "G".into(),
+            label: "Synthetic".into(),
+            drive_type: "SSD".into(),
+            filesystem: "NTFS".into(),
+            total_bytes: 65_536,
+            used_bytes: 32_768,
+            free_bytes: 32_768,
+            is_system_drive: false,
+        }];
+        state.drives_loaded = true;
+        state.drives_busy = false;
+        state.cleaner_drive = "G".into();
+
+        let has = |scene: &Scene, needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == needle))
+        };
+        for width in [640.0, 820.0] {
+            let idle = build_scene(&state, width, 720.0, None, None);
+            assert!(has(&idle, "قرص واحد • راجع قبل الحجر"));
+            assert!(!idle.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text.contains("ملفاتك وبرامجك محمية")
+            )));
+            assert!(!has(&idle, "حجم منطقي"));
+        }
+
+        state.analyzed_items = (0..3)
+            .map(|i| AnalyzedItem {
+                path: PathBuf::from(format!("synthetic-review-{i}")),
+                size_bytes: 8192,
+                file_count: 1,
+                tier: VerdictTier::Safe,
+                rule_id: None,
+                owner_app: None,
+                reason_ar: "synthetic review".into(),
+                reason_en: "synthetic review".into(),
+                ai: None,
+                netref: Default::default(),
+                selected: false,
+            })
+            .collect();
+        state.completed_clean_scan = Some(73);
+        state.summary = Some(crate::UiSummary::from_items(
+            &state.analyzed_items,
+            11,
+            true,
+            None,
+            None,
+            None,
+        ));
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RequiresFullAnalysis,
+            ..Default::default()
+        });
+        let chosen = state.analyzed_items[0].path.clone();
+        state.selected_safe_paths.insert(chosen.clone());
+        let selection = CleanupSelection {
+            scan_id: 73,
+            drive: "G".into(),
+            paths: vec![chosen.clone()],
+            estimated_bytes: 8192,
+        };
+
+        let check_cell = |scene: &Scene, title: &str, amount: String| {
+            let title_rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == title => Some(*rect),
+                    _ => None,
+                })
+                .expect("explicit scope title");
+            let label = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        ..
+                    } if text == "حجم منطقي" => Some(*rect),
+                    _ => None,
+                })
+                .expect("logical-size qualifier");
+            assert_eq!(
+                label,
+                Rect::new(title_rect.x - 122.0, title_rect.y, 110.0, 18.0)
+            );
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                    if text == &amount
+                        && *rect == Rect::new(label.x, label.bottom(), 110.0, 24.0)
+            )));
+            assert_eq!(title_rect.h, 42.0);
+        };
+
+        for width in [640.0, 820.0] {
+            state.pending_clean = None;
+            let all = build_scene(&state, width, 720.0, None, None);
+            assert!(has(&all, "ترشيحات الملفات مش متاحة"));
+            check_cell(&all, "كل العناصر الآمنة (3)", format_bytes_human(24_576));
+            assert!(!has(&all, "المختار للحجر (1)"));
+            assert_eq!(state.selected_safe_paths.len(), 1);
+            assert_eq!(state.analyzed_items.len(), 3);
+
+            state.pending_clean = Some(selection.clone());
+            let selected = build_scene(&state, width, 720.0, None, None);
+            check_cell(&selected, "المختار للحجر (1)", format_bytes_human(8192));
+            assert!(!has(&selected, "كل العناصر الآمنة (3)"));
+            assert!(has(&selected, "يشمل محتويات المجلد. مش مساحة مضمونة."));
+            assert_eq!(state.pending_clean.as_ref(), Some(&selection));
+            assert!(state.selected_safe_paths.contains(&chosen));
+            assert_eq!(state.selected_safe_paths.len(), 1);
+        }
+    }
+
+    #[test]
     fn compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls() {
         use crate::state::CleanupSelection;
 
@@ -11513,6 +11830,92 @@ mod tests {
                 } else {
                     assert!(fills.is_empty());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_tree_disclosure_cue_matches_existing_drill_hit() {
+        use fadda_core::TreeNodeSummary;
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tree_nodes = [
+            ("fixture-folder", 10, true),
+            ("fixture-file", 11, false),
+            ("fixture-observed-folder", 0, true),
+        ]
+        .into_iter()
+        .map(|(name, frn, is_dir)| TreeNodeSummary {
+            frn,
+            parent_frn: 5,
+            name: name.into(),
+            full_path: PathBuf::from(name),
+            size_bytes: 8192,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir,
+            mtime_secs: 0,
+        })
+        .collect();
+        state.tree_tracked_count = Some(3);
+        let drill = UiAction::DrillTreeNode(10, "fixture-folder".into());
+        let unavailable = UiAction::DrillTreeNode(0, "fixture-observed-folder".into());
+        for (w, first_y) in [(352.0, 126.0), (532.0, 108.0)] {
+            let p = Palette::for_theme(state.theme);
+            for hovered in [None, Some(&drill), Some(&unavailable)] {
+                let mut b = Builder::new(p, hovered, None);
+                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+                for (index, kind) in [IconKind::ChevronLeft, IconKind::Cleaner, IconKind::Folder]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let row_y = first_y + index as f32 * 54.0;
+                    let rect = Rect::new(w - 42.0, row_y + 15.0, 24.0, 24.0);
+                    let icons: Vec<_> = b
+                        .cmds
+                        .iter()
+                        .filter_map(|cmd| match cmd {
+                            DrawCmd::Icon {
+                                kind, rect: actual, ..
+                            } if *actual == rect => Some(*kind),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(icons, vec![kind]);
+                    let quarantine =
+                        UiAction::QuarantineTreePath(state.tree_nodes[index].full_path.clone());
+                    assert_eq!(
+                        b.hits
+                            .iter()
+                            .find(|hit| hit.action == quarantine)
+                            .map(|hit| hit.rect),
+                        Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
+                    );
+                }
+
+                // Only the valid folder has the existing drill region.
+                let drill_hits: Vec<_> = b
+                    .hits
+                    .iter()
+                    .filter(|hit| matches!(hit.action, UiAction::DrillTreeNode(..)))
+                    .map(|hit| (&hit.action, hit.rect))
+                    .collect();
+                assert_eq!(
+                    drill_hits,
+                    vec![(&drill, Rect::new(190.0, first_y, w - 192.0, 54.0))]
+                );
+                let hover_rect = Rect::new(6.0, first_y + 2.0, w - 12.0, 50.0);
+                let invalid_hover_rect = Rect::new(6.0, first_y + 110.0, w - 12.0, 50.0);
+                let painted = |rect| {
+                    b.cmds.iter().any(|cmd| {
+                        matches!(
+                            cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
+                                if *actual == rect && *color == p.card_alt
+                        )
+                    })
+                };
+                assert_eq!(painted(hover_rect), hovered == Some(&drill));
+                assert!(!painted(invalid_hover_rect));
             }
         }
     }
@@ -12824,6 +13227,341 @@ mod tests {
         println!("LOCAL_RETENTION_SCENE three_viewports=true exact_ordinal_path_geometry_and_reveal=true repeat_and_stale_keys_refused=true only_local_dispatch=true busy_confirm_other_subtab_refused=true independent_smart_safe_unchanged=true navigation_retires_intent_not_report=true no_worker_picker_or_live_render=true");
     }
 
+    fn cleaner_count_grid_fixture(safe_count: usize, smart_count: usize) -> AppState {
+        // Bounded synthetic metadata only; no actual files, folders, scans or workers.
+        assert!(safe_count <= 10000 && smart_count <= 10000);
+        let mut state = AppState::demo_preview(r"G:\Fixture".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        let seed = state.analyzed_items[0].clone();
+        state.analyzed_items = (0..safe_count)
+            .map(|i| fadda_core::AnalyzedItem {
+                path: PathBuf::from(format!(r"C:\Fixture\grid-safe-{i}")),
+                ..seed.clone()
+            })
+            .collect();
+        state.summary = Some(crate::UiSummary::from_items(
+            &state.analyzed_items,
+            1,
+            false,
+            None,
+            None,
+            None,
+        ));
+        state.completed_clean_scan = Some(17);
+        state.selected_safe_paths.clear();
+        state.inventory = Some(fadda_core::DriveInventoryReport {
+            drive_letter: state.cleaner_drive.clone(),
+            file_candidate_coverage: fadda_core::FileCandidateCoverage::RecordedBounded {
+                retained: smart_count,
+            },
+            smart_findings: (0..smart_count)
+                .map(|i| {
+                    smart_layout_finding(
+                        &format!("grid-smart-{i}"),
+                        SmartFileCategory::ObservationOnly,
+                        1,
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        });
+        state
+    }
+
+    fn cleaner_count_grid_rects(
+        scene: &Scene,
+        state: &AppState,
+        safe_count: usize,
+        smart_count: usize,
+    ) -> Vec<Rect> {
+        let palette = Palette::for_theme(state.theme);
+        CleanerSubTab::ALL
+            .iter()
+            .map(|sub| {
+                let label = match sub {
+                    CleanerSubTab::Safe => format!("{} ({safe_count})", sub.label_ar()),
+                    CleanerSubTab::Smart => format!("{} ({smart_count})", sub.label_ar()),
+                    _ => sub.label_ar().to_owned(),
+                };
+                let active = state.cleaner_subtab == *sub;
+                let matches: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            size,
+                            weight: TextWeight::SemiBold,
+                            rtl: true,
+                            align: TextAlign::Center,
+                            valign: VAlign::Center,
+                            wrap: false,
+                            color,
+                        } if *text == label && *size == 13.0 && rect.h == 34.0 => {
+                            Some((*rect, *color))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(matches.len(), 1, "exact current fixed label: {label}");
+                let (label_rect, ink) = matches[0];
+                assert_eq!(ink, if active { Color::WHITE } else { palette.ink });
+                let button = Rect::new(
+                    label_rect.x - 8.0,
+                    label_rect.y,
+                    label_rect.w + 16.0,
+                    label_rect.h,
+                );
+                let fills: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::FillRoundedRect {
+                            rect,
+                            radius,
+                            color,
+                        } if *rect == button && *radius == 9.0 => Some(*color),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    fills,
+                    [if active {
+                        palette.accent_fill
+                    } else {
+                        palette.ghost_bg
+                    }]
+                );
+                let key = scene.keyboard_target(&UiAction::SetCleanerSubTab(*sub));
+                if matches!(*sub, CleanerSubTab::Safe | CleanerSubTab::Duplicates) {
+                    assert_eq!(key.unwrap().rect, button);
+                } else {
+                    assert!(key.is_none(), "Smart/Tree remain pointer-only");
+                }
+                button
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cleaner_count_grid_actual_fixed_label_geometry_rtl_order_and_caps() {
+        let mut cases = 0;
+        for (safe, smart, compact_columns, normal_columns) in [
+            (0, 0, 2, 4),
+            (4, 4, 2, 4),
+            (9, 9, 2, 4),
+            (10, 0, 2, 2),
+            (0, 10, 2, 2),
+            (9999, 0, 2, 2),
+            (0, 9999, 2, 2),
+            (10000, 0, 1, 1),
+            (0, 10000, 1, 1),
+        ] {
+            let mut state = cleaner_count_grid_fixture(safe, smart);
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for width in [640.0_f32, 819.0, 820.0, 1060.0] {
+                    let (columns, min_label_width) = if width < 820.0 {
+                        (
+                            compact_columns,
+                            if compact_columns == 1 { 316.0 } else { 146.0 },
+                        )
+                    } else {
+                        (
+                            normal_columns,
+                            match normal_columns {
+                                4 => 106.0,
+                                2 => 146.0,
+                                _ => 316.0,
+                            },
+                        )
+                    };
+                    let rows = 4 / columns;
+                    let vp_w = width - SIDEBAR_WIDTH;
+                    let w = (vp_w - CONTENT_PAD_X * 2.0).clamp(320.0, CONTENT_MAX_WIDTH);
+                    let x = ((vp_w - w) * 0.5).max(CONTENT_PAD_X);
+                    let btn_w = (w - 20.0 - 8.0 * (columns as f32 - 1.0)) / columns as f32;
+                    assert!(btn_w - 16.0 >= min_label_width);
+                    for sub in CleanerSubTab::ALL {
+                        state.cleaner_subtab = sub;
+                        state.set_current_scroll(0.0);
+                        let top = build_scene(&state, width, 460.0, None, None);
+                        let rects = cleaner_count_grid_rects(&top, &state, safe, smart);
+                        let panel = Rect::new(x, rects[0].y - 6.0, w, 46.0 * rows as f32);
+                        assert!(top.cmds.iter().any(|cmd| matches!(
+                            cmd,
+                            DrawCmd::FillRoundedRect { rect, radius, .. }
+                                if *rect == panel && *radius == 12.0
+                        )));
+                        for (i, rect) in rects.iter().enumerate() {
+                            let col = (i % columns) as f32;
+                            let row = (i / columns) as f32;
+                            assert_eq!(
+                                *rect,
+                                Rect::new(
+                                    panel.right() - 10.0 - (col + 1.0) * btn_w - col * 8.0,
+                                    panel.y + 6.0 + row * 46.0,
+                                    btn_w,
+                                    34.0,
+                                )
+                            );
+                            assert_eq!(panel.intersect(*rect), Some(*rect));
+                            assert!(rects
+                                .iter()
+                                .take(i)
+                                .all(|prior| prior.intersect(*rect).is_none()));
+                            if columns == 4 {
+                                // Exact existing one-row formula, not a redesigned normal strip.
+                                let old_w = (w - 20.0 - 8.0 * 3.0) / 4.0;
+                                let old_x = panel.right()
+                                    - 10.0
+                                    - (i as f32 + 1.0) * old_w
+                                    - i as f32 * 8.0;
+                                assert_eq!(*rect, Rect::new(old_x, panel.y + 6.0, old_w, 34.0));
+                            }
+                        }
+                        let offset = (panel.bottom() + 8.0 - top.content_viewport.bottom())
+                            .clamp(0.0, top.max_scroll);
+                        state.set_current_scroll(offset);
+                        let shown = build_scene(&state, width, 460.0, None, None);
+                        let visible = cleaner_count_grid_rects(&shown, &state, safe, smart);
+                        assert_eq!(
+                            shown.content_viewport.intersect(Rect::new(
+                                panel.x,
+                                panel.y - offset,
+                                panel.w,
+                                panel.h,
+                            )),
+                            Some(Rect::new(panel.x, panel.y - offset, panel.w, panel.h))
+                        );
+                        let order: Vec<_> = shown
+                            .keyboard_targets
+                            .iter()
+                            .filter_map(|target| match target.action {
+                                UiAction::SetCleanerSubTab(tab) => Some(tab),
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(order, [CleanerSubTab::Safe, CleanerSubTab::Duplicates]);
+                        for (i, rect) in visible.iter().enumerate() {
+                            let action = UiAction::SetCleanerSubTab(CleanerSubTab::ALL[i]);
+                            assert_eq!(shown.content_viewport.intersect(*rect), Some(*rect));
+                            let hit = shown.hits.iter().find(|h| h.action == action).unwrap();
+                            assert_eq!(hit.rect, *rect);
+                            assert_eq!(
+                                shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+                                Some(&action)
+                            );
+                            let expected_key = if matches!(
+                                CleanerSubTab::ALL[i],
+                                CleanerSubTab::Safe | CleanerSubTab::Duplicates
+                            ) {
+                                Some(action.clone())
+                            } else {
+                                None
+                            };
+                            assert_eq!(shown.keyboard_activation(&action, false), expected_key);
+                            assert_eq!(shown.keyboard_activation(&action, true), None);
+                        }
+                        if sub == CleanerSubTab::Safe {
+                            let count = shown
+                                .keyboard_targets
+                                .iter()
+                                .filter(|h| matches!(h.action, UiAction::ToggleSafeItem(_)))
+                                .count();
+                            assert_eq!(count, safe.min(40));
+                            assert_eq!(
+                                shown.keyboard_target(&UiAction::SafePageNext).is_some(),
+                                safe > 40
+                            );
+                            assert!(shown
+                                .keyboard_target(&UiAction::RequestConfirmClean)
+                                .is_none());
+                        }
+                        if sub == CleanerSubTab::Smart {
+                            let count = shown
+                                .cmds
+                                .iter()
+                                .filter(|c| matches!(c, DrawCmd::Text { text, .. } if text.starts_with("grid-smart-")))
+                                .count();
+                            assert_eq!(count, smart.min(150));
+                            assert!(!shown.hits.iter().any(|h| smart_layout_action(&h.action)));
+                            assert!(!shown
+                                .keyboard_targets
+                                .iter()
+                                .any(|h| smart_layout_action(&h.action)));
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 288);
+        println!(
+            "CLEANER_FIXED_GRID_SCENES cases={cases} actual_fixed_labels_rtl_order_hits_caps=true"
+        );
+    }
+
+    #[test]
+    fn cleaner_count_grid_reflow_shifts_only_downstream_and_clamps_collapsed_scroll() {
+        let mut four = cleaner_count_grid_fixture(9, 0);
+        let mut two = cleaner_count_grid_fixture(10, 0);
+        let mut one = cleaner_count_grid_fixture(10000, 0);
+        for state in [&mut four, &mut two, &mut one] {
+            state.cleaner_subtab = CleanerSubTab::Duplicates;
+        }
+        let a = build_scene(&four, 820.0, 3000.0, None, None);
+        let b = build_scene(&two, 820.0, 3000.0, None, None);
+        let c = build_scene(&one, 820.0, 3000.0, None, None);
+        let strip_y = cleaner_count_grid_rects(&a, &four, 9, 0)[0].y - 6.0;
+        let above = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .filter(|h| h.rect.bottom() <= strip_y)
+                .map(|h| (h.action.clone(), h.rect))
+                .collect::<Vec<_>>()
+        };
+        let above_four = above(&a);
+        assert!(!above_four.is_empty());
+        assert_eq!(above_four, above(&b));
+        assert_eq!(above_four, above(&c));
+        assert_eq!(b.content_height - a.content_height, 46.0);
+        assert_eq!(c.content_height - a.content_height, 138.0);
+        let picker = UiAction::PickDuplicateFiles;
+        let base = a.keyboard_target(&picker).unwrap().rect;
+        for (scene, delta) in [(&b, 46.0), (&c, 138.0)] {
+            let moved = scene.keyboard_target(&picker).unwrap().rect;
+            assert_eq!(moved, Rect::new(base.x, base.y + delta, base.w, base.h));
+            assert_eq!(
+                scene.hit_test(moved.x + moved.w * 0.5, moved.y + moved.h * 0.5),
+                Some(&picker)
+            );
+        }
+
+        // A count collapse on the same viewport must use current clamped
+        // geometry before pointer/focus review, not the previous tall extent.
+        let tall = build_scene(&one, 820.0, 460.0, None, None);
+        let stale = tall.max_scroll;
+        four.set_current_scroll(stale);
+        let raw = build_scene_at_scroll(&four, 820.0, 460.0, None, None, stale);
+        assert!(stale > raw.max_scroll);
+        let clamped = build_scene(&four, 820.0, 460.0, None, None);
+        let canonical = build_scene_at_scroll(&four, 820.0, 460.0, None, None, raw.max_scroll);
+        assert_eq!(clamped.scroll_offset, raw.max_scroll);
+        assert_eq!(format!("{clamped:?}"), format!("{canonical:?}"));
+        // Pure layout does not mutate the host's actual scroll state.
+        assert_eq!(four.current_scroll(), stale);
+        for valid in [0.0, raw.max_scroll * 0.5, raw.max_scroll] {
+            four.set_current_scroll(valid);
+            let same = build_scene(&four, 820.0, 460.0, None, None);
+            let direct = build_scene_at_scroll(&four, 820.0, 460.0, None, None, valid);
+            assert_eq!(format!("{same:?}"), format!("{direct:?}"));
+        }
+        println!("CLEANER_FIXED_GRID_DOWNSTREAM deltas=46,138 normal_valid_scroll_exact=true stale_clamped_exact=true");
+    }
+
     fn smart_layout_finding(
         id: &str,
         category: SmartFileCategory,
@@ -13583,6 +14321,109 @@ mod tests {
     }
 
     #[test]
+    fn recovery_unselected_guide_distinguishes_preview_from_saved_copy() {
+        const GUIDE: &str = "٤. المعاينة مش حفظ. حدّد المتاح.";
+        const SELECTED: &str = "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة.";
+        let label_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let has_save = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::RunUndeleteRecover)
+        };
+        for (width, height) in [(640.0, 460.0), (1060.0, 920.0)] {
+            let build = |state: &AppState| build_scene(state, width, height, None, None);
+            let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+            state.tab = ActiveTab::Undelete;
+            state.undelete_source_drive = "C".into();
+            state.undelete_dest_dir = r"G:\Recovered".into();
+            state.undelete_status = None;
+            state.selected_undelete_ids.clear();
+            state.undelete_preview_id = None;
+            let report = state.undelete_report.as_ref().unwrap().clone();
+            let id = report.files[0].id.clone();
+            for preview in [false, true] {
+                state.set_current_scroll(0.0);
+                state.undelete_preview_id = preview.then(|| id.clone());
+                let review = build(&state);
+                assert!(!has_save(&review));
+                assert!(label_rect(&review, SELECTED).is_none());
+                assert_eq!(label_rect(&review, "معاينة دليل الفحص").is_some(), preview);
+                let guide = label_rect(&review, GUIDE).expect("unselected result guide");
+                assert_eq!(guide.h, 34.0);
+                state.set_current_scroll(
+                    (guide.bottom() + 8.0 - review.height).clamp(0.0, review.max_scroll),
+                );
+                let shown = build(&state);
+                let guide = label_rect(&shown, GUIDE).unwrap();
+                assert_eq!(shown.content_viewport.intersect(guide), Some(guide));
+                assert!(!has_save(&shown));
+            }
+
+            state.set_current_scroll(0.0);
+            state.undelete_preview_id = None;
+            state.selected_undelete_ids.insert(id);
+            let selected = build(&state);
+            assert!(label_rect(&selected, GUIDE).is_none());
+            let notice = label_rect(&selected, SELECTED).expect("existing selected warning");
+            state.set_current_scroll(
+                (notice.bottom() + 8.0 - selected.height).clamp(0.0, selected.max_scroll),
+            );
+            assert!(has_save(&build(&state)));
+            state.set_current_scroll(0.0);
+            state.undelete_activity = Some(UndeleteActivity::Save {
+                destination: r"G:\Recovered".into(),
+            });
+            let pending = build(&state);
+            assert!(label_rect(&pending, "طلب حفظ الملفات المختارة قيد المعالجة").is_some());
+            assert!(!has_save(&pending));
+
+            state.undelete_activity = None;
+            state.selected_undelete_ids.clear();
+            state.undelete_report = Some(fadda_undelete::UndeleteScanReport {
+                files: Vec::new(),
+                recoverable_count: 0,
+                partial_count: 0,
+                unrecoverable_count: 1,
+                ..report
+            });
+            let metadata = build(&state);
+            assert!(label_rect(&metadata, GUIDE).is_some());
+            assert!(label_rect(&metadata, "حسب التقرير: 1 نتيجة غير متاحة للحفظ").is_some());
+            assert!(!has_save(&metadata));
+
+            state.undelete_report = None;
+            state.undelete_activity = Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            });
+            let scanning = build(&state);
+            assert!(label_rect(&scanning, GUIDE).is_none());
+            assert!(label_rect(&scanning, "طلب فحص القرص للقراءة فقط قيد المعالجة").is_some());
+            assert!(!has_save(&scanning));
+
+            state.undelete_activity = None;
+            state.undelete_status = Some(StatusBanner {
+                tone: StatusTone::Error,
+                text: "الفحص وقف قبل ما يخلّص.".into(),
+            });
+            let failed = build(&state);
+            assert!(label_rect(&failed, GUIDE).is_none());
+            assert!(label_rect(&failed, "نتائج الفحص مش متاحة للعرض.").is_some());
+            assert!(!has_save(&failed));
+        }
+    }
+
+    #[test]
     fn recovery_idle_help_suggests_recycle_bin_or_prior_copy_without_action() {
         const HELP: &str = "هل الملف لسه في سلة المحذوفات أو نسخة سابقة؟ راجعهم الأول.";
         const PROMPT: &str = "اختار قرص واضغط «فحص سريع» لعرض النتائج.";
@@ -14214,6 +15055,139 @@ mod tests {
             assert_eq!(save.is_some(), can_save);
             if let Some(save) = save {
                 assert!(save.rect.intersect(shortcut).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_preview_opener_marks_the_open_id_independently_of_selection() {
+        const A: &str = "same-name-a";
+        const B: &str = "same-name-b";
+        let check_opener = |scene: &Scene, id: &str, open: bool, palette: Palette| {
+            let opener = scene
+                .recovery_preview_opener(id)
+                .expect("existing preview opener");
+            assert_eq!((opener.w, opener.h), (58.0, 28.0));
+            let label = if open { "إغلاق" } else { "معاينة" };
+            let fill = if open {
+                palette.accent
+            } else {
+                palette.ghost_bg
+            };
+            let fg = if open { Color::WHITE } else { palette.accent };
+            let text_box = Rect::new(opener.x + 8.0, opener.y, 42.0, 28.0);
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::Text { text, rect, color, rtl: true, .. }
+                    if text == label && *rect == text_box && *color == fg
+            )));
+            assert!(scene.cmds.iter().any(|cmd| matches!(
+                cmd,
+                DrawCmd::FillRoundedRect { rect, color, .. }
+                    if *rect == opener && *color == fill
+            )));
+            assert!(scene
+                .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
+                .is_none());
+            opener
+        };
+        let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_dest_dir = r"G:\Recovered".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].id = A.into();
+        report.files[0].name = "تقرير.pdf".into();
+        report.files[0].original_path = Some(r"C:\First\report.pdf".into());
+        let mut duplicate = report.files[0].clone();
+        duplicate.id = B.into();
+        duplicate.original_path = Some(r"C:\Second\report.pdf".into());
+        report.files.push(duplicate);
+        report.recoverable_count = 2;
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert(A.into());
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            let palette = Palette::for_theme(theme);
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+                let build = |state: &AppState| build_scene(state, width, height, None, None);
+                state.set_current_scroll(0.0);
+                state.undelete_preview_id = Some(B.into());
+                let open_b = build(&state);
+                assert!(open_b.recovery_preview_card.is_some());
+                check_opener(&open_b, A, false, palette);
+                check_opener(&open_b, B, true, palette);
+
+                state.undelete_preview_id = Some(A.into());
+                let open_a = build(&state);
+                assert!(open_a.recovery_preview_card.is_some());
+                check_opener(&open_a, A, true, palette);
+                check_opener(&open_a, B, false, palette);
+                assert_eq!(
+                    open_a.recovery_preview_openers,
+                    open_b.recovery_preview_openers
+                );
+
+                state.undelete_preview_id = Some(B.into());
+                for id in [A, B] {
+                    state.set_current_scroll(0.0);
+                    let top = build(&state);
+                    let offset = top
+                        .restore_recovery_preview_row(id, top.content_viewport.y + 8.0)
+                        .unwrap();
+                    state.set_current_scroll(offset);
+                    let shown = build(&state);
+                    let opener = check_opener(&shown, id, id == B, palette);
+                    assert_eq!(shown.content_viewport.intersect(opener), Some(opener));
+                    assert_eq!(
+                        shown.hit_test(opener.x + opener.w / 2.0, opener.y + opener.h / 2.0),
+                        Some(&UiAction::ToggleUndeletePreview(id.into()))
+                    );
+                    let row = shown
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == UiAction::ToggleUndeleteSelect(id.into()))
+                        .expect("existing selectable row");
+                    let check_rect = Rect::new(row.rect.right() - 33.0, opener.y + 7.0, 14.0, 14.0);
+                    let checked = shown.cmds.iter().any(|cmd| {
+                        matches!(
+                            cmd,
+                            DrawCmd::Icon { kind: IconKind::Check, rect, .. } if *rect == check_rect
+                        )
+                    });
+                    assert_eq!(checked, id == A);
+                }
+                assert_eq!(state.selected_undelete_ids.len(), 1);
+                assert!(state.selected_undelete_ids.contains(A));
+
+                state.set_current_scroll(0.0);
+                state.undelete_preview_id = None;
+                let closed = build(&state);
+                assert!(closed.recovery_preview_card.is_none());
+                check_opener(&closed, A, false, palette);
+                check_opener(&closed, B, false, palette);
+                state.undelete_preview_id = Some("stale-preview-id".into());
+                let stale = build(&state);
+                assert!(stale.recovery_preview_card.is_none());
+                check_opener(&stale, A, false, palette);
+                check_opener(&stale, B, false, palette);
+
+                state.undelete_preview_id = Some(B.into());
+                state.undelete_activity = Some(UndeleteActivity::Scan {
+                    source_drive: "C".into(),
+                });
+                let pending = build(&state);
+                assert!(pending.recovery_preview_card.is_none());
+                assert!(pending.recovery_preview_openers.is_empty());
+                assert!(!pending
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(&hit.action, UiAction::ToggleUndeletePreview(_))));
+                state.undelete_activity = None;
             }
         }
     }

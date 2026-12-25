@@ -1,0 +1,159 @@
+name: Integrated stage 16 compact Cleaner, archive source review order and Recovery navigation cues (isolated QA)
+on:
+  push:
+    branches: [dot/fadda-integrated-stage16-20261225]
+permissions:
+  contents: read
+jobs:
+  isolated-safety-regressions:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact hosted snapshot and product source pins
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '74ab2076e9b58da2c2070d4bdea26406b7111fd2') { throw 'Unexpected snapshot or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs').Trim() -cne 'cd1ed8356d44a72ae90260e4397728b3c51449ee') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/mft_stream.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs').Trim() -cne '403606db208c2340a39bc0513d336f6cc8ca1768') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne '27ba33c3c479ca797a4bf3e21b3389275e81bc09') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/analyze_all_local.rs').Trim() -cne '8aff45cba8066fd9dfe47d721722e8ac420614a6') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/analyze_all_local.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne 'beefa729491d2b3ec54032d30bf6f5d890c6f208') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/backup.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '18040b51172cd330fe0f03cef98d10e07657da33') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '3d2a8755f7cf2bfaf0fd8d8d788d23d4d9cf1017') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/fat.rs').Trim() -cne 'de4b4b284f52395872313fbeafedd0e9f1219917') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/fat.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/completeness_share.rs').Trim() -cne '4404bef153c802281ed2beadd9c7e3969cbac4d5') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/completeness_share.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '14db25fcca592ec4160fd565a218fc30c34b34be') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/verify_duplicates.rs').Trim() -cne '8e122d056c848caf52ec46b62e6daeac761478ce') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/verify_duplicates.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '01a52bebb48cc2a02c146e53adf0ab4a848ff337') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne '4b44f3b10c25e14d5f0399d042de5961a71cd094') { throw 'Unverified source blob: windows-fadda/crates/fadda-index/src/mft.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/tests/fixtures/name_consumer_fixture.rs').Trim() -cne '536f0f088022b36bd2158a62ee74384d1b07ab0a') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/tests/fixtures/name_consumer_fixture.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/inventory_progress.rs').Trim() -cne '9c5c195ccfc531109f44ad11a5fca75e3e2971d7') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/inventory_progress.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '2e90bf6bb5553c34b1ed786fe4441983aff20323') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'beba6aadd896d64fdf3b306a49f7a55016abf755') { throw 'Unverified source blob: windows-fadda/crates/fadda-cli/src/main.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/smart_review_display.rs').Trim() -cne '455091fc597f85913102228c97f4bb26d4426a50') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/smart_review_display.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/profile_handoff.rs').Trim() -cne '610023288632b8335d425f4fbde7cc8859f1878d') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/profile_handoff.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/profile_handoff/sidecar.rs').Trim() -cne '4f98a9d812067cca5bd7a205a35ae9a8061ef0b9') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/profile_handoff/sidecar.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/duplicate_review.rs').Trim() -cne 'ff8235a94d874435038707c3c56e4d395357c4c6') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/duplicate_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs').Trim() -cne 'f38cf480cd53311edd689142d6320b095193dbc9') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/duplicate_review/retention_anchor.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/installer/fadda.iss').Trim() -cne 'b1c11231331a13b3357a683e0cd557980c92307f') { throw 'Unverified source blob: windows-fadda/installer/fadda.iss' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '710dfa75e76bc6150d251e50c6fc22311a4537e6') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/installer/RELEASE.md').Trim() -cne 'f2c362e8219d8995a4e09e01d550d95a3ad60cf4') { throw 'Unverified source blob: windows-fadda/installer/RELEASE.md' }
+          if ((git rev-parse 'HEAD:windows-fadda/installer/registry-notice-pins.json').Trim() -cne 'ad837577c6fc819435fd0f15b56e8f87215b508d') { throw 'Unverified source blob: windows-fadda/installer/registry-notice-pins.json' }
+          if ((git rev-parse 'HEAD:windows-fadda/scripts/native_notice_stage.ps1').Trim() -cne '0dd6a05615be46b9d502f768560a8c9cd7743ed4') { throw 'Unverified source blob: windows-fadda/scripts/native_notice_stage.ps1' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/firefox_review_regression.rs').Trim() -cne '97f171822a556bb80ad104e77503d8c14e866a2b') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/firefox_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/winget_review.rs').Trim() -cne '4da1b5dc107560b15db7f3e2a742631d4117da56') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/winget_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cloud_storage_review_regression.rs').Trim() -cne 'ed4ec51652cbc5805671a3ae0c24dafa6a03e94f') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/cloud_storage_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/http_cache_data_review_regression.rs').Trim() -cne 'b021c79c5b25899be22714c4f55720216d9f4919') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/http_cache_data_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/gpucache_review_regression.rs').Trim() -cne '888734995d342a2225ea3d1d570188a11e6d6dd6') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/gpucache_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/grshader_review_regression.rs').Trim() -cne '7d01eeda677ab42e78ac0001f46aafdf46da9aec') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/grshader_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-usn/src/lib.rs').Trim() -cne '849c08e68dcbbc5dbfdacbb2eaffb88f84b498de') { throw 'Unverified source blob: windows-fadda/crates/fadda-usn/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs').Trim() -cne '45d7d7fc7eed315d518e253767fd6e0b1369fb08') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-exec/src/lib.rs').Trim() -cne '49b756172dfd52c6b8b5c25dfc58d6c96444d4c8') { throw 'Unverified source blob: windows-fadda/crates/fadda-exec/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs').Trim() -cne 'e89b5f5d4b8a7706cabfd94e74e11ed58c03be6e') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Unverified source blob: windows-fadda/crates/fadda-core/src/write_guard.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/component_crx_review_regression.rs').Trim() -cne 'a43b8581a719d2981ba81ba28735a5aa2d3f20b5') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/component_crx_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/electron_cacheddata_review_regression.rs').Trim() -cne 'ccd6d4a6be98197e0d19388458616b8329aa7701') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/electron_cacheddata_review_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/winget_review/portable_projection.rs').Trim() -cne 'e39ff8091acdb4f9b19efd54557ac307a8cef692') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/winget_review/portable_projection.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne 'fbe541b35cff1545c850d18c8fff3ffef2f32ae4') { throw 'Unverified source blob: windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
+          $paths = @(git diff --name-only HEAD^ HEAD | Sort-Object)
+          $expectedPaths = @('.github/workflows/fadda-integrated-stage16-windows.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          if (($paths -join "`n") -cne ($expectedPaths -join "`n")) { throw 'Unexpected integration path set' }
+          Write-Output 'VERIFIED_PRODUCT_BLOBS=45'
+      - name: Use official locked Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Verify integrated formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failed' }
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native workspace compile and lint
+        run: |
+          cargo check --locked --workspace --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace compile failed' }
+          cargo clippy --locked -p fadda-ui -p fadda-mover -p fadda-undelete -p fadda -p fadda-core -p fadda-index -p fadda-proof -p fadda-server -p fadda-usn -p fadda-exec --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Integrated Clippy failed' }
+      - name: New interface and adjacent safety selectors
+        run: |
+          $tests = @(
+            'layout::tests::cleaner_safe_totals_label_all_vs_selected_logical_not_measured',
+            'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls',
+            'layout::tests::compact_safe_confirm_focus_mark_contrasts_after_cancel_in_both_themes',
+            'layout::tests::recovery_unselected_guide_distinguishes_preview_from_saved_copy',
+            'layout::tests::recovery_idle_help_suggests_recycle_bin_or_prior_copy_without_action',
+            'layout::tests::cleaner_count_grid_actual_fixed_label_geometry_rtl_order_and_caps',
+            'layout::tests::cleaner_count_grid_reflow_shifts_only_downstream_and_clamps_collapsed_scroll',
+            'layout::tests::cleaner_renders_contrasting_labels_at_rest_hover_and_press',
+            'layout::tests::cleaner_first_results_do_not_claim_unverified_scan_coverage',
+            'win_d2d::tests::native_pointer_paint_scene_rebuilds_after_scroll_clamp_before_focus_overlay',
+            'win_d2d::tests::native_duplicate_local_retention_text_and_row_reveal_at_default_scale',
+            'layout::tests::cleaner_tree_disclosure_cue_matches_existing_drill_hit',
+            'layout::tests::cleaner_tree_manual_quarantine_uses_neutral_copy',
+            'layout::tests::cleaner_tree_back_keyboard_target_matches_the_current_pointer_control',
+            'layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions',
+            'layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill',
+            'layout::tests::archive_source_path_review_displays_only_observed_paths_and_limitations',
+            'win_d2d::tests::native_archive_preview_first_retires_moved_destination_hit_and_preserves_review_focus',
+            'layout::tests::compact_archive_explains_file_fidelity_before_create',
+            'layout::tests::transfer_guides_first_backup_and_restores_only_listed_archives',
+            'layout::tests::transfer_first_page_focus_refreshes_but_cannot_write_or_listen',
+            'win_d2d::tests::compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line',
+            'win_d2d::tests::native_pointer_sync_transfer_keyboard_bypass_retires_old_view',
+            'state::tests::archive_source_path_review_rejects_stale_request_and_never_approves_create',
+            'layout::tests::recovery_preview_opener_marks_the_open_id_independently_of_selection',
+            'layout::tests::compact_recovery_focus_distinguishes_selected_pill_in_both_themes',
+            'layout::tests::recovery_badge_distinguishes_deep_fragment_from_quick_candidate',
+            'layout::tests::recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation'
+          )
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { throw "Exact UI selector failed: $name" }
+          }
+          Write-Output 'INTEGRATED_EXPECTED_NAMED_CASES=28'
+      - name: Build exact Windows release binary (no launch, package, or publication)
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected hosted Windows x64'
+          }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          cargo build --locked -p fadda --bin fadda --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $metadata.target_directory) { throw 'Target directory unavailable' }
+          $binary = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc\release\fadda.exe'
+          $info = Get-Item -LiteralPath $binary -ErrorAction Stop
+          if ($info.Length -le 0 -or $info.PSIsContainer) { throw 'Release binary unavailable' }
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "RELEASE_BINARY_SHA256=$digest"
+          Write-Output "RELEASE_BINARY_BYTES=$($info.Length)"
+          Write-Output "RELEASE_BINARY_COMMIT=$env:GITHUB_SHA"
+          Write-Output "RELEASE_BUILD_TARGET=x86_64-pc-windows-msvc"
+          Write-Output "RELEASE_PACKAGING=not_attempted; RELEASE_LAUNCH=not_attempted; RELEASE_PUBLISH=not_attempted"
