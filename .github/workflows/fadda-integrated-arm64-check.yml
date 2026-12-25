@@ -1,0 +1,28 @@
+name: Exact integrated ARM64 source and cargo-check QA
+on:
+  push:
+    branches:
+      - dot/fadda-integrated-arm64-check-20261225
+permissions:
+  contents: read
+jobs:
+  exact-arm64-check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 7f528b1f7a804b47fdabebfacb7e50d1cf7a4026
+          path: candidate
+          persist-credentials: false
+      - name: Verify preinstalled ARM64 SDK, official pinned Rust std and frozen native cargo-check
+        working-directory: candidate/windows-fadda
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ../../gate/windows-fadda/scripts/qa_integrated_arm64_check.ps1
