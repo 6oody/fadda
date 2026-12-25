@@ -30,8 +30,8 @@ if ($VerifyOwnedRepeatBenchmark) {
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
         $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
         $env:GITHUB_EVENT_NAME -cne 'push' -or
-        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-65536-review-20261225' -or
-        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-65536-review.yml@$env:GITHUB_REF" -or
+        $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-262144-review-20261225' -or
+        $env:GITHUB_WORKFLOW_REF -cne "$env:GITHUB_REPOSITORY/.github/workflows/r39-owned-262144-review.yml@$env:GITHUB_REF" -or
         $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
         $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
         throw 'Invalid reviewed ordinary benchmark workflow context'
@@ -40,8 +40,8 @@ if ($VerifyOwnedRepeatBenchmark) {
     $reviewHead = (& git -C $checkout rev-parse HEAD | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $reviewHead -cne $env:GITHUB_SHA) { throw 'Reviewed benchmark checkout changed' }
     $reviewParent = (& git -C $checkout rev-parse 'HEAD^' | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne '53f2f5bf8085b357b4ca65a933dbc90a198d7b37') {
-        throw 'Reviewed scale benchmark must be directly based on the verified owned 8k review'
+    if ($LASTEXITCODE -ne 0 -or $reviewParent -cne '5e2c9ed9d890fe62c6479ad54ec18e0de4d1e201') {
+        throw 'Reviewed scale benchmark must be directly based on the verified owned 65,536-file review'
     }
     foreach ($name in @('FADDA_DATA_DIR', 'FADDA_CAPTURE_ANALYZE_METRICS', 'FADDA_CAPTURE_USN_FIXTURE',
         'FADDA_CI_WALK_PROFILE', 'FADDA_CI_WALK_GUID', 'FADDA_CI_WALK_VARIANT', 'FADDA_CI_WALK_REPEAT_SLOT')) {
@@ -51,8 +51,8 @@ if ($VerifyOwnedRepeatBenchmark) {
         throw 'G: is already occupied; no reviewed benchmark image provisioned'
     }
     # Preflight only the local non-system runner-temp backing volume, not a
-    # user or system drive. The two dynamic images have a combined 1280 MiB
-    # maximum; keep a conservative >=4 GiB available before any image.
+    # user or system drive. The two dynamic images have a combined 4352 MiB
+    # maximum; keep a conservative >=12 GiB available before any image.
     $reviewTemp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
     $reviewTempRoot = [IO.Path]::GetPathRoot($reviewTemp.FullName)
     if (-not $reviewTemp.PSIsContainer -or ($reviewTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -62,7 +62,7 @@ if ($VerifyOwnedRepeatBenchmark) {
     }
     $reviewDriveInfo = [IO.DriveInfo]::new($reviewTempRoot)
     if (-not $reviewDriveInfo.IsReady -or $reviewDriveInfo.DriveType -ne [IO.DriveType]::Fixed -or
-        $reviewDriveInfo.AvailableFreeSpace -lt 4GB) {
+        $reviewDriveInfo.AvailableFreeSpace -lt 12GB) {
         throw 'Reviewed scale runner-temp space preflight failed'
     }
     $reviewTempFreeBytes = $reviewDriveInfo.AvailableFreeSpace
@@ -271,7 +271,7 @@ if ($VerifyOwnedRepeatBenchmark -and ((Test-Path -LiteralPath $work) -or (Test-P
 }
 [void][IO.Directory]::CreateDirectory($work)
 
-$groups = if ($VerifyOwnedRepeatBenchmark) { 4096 } else { 512 }
+$groups = if ($VerifyOwnedRepeatBenchmark) { 16384 } else { 512 }
 $filesPerGroup = 16
 $payload = [byte[]]::new(1024)
 $payload[0] = 97
@@ -296,7 +296,7 @@ $report = [ordered]@{
     cpu = [Environment]::GetEnvironmentVariable('PROCESSOR_IDENTIFIER')
     logical_processors = [Environment]::ProcessorCount
     fixture = if ($VerifyOwnedRepeatBenchmark) {
-        'NTFS VHDX; 4096 directories of 16 synthetic files at 1024 bytes each'
+        'NTFS VHDX; 16384 directories of 16 synthetic files at 1024 bytes each'
     } else {
         'NTFS VHDX; 512 directories of 16 synthetic files at 1024 bytes each'
     }
@@ -378,7 +378,7 @@ try {
     if (Test-Path 'G:\') { throw 'G: is already in use; benchmark did not touch it' }
     $largeAcceptance = $VerifyUsnMutations -and $UsnMutationProfile -eq 'large'
     $dataMiB = if ($largeAcceptance) { 512 } else { 256 }
-    $scanMiB = if ($largeAcceptance) { 2048 } elseif ($VerifyOwnedRepeatBenchmark) { 1024 } else { 512 }
+    $scanMiB = if ($largeAcceptance) { 2048 } elseif ($VerifyOwnedRepeatBenchmark) { 4096 } else { 512 }
     $data = New-DisposableNtfsVolume $dataImage $dataMiB 'FaddaPerfCache' 'G'
     if ($data.DriveLetter -ne 'G') { throw 'Benchmark cache is not on verified G:' }
     $scan = New-DisposableNtfsVolume $scanImage $scanMiB 'FaddaPerfScan'
@@ -456,7 +456,7 @@ try {
             }
         }
         $reviewSeedManifestSha256 = Get-ManifestDigest $expectedManifest
-        if ($reviewSeedManifestSha256 -cne '0BC6AA9EECCD931C7FA0080D7A5013C20A2E396AB6492DE745DE4BE24BDB9BD6') {
+        if ($reviewSeedManifestSha256 -cne '5AB5225FAAD2E8D27F3D561E6F8B489A559410C57E973FD6DA494B3509726297') {
             throw 'Reviewed deterministic seed manifest plan did not match'
         }
         function Assert-ReviewedPerfSeed {
@@ -670,8 +670,8 @@ try {
             commit_sha = $env:GITHUB_SHA
             run_id = $env:GITHUB_RUN_ID
             run_attempt = $env:GITHUB_RUN_ATTEMPT
-            scope = 'one owned disposable NTFS VHDX; 65536 generated names with 1024 logical bytes each'
-            source_image_mib = 1024
+            scope = 'one owned disposable NTFS VHDX; 262144 generated names with 1024 logical bytes each'
+            source_image_mib = 4096
             cache_image_mib = 256
             runner_temp_available_bytes_at_preflight = $reviewTempFreeBytes
             seed_name_length_manifest_sha256 = $reviewSeedManifestSha256
