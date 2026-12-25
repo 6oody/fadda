@@ -26,9 +26,9 @@ jobs:
           $paths = @(git -C .. diff --name-only '2a4c318e14bd0be3f6516b1ddb2bb2299b42a9ae' HEAD)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/layout.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/win_d2d.rs' -or $paths -notcontains '.github/workflows/fadda-stage12-smart-tree-key-navigation-review.yml') { throw 'Unexpected product or fixture diff' }
           if ((git rev-parse '2a4c318e14bd0be3f6516b1ddb2bb2299b42a9ae:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '37c4f09bb87d40802edb4ed6923fd2d2c299ae3e') { throw 'Original layout pin mismatch' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '23ff20060c727abc5c1f8e850669e4e48d3464fe') { throw 'Candidate layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b99f6ccacae889b0ad4072f6dc825e9f0f3043fe') { throw 'Candidate layout pin mismatch' }
           if ((git rev-parse '2a4c318e14bd0be3f6516b1ddb2bb2299b42a9ae:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '3d16aa65ed55705e52d2ea3110fb62ff8ecc3354') { throw 'Original host pin mismatch' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '40d4a3efb876372ab0a90a80ee97c650022ccc09') { throw 'Candidate host pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '06e4556e74f3416c0dfb8f0004bd9642d0dd9fbc') { throw 'Candidate host pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
           if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml').Trim() -cne '7f8c9a87c0483f20c353886ced10fb91b65103ca') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml' }
           if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml').Trim() -cne 'aac5ecbb0328cce6fffcba1407c8e7e629553d7d') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml' }
@@ -139,9 +139,9 @@ jobs:
           $paths = @(git -C .. diff --name-only '2a4c318e14bd0be3f6516b1ddb2bb2299b42a9ae' HEAD)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/layout.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/win_d2d.rs' -or $paths -notcontains '.github/workflows/fadda-stage12-smart-tree-key-navigation-review.yml') { throw 'Unexpected product or fixture diff' }
           if ((git rev-parse '2a4c318e14bd0be3f6516b1ddb2bb2299b42a9ae:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '37c4f09bb87d40802edb4ed6923fd2d2c299ae3e') { throw 'Original layout pin mismatch' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '23ff20060c727abc5c1f8e850669e4e48d3464fe') { throw 'Candidate layout pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b99f6ccacae889b0ad4072f6dc825e9f0f3043fe') { throw 'Candidate layout pin mismatch' }
           if ((git rev-parse '2a4c318e14bd0be3f6516b1ddb2bb2299b42a9ae:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '3d16aa65ed55705e52d2ea3110fb62ff8ecc3354') { throw 'Original host pin mismatch' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '40d4a3efb876372ab0a90a80ee97c650022ccc09') { throw 'Candidate host pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '06e4556e74f3416c0dfb8f0004bd9642d0dd9fbc') { throw 'Candidate host pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'f596579e88bbdaf5eb081acd05b36a62712e3b3a') { throw 'Unchanged source pin mismatch: windows-fadda/crates/fadda-ui/src/state.rs' }
           if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml').Trim() -cne '7f8c9a87c0483f20c353886ced10fb91b65103ca') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-a-review.yml' }
           if ((git rev-parse 'HEAD:.github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml').Trim() -cne 'aac5ecbb0328cce6fffcba1407c8e7e629553d7d') { throw 'Unchanged source pin mismatch: .github/workflows/fadda-stage12-pointer-frame-phase-b-review.yml' }

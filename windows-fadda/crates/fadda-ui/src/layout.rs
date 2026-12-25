@@ -12796,7 +12796,9 @@ mod tests {
             assert!(preview.keyboard_target(&action).is_none());
             assert_eq!(preview.keyboard_activation(&action, false), None);
         }
-        assert!(preview.keyboard_target(&UiAction::CancelConfirmClean).is_some());
+        assert!(preview
+            .keyboard_target(&UiAction::CancelConfirmClean)
+            .is_some());
         assert!(preview.keyboard_target(&UiAction::ConfirmClean).is_some());
         println!("CLEANER_SMART_TREE_KEY_SCOPE only_two_new_read_only_selectors=true modal_and_existing_action_authority=true");
     }

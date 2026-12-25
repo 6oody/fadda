@@ -4406,7 +4406,9 @@ mod tests {
                     accepted_inputs: 2,
                     ..Default::default()
                 };
-                assert!(state.duplicate_review.finish(request.id, Ok(report.clone())));
+                assert!(state
+                    .duplicate_review
+                    .finish(request.id, Ok(report.clone())));
                 let offer = state.duplicate_review.retention_offer(1).unwrap();
                 assert!(state.duplicate_review.apply_retention_intent(offer.intent));
 
@@ -4439,7 +4441,9 @@ mod tests {
                     smart_findings: vec![finding],
                     ..Default::default()
                 });
-                state.selected_smart_ids.insert("review-only-keyboard-fixture".into());
+                state
+                    .selected_smart_ids
+                    .insert("review-only-keyboard-fixture".into());
                 state.tree_stack = vec![(5, "cached-parent".into())];
                 state.tree_nodes = vec![cached];
                 let safe = state.selected_safe_paths.clone();
@@ -4473,17 +4477,31 @@ mod tests {
                 assert_eq!(host.keyboard_focus, Some(smart.clone()));
                 assert!(host.state.current_scroll() > 0.0);
                 assert!(host.last_scene.is_none() && host.pressed.is_none());
-                assert_eq!(host.matching_pointer_release(Some(smart.clone()), x, y), None);
+                assert_eq!(
+                    host.matching_pointer_release(Some(smart.clone()), x, y),
+                    None
+                );
                 assert!(host.state.duplicate_review.retention_offer(1).is_none());
-                assert_eq!(host.state.duplicate_review.outcome(), Some(&Ok(report.clone())));
+                assert_eq!(
+                    host.state.duplicate_review.outcome(),
+                    Some(&Ok(report.clone()))
+                );
                 assert_eq!(host.state.selected_safe_paths, safe);
                 assert_eq!(host.state.selected_smart_ids, smart_ids);
 
                 let current = host.cleaner_keyboard_scene();
                 let smart_rect = current.keyboard_target(&smart).unwrap().rect;
-                assert_eq!(current.content_viewport.intersect(smart_rect), Some(smart_rect));
-                assert_eq!(current.hit_test(smart_rect.x + smart_rect.w * 0.5,
-                    smart_rect.y + smart_rect.h * 0.5), Some(&smart));
+                assert_eq!(
+                    current.content_viewport.intersect(smart_rect),
+                    Some(smart_rect)
+                );
+                assert_eq!(
+                    current.hit_test(
+                        smart_rect.x + smart_rect.w * 0.5,
+                        smart_rect.y + smart_rect.h * 0.5
+                    ),
+                    Some(&smart)
+                );
                 assert!(matches!(current.keyboard_focus_overlay(&smart, theme),
                     Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == smart_rect));
                 host.move_cleaner_keyboard_focus(false);
@@ -4496,7 +4514,10 @@ mod tests {
                 assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Tree);
                 assert_eq!(host.keyboard_focus, Some(tree.clone()));
                 assert!(host.last_scene.is_none() && host.pressed.is_none());
-                assert_eq!(host.matching_pointer_release(Some(tree.clone()), x, y), None);
+                assert_eq!(
+                    host.matching_pointer_release(Some(tree.clone()), x, y),
+                    None
+                );
                 assert_eq!(host.state.tree_stack, stack);
                 assert_eq!(host.state.tree_nodes, nodes);
                 assert!(!host.state.tree_loading);
@@ -4504,9 +4525,17 @@ mod tests {
                 assert_eq!(host.state.selected_smart_ids, smart_ids);
                 let current = host.cleaner_keyboard_scene();
                 let tree_rect = current.keyboard_target(&tree).unwrap().rect;
-                assert_eq!(current.content_viewport.intersect(tree_rect), Some(tree_rect));
-                assert_eq!(current.hit_test(tree_rect.x + tree_rect.w * 0.5,
-                    tree_rect.y + tree_rect.h * 0.5), Some(&tree));
+                assert_eq!(
+                    current.content_viewport.intersect(tree_rect),
+                    Some(tree_rect)
+                );
+                assert_eq!(
+                    current.hit_test(
+                        tree_rect.x + tree_rect.w * 0.5,
+                        tree_rect.y + tree_rect.h * 0.5
+                    ),
+                    Some(&tree)
+                );
                 assert!(matches!(current.keyboard_focus_overlay(&tree, theme),
                     Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == tree_rect));
                 assert!(current.keyboard_target(&UiAction::TreeGoUp).is_some());
