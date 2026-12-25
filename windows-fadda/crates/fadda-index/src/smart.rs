@@ -465,17 +465,7 @@ impl PersistentIndex {
             .unwrap_or_default();
 
         // Largest non-system files across the entire drive
-        let mut largest_files: Vec<IndexedFileEntry> = self
-            .recorded_file_candidates()
-            .iter()
-            .filter(|f| {
-                let pl = f.path.to_string_lossy().to_ascii_lowercase();
-                !is_system_protected_path_lower(&pl)
-            })
-            .cloned()
-            .collect();
-        largest_files.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
-        largest_files.truncate(120);
+        let largest_files = largest_non_system_files(self.recorded_file_candidates());
 
         // Smart findings combine AI/Review folders and metadata-based file heuristics.
         let mut findings: Vec<SmartFinding> = Vec::new();
@@ -642,6 +632,41 @@ impl PersistentIndex {
             duplicate_coverage: None,
         }
     }
+}
+
+/// Exact legacy largest-file projection, with a borrowed fast path only when
+/// every returned size is unique and strictly above the first excluded size.
+fn largest_non_system_files(rows: &[IndexedFileEntry]) -> Vec<IndexedFileEntry> {
+    const LIMIT: usize = 120;
+    let eligible = |f: &&IndexedFileEntry| {
+        let pl = f.path.to_string_lossy().to_ascii_lowercase();
+        !is_system_protected_path_lower(&pl)
+    };
+    let mut largest_files: Vec<IndexedFileEntry> = if rows.len() <= LIMIT {
+        rows.iter().filter(eligible).cloned().collect()
+    } else {
+        let original: Vec<&IndexedFileEntry> = rows.iter().filter(eligible).collect();
+        if original.len() > LIMIT {
+            let mut work = original.clone();
+            let (_, excluded, _) =
+                work.select_nth_unstable_by_key(LIMIT, |f| std::cmp::Reverse(f.size_bytes));
+            let excluded_size = excluded.size_bytes;
+            work.truncate(LIMIT);
+            work.sort_unstable_by_key(|f| std::cmp::Reverse(f.size_bytes));
+
+            // Sorting references cannot reproduce unspecified equal-key order.
+            // Keep the exact old owned sort on original order for ANY such tie.
+            if work.windows(2).all(|w| w[0].size_bytes > w[1].size_bytes)
+                && work.last().is_some_and(|last| last.size_bytes > excluded_size)
+            {
+                return work.iter().copied().cloned().collect();
+            }
+        }
+        original.iter().copied().cloned().collect()
+    };
+    largest_files.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
+    largest_files.truncate(LIMIT);
+    largest_files
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -1433,3 +1458,7 @@ mod tests {
             .any(|f| f.category == SmartFileCategory::LogOrDump));
     }
 }
+
+#[cfg(test)]
+#[path = "smart_top120_synthetic_release.rs"]
+mod smart_top120_synthetic_release;

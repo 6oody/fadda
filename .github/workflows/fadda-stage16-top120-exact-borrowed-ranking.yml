@@ -1,0 +1,87 @@
+name: Stage16 exact borrowed top120 production parity and release computation
+on:
+  push:
+    branches: [dot/fadda-stage16-top120-exact-borrowed-ranking-20261226]
+permissions:
+  contents: read
+jobs:
+  top120:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact Stage16 isolated source scope
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7') { throw 'Unexpected head or parent' }
+          $changed = @(git diff-tree --no-commit-id --name-only -r HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-stage16-top120-exact-borrowed-ranking.yml','windows-fadda/crates/fadda-index/src/smart.rs','windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed path' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '76a0f7b50f3e6b8e5434c033055098e866298129') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs').Trim() -cne '9d19a5e4ddc65cbc064811711f5f45944ea491ce') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Source pin mismatch: windows-fadda/crates/fadda-index/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Source pin mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Source pin mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '01a52bebb48cc2a02c146e53adf0ab4a848ff337') { throw 'Baseline source mismatch' }
+      - name: Pinned formatting, native compile, lint and actual production release parity
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          $rustfmt=Join-Path $tc 'rustfmt.exe'
+          $cargoFmt=Join-Path $tc 'cargo-fmt.exe'
+          $cargoClippy=Join-Path $tc 'cargo-clippy.exe'
+          $clippyDriver=Join-Path $tc 'clippy-driver.exe'
+          foreach($f in @($rustc,$cargo,$rustfmt,$cargoFmt,$cargoClippy,$clippyDriver)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain/component unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTFMT=$rustfmt
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          $phases=@()
+          & $cargo fmt --all -- --check
+          if ($LASTEXITCODE -eq 0) { Write-Output 'TOP120_PRODUCT_FMT_OK' } else { $phases+='fmt'; Write-Output 'TOP120_PRODUCT_FMT_RED' }
+          & $cargo check --locked --target x86_64-pc-windows-msvc --workspace --all-targets
+          if ($LASTEXITCODE -eq 0) { Write-Output 'TOP120_PRODUCT_NATIVE_CHECK_OK' } else { $phases+='check'; Write-Output 'TOP120_PRODUCT_NATIVE_CHECK_RED' }
+          & $cargo clippy --locked --target x86_64-pc-windows-msvc -p fadda-index --all-targets -- -D warnings
+          if ($LASTEXITCODE -eq 0) { Write-Output 'TOP120_PRODUCT_CLIPPY_OK' } else { $phases+='clippy'; Write-Output 'TOP120_PRODUCT_CLIPPY_RED' }
+          $prefix='smart::smart_top120_synthetic_release::'
+          $name=$prefix+'top120_exact_identity_and_synthetic_release_measurement'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --lib $name -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $eq=@($out | Where-Object { $_ -match '^TOP120_EQ ' }).Count
+          $timing=@($out | Where-Object { $_ -match '^TOP120_TIMING ' }).Count
+          $census=@($out | Where-Object { $_ -match '^TOP120_CENSUS exact_cases=17 measured_cases=9 release_only=true no_real_io=true current_report_parity=true production_path_timed=true capacity_not_rss=true timed_compute_return_drop=true$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $eq -ne 17 -or $timing -ne 9 -or $census -ne 1) { $phases+='benchmark'; Write-Output "TOP120_PRODUCT_BENCH_RED code=$code actual=$actual eq=$eq timing=$timing census=$census" } else { Write-Output "TOP120_PRODUCT_BENCH_OK actual=$actual eq=$eq timing=$timing census=$census" }
+          $name=$prefix+'top120_production_matches_legacy_across_mixed_corpus'
+          $mixed=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --lib $name -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $mixed | ForEach-Object { Write-Output $_ }
+          $actual=@($mixed | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($mixed | Where-Object { $_ -match '^TOP120_PRODUCTION_MIXED exact_cases=96 all_fields_order=true no_real_io=true$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1) { $phases+='mixed'; Write-Output "TOP120_PRODUCT_MIXED_RED code=$code actual=$actual marker=$marker" } else { Write-Output 'TOP120_PRODUCT_MIXED_OK' }
+          Write-Output "TOP120_PRODUCT_PHASES phaseFailures=$($phases -join ',')"
+          if ($phases.Count -ne 0) { throw 'Top120 product parity gate incomplete' }
