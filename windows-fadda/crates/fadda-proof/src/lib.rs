@@ -2039,7 +2039,7 @@ mod tests {
                 false,
                 PersonalVeto,
                 NetRefLabel::Unknown,
-                NOW - 1 * DAY,
+                NOW - DAY,
             ),
             // closed disposable HTTP cache fixture, network available if needed
             (
@@ -2099,7 +2099,7 @@ mod tests {
                 false,
                 Cache,
                 NetRefLabel::Unknown,
-                NOW - 1 * DAY,
+                NOW - DAY,
             ),
             // fixture explicitly known disposable and inactive
             (
