@@ -1345,7 +1345,11 @@ fn offline_unpinned_or_cross_source_no_reinstall() {
     let p = inspect_plan(&v2(&groups));
     for row in &p.rows {
         assert_eq!(
-            offline_next(row, Some(("receiver-a", "review-001")), Some(&observed(row))),
+            offline_next(
+                row,
+                Some(("receiver-a", "review-001")),
+                Some(&observed(row))
+            ),
             OfflineNext::SourceOrVersionReviewFirst
         );
     }
@@ -1358,7 +1362,11 @@ fn offline_switches_need_separate_review_no_replay() {
     ));
     let row = &p.rows[0];
     assert_eq!(
-        offline_next(row, Some(("receiver-a", "review-001")), Some(&observed(row))),
+        offline_next(
+            row,
+            Some(("receiver-a", "review-001")),
+            Some(&observed(row))
+        ),
         OfflineNext::ReviewInstallArgumentsFirst
     );
 }
