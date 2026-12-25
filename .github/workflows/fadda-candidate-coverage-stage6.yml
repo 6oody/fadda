@@ -1,0 +1,132 @@
+name: Stage6 candidate coverage truthful fast review (inert QA)
+on:
+  push:
+    branches: [dot/fadda-candidate-coverage-stage6-r3-20261225]
+permissions:
+  contents: read
+jobs:
+  evidence-only:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Confirm exact stage6 parent and unchanged legacy schemas
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-candidate-coverage-stage6-r3-20261225' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) { throw 'Unexpected hosted candidate review context' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne '902b60e35b92527d005969dfbaa72a2fd6d3a8fd') {
+            throw 'Unexpected stage6 parent or checkout'
+          }
+          $expected=@(
+            '.github/workflows/fadda-candidate-coverage-stage6.yml',
+            'windows-fadda/crates/fadda-cli/src/main.rs',
+            'windows-fadda/crates/fadda-core/src/types.rs',
+            'windows-fadda/crates/fadda-index/src/lib.rs',
+            'windows-fadda/crates/fadda-index/src/mft.rs',
+            'windows-fadda/crates/fadda-index/src/smart.rs',
+            'windows-fadda/crates/fadda-ui/src/layout.rs',
+            'windows-fadda/crates/fadda-ui/src/state.rs',
+            'windows-fadda/crates/fadda-ui/src/win_d2d.rs',
+            'windows-fadda/crates/fadda-usn/src/lib.rs'
+          )
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or
+              @($changed | Where-Object {$_ -cnotin $expected}).Count -ne 0) { throw 'Changed source scope is not exact' }
+          $pins=[ordered]@{
+            'HEAD:windows-fadda/Cargo.lock'='f3fb8c045820e8485ea12449016668944ee365ef'
+            'HEAD^:windows-fadda/crates/fadda-cli/src/main.rs'='45fd14eed4063b4aabb4ef61cd2ea0eac6cca20b'
+            'HEAD^:windows-fadda/crates/fadda-core/src/types.rs'='876ecc5173f35acfd51fff3c24eb0804c5d5cd26'
+            'HEAD^:windows-fadda/crates/fadda-index/src/lib.rs'='e25ae97c78bce71a2dfd2043e86246378a7385b2'
+            'HEAD^:windows-fadda/crates/fadda-index/src/mft.rs'='b9f388e75abfce727bc6753228b0638b6bcf4649'
+            'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs'='af790777564f8637819ef2a152d19cbb5322154a'
+            'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs'='d7abac6ecc4b96dd3f9b9607b9ddd97746f6110c'
+            'HEAD^:windows-fadda/crates/fadda-ui/src/state.rs'='cb496997cc4dabe14b8072837101bb4ad571da44'
+            'HEAD^:windows-fadda/crates/fadda-ui/src/win_d2d.rs'='793f23379febb7c874f4aa17e36b5c975a523f6f'
+            'HEAD^:windows-fadda/crates/fadda-usn/src/lib.rs'='50d4e1c3a293a5d9f15f8fc07b62506146a0aeb3'
+          }
+          foreach ($path in $pins.Keys) {
+            if ((git rev-parse $path).Trim() -cne $pins[$path]) { throw "Unexpected pinned source: $path" }
+          }
+          function Extract([string]$Text,[string]$Start,[string]$End) {
+            $a=$Text.IndexOf($Start,[StringComparison]::Ordinal)
+            if ($a -lt 0) { throw 'Legacy start missing' }
+            $b=$Text.IndexOf($End,$a,[StringComparison]::Ordinal)
+            if ($b -lt 0) { throw 'Legacy end missing' }
+            return $Text.Substring($a,$b-$a)
+          }
+          $index='windows-fadda/crates/fadda-index/src/lib.rs'
+          $before=(git show "HEAD^:$index" | Out-String)
+          $after=(git show "HEAD:$index" | Out-String)
+          if ((Extract $before '    pub fn save_atomic(' '    /// Load and verify') -cne
+              (Extract $after '    pub fn save_atomic(' '    /// Load and verify')) { throw 'V6 writer changed' }
+          $core='windows-fadda/crates/fadda-core/src/types.rs'
+          $before=(git show "HEAD^:$core" | Out-String)
+          $after=(git show "HEAD:$core" | Out-String)
+          if ((Extract $before 'pub struct ScanCompletenessReport' '/// Individual file captured') -cne
+              (Extract $after 'pub struct ScanCompletenessReport' '/// Individual file captured')) {
+            throw 'Existing completeness schema or CLI formatter changed'
+          }
+          Write-Output 'STAGE6_CANDIDATE_V6_AND_COMPLETENESS_SCHEMA_UNCHANGED=1'
+
+      - name: Named pure and disconnected native synthetic regressions only
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust unavailable' }
+          $cases=@(
+            @{pkg='fadda-index';kind='lib';test='tests::legacy_v6_bytes_do_not_prove_zero_tracked_file_candidates'},
+            @{pkg='fadda-index';kind='lib';test='smart::tests::aggregate_only_invalidates_file_projection_without_discarding_directories'},
+            @{pkg='fadda-usn';kind='lib';test='tests::aggregate_only_noop_retires_stale_candidate_vector_without_io'},
+            @{pkg='fadda';kind='bin';test='tests::unknown_candidate_projection_refuses_stale_manual_file_selection'},
+            @{pkg='fadda-ui';kind='lib';test='state::tests::warm_unknown_tree_rejects_stale_candidate_row_and_count_on_root_and_reply'},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions'},
+            @{pkg='fadda-ui';kind='lib';test='win_d2d::tests::warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine'},
+            @{pkg='fadda-core';kind='lib';test='types::tests::completeness_report_json_roundtrip_and_baseline_drift'},
+            @{pkg='fadda-core';kind='lib';test='types::tests::legacy_warm_cli_receipt_reports_bytes_without_startup_timing'},
+            @{pkg='fadda-index';kind='lib';test='smart::tests::tree_projection_retains_the_pre_cap_count_for_root_and_nested_folders'},
+            @{pkg='fadda-ui';kind='lib';test='state::tests::tree_projection_rejects_stale_counts_after_navigation_or_reanalysis'},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::cleaner_tree_discloses_display_cap_without_faking_unavailable_counts'},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::cleaner_tree_share_bar_has_no_minimum_and_unknown_has_no_fill'},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes'},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls'},
+            @{pkg='fadda-ui';kind='lib';test='layout::tests::smart_badge_distinguishes_no_inventory_from_verified_zero'},
+            @{pkg='fadda-ui';kind='lib';test='win_d2d::tests::compact_nested_cleaner_tree_keeps_the_not_disk_usage_qualifier'}
+          )
+          foreach ($case in $cases) {
+            $pkg=[string]$case.pkg
+            $test=[string]$case.test
+            if ($case.kind -eq 'bin') {
+              $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p $pkg --bin fadda $test -- --exact --test-threads=1 | Out-String)
+              $exit=$LASTEXITCODE
+            } else {
+              $out=(& rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --locked --release -p $pkg --lib $test -- --exact --test-threads=1 | Out-String)
+              $exit=$LASTEXITCODE
+            }
+            $out|Write-Output
+            if ($exit -ne 0 -or $out -cnotmatch '1 passed; 0 failed; 0 ignored' -or
+                -not $out.Contains("test $test ... ok",[StringComparison]::Ordinal)) {
+              throw "Named synthetic gate unqualified: $test"
+            }
+          }
+          Write-Output 'STAGE6_CANDIDATE_NAMED_GATE_COUNT=17'
+
+      - name: Compile default product without running it
+        run: |
+          $ErrorActionPreference='Stop'
+          rustup run 1.100.1-x86_64-pc-windows-msvc cargo check --locked --release --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Default product compile failed' }
+          Write-Output 'STAGE6_CANDIDATE_DEFAULT_COMPILE_PASS'

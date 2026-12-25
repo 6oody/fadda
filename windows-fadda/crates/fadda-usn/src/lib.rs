@@ -126,6 +126,8 @@ pub fn apply_usn_delta(
     records: &[UsnRecord],
     new_cursor: i64,
 ) -> Result<IncrementalResult, FallbackReason> {
+    // This updater refreshes directory aggregates only, not tracked file rows.
+    index.invalidate_file_candidates();
     let mut dirty_parents: FxHashSet<u64> = FxHashSet::default();
     let mut deleted_dirs: FxHashSet<u64> = FxHashSet::default();
     let mut renamed_dirs: Vec<(u64, u64, String)> = Vec::new();
@@ -645,6 +647,25 @@ pub mod win_usn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregate_only_noop_retires_stale_candidate_vector_without_io() {
+        use fadda_core::{FileCandidateCoverage, IndexedFileEntry, SmartFileCategory};
+        let mut index=PersistentIndex::new(1,2,100);
+        index.indexed_files.push(IndexedFileEntry{
+            path:std::path::PathBuf::from("fabricated-stale.log"),
+            name:"fabricated-stale.log".into(),size_bytes:262144,mtime_secs:1,
+            parent_frn:8,category:SmartFileCategory::LogOrDump,
+        });
+        // Empty record batch returns before path_to_frn/stat: no filesystem.
+        let report=apply_usn_delta(&mut index,Path::new("inert-fixture"),&[],101).unwrap();
+        assert_eq!(report.records_processed,0);
+        assert_eq!(report.new_cursor,101);
+        assert_eq!(index.last_usn,101);
+        assert!(index.indexed_files.is_empty());
+        assert_eq!(index.file_candidate_coverage(),FileCandidateCoverage::RequiresFullAnalysis);
+    }
+
     use std::fs;
 
     #[test]
