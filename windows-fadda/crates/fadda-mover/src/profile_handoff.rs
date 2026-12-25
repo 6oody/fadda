@@ -209,98 +209,185 @@ mod tests {
         // These are intentionally not an authentic VS Code profile.
         let raw = b"\xef\xbb\xbf{\"fixture\":true}\r\n\xff".to_vec();
         let package = PortableProfilePackage::from_opaque_bytes(
-            "ملف-تجريبي.code-profile", raw.clone(), ProfileProvenance::SyntheticFixture,
-        ).unwrap();
+            "ملف-تجريبي.code-profile",
+            raw.clone(),
+            ProfileProvenance::SyntheticFixture,
+        )
+        .unwrap();
         assert_eq!(package.payload(), raw.as_slice());
-        assert_eq!(package.manifest().declared_file_name(), "ملف-تجريبي.code-profile");
+        assert_eq!(
+            package.manifest().declared_file_name(),
+            "ملف-تجريبي.code-profile"
+        );
         assert_eq!(package.manifest().logical_bytes(), raw.len());
         let (receipt, transferred) = package.into_parts();
         assert_eq!(transferred, raw);
         assert_eq!(receipt.verify_candidate(&transferred), Ok(()));
         // SHA-256 known vector (arbitrary bytes, not profile-format validation).
         let check = PortableProfilePackage::from_opaque_bytes(
-            "digest.code-profile", b"abc".to_vec(), ProfileProvenance::SyntheticFixture,
-        ).unwrap();
-        assert_eq!(check.manifest().sha256(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+            "digest.code-profile",
+            b"abc".to_vec(),
+            ProfileProvenance::SyntheticFixture,
+        )
+        .unwrap();
+        assert_eq!(
+            check.manifest().sha256(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]
     fn profile_candidate_digest_rejects_same_length_change_and_truncation() {
         let package = PortableProfilePackage::from_opaque_bytes(
-            "sample.code-profile", b"abc".to_vec(), ProfileProvenance::SyntheticFixture,
-        ).unwrap();
+            "sample.code-profile",
+            b"abc".to_vec(),
+            ProfileProvenance::SyntheticFixture,
+        )
+        .unwrap();
         let (receipt, original) = package.into_parts();
         assert_eq!(receipt.verify_candidate(&original), Ok(()));
-        assert_eq!(receipt.verify_candidate(b"abd"), Err(ProfilePackageError::PayloadDigestMismatch));
-        assert_eq!(receipt.verify_candidate(b"ab"), Err(ProfilePackageError::PayloadLengthMismatch));
-        assert_eq!(receipt.verify_candidate(b"abcd"), Err(ProfilePackageError::PayloadLengthMismatch));
+        assert_eq!(
+            receipt.verify_candidate(b"abd"),
+            Err(ProfilePackageError::PayloadDigestMismatch)
+        );
+        assert_eq!(
+            receipt.verify_candidate(b"ab"),
+            Err(ProfilePackageError::PayloadLengthMismatch)
+        );
+        assert_eq!(
+            receipt.verify_candidate(b"abcd"),
+            Err(ProfilePackageError::PayloadLengthMismatch)
+        );
     }
 
     #[test]
     fn declared_export_still_requires_user_import_without_installation_or_activation_claim() {
         // Simulate a caller's declaration, not an observed authentic export.
         let package = PortableProfilePackage::from_opaque_bytes(
-            "declared.CODE-PROFILE", b"opaque mock bytes".to_vec(),
+            "declared.CODE-PROFILE",
+            b"opaque mock bytes".to_vec(),
             ProfileProvenance::CallerDeclaredVsCodeLocalExport,
-        ).unwrap();
+        )
+        .unwrap();
         let receipt = package.manifest();
-        assert_eq!(receipt.provenance(), ProfileProvenance::CallerDeclaredVsCodeLocalExport);
-        assert_eq!(receipt.import_disposition(), ProfileImportDisposition::RequiresUserImportAfterReview);
+        assert_eq!(
+            receipt.provenance(),
+            ProfileProvenance::CallerDeclaredVsCodeLocalExport
+        );
+        assert_eq!(
+            receipt.import_disposition(),
+            ProfileImportDisposition::RequiresUserImportAfterReview
+        );
         assert!(receipt.requires_user_import());
         assert!(receipt.requires_content_review());
-        assert_eq!(receipt.content_evidence(), ProfileContentEvidence::OpaqueNotInspected);
-        assert_eq!(receipt.program_installation_evidence(), ProgramInstallationEvidence::NotPerformed);
-        assert_eq!(receipt.program_activation_evidence(), ProgramActivationEvidence::NotVerified);
+        assert_eq!(
+            receipt.content_evidence(),
+            ProfileContentEvidence::OpaqueNotInspected
+        );
+        assert_eq!(
+            receipt.program_installation_evidence(),
+            ProgramInstallationEvidence::NotPerformed
+        );
+        assert_eq!(
+            receipt.program_activation_evidence(),
+            ProgramActivationEvidence::NotVerified
+        );
     }
 
     #[test]
     fn synthetic_profile_fixture_is_not_an_import_recommendation() {
         let package = PortableProfilePackage::from_opaque_bytes(
-            "fixture.code-profile", vec![0], ProfileProvenance::SyntheticFixture,
-        ).unwrap();
+            "fixture.code-profile",
+            vec![0],
+            ProfileProvenance::SyntheticFixture,
+        )
+        .unwrap();
         let receipt = package.manifest();
         assert_eq!(receipt.provenance(), ProfileProvenance::SyntheticFixture);
-        assert_eq!(receipt.import_disposition(), ProfileImportDisposition::SyntheticOnlyNoImport);
+        assert_eq!(
+            receipt.import_disposition(),
+            ProfileImportDisposition::SyntheticOnlyNoImport
+        );
         assert!(!receipt.requires_user_import());
         assert!(receipt.requires_content_review());
-        assert_eq!(receipt.content_evidence(), ProfileContentEvidence::OpaqueNotInspected);
-        assert_eq!(receipt.program_installation_evidence(), ProgramInstallationEvidence::NotPerformed);
-        assert_eq!(receipt.program_activation_evidence(), ProgramActivationEvidence::NotVerified);
+        assert_eq!(
+            receipt.content_evidence(),
+            ProfileContentEvidence::OpaqueNotInspected
+        );
+        assert_eq!(
+            receipt.program_installation_evidence(),
+            ProgramInstallationEvidence::NotPerformed
+        );
+        assert_eq!(
+            receipt.program_activation_evidence(),
+            ProgramActivationEvidence::NotVerified
+        );
     }
 
     #[test]
     fn rejects_missing_wrong_or_path_like_declared_profile_leaf() {
-        for name in ["", ".code-profile", " .code-profile", "profile.json",
-            "folder/profile.code-profile", r"C:\fixture.code-profile", "name\0.code-profile",
-            "x\u{202e}.code-profile", "profile.code-profile.exe"] {
-            assert_eq!(PortableProfilePackage::from_opaque_bytes(
-                name, vec![1], ProfileProvenance::SyntheticFixture,
-            ).unwrap_err(), ProfilePackageError::InvalidDeclaredFileName, "{name:?}");
+        for name in [
+            "",
+            ".code-profile",
+            " .code-profile",
+            "profile.json",
+            "folder/profile.code-profile",
+            r"C:\fixture.code-profile",
+            "name\0.code-profile",
+            "x\u{202e}.code-profile",
+            "profile.code-profile.exe",
+        ] {
+            assert_eq!(
+                PortableProfilePackage::from_opaque_bytes(
+                    name,
+                    vec![1],
+                    ProfileProvenance::SyntheticFixture,
+                )
+                .unwrap_err(),
+                ProfilePackageError::InvalidDeclaredFileName,
+                "{name:?}"
+            );
         }
         let overlong = format!("{}.code-profile", "x".repeat(256));
-        assert_eq!(PortableProfilePackage::from_opaque_bytes(
-            &overlong, vec![1], ProfileProvenance::SyntheticFixture,
-        ).unwrap_err(), ProfilePackageError::InvalidDeclaredFileName);
+        assert_eq!(
+            PortableProfilePackage::from_opaque_bytes(
+                &overlong,
+                vec![1],
+                ProfileProvenance::SyntheticFixture,
+            )
+            .unwrap_err(),
+            ProfilePackageError::InvalidDeclaredFileName
+        );
     }
 
     #[test]
     fn portable_profile_payload_admission_has_explicit_length_bound() {
-        assert_eq!(PortableProfilePackage::from_opaque_bytes(
-            "empty.code-profile", vec![], ProfileProvenance::SyntheticFixture,
-        ).unwrap_err(), ProfilePackageError::EmptyPayload);
+        assert_eq!(
+            PortableProfilePackage::from_opaque_bytes(
+                "empty.code-profile",
+                vec![],
+                ProfileProvenance::SyntheticFixture,
+            )
+            .unwrap_err(),
+            ProfilePackageError::EmptyPayload
+        );
         // Arithmetic boundary only; don't allocate a large fixture.
         assert_eq!(validate_payload_len(1), Ok(()));
         assert_eq!(validate_payload_len(MAX_PORTABLE_PROFILE_BYTES), Ok(()));
-        assert_eq!(validate_payload_len(MAX_PORTABLE_PROFILE_BYTES + 1), Err(ProfilePackageError::PayloadTooLarge));
+        assert_eq!(
+            validate_payload_len(MAX_PORTABLE_PROFILE_BYTES + 1),
+            Err(ProfilePackageError::PayloadTooLarge)
+        );
     }
 
     #[test]
     fn opaque_profile_package_debug_does_not_print_payload_or_name() {
         let package = PortableProfilePackage::from_opaque_bytes(
-            "synthetic-name.code-profile", b"synthetic-byte-marker".to_vec(),
+            "synthetic-name.code-profile",
+            b"synthetic-byte-marker".to_vec(),
             ProfileProvenance::SyntheticFixture,
-        ).unwrap();
+        )
+        .unwrap();
         let rendered = format!("{package:?}");
         assert!(!rendered.contains("synthetic-byte-marker"));
         assert!(!rendered.contains("synthetic-name"));

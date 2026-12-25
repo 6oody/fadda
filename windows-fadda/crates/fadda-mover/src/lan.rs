@@ -240,13 +240,13 @@ fn complete_sender_transfer(
     total_bytes: u64,
     receiver: &str,
 ) -> Result<LanTransferSummary, String> {
-    writer.flush().map_err(|_| {
-        "الإرسال ما اكتملش؛ حالة استقبال الملفات مش مؤكدة.".to_owned()
-    })?;
+    writer
+        .flush()
+        .map_err(|_| "الإرسال ما اكتملش؛ حالة استقبال الملفات مش مؤكدة.".to_owned())?;
     let mut done = [0u8; 4];
-    reader.read_exact(&mut done).map_err(|_| {
-        "لم يصل تأكيد اكتمال الاستقبال؛ ممكن تكون ملفات وصلت.".to_owned()
-    })?;
+    reader
+        .read_exact(&mut done)
+        .map_err(|_| "لم يصل تأكيد اكتمال الاستقبال؛ ممكن تكون ملفات وصلت.".to_owned())?;
     if &done != LAN_DONE {
         return Err("رد اكتمال الاستقبال غير صالح؛ حالة الملفات مش مؤكدة.".into());
     }
@@ -358,7 +358,8 @@ mod tests {
                     let n = out.len().min(bytes.len());
                     out[..n].copy_from_slice(&bytes[..n]);
                     if n < bytes.len() {
-                        self.steps.push_front(ReceiptStep::Bytes(bytes.split_off(n)));
+                        self.steps
+                            .push_front(ReceiptStep::Bytes(bytes.split_off(n)));
                     }
                     Ok(n)
                 }
@@ -394,9 +395,16 @@ mod tests {
         fail_flush: bool,
     ) -> (Result<LanTransferSummary, String>, Vec<&'static str>) {
         let events = Rc::new(RefCell::new(Vec::new()));
-        let mut reader = ReceiptReader { steps: steps.into(), events: events.clone() };
-        let mut writer = ReceiptWriter { events: events.clone(), fail_flush };
-        let result = complete_sender_transfer(&mut writer, &mut reader, 2, 24, "synthetic-receiver");
+        let mut reader = ReceiptReader {
+            steps: steps.into(),
+            events: events.clone(),
+        };
+        let mut writer = ReceiptWriter {
+            events: events.clone(),
+            fail_flush,
+        };
+        let result =
+            complete_sender_transfer(&mut writer, &mut reader, 2, 24, "synthetic-receiver");
         let observed = events.borrow().clone();
         (result, observed)
     }
@@ -471,7 +479,10 @@ mod tests {
             assert_eq!(events.first(), Some(&"flush"));
         }
         let (result, events) = run_receipt(partition_receipt(0), true);
-        assert_eq!(result.unwrap_err(), "الإرسال ما اكتملش؛ حالة استقبال الملفات مش مؤكدة.");
+        assert_eq!(
+            result.unwrap_err(),
+            "الإرسال ما اكتملش؛ حالة استقبال الملفات مش مؤكدة."
+        );
         assert_eq!(events, vec!["flush"]);
     }
 
@@ -504,8 +515,12 @@ mod tests {
             ]),
             events: events.clone(),
         };
-        let mut writer = ReceiptWriter { events: events.clone(), fail_flush: false };
-        let receipt = complete_sender_transfer(&mut writer, &mut reader, 1, 0, "synthetic-receiver").unwrap();
+        let mut writer = ReceiptWriter {
+            events: events.clone(),
+            fail_flush: false,
+        };
+        let receipt =
+            complete_sender_transfer(&mut writer, &mut reader, 1, 0, "synthetic-receiver").unwrap();
         assert_eq!((receipt.files_transferred, receipt.total_bytes), (1, 0));
         assert_eq!(events.borrow().first(), Some(&"flush"));
         let mut remaining = [0u8; 1];
