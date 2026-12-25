@@ -1,0 +1,114 @@
+name: Verify WinGet review pane pure UI contract
+
+on:
+  push:
+    branches:
+      - dot/fadda-winget-review-pane-contract-20261225
+    paths:
+      - .github/workflows/verify-winget-review-pane-contract-20261225.yml
+      - windows-fadda/crates/fadda-ui/src/winget_review_pane_contract.rs
+      - windows-fadda/crates/fadda-ui/src/lib.rs
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_AUTO_INSTALL: '0'
+
+jobs:
+  native-review:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact standard hosted preinstalled native toolchain
+        env:
+          FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:FADDA_WINGET_REVIEW_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/dot/fadda-winget-review-pane-contract-20261225') { throw 'BLOCKED: standard hosted Windows scope required' }
+          $rustupRoot = $env:RUSTUP_HOME
+          if (-not $rustupRoot) {
+            if (-not $env:USERPROFILE) { throw 'BLOCKED: preinstalled Rust root absent' }
+            $rustupRoot = Join-Path $env:USERPROFILE '.rustup'
+          }
+          $bin = Join-Path $rustupRoot 'toolchains\stable-x86_64-pc-windows-msvc\bin'
+          $rustc = Join-Path $bin 'rustc.exe'
+          $cargo = Join-Path $bin 'cargo.exe'
+          $rustdoc = Join-Path $bin 'rustdoc.exe'
+          foreach ($exe in @($rustc,$cargo,$rustdoc)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: exact preinstalled toolchain unavailable' } }
+          $v = & $rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or -not ($v -contains 'release: 1.100.1') -or -not ($v -contains 'host: x86_64-pc-windows-msvc')) { throw 'BLOCKED: preinstalled Rust version/host differs' }
+          $cv = & $cargo --version
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\s') { throw 'BLOCKED: Cargo version differs' }
+          "FADDA_WINGET_REVIEW_CARGO=$cargo" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTC=$rustc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTDOC=$rustdoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $fmt = Join-Path $bin 'rustfmt.exe'
+          $clippy = Join-Path $bin 'cargo-clippy.exe'
+          foreach ($exe in @($fmt,$clippy)) { if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'BLOCKED: preinstalled formatter or lint tool unavailable' } }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $fmt --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rustfmt version unavailable' }
+          & $clippy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy version unavailable' }
+          Write-Host 'DIRECT_PREINSTALLED_RUST=1.100.1-x86_64-pc-windows-msvc'
+      - name: Check locked native Windows workspace
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native workspace check failed' }
+          Write-Host 'WINGET_REVIEW_NATIVE_WORKSPACE_CHECK_PASS'
+      - name: Lint full UI crate all targets with locked dependencies
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO clippy --offline --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Full UI Clippy failed' }
+          Write-Host 'WINGET_REVIEW_FULL_CRATE_CLIPPY_PASS'
+      - name: Compile full UI unit harness (no runtime app)
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Pure UI model harness compile failed' }
+      - name: Require all 18 exact named pure Rust review tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @(
+            'winget_review_pane_contract::review_scope_no_hub_and_legacy_guard_contract',
+            'winget_review_pane_contract::no_selection_outside_review_and_initial_projection_is_read_only',
+            'winget_review_pane_contract::choosing_pending_hide_old_plan_and_cancel_restores_new_generation',
+            'winget_review_pane_contract::first_selection_cancel_keeps_empty',
+            'winget_review_pane_contract::bounded_selection_rejects_oversize_and_retires_prior',
+            'winget_review_pane_contract::pending_wrong_ticket_or_warning_and_stale_completion_are_ignored',
+            'winget_review_pane_contract::mismatched_parser_warning_result_fails_closed_without_old_plan',
+            'winget_review_pane_contract::parser_error_does_not_display_prior_plan_or_input',
+            'winget_review_pane_contract::leaving_and_reentering_drops_pending_and_disallows_old_controls',
+            'winget_review_pane_contract::clear_pending_then_new_review_ignores_old_completion',
+            'winget_review_pane_contract::zero_declared_rows_is_not_empty_installed_inventory',
+            'winget_review_pane_contract::warning_counts_unknown_zero_and_nonzero_distinct',
+            'winget_review_pane_contract::every_declared_row_reachable_at_maximum_without_wrap',
+            'winget_review_pane_contract::page_change_and_offpage_detail_actions_are_guarded',
+            'winget_review_pane_contract::exact_declared_unicode_values_and_evidence_not_implicit_install',
+            'winget_review_pane_contract::version_channel_scope_absence_and_unknown_are_not_inferred',
+            'winget_review_pane_contract::ambiguity_and_redacted_flags_remain_distinct',
+            'winget_review_pane_contract::serial_exhaustion_fails_closed_no_reuse'
+          )
+          if ($names.Count -ne 18 -or @($names | Sort-Object -Unique).Count -ne 18) { throw 'Named gate list changed' }
+          foreach ($name in $names) {
+            $lines = & $env:FADDA_WINGET_REVIEW_CARGO test --offline --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or -not ($lines | Select-String -SimpleMatch "test $name ... ok") -or -not ($lines | Select-String -SimpleMatch 'test result: ok. 1 passed; 0 failed')) { throw 'Exact pure WinGet review test failed' }
+            Write-Host "NAMED_WINGET_REVIEW_PANE_CONTRACT_TEST_PASS=$name"
+          }
+          Write-Host 'WINGET_REVIEW_PANE_CONTRACT_ALL_18_NAMED_PASS test_only=true no_native_dispatch=true no_picker_or_io=true no_install=true'
+      - name: Require native UI Rustfmt check (no writes)
+        if: always()
+        run: |
+          & $env:FADDA_WINGET_REVIEW_CARGO fmt -p fadda-ui -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'UI Rustfmt diff must be applied exactly from hosted output; do not modify baseline files' }
+          Write-Host 'WINGET_REVIEW_FORMAT_CHECK_PASS scope=fadda-ui'

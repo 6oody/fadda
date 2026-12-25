@@ -15,6 +15,8 @@ mod startup_placement;
 pub mod state;
 #[cfg(windows)]
 mod win_d2d;
+#[cfg(test)]
+mod winget_review_pane_contract;
 
 pub use state::{ActionResult, ActiveTab, AppState, DesktopGuiBackend, ThemeMode};
 
