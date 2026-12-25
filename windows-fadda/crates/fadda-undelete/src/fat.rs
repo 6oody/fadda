@@ -135,8 +135,12 @@ pub fn scan_fat32_image(
             format!("_{base}.{ext}")
         };
 
-        let payload =
-            complete_single_cluster_payload(volume, cluster_to_offset(first_clus), size, cluster_size);
+        let payload = complete_single_cluster_payload(
+            volume,
+            cluster_to_offset(first_clus),
+            size,
+            cluster_size,
+        );
 
         let recov = if matches!(payload, PayloadLocation::Resident(_)) {
             Recoverability::Recoverable
@@ -399,9 +403,9 @@ mod tests {
     fn fat32_multi_cluster_and_clipped_payloads_are_review_only() {
         for (size, first_cluster, len) in [
             (513u32, 3u16, 4096usize), // same-length contiguous neighbor would be included
-            (12, 3, 1536 + 11),       // clipped one-cluster data
-            (12, 1, 4096),            // invalid first cluster
-            (12, 65535, 4096),        // beyond supplied slice
+            (12, 3, 1536 + 11),        // clipped one-cluster data
+            (12, 1, 4096),             // invalid first cluster
+            (12, 65535, 4096),         // beyond supplied slice
         ] {
             let volume = synthetic_fat32(size, first_cluster, len);
             let report = scan_fat32_image("E", &volume, 10).unwrap();
@@ -411,16 +415,29 @@ mod tests {
             assert_eq!(entry.total_clusters, u64::from(size).div_ceil(512));
             assert_eq!(entry.payload, PayloadLocation::Missing);
             assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
-            assert_eq!((report.recoverable_count, report.partial_count, report.unrecoverable_count), (0, 0, 1));
+            assert_eq!(
+                (
+                    report.recoverable_count,
+                    report.partial_count,
+                    report.unrecoverable_count
+                ),
+                (0, 0, 1)
+            );
         }
 
         // Existing one-cluster complete-slice heuristic remains a candidate,
         // not evidence that these marker bytes belong to the deleted file.
         let volume = synthetic_fat32(512, 3, 2048);
         let report = scan_fat32_image("E", &volume, 10).unwrap();
-        assert_eq!(report.files[0].payload, PayloadLocation::Resident(vec![b'A'; 512]));
+        assert_eq!(
+            report.files[0].payload,
+            PayloadLocation::Resident(vec![b'A'; 512])
+        );
         assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
-        assert_eq!((report.recoverable_count, report.unrecoverable_count), (1, 0));
+        assert_eq!(
+            (report.recoverable_count, report.unrecoverable_count),
+            (1, 0)
+        );
     }
 
     fn synthetic_exfat(
@@ -466,8 +483,8 @@ mod tests {
             (0, 11, 1, 3, 4096),                 // no initialized contents
             (11, 7, 1, 3, 4096),                 // inconsistent stream lengths
             (11, 0, 1, 3, 4096),                 // malformed zero logical length
-            (513, 513, 1, 3, 4096),               // missing allocation chain
-            (513, 513, 3, 3, 4096),               // stale NoFatChain marker is not proof
+            (513, 513, 1, 3, 4096),              // missing allocation chain
+            (513, 513, 3, 3, 4096),              // stale NoFatChain marker is not proof
             (11, 11, 1, 3, 1536 + 10),           // clipped initialized bytes
             (11, 11, 1, 1, 4096),                // invalid first cluster
             (u64::MAX, u64::MAX, 3, 3, 4096),    // oversized declaration, no allocation
@@ -481,7 +498,14 @@ mod tests {
             assert_eq!(entry.total_clusters, data_len.div_ceil(512));
             assert_eq!(entry.payload, PayloadLocation::Missing);
             assert_eq!(entry.recoverability, Recoverability::Unrecoverable);
-            assert_eq!((report.recoverable_count, report.partial_count, report.unrecoverable_count), (0, 0, 1));
+            assert_eq!(
+                (
+                    report.recoverable_count,
+                    report.partial_count,
+                    report.unrecoverable_count
+                ),
+                (0, 0, 1)
+            );
         }
 
         // Matching initialized and logical lengths with a complete one-cluster
@@ -489,9 +513,15 @@ mod tests {
         let volume = synthetic_exfat(11, 11, 1, 3, 1536 + 11);
         let report = scan_exfat_image("F", &volume, 10).unwrap();
         assert_eq!(report.files[0].size_bytes, 11);
-        assert_eq!(report.files[0].payload, PayloadLocation::Resident(vec![b'X'; 11]));
+        assert_eq!(
+            report.files[0].payload,
+            PayloadLocation::Resident(vec![b'X'; 11])
+        );
         assert_eq!(report.files[0].recoverability, Recoverability::Recoverable);
-        assert_eq!((report.recoverable_count, report.unrecoverable_count), (1, 0));
+        assert_eq!(
+            (report.recoverable_count, report.unrecoverable_count),
+            (1, 0)
+        );
     }
 
     #[test]

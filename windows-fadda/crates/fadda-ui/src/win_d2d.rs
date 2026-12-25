@@ -5656,22 +5656,32 @@ mod tests {
         state.app_subtab = AppSubTab::Move;
         let drives = || vec![archive_test_drive("C"), archive_test_drive("G")];
         for (event, scope) in [
-            (WorkerEvent::AppMoved {
-                result: Ok(appmove_test_outcome(true)),
-                movable_apps: vec![],
-                all_apps: vec![],
-                drives: drives(),
-            }, MOVED),
-            (WorkerEvent::AppRestored {
-                result: Ok(appmove_test_outcome(false)),
-                movable_apps: vec![],
-                all_apps: vec![],
-                drives: drives(),
-            }, RESTORED),
+            (
+                WorkerEvent::AppMoved {
+                    result: Ok(appmove_test_outcome(true)),
+                    movable_apps: vec![],
+                    all_apps: vec![],
+                    drives: drives(),
+                },
+                MOVED,
+            ),
+            (
+                WorkerEvent::AppRestored {
+                    result: Ok(appmove_test_outcome(false)),
+                    movable_apps: vec![],
+                    all_apps: vec![],
+                    drives: drives(),
+                },
+                RESTORED,
+            ),
         ] {
             state.apply_event(event);
             let scene = build_scene(&state, 640.0, 720.0, None, None);
-            assert_receipt_text_fits(&scene, "Local AppMove fidelity", &[(scope, true), (UNVERIFIED, true)]);
+            assert_receipt_text_fits(
+                &scene,
+                "Local AppMove fidelity",
+                &[(scope, true), (UNVERIFIED, true)],
+            );
         }
     }
 
@@ -5812,8 +5822,10 @@ mod tests {
         // not evidence a new publication succeeded.
         const FINAL: &str = "اسم النسخة موجود؛ ما اتبدّلش.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.";
         const STAGE: &str = "الملف المؤقت موجود؛ ما اتبدّلش.\nما حاولناش تثبيت النسخة.";
-        const CAPTURE: &str = "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
-        const UNKNOWN: &str = "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
+        const CAPTURE: &str =
+            "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
+        const UNKNOWN: &str =
+            "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.\nتفاصيل اختبار";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
         state.transfer_loaded = true;
@@ -5833,7 +5845,10 @@ mod tests {
             }),
             backups: vec![existing.clone()],
         });
-        assert_eq!(state.displayed_created_archive_path(), Some(existing.archive_path.as_path()));
+        assert_eq!(
+            state.displayed_created_archive_path(),
+            Some(existing.archive_path.as_path())
+        );
         for receipt in [FINAL, STAGE, CAPTURE, UNKNOWN] {
             state.apply_event(WorkerEvent::BackupDone {
                 result: Err(receipt.into()),
@@ -5843,9 +5858,17 @@ mod tests {
             assert!(state.displayed_archive_logical_bytes().is_none());
             assert_eq!(state.backups.len(), 1);
             assert_eq!(state.backups[0].archive_path, existing.archive_path);
-            assert_eq!(state.displayed_transfer_status().unwrap().tone, StatusTone::Error);
+            assert_eq!(
+                state.displayed_transfer_status().unwrap().tone,
+                StatusTone::Error
+            );
             let scene = build_scene(&state, 640.0, 460.0, None, None);
-            assert_ordered_text_fits(&scene, "Archive publication refusal", &[(receipt, true)], true);
+            assert_ordered_text_fits(
+                &scene,
+                "Archive publication refusal",
+                &[(receipt, true)],
+                true,
+            );
         }
     }
 

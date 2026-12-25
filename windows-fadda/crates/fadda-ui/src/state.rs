@@ -513,7 +513,8 @@ pub(crate) fn appmove_test_outcome(junction_created: bool) -> MoveOutcome {
             "نقل مجلد تجريبي."
         } else {
             "إرجاع مجلد تجريبي."
-        }.into(),
+        }
+        .into(),
     }
 }
 
@@ -2223,7 +2224,8 @@ impl AppState {
                 drives,
             } => {
                 self.apps_busy = false;
-                self.local_appmove_receipt = result.is_ok().then_some(LocalAppMoveReceipt::Restored);
+                self.local_appmove_receipt =
+                    result.is_ok().then_some(LocalAppMoveReceipt::Restored);
                 self.apps = movable_apps;
                 self.all_apps = all_apps;
                 self.apply_drives(drives, false);

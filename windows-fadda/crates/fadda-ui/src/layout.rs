@@ -8268,7 +8268,13 @@ mod tests {
         let scene = |st: &AppState| build_scene(st, 820.0, 720.0, None, None);
         let run = |scene: &Scene, expected: &str| {
             scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, rtl: true, wrap: true, .. } if text == expected => Some(*rect),
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    wrap: true,
+                    ..
+                } if text == expected => Some(*rect),
                 _ => None,
             })
         };
@@ -8280,7 +8286,10 @@ mod tests {
             }
         };
         let assert_receipt = |st: &AppState, expected: &str, absent: &str| {
-            assert_eq!(st.displayed_appmove_fidelity(), Some((expected, UNVERIFIED)));
+            assert_eq!(
+                st.displayed_appmove_fidelity(),
+                Some((expected, UNVERIFIED))
+            );
             let view = scene(st);
             let scope = run(&view, expected).unwrap();
             let detail = run(&view, UNVERIFIED).unwrap();
@@ -8299,7 +8308,9 @@ mod tests {
             all_apps: vec![],
             drives: drives(),
         });
-        assert!(matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Success && s.text == "نقل مجلد تجريبي."));
+        assert!(
+            matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Success && s.text == "نقل مجلد تجريبي.")
+        );
         assert_receipt(&state, MOVED, RESTORED);
 
         // The previous local receipt must not announce completion during a
@@ -8324,7 +8335,9 @@ mod tests {
 
         state.apply_event(WorkerEvent::AppManaged(Ok("إدارة برنامج تجريبي.".into())));
         assert_absent(&state);
-        assert!(matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Info && s.text == "إدارة برنامج تجريبي."));
+        assert!(
+            matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Info && s.text == "إدارة برنامج تجريبي.")
+        );
 
         state.apply_event(WorkerEvent::AppMoved {
             result: Ok(appmove_test_outcome(true)),
@@ -8345,13 +8358,21 @@ mod tests {
             drives: drives(),
         });
         assert_absent(&state);
-        assert!(matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Error && s.text == "توقف الاختبار الصناعي."));
+        assert!(
+            matches!(state.displayed_appmove_status(), Some(s) if s.tone == StatusTone::Error && s.text == "توقف الاختبار الصناعي.")
+        );
 
         state.tab = ActiveTab::Transfer;
         state.transfer_subtab = TransferSubTab::LanTransfer;
         let paused = scene(&state);
-        assert!(paused.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == LAN_RECEIVE_PAUSED_AR)));
-        assert!(!paused.hits.iter().any(|hit| hit.action == UiAction::StartLanReceive));
+        assert!(paused
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == LAN_RECEIVE_PAUSED_AR)));
+        assert!(!paused
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::StartLanReceive));
     }
 
     #[test]

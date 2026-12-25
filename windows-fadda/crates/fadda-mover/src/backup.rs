@@ -273,19 +273,27 @@ enum ArchiveCreateStop {
 
 fn archive_create_stop_message(stage: ArchiveCreateStop, detail: &str) -> String {
     let summary = match stage {
-        ArchiveCreateStop::StageOccupied =>
-            "الملف المؤقت موجود؛ ما اتبدّلش.\nما حاولناش تثبيت النسخة.",
-        ArchiveCreateStop::StageCreateFailed =>
-            "تعذّر إنشاء ملف مؤقت جديد.\nما حاولناش تثبيت النسخة.",
-        ArchiveCreateStop::CaptureStopped =>
-            "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.",
-        ArchiveCreateStop::FinalOccupied =>
-            "اسم النسخة موجود؛ ما اتبدّلش.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.",
-        ArchiveCreateStop::PublicationUnconfirmed =>
-            "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه.",
+        ArchiveCreateStop::StageOccupied => {
+            "الملف المؤقت موجود؛ ما اتبدّلش.\nما حاولناش تثبيت النسخة."
+        }
+        ArchiveCreateStop::StageCreateFailed => {
+            "تعذّر إنشاء ملف مؤقت جديد.\nما حاولناش تثبيت النسخة."
+        }
+        ArchiveCreateStop::CaptureStopped => {
+            "ما حاولناش تثبيت النسخة.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه."
+        }
+        ArchiveCreateStop::FinalOccupied => {
+            "اسم النسخة موجود؛ ما اتبدّلش.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه."
+        }
+        ArchiveCreateStop::PublicationUnconfirmed => {
+            "تثبيت النسخة غير مؤكّد.\nقد يبقى ملف مؤقت؛ ما حاولناش نحذفه."
+        }
     };
     // The typed occupancy result is precise without relying on OS error wording.
-    if matches!(stage, ArchiveCreateStop::StageOccupied | ArchiveCreateStop::FinalOccupied) {
+    if matches!(
+        stage,
+        ArchiveCreateStop::StageOccupied | ArchiveCreateStop::FinalOccupied
+    ) {
         summary.into()
     } else {
         format!("{summary}\n{detail}")
@@ -318,13 +326,21 @@ fn windows_archive_target_name(path: &Path) -> io::Result<Vec<u16>> {
     if !path.is_absolute()
         || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ordinary absolute drive path required"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ordinary absolute drive path required",
+        ));
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if wide.len() < 4 || wide.len() > 32767 || wide.contains(&0)
+    if wide.len() < 4
+        || wide.len() > 32767
+        || wide.contains(&0)
         || wide.iter().skip(2).any(|&c| c == u16::from(b':'))
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid archive destination name"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid archive destination name",
+        ));
     }
     Ok(wide)
 }
@@ -386,8 +402,8 @@ fn publish_archive_stage(file: &File, _stage_path: &Path, destination: &Path) ->
     let name_bytes = name.len() * size_of::<u16>();
     let name_offset = offset_of!(FileRenameInfo, file_name);
     // Include initialized room for a terminator, while FileNameLength excludes it.
-    let buffer_bytes = (name_offset + name_bytes + size_of::<u16>())
-        .max(size_of::<FileRenameInfo>());
+    let buffer_bytes =
+        (name_offset + name_bytes + size_of::<u16>()).max(size_of::<FileRenameInfo>());
     let mut storage = vec![0usize; buffer_bytes.div_ceil(size_of::<usize>())];
     let base = storage.as_mut_ptr().cast::<u8>();
     let header = base.cast::<FileRenameInfo>();
@@ -399,7 +415,11 @@ fn publish_archive_stage(file: &File, _stage_path: &Path, destination: &Path) ->
         ptr::addr_of_mut!((*header).replace_if_exists_or_flags).write(0);
         ptr::addr_of_mut!((*header).root_directory).write(ptr::null_mut());
         ptr::addr_of_mut!((*header).file_name_length).write(name_bytes as u32);
-        ptr::copy_nonoverlapping(name.as_ptr(), base.add(name_offset).cast::<u16>(), name.len());
+        ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            base.add(name_offset).cast::<u16>(),
+            name.len(),
+        );
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FILE_RENAME_INFO_CLASS,
@@ -466,9 +486,8 @@ pub fn create_backup_archive(
     }
 
     let tmp_path = dest_archive_path.with_extension("faddabak.tmp");
-    let f = open_archive_stage(&tmp_path).map_err(|e| {
-        archive_create_stop_message(stage_create_failure(&e), &e.to_string())
-    })?;
+    let f = open_archive_stage(&tmp_path)
+        .map_err(|e| archive_create_stop_message(stage_create_failure(&e), &e.to_string()))?;
     let mut w = BufWriter::with_capacity(64 * 1024, f);
 
     let captured = (|| -> Result<u64, String> {
@@ -494,8 +513,8 @@ pub fn create_backup_archive(
         let mut total_bytes = 0u64;
         let mut buf = vec![0u8; 64 * 1024];
         for (rel_path, src_path, listed_bytes) in &files {
-            let data =
-                fs::read(src_path).map_err(|e| format!("تعذّر قراءة {}: {e}", src_path.display()))?;
+            let data = fs::read(src_path)
+                .map_err(|e| format!("تعذّر قراءة {}: {e}", src_path.display()))?;
             // Compare observed lengths only. Equality doesn't establish that the
             // source contents were unchanged or that capture was a snapshot.
             let captured_bytes = validate_archive_capture_length(*listed_bytes, data.len() as u64)
@@ -766,15 +785,31 @@ mod tests {
     fn archive_publication_stop_evidence_keeps_attempt_and_residue_distinct() {
         let occupied = io::Error::from(io::ErrorKind::AlreadyExists);
         let unknown = io::Error::from(io::ErrorKind::PermissionDenied);
-        assert_eq!(stage_create_failure(&occupied), ArchiveCreateStop::StageOccupied);
-        assert_eq!(stage_create_failure(&unknown), ArchiveCreateStop::StageCreateFailed);
-        assert_eq!(publication_failure(&occupied), ArchiveCreateStop::FinalOccupied);
-        assert_eq!(publication_failure(&unknown), ArchiveCreateStop::PublicationUnconfirmed);
+        assert_eq!(
+            stage_create_failure(&occupied),
+            ArchiveCreateStop::StageOccupied
+        );
+        assert_eq!(
+            stage_create_failure(&unknown),
+            ArchiveCreateStop::StageCreateFailed
+        );
+        assert_eq!(
+            publication_failure(&occupied),
+            ArchiveCreateStop::FinalOccupied
+        );
+        assert_eq!(
+            publication_failure(&unknown),
+            ArchiveCreateStop::PublicationUnconfirmed
+        );
 
         let stage = archive_create_stop_message(ArchiveCreateStop::StageOccupied, "not used");
         let final_stop = archive_create_stop_message(ArchiveCreateStop::FinalOccupied, "not used");
-        let capture = archive_create_stop_message(ArchiveCreateStop::CaptureStopped, "synthetic detail");
-        let unconfirmed = archive_create_stop_message(ArchiveCreateStop::PublicationUnconfirmed, "synthetic detail");
+        let capture =
+            archive_create_stop_message(ArchiveCreateStop::CaptureStopped, "synthetic detail");
+        let unconfirmed = archive_create_stop_message(
+            ArchiveCreateStop::PublicationUnconfirmed,
+            "synthetic detail",
+        );
         assert!(stage.contains("ما حاولناش تثبيت النسخة."));
         assert!(capture.contains("ما حاولناش تثبيت النسخة."));
         assert!(final_stop.contains("اسم النسخة موجود؛ ما اتبدّلش."));
@@ -788,8 +823,11 @@ mod tests {
         assert!(unconfirmed.ends_with("synthetic detail"));
         assert!(!is_c_drive_path(Path::new("D:\\Fixture")));
         assert!(is_c_drive_path(Path::new("C:\\Fixture")));
-        assert!(create_backup_archive(&[], Path::new("C:\\Fixture.faddabak"), "fixture")
-            .unwrap_err().contains("القرص C:"));
+        assert!(
+            create_backup_archive(&[], Path::new("C:\\Fixture.faddabak"), "fixture")
+                .unwrap_err()
+                .contains("القرص C:")
+        );
     }
 
     #[cfg(windows)]
@@ -797,7 +835,9 @@ mod tests {
     fn archive_handle_publication_accepts_only_ordinary_absolute_target_name() {
         assert!(windows_archive_target_name(Path::new(r"H:\Archive\نسخة.faddabak")).is_ok());
         assert!(windows_archive_target_name(Path::new("relative.faddabak")).is_err());
-        assert!(windows_archive_target_name(Path::new(r"\\server\share\archive.faddabak")).is_err());
+        assert!(
+            windows_archive_target_name(Path::new(r"\\server\share\archive.faddabak")).is_err()
+        );
         assert!(windows_archive_target_name(Path::new(r"\\?\H:\archive.faddabak")).is_err());
     }
 
@@ -808,11 +848,14 @@ mod tests {
         // No fallback to another volume or to a user machine. The workflow
         // authorizes only its own RUNNER_TEMP and creates fresh inert files.
         use std::os::windows::fs::MetadataExt;
-        assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
+        assert_eq!(
+            std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
         let temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("hosted temp"));
         let approved = PathBuf::from(
             std::env::var_os("FADDA_ARCHIVE_PUBLICATION_FIXTURE_ROOT")
-                .expect("explicit fixture root")
+                .expect("explicit fixture root"),
         );
         assert_eq!(temp, approved);
         assert!(!is_c_drive_path(&temp), "owned non-C fixture unavailable");
@@ -822,7 +865,10 @@ mod tests {
         let base = temp.join(format!(
             "fadda-archive-publish-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         // Exclusive directory creation; never reuse or remove any fixture name.
         fs::create_dir(&base).unwrap();
@@ -840,7 +886,10 @@ mod tests {
         write_new(&existing_stage, b"existing temporary sentinel");
         let error = create_backup_archive(&inputs, &stage_conflict, "fixture").unwrap_err();
         assert!(error.contains("الملف المؤقت موجود؛ ما اتبدّلش."));
-        assert_eq!(fs::read(&existing_stage).unwrap(), b"existing temporary sentinel");
+        assert_eq!(
+            fs::read(&existing_stage).unwrap(),
+            b"existing temporary sentinel"
+        );
         assert!(!stage_conflict.exists());
 
         // Refused final publication leaves original final bytes untouched.
