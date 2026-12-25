@@ -1,0 +1,68 @@
+name: Owned recovery runner ancestor metadata diagnostic
+on:
+  push:
+    branches:
+      - dot/fadda-owned-recovery-path-diagnostic-20261225
+permissions:
+  contents: read
+jobs:
+  readonly-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Inspect only runner-temp ancestor type and attribute flags
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne '6oody/fadda' -or
+              $env:GITHUB_REF -cne 'refs/heads/dot/fadda-owned-recovery-path-diagnostic-20261225' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Not exact hosted diagnostic context'
+          }
+          $head = (& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          $parent = (& git rev-parse 'HEAD^' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne 'e0a335369d853e0fecb61966a419cec8156f8a76') { throw 'Unexpected diagnostic parent' }
+          $changed = @(& git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne '.github/workflows/owned-recovery-path-diagnostic.yml') {
+            throw 'Unexpected diagnostic changes'
+          }
+          function Get-Flags($Item) {
+            $p = $Item.PSObject.Properties['PSIsContainer']
+            [ordered]@{
+              directory_info = ($Item -is [IO.DirectoryInfo])
+              directory_attribute = (($Item.Attributes -band [IO.FileAttributes]::Directory) -ne 0)
+              reparse_attribute = (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+              provider_container_present = ($null -ne $p)
+              provider_container_true = ($null -ne $p -and $p.Value -is [bool] -and $p.Value)
+            }
+          }
+          $ancestor = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
+          $depth = 0
+          $allFresh = $true
+          $allOriginal = $true
+          while ($null -ne $ancestor) {
+            # No path or file data is logged. Fresh provider object for same component.
+            $fresh = Get-Item -LiteralPath $ancestor.FullName -Force
+            $raw = Get-Flags $ancestor
+            $current = Get-Flags $fresh
+            $same = $ancestor.FullName -ceq $fresh.FullName
+            $originalPass = ($raw.provider_container_true -and -not $raw.reparse_attribute)
+            $freshPass = ($same -and $current.directory_info -and $current.directory_attribute -and
+                $current.provider_container_true -and -not $current.reparse_attribute)
+            [ordered]@{ depth = $depth; raw = $raw; provider_requery = $current; same_component = $same;
+                original_predicate = $originalPass; strict_requery_predicate = $freshPass } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+            $allOriginal = $allOriginal -and $originalPass
+            $allFresh = $allFresh -and $freshPass
+            $ancestor = $ancestor.Parent
+            $depth++
+          }
+          if ($depth -eq 0) { throw 'No ancestor evidence' }
+          [ordered]@{ ancestor_count = $depth; original_all = $allOriginal; strict_requery_all = $allFresh;
+            metadata_representation_false_negative = ($allFresh -and -not $allOriginal); mount_attempted = $false } |
+            ConvertTo-Json -Compress | Write-Output
