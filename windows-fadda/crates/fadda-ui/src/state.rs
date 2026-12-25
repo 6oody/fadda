@@ -1265,6 +1265,7 @@ pub struct AppState {
     pub undelete_subtab: UndeleteSubTab,
     pub undelete_filter: UndeleteCategoryFilter,
     pub undelete_preview_id: Option<String>,
+    pub(crate) undelete_preview_return: Option<(String, f32)>,
     pub disk_health: Vec<DiskHealthInfo>,
     pub disk_health_loaded: bool,
     pub(crate) disk_health_status: Option<StatusBanner>,
@@ -1357,6 +1358,7 @@ impl AppState {
             undelete_subtab: UndeleteSubTab::Recovery,
             undelete_filter: UndeleteCategoryFilter::All,
             undelete_preview_id: None,
+            undelete_preview_return: None,
             disk_health: Vec::new(),
             disk_health_loaded: false,
             disk_health_status: None,
@@ -1391,6 +1393,9 @@ impl AppState {
     pub(crate) fn set_navigation_view(&mut self, tab: ActiveTab, transfer_subtab: TransferSubTab) {
         if self.tab == ActiveTab::Cleaner && tab != ActiveTab::Cleaner {
             self.cancel_safe_preview();
+        }
+        if self.tab == ActiveTab::Undelete && tab != ActiveTab::Undelete {
+            self.clear_undelete_preview();
         }
         let keys_view = (ActiveTab::Transfer, TransferSubTab::ProductKeys);
         if (self.tab, self.transfer_subtab) == keys_view && (tab, transfer_subtab) != keys_view {
@@ -2615,6 +2620,7 @@ impl AppState {
             }
         }
         if accepted {
+            self.clear_undelete_preview();
             self.undelete_activity = Some(activity);
         }
     }
@@ -2629,7 +2635,12 @@ impl AppState {
         self.recovery_save_details = None;
         self.undelete_report = None;
         self.selected_undelete_ids.clear();
+        self.clear_undelete_preview();
+    }
+
+    pub(crate) fn clear_undelete_preview(&mut self) {
         self.undelete_preview_id = None;
+        self.undelete_preview_return = None;
     }
 
     fn replace_undelete_source(&mut self, drive: String) {
@@ -2685,7 +2696,7 @@ impl AppState {
         if self.undelete_filter != filter {
             self.undelete_filter = filter;
             self.selected_undelete_ids.clear();
-            self.undelete_preview_id = None;
+            self.clear_undelete_preview();
         }
     }
 
@@ -2716,15 +2727,17 @@ impl AppState {
         }
     }
 
-    #[cfg(windows)]
-    pub(crate) fn toggle_undelete_preview(&mut self, id: String) {
-        if self.undelete_preview_id.as_deref() == Some(id.as_str()) {
-            self.undelete_preview_id = None;
-        } else if self.can_select_undelete()
-            && self.visible_undelete_entries().any(|file| file.id == id)
-        {
+    #[cfg(any(windows, test))]
+    pub(crate) fn toggle_undelete_preview(&mut self, id: String) -> bool {
+        if !self.can_select_undelete() || !self.visible_undelete_entries().any(|file| file.id == id) {
+            return false;
+        }
+        let closing = self.undelete_preview_id.as_deref() == Some(id.as_str());
+        self.clear_undelete_preview();
+        if !closing {
             self.undelete_preview_id = Some(id);
         }
+        true
     }
 
     #[cfg(any(windows, test))]

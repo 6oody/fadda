@@ -999,6 +999,8 @@ struct WindowHost {
     keyboard_focus: Option<UiAction>,
     #[cfg(test)]
     mock_undelete_picker: Option<MockUndeletePicker>,
+    #[cfg(test)]
+    invalidation_requests: std::cell::Cell<usize>,
     tracking_mouse: bool,
     dragging_scrollbar: bool,
     drag_start_y: f32,
@@ -1073,6 +1075,9 @@ impl WindowHost {
     }
 
     fn invalidate(&self) {
+        #[cfg(test)]
+        self.invalidation_requests
+            .set(self.invalidation_requests.get().saturating_add(1));
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, BOOL(0));
         }
@@ -1224,6 +1229,7 @@ impl WindowHost {
                 && matches!(ev, WorkerEvent::ProfileAdvisory(_))
                 && self.cleaner_keyboard_scene().follows_advisory_status();
             if !overview
+                && self.state.tab != ActiveTab::Home
                 && matches!(
                     ev,
                     WorkerEvent::Analyzed { .. }
@@ -1828,6 +1834,9 @@ impl WindowHost {
                 }
             }
             UiAction::SetUndeleteSubTab(sub) => {
+                if sub != self.state.undelete_subtab {
+                    self.state.clear_undelete_preview();
+                }
                 self.state.undelete_subtab = sub;
                 self.state.set_current_scroll(0.0);
                 if sub == crate::state::UndeleteSubTab::DiskHealth
@@ -1838,7 +1847,7 @@ impl WindowHost {
                 }
             }
             UiAction::SetUndeleteFilter(f) => self.state.set_undelete_filter(f),
-            UiAction::ToggleUndeletePreview(id) => self.state.toggle_undelete_preview(id),
+            UiAction::ToggleUndeletePreview(id) => self.toggle_recovery_preview(id),
             UiAction::RefreshDiskHealth => {
                 if !self.state.undelete_busy() {
                     self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
@@ -1933,6 +1942,44 @@ impl WindowHost {
         }
         self.sync_busy_timer();
         self.invalidate();
+    }
+
+    fn toggle_recovery_preview(&mut self, id: String) {
+        if self.state.tab != ActiveTab::Undelete
+            || self.state.undelete_subtab != crate::state::UndeleteSubTab::Recovery
+            || self.state.undelete_busy()
+        {
+            return;
+        }
+        let current = self.cleaner_keyboard_scene();
+        let action = UiAction::ToggleUndeletePreview(id.clone());
+        if !current.hits.iter().any(|hit| hit.action == action) {
+            return;
+        }
+
+        if self.state.undelete_preview_id.as_deref() == Some(id.as_str()) {
+            let anchor = self.state.undelete_preview_return.clone();
+            if !self.state.toggle_undelete_preview(id.clone()) {
+                return;
+            }
+            let closed = self.cleaner_keyboard_scene();
+            let offset = anchor
+                .filter(|(row_id, _)| row_id == &id)
+                .and_then(|(row_id, y)| closed.restore_recovery_preview_row(&row_id, y))
+                .unwrap_or_else(|| self.state.current_scroll().clamp(0.0, closed.max_scroll));
+            self.state.set_current_scroll(offset);
+        } else {
+            let Some(origin_y) = current.recovery_preview_origin_y(&id) else {
+                return;
+            };
+            if !self.state.toggle_undelete_preview(id.clone()) {
+                return;
+            }
+            self.state.undelete_preview_return = Some((id, origin_y));
+            if let Some(offset) = self.cleaner_keyboard_scene().reveal_recovery_preview_card() {
+                self.state.set_current_scroll(offset);
+            }
+        }
     }
 
     fn open_undelete_folder_dialog(&mut self) -> Result<Option<PathBuf>, std::io::ErrorKind> {
@@ -2197,7 +2244,11 @@ unsafe extern "system" fn wnd_proc(
             if wparam.0 == ANIM_TIMER_ID {
                 host.state.anim_tick = host.state.anim_tick.wrapping_add(1);
                 host.poll_worker();
-                host.invalidate();
+                // Overview has no animated draw commands. Keep polling as a
+                // fallback for missed notifications and worker disconnection.
+                if host.state.tab != ActiveTab::Overview {
+                    host.invalidate();
+                }
             }
             LRESULT(0)
         }
@@ -2535,6 +2586,8 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         keyboard_focus: None,
         #[cfg(test)]
         mock_undelete_picker: None,
+        #[cfg(test)]
+        invalidation_requests: std::cell::Cell::new(0),
         tracking_mouse: false,
         dragging_scrollbar: false,
         drag_start_y: 0.0,
@@ -3074,6 +3127,7 @@ mod tests {
             pressed: None,
             keyboard_focus: None,
             mock_undelete_picker: None,
+            invalidation_requests: std::cell::Cell::new(0),
             tracking_mouse: false,
             dragging_scrollbar: false,
             drag_start_y: 0.0,
@@ -3082,6 +3136,495 @@ mod tests {
             cursor_arrow: HCURSOR::default(),
             cursor_hand: HCURSOR::default(),
         }
+    }
+
+    #[test]
+    fn recovery_preview_reveals_card_restores_latest_row_and_retires_scope() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use fadda_undelete::{PayloadLocation, Recoverability};
+        use std::sync::mpsc::{self, TryRecvError};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, HWND_MESSAGE};
+
+        struct MessageWindow(HWND);
+        impl Drop for MessageWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().expect("synthetic report");
+        let seed = report.files[0].clone();
+        report.files = (0..40)
+            .map(|i| {
+                let mut row = seed.clone();
+                row.id = format!("review-{i:02}");
+                row.name = format!("ملف-{i:02}.{}", if i % 2 == 0 { "png" } else { "txt" });
+                row.extension = if i % 2 == 0 { "png" } else { "txt" }.into();
+                row.category = if i % 2 == 0 { "image" } else { "document" }.into();
+                row.recoverability = Recoverability::Recoverable;
+                row.payload = PayloadLocation::Missing;
+                row.original_path = None;
+                row
+            })
+            .collect();
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert("review-01".into());
+        let selected = state.selected_undelete_ids.clone();
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let window = MessageWindow(
+            unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class.as_ptr()),
+                    PCWSTR::null(),
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    HMENU::default(),
+                    instance,
+                    None,
+                )
+            }
+            .expect("owned message-only Recovery test window"),
+        );
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.hwnd = window.0;
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+
+        let position = |host: &mut WindowHost, id: &str, y: f32| {
+            let scene = host.cleaner_keyboard_scene();
+            let offset = scene
+                .restore_recovery_preview_row(id, y)
+                .expect("uncut synthetic row geometry");
+            host.state.set_current_scroll(offset);
+        };
+        let visible_action = |scene: &Scene, id: &str| {
+            let action = UiAction::ToggleUndeletePreview(id.into());
+            let hit = scene.hits.iter().find(|hit| hit.action == action).expect("visible Preview or Close");
+            assert_eq!(
+                scene.hit_test(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+                Some(&action)
+            );
+            (action, hit.rect)
+        };
+        let click = |host: &mut WindowHost, id: &str| {
+            let scene = host.cleaner_keyboard_scene();
+            let (action, rect) = visible_action(&scene, id);
+            host.handle_action(action);
+            rect
+        };
+        let card_visible = |host: &WindowHost, id: &str, name: &str| {
+            let scene = host.cleaner_keyboard_scene();
+            let title = scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl: true, .. } if text == "معاينة دليل الفحص" => Some(*rect),
+                _ => None,
+            }).expect("evidence heading");
+            let shown_name = scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. }
+                    if text == name && rect.y >= title.bottom() && rect.y <= title.bottom() + 32.0 => Some(*rect),
+                _ => None,
+            }).expect("name in evidence card");
+            let (_, close) = visible_action(&scene, id);
+            for rect in [title, shown_name, close] {
+                assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+            }
+            assert_eq!(host.state.undelete_preview_id.as_deref(), Some(id));
+            assert_eq!(host.state.selected_undelete_ids, selected);
+            assert!(scene.reveal_recovery_preview_card()
+                .is_some_and(|offset| (offset - host.state.current_scroll()).abs() < 0.5));
+        };
+
+        let late = "review-35";
+        let second = "review-20";
+        position(&mut host, late, 120.0);
+        let original_scroll = host.state.current_scroll();
+        let original_y = click(&mut host, late).y;
+        assert!((original_y - 120.0).abs() < 0.5);
+        card_visible(&host, late, "ملف-35.txt");
+        assert!(host.state.current_scroll() < original_scroll);
+        click(&mut host, late); // Close, with the original opener far below the card.
+        assert!(host.state.undelete_preview_id.is_none());
+        assert!(host.state.undelete_preview_return.is_none());
+        assert!((host.state.current_scroll() - original_scroll).abs() < 0.5);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), late).1.y - original_y).abs() < 0.5);
+        assert_eq!(host.state.selected_undelete_ids, selected);
+
+        // Switch to a different row while the earlier card exists. Close must
+        // restore the latest opener, not the first row or the card's scroll.
+        click(&mut host, late);
+        position(&mut host, second, 180.0);
+        assert!((click(&mut host, second).y - 180.0).abs() < 0.5);
+        card_visible(&host, second, "ملف-20.png");
+        assert_eq!(host.state.undelete_preview_return.as_ref().map(|a| a.0.as_str()), Some(second));
+        click(&mut host, second);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 180.0).abs() < 0.5);
+        assert_eq!(host.state.selected_undelete_ids, selected);
+
+        // A partially clipped opener still restores a fully reachable button.
+        // Use a middle row: a late row can be clamped before reaching y=8.
+        position(&mut host, second, 8.0);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 8.0).abs() < 0.5);
+        host.state.set_current_scroll(host.state.current_scroll() + 18.0);
+        let clipped = click(&mut host, second);
+        assert_eq!(clipped.y, 0.0);
+        assert!(clipped.h < 28.0);
+        card_visible(&host, second, "ملف-20.png");
+        click(&mut host, second);
+        assert!((visible_action(&host.cleaner_keyboard_scene(), second).1.y - 8.0).abs() < 0.5);
+
+        // Navigating away clears the page-local card and return anchor. A stale
+        // click cannot alter the other page or revive the former selection.
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Settings));
+        let away_scroll = host.state.current_scroll();
+        host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
+        assert_eq!(host.state.current_scroll(), away_scroll);
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Undelete));
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Protection));
+        host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery));
+        assert_eq!(host.state.selected_undelete_ids, selected);
+
+        // Simulate an accepted pending event without dispatching any actual
+        // Scan/Save or opening a file. Old report and stale clicks cannot show a card.
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        let replacement = host.state.undelete_report.as_ref().unwrap().clone();
+        host.state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, true);
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        host.handle_action(UiAction::ToggleUndeletePreview(late.into()));
+        assert!(host.state.undelete_preview_id.is_none());
+        host.state.undelete_preview_id = Some(late.into()); // Independently test the busy render guard.
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        host.state.apply_event(WorkerEvent::UndeleteScanned(Ok(replacement)));
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+
+        position(&mut host, late, 120.0);
+        click(&mut host, late);
+        host.handle_action(UiAction::SetUndeleteFilter(UndeleteCategoryFilter::Images));
+        assert!(host.state.undelete_preview_id.is_none() && host.state.undelete_preview_return.is_none());
+        assert!(host.cleaner_keyboard_scene().reveal_recovery_preview_card().is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    // Test-only message endpoint: no visible window, worker thread or disk
+    // access. Avoid calling InvalidateRect with a null HWND. The host is boxed
+    // by each caller and all direct dispatches use its stable address.
+    struct SyntheticFocusWindow(HWND);
+
+    impl Drop for SyntheticFocusWindow {
+        fn drop(&mut self) {
+            unsafe {
+                SetWindowLongPtrW(self.0, GWLP_USERDATA, 0);
+                let _ = KillTimer(self.0, ANIM_TIMER_ID);
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0);
+            }
+        }
+    }
+
+    fn attach_synthetic_focus_window(host: &mut WindowHost) -> (SyntheticFocusWindow, *mut WindowHost) {
+        use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+
+        let class = to_wide("STATIC");
+        let instance = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                PCWSTR(class.as_ptr()),
+                PCWSTR::null(),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                HMENU::default(),
+                instance,
+                None,
+            )
+        }
+        .expect("owned message-only synthetic endpoint");
+        host.hwnd = hwnd;
+        let ptr = std::ptr::from_mut(host);
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize) };
+        assert_eq!(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) }, ptr as isize);
+        (SyntheticFocusWindow(hwnd), ptr)
+    }
+
+    #[test]
+    fn home_focus_survives_synthetic_background_completions() {
+        use crate::state::{archive_test_drive, HomeGoal};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.apply_drives(vec![archive_test_drive("C"), archive_test_drive("G")], false);
+        let scan_id = state.begin_clean_scan();
+        state.cleaner_busy = true;
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        // Simulate an existing busy timer without starting a real timer.
+        host.timer_running = true;
+        let (window, ptr) = attach_synthetic_focus_window(&mut host);
+        let focus = move || unsafe { (*ptr).keyboard_focus.clone() };
+        let tab = move || unsafe { (*ptr).state.tab };
+        let move_focus = move |backward| unsafe { (*ptr).move_cleaner_keyboard_focus(backward) };
+        let post = |event: WorkerEvent| {
+            evt_tx
+                .send(DesktopWorkerMessage {
+                    event,
+                    archive_written_prefix: None,
+                    archive_stop_evidence: None,
+                    analyze_ready_at: None,
+                })
+                .unwrap();
+            // Invoke the production message handler synchronously, using the
+            // owned message-only HWND. No keyboard/desktop state is modified.
+            assert_eq!(
+                unsafe { wnd_proc(window.0, WM_APP_WORKER_EVENT, WPARAM(0), LPARAM(0)) }.0,
+                0
+            );
+        };
+
+        let recover = UiAction::OpenHomeGoal(HomeGoal::RecoverDeleted);
+        let archive = UiAction::OpenHomeGoal(HomeGoal::ArchiveFiles);
+        let inspect = UiAction::OpenHomeGoal(HomeGoal::InspectDrives);
+        for _ in 0..3 {
+            move_focus(false);
+        }
+        assert_eq!(tab(), ActiveTab::Home);
+        assert_eq!(focus(), Some(recover.clone()));
+
+        for (stage, event) in [
+            WorkerEvent::Drives(vec![
+                archive_test_drive("C"),
+                archive_test_drive("G"),
+                archive_test_drive("H"),
+            ]),
+            WorkerEvent::Analyzed {
+                drive: "C".into(),
+                scan_id,
+                summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+                items: vec![],
+                inventory: None,
+                has_quarantine: false,
+            },
+            WorkerEvent::DeletedSafe {
+                result: crate::ActionResult::Info("synthetic completion".into()),
+                drives: vec![archive_test_drive("C"), archive_test_drive("G")],
+                has_quarantine: false,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let scroll = unsafe { (*ptr).state.current_scroll() };
+            let before = unsafe { (*ptr).invalidation_requests.get() };
+            post(event);
+            assert_eq!(tab(), ActiveTab::Home);
+            assert_eq!(focus(), Some(recover.clone()));
+            assert_eq!(unsafe { (*ptr).state.current_scroll() }, scroll);
+            assert_eq!(unsafe { (*ptr).invalidation_requests.get() }, before + 1);
+            match stage {
+                0 => assert_eq!(unsafe { (*ptr).state.drives.len() }, 3),
+                1 => assert_eq!(unsafe { (*ptr).state.completed_clean_scan }, Some(scan_id)),
+                2 => {
+                    assert_eq!(unsafe { (*ptr).state.completed_clean_scan }, None);
+                    assert!(unsafe { (*ptr).state.cleaner_status.is_some() });
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                unsafe { (*ptr).cleaner_keyboard_scene() }
+                    .keyboard_activation(&recover, false),
+                Some(recover.clone())
+            );
+            move_focus(false);
+            assert_eq!(focus(), Some(archive.clone()));
+            move_focus(true);
+            assert_eq!(focus(), Some(recover.clone()));
+            move_focus(true);
+            assert_eq!(focus(), Some(inspect.clone()));
+            move_focus(false);
+            assert_eq!(focus(), Some(recover.clone()));
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        }
+        assert_eq!(unsafe { (*ptr).state.completed_clean_scan }, None);
+        assert_eq!(unsafe { (*ptr).state.drives.len() }, 2);
+        assert!(unsafe { (*ptr).state.cleaner_status.is_some() });
+
+        // Keep the prior non-Home policy; Overview already had its own focus
+        // repair. These are synthetic view transitions, not navigation actions.
+        unsafe {
+            (*ptr).state.tab = ActiveTab::Cleaner;
+            (*ptr).keyboard_focus = Some(UiAction::RunAnalyze);
+        }
+        post(WorkerEvent::Drives(vec![archive_test_drive("C")]));
+        assert_eq!(focus(), None);
+        unsafe {
+            (*ptr).state.tab = ActiveTab::Overview;
+            (*ptr).keyboard_focus = Some(UiAction::RunFastOverview);
+        }
+        post(WorkerEvent::Drives(vec![archive_test_drive("C")]));
+        assert_eq!(focus(), Some(UiAction::RunFastOverview));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn overview_static_timer_polls_events_without_timer_only_redraws() {
+        use crate::batch_scan::ScanEpoch;
+        use crate::fast_overview::{OverviewEnd, OverviewEvent, OverviewUpdate, VolumeResult};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Overview;
+        state.drives_busy = false;
+        assert!(state.fast_overview.begin().is_some());
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        // Simulated timer delivery: no worker, no volume I/O, no real timer.
+        host.timer_running = true;
+        let (window, ptr) = attach_synthetic_focus_window(&mut host);
+        let timer = |id| {
+            assert_eq!(
+                unsafe { wnd_proc(window.0, WM_TIMER, WPARAM(id), LPARAM(0)) }.0,
+                0
+            );
+        };
+        let count = move || unsafe { (*ptr).invalidation_requests.get() };
+        let tick = move || unsafe { (*ptr).state.anim_tick };
+        let focus = move || unsafe { (*ptr).keyboard_focus.clone() };
+        let post = |epoch, update| {
+            evt_tx
+                .send(DesktopWorkerMessage {
+                    event: WorkerEvent::FastOverview(OverviewEvent {
+                        epoch: ScanEpoch(epoch),
+                        update,
+                    }),
+                    archive_written_prefix: None,
+                    archive_stop_evidence: None,
+                    analyze_ready_at: None,
+                })
+                .unwrap();
+        };
+
+        let static_scene = unsafe { (*ptr).cleaner_keyboard_scene() }.cmds;
+        let initial_tick = tick();
+        for _ in 0..4 {
+            timer(ANIM_TIMER_ID);
+        }
+        assert_eq!(tick(), initial_tick + 4);
+        assert_eq!(count(), 0);
+        assert_eq!(unsafe { (*ptr).cleaner_keyboard_scene() }.cmds, static_scene);
+        timer(ANIM_TIMER_ID + 1);
+        assert_eq!(tick(), initial_tick + 4);
+        assert_eq!(count(), 0);
+
+        // Deliberately omit the worker-notification message. The timer must
+        // still drain and present the synthetic status change exactly once.
+        post(1, OverviewUpdate::Discovered(vec![b'X']));
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), 1);
+        assert_eq!(unsafe { (*ptr).state.fast_overview.rows().count() }, 1);
+        assert!(unsafe { (*ptr).state.fast_overview.busy() });
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), 1);
+
+        // A terminal event retires the cancel target and redraws through the
+        // existing focus repair and event path, not the static timer.
+        unsafe { (*ptr).keyboard_focus = Some(UiAction::CancelFastOverview) };
+        post(1, OverviewUpdate::Started(b'X'));
+        post(
+            1,
+            OverviewUpdate::VolumeDone(
+                b'X',
+                VolumeResult::Complete {
+                    identity_name_rows: 11,
+                    elapsed_ms: 1,
+                },
+            ),
+        );
+        post(1, OverviewUpdate::End(OverviewEnd::Complete));
+        let before = count();
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), before + 2);
+        assert_eq!(unsafe { (*ptr).state.fast_overview.end() }, Some(OverviewEnd::Complete));
+        assert!(!unsafe { (*ptr).state.fast_overview.busy() });
+        assert_eq!(focus(), Some(UiAction::RunFastOverview));
+
+        // A cancel request has its existing direct-action redraw, and a later
+        // terminal cancellation is still admitted by timer polling.
+        unsafe {
+            assert!((*ptr).state.fast_overview.begin().is_some());
+            (*ptr).timer_running = true;
+            (*ptr).keyboard_focus = Some(UiAction::CancelFastOverview);
+        }
+        let before = count();
+        unsafe { (*ptr).handle_action(UiAction::CancelFastOverview) };
+        assert_eq!(count(), before + 1);
+        assert!(unsafe { (*ptr).state.fast_overview.cancelling() });
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), before + 1);
+        post(2, OverviewUpdate::End(OverviewEnd::Cancelled));
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), before + 3);
+        assert_eq!(unsafe { (*ptr).state.fast_overview.end() }, Some(OverviewEnd::Cancelled));
+
+        // An absent notification is not the only fallback: disconnection
+        // still clears pending work and redraws the unavailable state.
+        unsafe {
+            assert!((*ptr).state.fast_overview.begin().is_some());
+            (*ptr).timer_running = true;
+            (*ptr).keyboard_focus = Some(UiAction::CancelFastOverview);
+        }
+        drop(evt_tx);
+        let before = count();
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), before + 1);
+        assert_eq!(
+            unsafe { (*ptr).state.fast_overview.end() },
+            Some(OverviewEnd::WorkerDisconnected)
+        );
+        assert_eq!(focus(), None);
+
+        // Other pages keep the preexisting busy-animation redraw policy.
+        unsafe {
+            (*ptr).state.tab = ActiveTab::Cleaner;
+            (*ptr).state.cleaner_busy = true;
+            (*ptr).timer_running = true;
+        }
+        let before = count();
+        let before_tick = tick();
+        let animated_scene = unsafe { (*ptr).cleaner_keyboard_scene() }.cmds;
+        timer(ANIM_TIMER_ID);
+        assert_eq!(count(), before + 1);
+        assert_eq!(tick(), before_tick + 1);
+        assert_ne!(unsafe { (*ptr).cleaner_keyboard_scene() }.cmds, animated_scene);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]

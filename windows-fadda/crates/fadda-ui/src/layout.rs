@@ -404,6 +404,8 @@ pub struct Scene {
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    recovery_preview_card: Option<Rect>,
+    recovery_preview_openers: Vec<(String, Rect)>,
     #[cfg(any(windows, test))]
     selected_recovery_source: Option<String>,
 }
@@ -562,6 +564,47 @@ impl Scene {
         Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
     }
 
+    /// The evidence card and row Preview buttons share a toggle action. Keep
+    /// their unclipped geometry independent, so revealing one never activates another.
+    pub fn reveal_recovery_preview_card(&self) -> Option<f32> {
+        let card = self.recovery_preview_card?;
+        let top = self.content_viewport.y + 8.0;
+        let bottom = self.content_viewport.bottom() - 8.0;
+        let delta = if card.y < top {
+            card.y - top
+        } else if card.bottom() > bottom {
+            card.bottom() - bottom
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    fn recovery_preview_opener(&self, id: &str) -> Option<Rect> {
+        self.recovery_preview_openers
+            .iter()
+            .find(|(row_id, _)| row_id == id)
+            .map(|(_, rect)| *rect)
+    }
+
+    pub fn recovery_preview_origin_y(&self, id: &str) -> Option<f32> {
+        let opener = self.recovery_preview_opener(id)?;
+        opener.intersect(self.content_viewport)?;
+        Some(opener.y.clamp(
+            self.content_viewport.y + 8.0,
+            self.content_viewport.bottom() - 8.0 - opener.h,
+        ))
+    }
+
+    pub fn restore_recovery_preview_row(&self, id: &str, origin_y: f32) -> Option<f32> {
+        let opener = self.recovery_preview_opener(id)?;
+        let target_y = origin_y.clamp(
+            self.content_viewport.y + 8.0,
+            self.content_viewport.bottom() - 8.0 - opener.h,
+        );
+        Some((self.scroll_offset + opener.y - target_y).clamp(0.0, self.max_scroll))
+    }
+
     /// Keyboard activation requires a current, enabled target fully inside the viewport.
     /// A repeated keydown must never activate a newly focused control.
     pub fn keyboard_activation(&self, focus: &UiAction, repeat: bool) -> Option<UiAction> {
@@ -661,6 +704,8 @@ struct Builder<'a> {
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
     duplicate_entry: Option<Rect>,
+    recovery_preview_card: Option<Rect>,
+    recovery_preview_openers: Vec<(String, Rect)>,
 }
 
 impl<'a> Builder<'a> {
@@ -676,6 +721,8 @@ impl<'a> Builder<'a> {
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
             duplicate_entry: None,
+            recovery_preview_card: None,
+            recovery_preview_openers: Vec::new(),
         }
     }
 
@@ -1045,6 +1092,8 @@ fn build_scene_at_scroll(
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
         duplicate_entry: b.duplicate_entry,
+        recovery_preview_card: b.recovery_preview_card,
+        recovery_preview_openers: b.recovery_preview_openers,
         #[cfg(any(windows, test))]
         selected_recovery_source: (state.tab == ActiveTab::Undelete
             && state.undelete_subtab == UndeleteSubTab::Recovery)
@@ -6007,9 +6056,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Show evidence already carried in the scan result, never open the source file.
-    if let Some(pid) = &state.undelete_preview_id {
+    if let Some(pid) = state.undelete_preview_id.as_ref().filter(|_| !state.undelete_busy()) {
         if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
             let pcard = Rect::new(x, y, w, 158.0);
+            b.recovery_preview_card = Some(pcard);
             b.card(pcard);
             b.text(
                 "معاينة دليل الفحص",
@@ -6324,9 +6374,12 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 // Row click hit area (registered before Preview button so Preview wins on click)
                 b.push_hit(row_rect, act);
 
-                // Preview button on far left
+                // Preview button on far left. Record the unclipped origin, even
+                // if the row will be off-screen after the evidence card appears.
+                let opener = Rect::new(row_rect.x + 12.0, ry + 15.0, 58.0, 28.0);
+                b.recovery_preview_openers.push((file.id.clone(), opener));
                 b.button(
-                    Rect::new(row_rect.x + 12.0, ry + 15.0, 58.0, 28.0),
+                    opener,
                     "معاينة",
                     p.ghost_bg,
                     p.ghost_hover,
