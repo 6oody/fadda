@@ -1,0 +1,76 @@
+name: Stage9 quarantine reserved manifest pure admission (isolated QA)
+on:
+  push:
+    branches:
+      - dot/fadda-stage9-quarantine-reserved-manifest-20261225
+permissions:
+  contents: read
+jobs:
+  pure-quarantine-name-regressions:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: candidate/windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 417a6f4232356f9bdafe10bba3298c14122f5408
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated native source
+        id: pins
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if ($env:QA_RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REF -cne 'refs/heads/dot/fadda-stage9-quarantine-reserved-manifest-20261225') { throw 'Exact hosted source gate required' }
+          if ((git rev-parse HEAD).Trim() -cne '417a6f4232356f9bdafe10bba3298c14122f5408' -or (git rev-parse HEAD^).Trim() -cne '4945b3fdcc018a7d05f78427a6270fc750f87d5c') { throw 'Wrong exact source/parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-exec/src/lib.rs').Trim() -cne '49b756172dfd52c6b8b5c25dfc58d6c96444d4c8' -or (git rev-parse 'HEAD^:windows-fadda/crates/fadda-exec/src/lib.rs').Trim() -cne '3462de4af5b0287022f68dc9a08432635e51d9b9' -or (git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Exact executor or lock source differed' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 1 -or $paths[0] -cne 'windows-fadda/crates/fadda-exec/src/lib.rs') { throw 'Unexpected product diff' }
+          Write-Output 'EXACT_STAGE9_RESERVED_LEAF_SOURCE_ONLY_PIN_PASS'
+      - name: Exact official Rust toolchain
+        id: rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -vV
+      - name: Independent formatting check (no mutation)
+        id: fmt
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed; no automatic source changes' }
+          Write-Output 'EXACT_QUARANTINE_RESERVED_FORMAT_PASS'
+      - name: Independent locked native compile
+        id: compile
+        if: ${{ always() && steps.pins.outcome == 'success' && steps.rust.outcome == 'success' && !cancelled() }}
+        run: |
+          cargo check --locked -p fadda-exec --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native executor check failed' }
+          Write-Output 'EXACT_QUARANTINE_RESERVED_NATIVE_CHECK_PASS'
+      - name: Only three pure name admission unit selectors
+        if: ${{ always() && steps.pins.outcome == 'success' && steps.rust.outcome == 'success' && steps.compile.outcome == 'success' && !cancelled() }}
+        run: |
+          $selectors = @(
+            'tests::quarantine_reserved_manifest_ascii_case_refused_without_continuation',
+            'tests::quarantine_payload_leaf_preserves_exact_spelling_or_refuses_without_continuation',
+            'tests::quarantine_payload_leaf_refuses_nonrepresentable_basename_without_continuation'
+          )
+          $failed = [Collections.Generic.List[string]]::new()
+          foreach ($selector in $selectors) {
+            $log = @(cargo test --locked --target x86_64-pc-windows-msvc -p fadda-exec --lib $selector -- --exact 2>&1 | ForEach-Object {[string]$_})
+            $code = $LASTEXITCODE
+            $log | Write-Output
+            $content = $log -join ([string][char]10)
+            if ($code -ne 0 -or $content -notmatch 'running 1 test' -or $content -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') {
+              $failed.Add($selector)
+              Write-Output ('PURE_NAME_SELECTOR_FAILED '+$selector)
+            } else { Write-Output ('PURE_NAME_SELECTOR_PASS '+$selector) }
+          }
+          if ($failed.Count) { throw ('Exact pure test failed: '+($failed -join ', ')) }
+          if (git diff --name-only HEAD) { throw 'Unexpected tracked changes during pure tests' }
+          Write-Output 'EXACT_THREE_PURE_QUARANTINE_NAME_SELECTORS_PASS'
