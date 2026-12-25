@@ -4170,7 +4170,9 @@ mod tests {
                     request_id,
                     rows: [
                         ArchiveSourcePathObservation::ResolvedPathOnly(long),
-                        ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+                        ArchiveSourcePathObservation::Unresolved(
+                            ArchiveSourcePathIssue::LookupFailed,
+                        ),
                         ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
                     ],
                 }),
@@ -4198,7 +4200,9 @@ mod tests {
             .cmds
             .iter()
             .find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, .. } if text == "اعتمد قرص الحفظ" => Some(*rect),
+                DrawCmd::Text { text, rect, .. } if text == "اعتمد قرص الحفظ" => {
+                    Some(*rect)
+                }
                 _ => None,
             })
             .expect("destination action drawn below preview");
