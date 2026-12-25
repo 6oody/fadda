@@ -793,7 +793,7 @@ where
 #[cfg(windows)]
 pub(crate) enum DesktopWorkerMessage {
     Event {
-        event: WorkerEvent,
+        event: Box<WorkerEvent>,
         archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
         archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
         analyze_ready_at: Option<std::time::Instant>,
@@ -819,7 +819,7 @@ where
                 && matches!(&event, WorkerEvent::Analyzed { .. }))
             .then(std::time::Instant::now);
             DesktopWorkerMessage::Event {
-                event,
+                event: Box::new(event),
                 archive_written_prefix,
                 archive_stop_evidence,
                 analyze_ready_at,

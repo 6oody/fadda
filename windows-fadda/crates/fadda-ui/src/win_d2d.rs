@@ -1207,7 +1207,7 @@ impl WindowHost {
                         archive_stop_evidence,
                         analyze_ready_at,
                     }) => (
-                        event,
+                        *event,
                         archive_written_prefix,
                         archive_stop_evidence,
                         analyze_ready_at,
@@ -2963,14 +2963,14 @@ mod tests {
             let origin = host.review_timing.as_ref().expect("timing trace").origin;
             let message = |items: Vec<fadda_core::AnalyzedItem>, result_drive: String| {
                 DesktopWorkerMessage::Event {
-                    event: WorkerEvent::Analyzed {
+                    event: Box::new(WorkerEvent::Analyzed {
                         drive: result_drive,
                         scan_id,
                         summary: crate::UiSummary::from_items(&items, 1, false, None, None, None),
                         items,
                         inventory: None,
                         has_quarantine: false,
-                    },
+                    }),
                     archive_written_prefix: None,
                     archive_stop_evidence: None,
                     analyze_ready_at: Some(origin),
@@ -3480,7 +3480,7 @@ mod tests {
         let post = |event: WorkerEvent| {
             evt_tx
                 .send(DesktopWorkerMessage::Event {
-                    event,
+                    event: Box::new(event),
                     archive_written_prefix: None,
                     archive_stop_evidence: None,
                     analyze_ready_at: None,
@@ -3606,10 +3606,10 @@ mod tests {
         let post = |epoch, update| {
             evt_tx
                 .send(DesktopWorkerMessage::Event {
-                    event: WorkerEvent::FastOverview(OverviewEvent {
+                    event: Box::new(WorkerEvent::FastOverview(OverviewEvent {
                         epoch: ScanEpoch(epoch),
                         update,
-                    }),
+                    })),
                     archive_written_prefix: None,
                     archive_stop_evidence: None,
                     analyze_ready_at: None,
@@ -3896,7 +3896,7 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         evt_tx
             .send(DesktopWorkerMessage::Event {
-                event: WorkerEvent::Drives(vec![c, h]),
+                event: Box::new(WorkerEvent::Drives(vec![c, h])),
                 archive_written_prefix: None,
                 archive_stop_evidence: None,
                 analyze_ready_at: None,
@@ -3908,10 +3908,10 @@ mod tests {
         assert!(!host.state.drives_busy && host.state.transfer_busy);
         evt_tx
             .send(DesktopWorkerMessage::Event {
-                event: WorkerEvent::TransferHubLoaded {
+                event: Box::new(WorkerEvent::TransferHubLoaded {
                     backups: vec![],
                     keys: vec![],
-                },
+                }),
                 archive_written_prefix: None,
                 archive_stop_evidence: None,
                 analyze_ready_at: None,

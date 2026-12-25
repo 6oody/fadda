@@ -7786,7 +7786,14 @@ mod tests {
             WorkerEvent::Analyzed {
                 drive: "G".into(),
                 scan_id,
-                summary: UiSummary::from_items(&[item.clone()], 1, false, None, None, None),
+                summary: UiSummary::from_items(
+                    std::slice::from_ref(&item),
+                    1,
+                    false,
+                    None,
+                    None,
+                    None,
+                ),
                 items: vec![item],
                 inventory: None,
                 has_quarantine: false,
