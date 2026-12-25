@@ -264,6 +264,7 @@ $receipt = [ordered]@{
     child_stdout_length=$null; child_stderr_length=$null; initial_drive=$initialDrive; final_drive=$finalDrive
     initial_overrides=$initialOverride; final_overrides=$finalOverride; initial_session=$initialSession; final_session=$finalSession
     dialog_caption=$null; close_route=$null; owned_scope_unchanged=$null; owned_scope_entry_count_before=$before.Count; owned_scope_entry_count_after=$null
+    exact_caption_control_observations=@(); exact_caption_observation_attempts=0
 }
 if (-not $initialDrive.consistent -or -not $initialDrive.g_unassigned -or -not $finalDrive.consistent -or -not $finalDrive.g_unassigned) {
     $receipt.status='blocked_g_present_or_drive_mask_unknown_without_launch'
@@ -327,13 +328,25 @@ if (-not $initialDrive.consistent -or -not $initialDrive.g_unassigned -or -not $
                 $receipt.expected_dialog_observed=$true
                 $receipt.dialog_caption=$windows[0].Text
                 $controls = @([FaddaOwnedNoGProbe]::Controls($p.Id,$windows[0].Handle))
+                $receipt.exact_caption_observation_attempts++
+                # Diagnostic only: controls of the exact already observed owned static dialog, no other process content.
+                # Record bounded raw text because normalization must not hide missing or changed Arabic copy.
+                $receipt.exact_caption_control_observations=@($controls | ForEach-Object {
+                    $raw=$_.Text
+                    $normal = if ($null -ne $raw) { $raw.Replace([string][char]13 + [string][char]10,[string][char]10) } else { $null }
+                    $prefix = if ($null -ne $raw) { @($raw.ToCharArray() | Select-Object -First 8 | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) } else { @() }
+                    [ordered]@{class=$_.ClassName; id=$_.ControlId; enabled=$_.Enabled; raw_text=$raw
+                        length=if ($null -ne $raw) {$raw.Length} else {$null}; prefix_codepoints=$prefix; normalized_exact=($normal -ceq $expectedText)}
+                })
+
                 $static = @($controls | Where-Object {$_.ClassName -ceq 'Static' -and $null -ne $_.Text -and
                     $_.Text.Replace([string][char]13 + [string][char]10,[string][char]10) -ceq $expectedText})
                 $buttons = @($controls | Where-Object {$_.ClassName -ceq 'Button'})
                 if ($static.Count -ne 1 -or $buttons.Count -ne 1 -or $buttons[0].ControlId -ne 1 -or -not $buttons[0].Enabled -or
                     @($controls | Where-Object {$_.ClassName -cnotin @('Static','Button')}).Count) {
                     $receipt.status='live_dialog_content_or_ok_not_observed'
-                    break
+                    Start-Sleep -Milliseconds 150
+                    continue
                 }
                 $receipt.exact_text_observed=$true
                 $receipt.only_enabled_ok=$true
