@@ -10935,6 +10935,115 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_pending_report_shows_frozen_scope_without_disabled_panel() {
+        use crate::state::UndeleteSubTab;
+
+        const EDITED: &str = r"D:\Edited";
+        const SUBMITTED: &str = r"G:\نسخ\Q4";
+        const SCAN: &str = "طلب فحص القرص للقراءة فقط قيد المعالجة";
+        const SAVE: &str = "طلب حفظ الملفات المختارة قيد المعالجة";
+        let pending_runs = |scene: &Scene, label: &str, scope: &str| {
+            let (label_rect, wrap) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, rtl: true, wrap, .. } if text == label => {
+                        Some((*rect, *wrap))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let scope_rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, rtl: false, wrap: scope_wrap, .. }
+                        if text == scope
+                            && *scope_wrap == wrap
+                            && (rect.y - label_rect.bottom() - 1.0).abs() < 0.01 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            (label_rect, scope_rect, wrap)
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                for has_report in [false, true] {
+                    for saving in [false, true] {
+                        let mut state = AppState::demo_preview("synthetic".into(), false);
+                        state.tab = ActiveTab::Undelete;
+                        state.undelete_subtab = UndeleteSubTab::Recovery;
+                        state.theme = theme;
+                        state.undelete_dest_dir = EDITED.into();
+                        if !has_report {
+                            state.undelete_report = None;
+                        }
+                        let selected = state.selected_undelete_ids.clone();
+                        let (activity, label, scope) = if saving {
+                            (
+                                UndeleteActivity::Save { destination: SUBMITTED.into() },
+                                SAVE,
+                                SUBMITTED,
+                            )
+                        } else {
+                            (
+                                UndeleteActivity::Scan { source_drive: "C".into() },
+                                SCAN,
+                                "C:",
+                            )
+                        };
+                        state.note_undelete_enqueue(activity, true);
+                        let top = build_scene(&state, width, height, None, None);
+                        let (_, scope_rect, _) = pending_runs(&top, label, scope);
+                        state.set_current_scroll(
+                            (scope_rect.bottom() + 8.0 - top.content_viewport.bottom())
+                                .clamp(0.0, top.max_scroll),
+                        );
+                        let mut shown = build_scene(&state, width, height, None, None);
+                        assert!(!shown.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. }
+                                if text == EDITED
+                                    || text == "٣. اختار مجلد على قرص تاني"
+                                    || text == "اختيار مجلد…"
+                                    || text == "٤. المعاينة مش حفظ. حدّد المتاح."
+                        )));
+                        assert!(!shown.hits.iter().any(|hit| matches!(
+                            hit.action,
+                            UiAction::PickUndeleteFolder
+                                | UiAction::QuickSetUndeleteDestDrive(_)
+                                | UiAction::RunUndeleteRecover
+                        )));
+                        let (label_rect, scope_rect, wrap) = pending_runs(&shown, label, scope);
+                        // The source pills can also say C:; measure the actual
+                        // frozen scope run with its exact pending-body geometry.
+                        shown.cmds.retain(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::Text { text, rect, rtl, .. }
+                                    if (text == label && *rtl && *rect == label_rect)
+                                        || (text == scope && !*rtl && *rect == scope_rect)
+                            )
+                        });
+                        assert_eq!(shown.cmds.len(), 2);
+                        assert_ordered_text_fits(
+                            &shown,
+                            "Recovery pending frozen operation scope",
+                            &[(label, true), (scope, false)],
+                            wrap,
+                        );
+                        assert_eq!(state.selected_undelete_ids, selected);
+                        assert_eq!(state.undelete_dest_dir, EDITED);
+                        assert_eq!(state.scoped_undelete_report().is_some(), has_report);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn recovery_visible_pointer_preview_hands_first_forward_tab_to_local_open() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
         use std::sync::mpsc::{self, TryRecvError};
