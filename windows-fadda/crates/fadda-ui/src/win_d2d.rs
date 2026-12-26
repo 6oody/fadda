@@ -11464,6 +11464,122 @@ mod tests {
     }
 
     #[test]
+    fn native_cleaner_recovery_fixed_warning_fits_directwrite_at_all_scrolls() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const ACTIVE: &str = "طلب استرجاع • أجّل التنظيف";
+        const HELD: &str = "تقرير استرجاع • أجّل التنظيف";
+        const RISK: &str = "الكتابة قد تقلل فرص الاسترجاع";
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut checked = 0;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                for mode in 0..3 {
+                    let mut state = AppState::demo_preview("synthetic".into(), false);
+                    state.tab = ActiveTab::Cleaner;
+                    state.theme = theme;
+                    let report = state.undelete_report.take().unwrap();
+                    state.undelete_source_drive = report.drive_letter.clone();
+                    state.undelete_activity = None;
+                    match mode {
+                        0 => state.undelete_report = Some(report),
+                        1 => {
+                            state.undelete_activity = Some(UndeleteActivity::Scan {
+                                source_drive: report.drive_letter,
+                            });
+                        }
+                        _ => {
+                            state.undelete_activity = Some(UndeleteActivity::Save {
+                                destination: PathBuf::from("synthetic-destination"),
+                            });
+                        }
+                    }
+                    let title = if mode == 0 { HELD } else { ACTIVE };
+                    let top = build_scene(&state, width, height, None, None);
+                    assert!(top.max_scroll > 0.0);
+                    for scroll in [0.0, top.max_scroll] {
+                        state.set_current_scroll(scroll);
+                        let scene = build_scene(&state, width, height, None, None);
+                        let mut previous_bottom = 64.0;
+                        for expected in [title, RISK] {
+                            let (rect, key) = scene
+                                .cmds
+                                .iter()
+                                .find_map(|cmd| match cmd {
+                                    DrawCmd::Text {
+                                        text,
+                                        rect,
+                                        size,
+                                        weight,
+                                        rtl,
+                                        align,
+                                        valign,
+                                        wrap,
+                                        ..
+                                    } if text == expected => Some((
+                                        *rect,
+                                        TextFormatKey {
+                                            size_tenths: (*size * 10.0).round() as u32,
+                                            weight: *weight,
+                                            rtl: *rtl,
+                                            align: *align,
+                                            valign: *valign,
+                                            wrap: *wrap,
+                                        },
+                                    )),
+                                    _ => None,
+                                })
+                                .expect("fixed Cleaner Recovery warning text");
+                            assert!(key.rtl && !key.wrap && key.size_tenths >= 115);
+                            assert!(rect.x >= width - crate::layout::SIDEBAR_WIDTH);
+                            assert!(rect.right() <= width && rect.y >= previous_bottom);
+                            assert!(rect.bottom() <= 94.0);
+                            previous_bottom = rect.bottom();
+                            assert!(scene
+                                .hits
+                                .iter()
+                                .all(|hit| hit.rect.intersect(rect).is_none()));
+                            let format = d2d.text_format(key).expect("production warning format");
+                            unsafe {
+                                let text = to_utf16(expected);
+                                let layout = d2d
+                                    .dwrite_factory
+                                    .CreateTextLayout(&text, &format, rect.w, rect.h)
+                                    .expect("production warning layout");
+                                let mut metrics = DWRITE_TEXT_METRICS::default();
+                                layout.GetMetrics(&mut metrics).unwrap();
+                                assert_eq!(metrics.lineCount, 1);
+                                let mut line = [DWRITE_LINE_METRICS::default()];
+                                let mut actual = 0;
+                                layout.GetLineMetrics(Some(&mut line), &mut actual).unwrap();
+                                assert_eq!(actual, 1);
+                                assert_eq!(line[0].length as usize, text.len());
+                                let ink = layout.GetOverhangMetrics().unwrap();
+                                assert!(
+                                    !line[0].isTrimmed.as_bool()
+                                        && metrics.top >= -EPS
+                                        && metrics.top + metrics.height <= rect.h + EPS
+                                        && metrics.left >= -EPS
+                                        && metrics.left + metrics.width <= rect.w + EPS
+                                        && [ink.left, ink.top, ink.right, ink.bottom]
+                                            .iter()
+                                            .all(|edge| *edge <= EPS),
+                                    "warning text overflow {expected}: {metrics:?} {ink:?}"
+                                );
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 48);
+        println!("RECOVERY_CLEANER_ADVISORY_NATIVE exact_text_runs={checked} advisory_only=true");
+    }
+
+    #[test]
     fn compact_recovery_filter_scope_count_and_warning_fit_in_directwrite() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
         use fadda_undelete::Recoverability;
