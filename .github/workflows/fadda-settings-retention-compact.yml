@@ -1,0 +1,101 @@
+name: Settings retention warning (isolated compact UI QA)
+on:
+  push:
+    branches: [dot/fadda-settings-retention-compact-20261226]
+    paths:
+      - '.github/workflows/fadda-settings-retention-compact.yml'
+permissions:
+  contents: read
+jobs:
+  local-reader:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify exact isolated source and host
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-settings-retention-compact-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '596238fe83ff11da3c542f5d59ca9090bf7403b6') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~3).Trim() -cne '8aa75fd99ee181bdbdaa7bf43c47673570dd8142') { throw 'Unexpected verified base' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '03a70752df8d3688321838280a7367a0af559d07') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '5cd0bfb5f9a04cef9fa3b5519beffd9cc337d7b6') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne '183b89ff173f7baecc3fc984c5a014eba816aa7d') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '6d00a592b7fc595660593146804082234c1ab39b') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '7ef038ed97b735cef9b173dfe41486f432d6bbb9') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '9b5ea5622d509149a9ecfbc80cd3cde4870f743f') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected windows-fadda/Cargo.lock' }
+          $actual = @(git diff --name-only '8aa75fd99ee181bdbdaa7bf43c47673570dd8142' HEAD | Sort-Object)
+          $expected = @('windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/fadda-settings-retention-compact.yml') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected scope' }
+          Write-Output 'EXACT_RETENTION_DISPLAY_PINS=7'
+      - name: Use pinned official Rust
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Formatting independently on immutable checkout
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting must be committed before acceptance' }
+      - name: Native workspace and UI all-target compile
+        id: compile
+        run: |
+          cargo check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI tests compile failed' }
+      - name: Strict UI Clippy
+        id: lint
+        continue-on-error: true
+        run: |
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict UI Clippy failed' }
+      - name: Exact retention warning, day action parity and synthetic native fit
+        id: tests
+        run: |
+          $tests = @(
+            'layout::tests::settings_retention_compact_warning_keeps_exact_day_actions_and_style',
+            'win_d2d::tests::compact_settings_retention_warning_and_day_buttons_fit',
+            'layout::tests::netref_unavailable_settings_scene_preserves_local_control'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $lines = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Output $_ }
+            $raw = $lines -join "`n"
+            if ($code -ne 0 -or $raw -notmatch 'running 1 test\b' -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+              $failed += $name
+              Write-Output "NAMED_TEST_FAILED $name"
+            } else {
+              Write-Output "NAMED_TEST_OK $name"
+            }
+          }
+          if ($failed.Count -ne 0) { throw "Exact tests failed: $($failed -join ', ')" }
+          Write-Output "NAMED_TESTS_VERIFIED=$($tests.Count)"
+          if ((git status --porcelain).Length -ne 0) { throw 'Checkout unexpectedly changed' }
+      - name: Require all independent gates
+        if: always()
+        env:
+          FMT_RESULT: ${{ steps.fmt.outcome }}
+          COMPILE_RESULT: ${{ steps.compile.outcome }}
+          LINT_RESULT: ${{ steps.lint.outcome }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          foreach ($result in @($env:FMT_RESULT, $env:COMPILE_RESULT, $env:LINT_RESULT, $env:TEST_RESULT)) {
+            if ($result -cne 'success') { throw "Gate not green: $result" }
+          }
+          Write-Output 'RETENTION_DISPLAY_NO_WRITER_GATES=VERIFIED'
