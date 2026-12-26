@@ -16,13 +16,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact Stage20 ancestor and QA-only changed paths
         run: |
           $ErrorActionPreference='Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'f5acef79c662ff59f5ef156317121c8893b991ee' -or (git rev-parse HEAD^^).Trim() -cne '8aa75fd99ee181bdbdaa7bf43c47673570dd8142') { throw 'Unexpected head or ancestry' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8a3d5179eb011c0ef3d6f18c79656e6e8ac37430' -or (git rev-parse HEAD^^).Trim() -cne 'f5acef79c662ff59f5ef156317121c8893b991ee' -or (git rev-parse HEAD^^^).Trim() -cne '8aa75fd99ee181bdbdaa7bf43c47673570dd8142') { throw 'Unexpected head or ancestry' }
           $changed=@(git diff --name-only '8aa75fd99ee181bdbdaa7bf43c47673570dd8142' HEAD | Sort-Object)
           $expected=@('.github/workflows/fadda-stage20-pure-multi-volume-preparation-qa.yml','windows-fadda/crates/fadda-cli/tests/multi_volume_post_acquisition_qa.rs') | Sort-Object
           if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
@@ -57,17 +57,17 @@ jobs:
           $env:RUSTC_WRAPPER=$null
           $env:RUSTC_WORKSPACE_WRAPPER=$null
           $env:CARGO_TERM_COLOR='never'
-          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-cli --test multi_volume_post_acquisition_qa
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda --test multi_volume_post_acquisition_qa
           if ($LASTEXITCODE -ne 0) { throw 'Native QA check failed' }
           Write-Output 'BATCH_QA_NATIVE_OK'
-          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-cli --test multi_volume_post_acquisition_qa synthetic_batch_empty_control -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda --test multi_volume_post_acquisition_qa synthetic_batch_empty_control -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
           $code=$LASTEXITCODE
           $out | ForEach-Object { Write-Output $_ }
           $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
           $marker=@($out | Where-Object { $_ -ceq 'BATCH_EMPTY_CONTROL scopes=3 serial_and_two_worker=true first_useful=null unknown_never_complete=true exact=true no_real_io=true' }).Count
           if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1) { throw 'Empty current-scope control failed' }
           Write-Output 'BATCH_QA_EMPTY_OK'
-          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-cli --test multi_volume_post_acquisition_qa release_multi_volume_preparation -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda --test multi_volume_post_acquisition_qa release_multi_volume_preparation -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
           $code=$LASTEXITCODE
           $out | ForEach-Object { Write-Output $_ }
           $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
