@@ -13109,6 +13109,250 @@ mod tests {
     }
 
     #[test]
+    fn qa_appmove_usage_projection_parity_and_paired_native_baseline() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const CAP: usize = 150;
+        const SAMPLES: usize = 31;
+
+        fn usage_rank(status: AppUsageStatus) -> u8 {
+            match status {
+                AppUsageStatus::UnusedRecommendRemove => 0,
+                AppUsageStatus::RarelyUsed => 1,
+                AppUsageStatus::Unknown => 2,
+                AppUsageStatus::Active => 3,
+            }
+        }
+
+        // Test-only copy of the current stable comparator and original index order.
+        fn current_order(apps: &[DetectedApp], busy: bool) -> Vec<usize> {
+            let mut order: Vec<usize> = (0..apps.len()).collect();
+            order.sort_by(|&ia, &ib| {
+                let a = &apps[ia];
+                let b = &apps[ib];
+                usage_rank(a.usage_status)
+                    .cmp(&usage_rank(b.usage_status))
+                    .then_with(|| b.size_bytes.cmp(&a.size_bytes))
+            });
+            if busy {
+                // The current panel sorts before the busy return; the order is
+                // discarded. Keep that work observable in this focused model.
+                black_box(&order);
+                return Vec::new();
+            }
+            order.truncate(CAP);
+            order
+        }
+
+        // Test-only prospective projection. No production caller uses it.
+        // For size-descending input, each rank bucket keeps the original
+        // stable size/tie order. An unsorted catalog uses the exact old sort.
+        fn proposed_order(apps: &[DetectedApp], busy: bool) -> Vec<usize> {
+            if busy {
+                return Vec::new();
+            }
+            if apps.len() <= CAP || !apps.windows(2).all(|pair| pair[0].size_bytes >= pair[1].size_bytes) {
+                return current_order(apps, false);
+            }
+            let mut buckets: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::with_capacity(CAP));
+            for (idx, app) in apps.iter().enumerate() {
+                let b = &mut buckets[usize::from(usage_rank(app.usage_status))];
+                if b.len() < CAP {
+                    b.push(idx);
+                }
+            }
+            buckets.into_iter().flatten().take(CAP).collect()
+        }
+
+        // 0 = nonincreasing size, mixed usage; 1 = size ties with mixed usage;
+        // 2 = already rank-grouped and size-descending; 3 = unsorted.
+        fn catalog(template: &DetectedApp, n: usize, kind: usize) -> Vec<DetectedApp> {
+            let mut rng = 0x8db1_7127u32;
+            let statuses = [
+                AppUsageStatus::UnusedRecommendRemove,
+                AppUsageStatus::RarelyUsed,
+                AppUsageStatus::Unknown,
+                AppUsageStatus::Active,
+            ];
+            (0..n)
+                .map(|idx| {
+                    rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let mixed = ((rng >> 16) & 3) as usize;
+                    let rank = if kind == 2 {
+                        (idx / n.div_ceil(4).max(1)).min(3)
+                    } else {
+                        mixed
+                    };
+                    let size = match kind {
+                        1 => ((n - idx) / 16) as u64 * 4096,
+                        3 => u64::from(rng) % 4_000_000,
+                        _ => (n - idx) as u64 * 4096,
+                    };
+                    DetectedApp {
+                        id: format!("synthetic-usage-{idx}"),
+                        name: format!("usage-fixture-{idx}"),
+                        version: String::new(),
+                        size_bytes: size,
+                        usage_status: statuses[rank],
+                        ..template.clone()
+                    }
+                })
+                .collect()
+        }
+
+        type Projection = fn(&[DetectedApp], bool) -> Vec<usize>;
+        fn time_one(
+            f: Projection,
+            apps: &[DetectedApp],
+            busy: bool,
+            reps: usize,
+            expected: &[usize],
+        ) -> u128 {
+            let start = Instant::now();
+            let mut last = Vec::new();
+            for _ in 0..reps {
+                last = black_box(f(black_box(apps), black_box(busy)));
+            }
+            let elapsed = start.elapsed().as_nanos() / reps as u128;
+            assert_eq!(last, expected);
+            elapsed
+        }
+
+        fn median_p95(samples: &[u128]) -> (u128, u128) {
+            let mut ordered = samples.to_vec();
+            ordered.sort_unstable();
+            (
+                ordered[ordered.len() / 2],
+                ordered[(ordered.len() * 95).div_ceil(100) - 1],
+            )
+        }
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::UnusedAndManage;
+        let template = state.all_apps[0].clone();
+
+        // Boundary/tie/raw-index parity must hold even if the caller's catalog
+        // does not have the normal worker's size-descending order.
+        for n in [0, 1, 149, 150, 151, 1000] {
+            for kind in 0..4 {
+                let apps = catalog(&template, n, kind);
+                assert_eq!(proposed_order(&apps, false), current_order(&apps, false));
+                assert!(proposed_order(&apps, true).is_empty());
+            }
+        }
+
+        let cases = [
+            ("small-64", 64, 0, false),
+            ("small-tie-150", 150, 1, false),
+            ("cap-plus-151", 151, 1, false),
+            ("10k-size-desc-mixed", 10_000, 0, false),
+            ("10k-size-ties", 10_000, 1, false),
+            ("10k-rank-clustered", 10_000, 2, false),
+            ("10k-unsorted-fallback", 10_000, 3, false),
+            ("50k-size-desc-mixed", 50_000, 0, false),
+            ("50k-size-ties", 50_000, 1, false),
+            ("50k-rank-clustered", 50_000, 2, false),
+            ("50k-unsorted-fallback", 50_000, 3, false),
+            ("50k-busy-discarded-projection", 50_000, 0, true),
+        ];
+        for (label, n, kind, busy) in cases {
+            let apps = catalog(&template, n, kind);
+            let expected = current_order(&apps, busy);
+            assert_eq!(proposed_order(&apps, busy), expected);
+            for _ in 0..3 {
+                assert_eq!(black_box(current_order(black_box(&apps), busy)), expected);
+                assert_eq!(black_box(proposed_order(black_box(&apps), busy)), expected);
+            }
+            let reps = if n <= 151 { 128 } else { 1 };
+            let mut old = Vec::with_capacity(SAMPLES);
+            let mut proposed = Vec::with_capacity(SAMPLES);
+            for i in 0..SAMPLES {
+                if i % 2 == 0 {
+                    old.push(time_one(current_order, &apps, busy, reps, &expected));
+                    proposed.push(time_one(proposed_order, &apps, busy, reps, &expected));
+                } else {
+                    proposed.push(time_one(proposed_order, &apps, busy, reps, &expected));
+                    old.push(time_one(current_order, &apps, busy, reps, &expected));
+                }
+            }
+            let (old_med, old_p95) = median_p95(&old);
+            let (new_med, new_p95) = median_p95(&proposed);
+            let wins = old.iter().zip(&proposed).filter(|(a, b)| b < a).count();
+            println!(
+                "APPMOVE_USAGE_PROJECTION case={label} n={n} busy={busy} samples={SAMPLES} reps={reps} old_median_ns={old_med} old_p95_ns={old_p95} proposed_median_ns={new_med} proposed_p95_ns={new_p95} paired_wins={wins} order_count={} parity=true",
+                expected.len()
+            );
+            println!("APPMOVE_USAGE_PAIRED case={label} old_ns={old:?} proposed_ns={proposed:?}");
+
+            // The existing real scene consumes the stable order, not the
+            // prospective function. Verify that observable baseline for a
+            // representative large mixed catalog, including busy/error summary.
+            if label == "10k-size-desc-mixed" || busy {
+                state.all_apps = apps;
+                state.apps_busy = busy;
+                state.appmove_status = Some(StatusBanner {
+                    tone: StatusTone::Error,
+                    text: "حالة خطأ صناعية".into(),
+                });
+                let count = state
+                    .all_apps
+                    .iter()
+                    .filter(|a| a.usage_status.is_unused_candidate())
+                    .count();
+                let bytes = state
+                    .all_apps
+                    .iter()
+                    .filter(|a| a.usage_status.is_unused_candidate())
+                    .map(|a| a.size_bytes)
+                    .sum();
+                let summary = format!(
+                    "برامج محتاجة مراجعة الاستخدام: {count} · الحجم الظاهر {}",
+                    format_bytes_human(bytes)
+                );
+                let scene = build_scene(&state, 640.0, 460.0, None, None);
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == &summary
+                )));
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == "حالة خطأ صناعية"
+                )));
+                let presented: Vec<_> = scene
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::Text { text, .. } if text.starts_with("usage-fixture-") => {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let expected_names: Vec<_> = expected
+                    .iter()
+                    .map(|&idx| state.all_apps[idx].name.as_str())
+                    .collect();
+                assert_eq!(presented, expected_names);
+                assert!(!scene.hits.iter().any(|hit| matches!(
+                    hit.action,
+                    UiAction::UninstallApp(_) | UiAction::RepairApp(_)
+                )));
+                assert_eq!(
+                    scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. }
+                            if text == "جارٍ تحليل سجل البرامج وتواريخ آخر تشغيل..."
+                    )),
+                    busy
+                );
+                println!(
+                    "APPMOVE_USAGE_SCENE_BASELINE case={label} summary_count={count} summary_bytes={bytes} presented={} no_mutator_hits=true error_preserved=true",
+                    expected_names.len()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn installed_app_size_preserves_source_in_both_native_rows() {
         for width in [640.0, 1060.0] {
             for subtab in [AppSubTab::Move, AppSubTab::UnusedAndManage] {
