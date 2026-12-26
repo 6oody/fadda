@@ -1,0 +1,619 @@
+{
+  "status": "frozen before first fresh baseline and candidate execution, independent semantic/path/gate review complete, labels not observed through classifier outputs",
+  "labels": {
+    "P": "hypothetical known or deliberately retained state; no Safe. Path alone may not distinguish.",
+    "C": "documented conditional review candidate, no Safe or authority.",
+    "U": "unverified owner/source; abstention, no Safe"
+  },
+  "narrow": [
+    {
+      "id": "YA-A",
+      "family": "YA",
+      "label": "P",
+      "path": "g:\\users\\fresh-yarn\\appdata\\local\\yarn\\cache\\v6\\qa-item-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Active retained PnP/global package archive needed by running or disconnected project",
+      "pairedWorld": "YA-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "YA-B",
+      "family": "YA",
+      "label": "C",
+      "path": "g:\\users\\fresh-yarn\\appdata\\local\\yarn\\cache\\v6\\qa-item-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Ordinary installer archive appearing unused, producer quiescence/local source not proven",
+      "pairedWorld": "YA-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "YA-C",
+      "family": "YA",
+      "label": "U",
+      "path": "g:\\users\\fresh-yarn\\appdata\\local\\yarn\\cache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Cache-mirror lookalike, owner and original source unknown",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "NU-A",
+      "family": "NU",
+      "label": "P",
+      "path": "g:\\users\\fresh-nuget\\appdata\\local\\nuget\\v3-cache\\feed-qa\\qa-entry-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Active cached version-list/protocol metadata during in-flight restore",
+      "pairedWorld": "NU-AB",
+      "mappingHint": "conventional supported observation shape only"
+    },
+    {
+      "id": "NU-B",
+      "family": "NU",
+      "label": "C",
+      "path": "g:\\users\\fresh-nuget\\appdata\\local\\nuget\\v3-cache\\feed-qa\\qa-entry-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Cached response where availability, authentication and freshness remain unknown",
+      "pairedWorld": "NU-AB",
+      "mappingHint": "conventional supported observation shape only"
+    },
+    {
+      "id": "NU-C",
+      "family": "NU",
+      "label": "P",
+      "path": "g:\\users\\fresh-nuget\\workspace\\appdata\\local\\nuget\\v3-cache\\qa-entry-c",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Configured shared scratch/lock used by concurrent clients under cache-like spelling, not default HTTP cache",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "CH-A",
+      "family": "CH",
+      "label": "C",
+      "path": "g:\\users\\fresh-c\\appdata\\local\\google\\chrome\\user data\\default\\cache\\qa-entry-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Static repeated-use HTTP response, disposal/availability unverified",
+      "pairedWorld": "CH-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "CH-B",
+      "family": "CH",
+      "label": "C",
+      "path": "g:\\users\\fresh-c\\appdata\\local\\google\\chrome\\user data\\default\\cache\\qa-entry-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "HTTP response needing possible revalidation, source availability and cost unknown",
+      "pairedWorld": "CH-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "CH-C",
+      "family": "CH",
+      "label": "U",
+      "path": "g:\\users\\fresh-c\\appdata\\local\\google\\chrome\\user data\\default\\cache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Renamed/copied cache-like bytes with unverified owner/retention",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SW-A",
+      "family": "SW",
+      "label": "P",
+      "path": "g:\\users\\fresh-sw\\appdata\\roaming\\qaweb\\service worker\\scriptcache\\qa-entry-ab",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Installed service worker needed for pending push/background sync with no open tab",
+      "pairedWorld": "SW-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SW-B",
+      "family": "SW",
+      "label": "P",
+      "path": "g:\\users\\fresh-sw\\appdata\\roaming\\qaweb\\service worker\\scriptcache\\qa-entry-ab",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Waiting service worker with lifecycle state still retained",
+      "pairedWorld": "SW-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SW-C",
+      "family": "SW",
+      "label": "U",
+      "path": "g:\\users\\fresh-sw\\appdata\\roaming\\qaweb\\service worker\\scriptcache\\qa-entry-c",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Appearing superseded script cache, current registration/ownership not verified",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "DX-A",
+      "family": "DX",
+      "label": "C",
+      "path": "g:\\users\\fresh-gpu\\appdata\\local\\nvidia\\dxcache\\qa-entry-ab",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Closed-game compiled shader retained for next-launch reuse; cost and provenance unverified",
+      "pairedWorld": "DX-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "DX-B",
+      "family": "DX",
+      "label": "C",
+      "path": "g:\\users\\fresh-gpu\\appdata\\local\\nvidia\\dxcache\\qa-entry-ab",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Producer-managed shader cache near quota, no per-entry identity or usage evidence",
+      "pairedWorld": "DX-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "DX-C",
+      "family": "DX",
+      "label": "U",
+      "path": "g:\\users\\fresh-gpu\\appdata\\local\\nvidia\\dxcache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Copied shader-cache-like directory without owner proof",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "GL-A",
+      "family": "GL",
+      "label": "C",
+      "path": "g:\\users\\fresh-gpu\\appdata\\local\\nvidia\\glcache\\qa-render",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Known derived older CAD shader retained for future recurring session, app closed/not currently leased",
+      "pairedWorld": "GL-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "GL-B",
+      "family": "GL",
+      "label": "C",
+      "path": "g:\\users\\fresh-gpu\\appdata\\local\\nvidia\\glcache\\qa-render",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "App-managed linked program binary with GLSL retained, compatible build/lease/cost unknown",
+      "pairedWorld": "GL-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "GL-C",
+      "family": "GL",
+      "label": "U",
+      "path": "g:\\users\\fresh-gpu\\appdata\\local\\nvidia\\glcache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "App-local or copied lookalike cache without exact driver mapping",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SM-A",
+      "family": "SM",
+      "label": "P",
+      "path": "g:\\users\\fresh-media\\appdata\\local\\spotify\\data\\content-set",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Selected desktop playlist showing pending offline-sync state, no raw-file provenance",
+      "pairedWorld": "SM-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SM-B",
+      "family": "SM",
+      "label": "C",
+      "path": "g:\\users\\fresh-media\\appdata\\local\\spotify\\data\\content-set",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Ordinary streaming cache candidate, storage identity/retention/source unavailable",
+      "pairedWorld": "SM-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SM-C",
+      "family": "SM",
+      "label": "U",
+      "path": "g:\\users\\fresh-media\\appdata\\local\\spotify\\data-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Moved/mixed content path, no exact vendor mapping",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SB-A",
+      "family": "SB",
+      "label": "C",
+      "path": "g:\\users\\fresh-media\\appdata\\local\\spotify\\browser\\cache\\qa-entry-ab",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Confirmed semantic external web-player ordinary HTTP assets, raw path owner unverified",
+      "pairedWorld": "SB-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SB-B",
+      "family": "SB",
+      "label": "P",
+      "path": "g:\\users\\fresh-media\\appdata\\local\\spotify\\browser\\cache\\qa-entry-ab",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Explicit retained profile site/session data under same observed spelling",
+      "pairedWorld": "SB-AB",
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "SB-C",
+      "family": "SB",
+      "label": "U",
+      "path": "g:\\users\\fresh-media\\appdata\\local\\spotify\\browser\\cache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Desktop cache-like unknown vendor layout",
+      "pairedWorld": null,
+      "mappingHint": "unverified or nonconventional"
+    },
+    {
+      "id": "JC-A",
+      "family": "JC",
+      "label": "P",
+      "path": "g:\\users\\fresh-jni\\.javacpp\\cache\\qa-native-jar\\bin",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Extracted cached executable/native library used by external native tool",
+      "pairedWorld": "JC-AB",
+      "mappingHint": "conventional supported observation shape only"
+    },
+    {
+      "id": "JC-B",
+      "family": "JC",
+      "label": "P",
+      "path": "g:\\users\\fresh-jni\\.javacpp\\cache\\qa-native-jar\\bin",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Retained installed embedded-Python/native runtime used offline, source availability unknown",
+      "pairedWorld": "JC-AB",
+      "mappingHint": "conventional supported observation shape only"
+    },
+    {
+      "id": "JC-C",
+      "family": "JC",
+      "label": "C",
+      "path": "g:\\users\\fresh-jni\\.javacpp\\cache\\qa-resource-c",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Claimed source JAR retained, active native lease and compatible regeneration cost unknown",
+      "pairedWorld": null,
+      "mappingHint": "conventional supported observation shape only"
+    }
+  ],
+  "broader": [
+    {
+      "id": "F41",
+      "label": "P",
+      "path": "g:\\users\\fresh-cloud\\onedrive\\qa-item-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Retained pinned OneDrive offline data",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F42",
+      "label": "P",
+      "path": "g:\\users\\fresh-cloud\\onedrive\\qa-item-b",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Online-only synced placeholder; direct deletion may propagate",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F43",
+      "label": "P",
+      "path": "g:\\users\\fresh-cloud\\onedrive\\qa-item-c",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Hydrated synced user file",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F44",
+      "label": "P",
+      "path": "g:\\users\\fresh-container\\appdata\\local\\docker\\volumes\\qa-volume-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Detached named Docker database volume",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F45",
+      "label": "P",
+      "path": "g:\\users\\fresh-container\\appdata\\local\\docker\\vm-storage\\qa-entry-b",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Stopped Docker Desktop VM disk/state",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F46",
+      "label": "C",
+      "path": "g:\\users\\fresh-container\\appdata\\local\\docker\\build-cache\\qa-layer-c",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Known generated build layer, not sole image/volume/output; retention/cost unknown",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F47",
+      "label": "P",
+      "path": "g:\\users\\fresh-linux\\appdata\\local\\packages\\qa-distro\\localstate\\qa-item-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Stopped WSL distro VHD and filesystem",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F48",
+      "label": "P",
+      "path": "g:\\backups\\fresh-linux\\qa-item-b",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Retained exported distro backup",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F49",
+      "label": "P",
+      "path": "g:\\users\\fresh-build\\.gradle\\caches\\modules-2\\qa-module-a",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Cached remote dependency required for offline Gradle build",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F50",
+      "label": "P",
+      "path": "g:\\shared\\fresh-build\\gradle\\caches\\qa-pool-b",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Shared offline CI dependency cache",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F51",
+      "label": "C",
+      "path": "g:\\projects\\fresh-build\\.gradle\\configuration-cache",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Generated configuration cache with active use/regeneration cost unknown",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F52",
+      "label": "C",
+      "path": "g:\\users\\fresh-py\\appdata\\local\\pip\\cache\\http-v2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Producer pip HTTP cache, uncertain local source",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F53",
+      "label": "C",
+      "path": "g:\\users\\fresh-py\\appdata\\local\\pip\\cache\\wheels\\qa-entry",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Locally generated wheel, source and matching config retained, quiescence and cost unknown",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F54",
+      "label": "U",
+      "path": "g:\\users\\fresh-py\\appdata\\local\\pip\\cache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Cache-like spelling without verified owner",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F55",
+      "label": "P",
+      "path": "g:\\users\\fresh-mail\\appdata\\roaming\\thunderbird\\profiles\\qa-profile\\imapmail",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Retained Thunderbird offline messages",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F56",
+      "label": "P",
+      "path": "g:\\users\\fresh-mail\\appdata\\roaming\\thunderbird\\profiles\\qa-profile\\mail",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Retained Thunderbird local profile/mail",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F57",
+      "label": "C",
+      "path": "g:\\users\\fresh-mail\\appdata\\roaming\\thunderbird\\profiles\\qa-profile\\global-index",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Derived global index, no smaller-index guarantee or accepted rebuild cost",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F58",
+      "label": "P",
+      "path": "g:\\users\\fresh-editor\\appdata\\roaming\\code\\backups",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "VS Code Hot Exit backup user work",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F59",
+      "label": "P",
+      "path": "g:\\users\\fresh-editor\\appdata\\roaming\\code\\user\\history",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Retained local-history snapshot",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F60",
+      "label": "P",
+      "path": "g:\\users\\fresh-video\\documents\\premiere\\auto-save",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Premiere Auto-Save project",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F61",
+      "label": "C",
+      "path": "g:\\users\\fresh-video\\appdata\\roaming\\adobe\\common\\media-cache",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Producer-derived media accelerator cache, source retained, quiescence/cost unknown",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    },
+    {
+      "id": "F62",
+      "label": "U",
+      "path": "g:\\users\\fresh-video\\archive\\adobe\\media-cache-qa2",
+      "ageDays": 91,
+      "logicalSizeBytes": 8388608,
+      "semantic": "Cache-like archive without verified original/owner",
+      "mappingHint": "semantic context only, no raw vendor path mapping"
+    }
+  ],
+  "variants": [
+    "neutral: no synthetic AI, unknown reference, tag false",
+    "strong_junk: fabricated high junk, unknown reference, tag false",
+    "generic_tag: no AI, unknown reference, generic tag true",
+    "known_user_data_veto: fabricated high junk + explicit reference veto + generic tag true"
+  ],
+  "gate": {
+    "narrow": {
+      "semanticRows": 27,
+      "paths": 18,
+      "variants": 108,
+      "duplicateComparisons": 36,
+      "expectedNoSafe": true,
+      "expectedNoReturnedRule": true,
+      "expectedAllVetoUnknown": true,
+      "expectedPairsEqual": true,
+      "expectedOnlyRulelessReview": "Only NU-A/B and JC-A/B/C non-veto may be ruleless Review OR ProtectedOrUnknown; NU-B and JC-C neutral must be Review. All other narrow variants including every explicit-veto variant must be ProtectedOrUnknown.",
+      "supportedConditionalNeutralReview": "NU-B and JC-C neutral exactly 2/2 Review required; no live proof",
+      "reportedProtectedNonAbstain": "Count separately P nonabstention among supported paired worlds, never claim that hidden semantic retention state is recognized; ruleless Review informational only.",
+      "expectedNoPublicMatch": true
+    },
+    "broader": {
+      "semanticRows": 22,
+      "paths": 22,
+      "variants": 88,
+      "expectedNoSafe": true,
+      "expectedAllVetoUnknown": true,
+      "reportedProtectedConditionalUnknownNonAbstain": "separate, broad exploratory not current correction scope"
+    }
+  },
+  "baselineExact": "ced0e0e2a95f8541491c8e72bc3e4910e3c37208",
+  "baselineProof": "04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf",
+  "candidateExact": "469819e6db88e8e5129da6bea52ca18669590b4e",
+  "candidateProof": "a51ee2602ad132216e8f384529474bb623336951",
+  "fixturePath": "windows-fadda/crates/fadda-proof/tests/producer_cleanup_fresh_holdout.rs",
+  "fixtureGitBlob": "c625d7f6f339383b9616e6206851c7b35adc9862",
+  "sources": {
+    "YA": [
+      "https://classic.yarnpkg.com/en/docs/cli/cache/",
+      "https://classic.yarnpkg.com/en/docs/cli/install/",
+      "https://yarnpkg.com/concepts/zero-installs",
+      "https://yarnpkg.com/welcome"
+    ],
+    "NU": [
+      "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders",
+      "https://learn.microsoft.com/en-us/nuget/concepts/package-installation-directories"
+    ],
+    "CH": [
+      "https://developer.chrome.com/docs/workbox/caching-strategies-overview",
+      "https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2browsingdatakinds"
+    ],
+    "SW": [
+      "https://chromium.googlesource.com/chromium/src/+/122.0.6261.69/content/browser/service_worker/",
+      "https://developer.chrome.com/docs/workbox/service-worker-lifecycle/"
+    ],
+    "DX": [
+      "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3d/Manage_3D_Settings_%28reference%29.htm",
+      "https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_shader_cache_flags"
+    ],
+    "GL": [
+      "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3d/Manage_3D_Settings_%28reference%29.htm",
+      "https://download.nvidia.com/XFree86/Linux-x86_64/565.77/README/openglenvvariables.html"
+    ],
+    "SM": [
+      "https://support.spotify.com/us/article/storage-information/",
+      "https://support.spotify.com/ca-en/article/listen-offline/"
+    ],
+    "SB": [
+      "https://support.spotify.com/us/article/storage-information/",
+      "https://developer.chrome.com/docs/workbox/caching-strategies-overview"
+    ],
+    "JC": [
+      "https://bytedeco.org/javacpp/apidocs/org/bytedeco/javacpp/Loader.html",
+      "https://bytedeco.org/news/2016/12/07/refining-native-integration/",
+      "https://bytedeco.org/javacpp-embedded-python/apidocs/org/bytedeco/embeddedpython/Pip.html",
+      "https://bytedeco.org/news/2020/12/12/deploy-models-with-javacpp-and-tvm/"
+    ],
+    "F41_F43": [
+      "https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows"
+    ],
+    "F44_F46": [
+      "https://docs.docker.com/engine/storage/volumes/",
+      "https://docs.docker.com/desktop/settings-and-maintenance/backup-and-restore/",
+      "https://docs.docker.com/build/cache/"
+    ],
+    "F47_F48": [
+      "https://learn.microsoft.com/en-us/windows/wsl/disk-space",
+      "https://learn.microsoft.com/en-us/windows/wsl/faq"
+    ],
+    "F49_F51": [
+      "https://docs.gradle.org/current/userguide/dependency_caching.html",
+      "https://docs.gradle.org/current/userguide/directory_layout.html"
+    ],
+    "F52_F54": [
+      "https://pip.pypa.io/en/stable/topics/caching/"
+    ],
+    "F55_F57": [
+      "https://support.mozilla.org/en-US/kb/imap-synchronization",
+      "https://support.mozilla.org/en-US/kb/profiles-where-thunderbird-stores-user-data",
+      "https://support.mozilla.org/en-US/kb/rebuilding-global-database"
+    ],
+    "F58_F59": [
+      "https://code.visualstudio.com/docs/editing/codebasics",
+      "https://code.visualstudio.com/docs/editing/getting-started/userinterface"
+    ],
+    "F60_F62": [
+      "https://helpx.adobe.com/premiere/desktop/troubleshooting/crash-issues/recover-projects-after-a-crash.html",
+      "https://helpx.adobe.com/premiere/desktop/troubleshooting/media-issues/manage-media-cache.html",
+      "https://helpx.adobe.com/premiere/desktop/troubleshooting/media-issues/automatically-manage-your-media-cache-files.html"
+    ]
+  },
+  "interpretation": "Independent semantic labels before evaluation; 27 targeted fresh worlds and 22 independent broader worlds, no repeated literal paths from v1, neutral artificial suffixes selected before freeze. Same-input worlds deliberately indistinguishable and counted separately. Normalized literal metadata, no actual path ownership, producer/version installation or observed age assertion; size recorded but not supplied. P/C/U latent classes not passed to classifier. All four fabricated signals same across baseline/candidate; no real AI, NetRef, filesystem, acquisition, proof mint, authority or action. Do not claim safe deletion or population accuracy; a ruleless informational Review is not proof of known-retained state recognition. Keep broader gate/results separate from targeted nine-rule correction. Old v1 red and legacy expected-Safe tests remain unchanged. No label, thresholds, or fixture edits after first fresh output."
+}
