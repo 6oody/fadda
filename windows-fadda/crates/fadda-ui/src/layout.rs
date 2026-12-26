@@ -1802,6 +1802,21 @@ fn build_scene_at_scroll(
     }
 }
 
+// This is advice based only on the held native Recovery context. It does
+// not inhibit any operation or establish physical source protection.
+fn cleaner_recovery_warning_title(state: &AppState) -> Option<&'static str> {
+    if state.tab != ActiveTab::Cleaner {
+        return None;
+    }
+    match state.undelete_activity.as_ref() {
+        Some(UndeleteActivity::Scan { .. } | UndeleteActivity::Save { .. }) => {
+            Some("طلب استرجاع • أجّل التنظيف")
+        }
+        _ if state.scoped_undelete_report().is_some() => Some("تقرير استرجاع • أجّل التنظيف"),
+        _ => None,
+    }
+}
+
 fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect, p: Palette) {
     let pad = 16.0;
 
@@ -1849,6 +1864,36 @@ fn build_sidebar(b: &mut Builder<'_>, state: &AppState, sb: Rect, p: Palette) {
         VAlign::Center,
         false,
     );
+
+    // The gap between the brand and navigation keeps this advisory visible
+    // even when the user scrolls to a Cleaner review or quarantine control.
+    // It has no hit target and changes neither navigation nor command admission.
+    if let Some(title) = cleaner_recovery_warning_title(state) {
+        let warning = Rect::new(sb.x + 12.0, 64.0, sb.w - 24.0, 30.0);
+        b.fill_rounded(warning, 7.0, p.warning_bg);
+        b.text(
+            title,
+            Rect::new(warning.x + 6.0, warning.y, warning.w - 12.0, 15.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.warning_fg,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            "الكتابة قد تقلل فرص الاسترجاع",
+            Rect::new(warning.x + 6.0, warning.y + 15.0, warning.w - 12.0, 15.0),
+            11.5,
+            TextWeight::Regular,
+            p.warning_fg,
+            true,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+    }
 
     // Navigation items
     let mut ny = 96.0;
@@ -17249,6 +17294,190 @@ mod tests {
         assert!(cancelling
             .keyboard_target(&UiAction::CancelFastOverview)
             .is_none());
+    }
+
+    #[test]
+    fn cleaner_recovery_warning_requires_accepted_activity_or_scoped_held_report() {
+        use crate::state::WorkerEvent;
+
+        const ACTIVE: &str = "طلب استرجاع • أجّل التنظيف";
+        const HELD: &str = "تقرير استرجاع • أجّل التنظيف";
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        let mut report = state.undelete_report.take().unwrap();
+        let source = report.drive_letter.clone();
+        state.undelete_source_drive = source.clone();
+        state.undelete_activity = None;
+        state.undelete_status = None;
+        assert_eq!(cleaner_recovery_warning_title(&state), None);
+
+        // A failed enqueue with no report is not an accepted request.
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: source.clone(),
+            },
+            false,
+        );
+        assert_eq!(cleaner_recovery_warning_title(&state), None);
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: source.clone(),
+            },
+            true,
+        );
+        assert_eq!(cleaner_recovery_warning_title(&state), Some(ACTIVE));
+        // Source choice can change while the typed request is pending.
+        state.undelete_source_drive = "Z".into();
+        assert_eq!(cleaner_recovery_warning_title(&state), Some(ACTIVE));
+        for tab in ActiveTab::ALL {
+            state.tab = tab;
+            assert_eq!(
+                cleaner_recovery_warning_title(&state),
+                (tab == ActiveTab::Cleaner).then_some(ACTIVE)
+            );
+        }
+        state.tab = ActiveTab::Cleaner;
+        state.undelete_source_drive = source.clone();
+        state.undelete_activity = None;
+
+        for activity in [
+            UndeleteActivity::DiskHealth,
+            UndeleteActivity::VaultSnapshot,
+            UndeleteActivity::ByteBackup {
+                source_drive: source.clone(),
+            },
+        ] {
+            state.undelete_activity = Some(activity);
+            assert_eq!(cleaner_recovery_warning_title(&state), None);
+        }
+        state.undelete_activity = None;
+        report.files.clear(); // An empty held report still describes a review context.
+        state.undelete_report = Some(report);
+        assert_eq!(cleaner_recovery_warning_title(&state), Some(HELD));
+        state.undelete_source_drive = "Z".into();
+        assert_eq!(cleaner_recovery_warning_title(&state), None);
+        state.undelete_source_drive = source.to_ascii_lowercase();
+        assert_eq!(cleaner_recovery_warning_title(&state), Some(HELD));
+        // Use only the accepted typed activity, even when the report is absent
+        // or its displayed source choice is not current.
+        state.undelete_source_drive = "Z".into();
+        state.note_undelete_enqueue(
+            UndeleteActivity::Save {
+                destination: PathBuf::from("synthetic-destination"),
+            },
+            true,
+        );
+        assert_eq!(cleaner_recovery_warning_title(&state), Some(ACTIVE));
+        state.undelete_source_drive = source;
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 0,
+            uncertain_cnt: 0,
+            fail_cnt: 1,
+            first_error: Some("synthetic failure".into()),
+            single_saved_name: None,
+        });
+        assert!(state.visible_recovery_save_details().is_some());
+        assert_eq!(cleaner_recovery_warning_title(&state), Some(HELD));
+        state.undelete_report = None;
+        assert_eq!(cleaner_recovery_warning_title(&state), None);
+    }
+
+    #[test]
+    fn cleaner_recovery_warning_is_fixed_advice_with_exact_scene_authority_parity() {
+        const ACTIVE: &str = "طلب استرجاع • أجّل التنظيف";
+        const HELD: &str = "تقرير استرجاع • أجّل التنظيف";
+        const RISK: &str = "الكتابة قد تقلل فرص الاسترجاع";
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                for subtab in CleanerSubTab::ALL {
+                    let mut state = AppState::demo_preview("synthetic".into(), false);
+                    state.tab = ActiveTab::Cleaner;
+                    state.cleaner_subtab = subtab;
+                    state.theme = theme;
+                    let report = state.undelete_report.take().unwrap();
+                    state.undelete_source_drive = report.drive_letter.clone();
+                    state.undelete_activity = None;
+                    let selected = state.selected_undelete_ids.clone();
+                    let safe_selected = state.selected_safe_paths.clone();
+                    let smart_selected = state.selected_smart_ids.clone();
+                    let top = build_scene(&state, width, height, None, None);
+                    assert!(top.max_scroll > 0.0);
+                    for scroll in [0.0, top.max_scroll] {
+                        state.set_current_scroll(scroll);
+                        let baseline = build_scene(&state, width, height, None, None);
+                        for mode in 0..3 {
+                            state.undelete_report = (mode == 0).then(|| report.clone());
+                            state.undelete_activity = match mode {
+                                1 => Some(UndeleteActivity::Scan {
+                                    source_drive: report.drive_letter.clone(),
+                                }),
+                                2 => Some(UndeleteActivity::Save {
+                                    destination: PathBuf::from("synthetic-destination"),
+                                }),
+                                _ => None,
+                            };
+                            let scene = build_scene(&state, width, height, None, None);
+                            let title = if mode == 0 { HELD } else { ACTIVE };
+                            let card =
+                                Rect::new(width - SIDEBAR_WIDTH + 12.0, 64.0, 208.0, 30.0);
+                            let palette = neutral_shell_palette(theme);
+                            assert!(text_contrast(palette.warning_fg, palette.warning_bg) >= 4.5);
+
+                            // Exactly one fill and two text runs distinguish the
+                            // warning scene. Preserve the rest byte-for-byte in
+                            // DrawCmd terms, including all scroll geometry.
+                            let advice: Vec<_> = scene
+                                .cmds
+                                .iter()
+                                .filter(|cmd| match cmd {
+                                    DrawCmd::FillRoundedRect { rect, color, .. } => {
+                                        *rect == card && *color == palette.warning_bg
+                                    }
+                                    DrawCmd::Text {
+                                        text, rect, color, ..
+                                    } => {
+                                        [title, RISK].contains(&text.as_str())
+                                            && card.intersect(*rect) == Some(*rect)
+                                            && *color == palette.warning_fg
+                                    }
+                                    _ => false,
+                                })
+                                .cloned()
+                                .collect();
+                            assert_eq!(advice.len(), 3);
+                            let mut ordinary = scene.cmds.clone();
+                            ordinary.retain(|cmd| !advice.contains(cmd));
+                            assert_eq!(ordinary, baseline.cmds);
+                            let hits = |regions: &[HitRegion]| {
+                                regions
+                                    .iter()
+                                    .map(|hit| (hit.action.clone(), hit.rect))
+                                    .collect::<Vec<_>>()
+                            };
+                            assert_eq!(hits(&scene.hits), hits(&baseline.hits));
+                            assert_eq!(
+                                hits(&scene.keyboard_targets),
+                                hits(&baseline.keyboard_targets)
+                            );
+                            assert!(scene
+                                .hits
+                                .iter()
+                                .all(|hit| hit.rect.intersect(card).is_none()));
+                            assert_eq!(scene.content_viewport, baseline.content_viewport);
+                            assert_eq!(scene.content_height, baseline.content_height);
+                            assert_eq!(scene.max_scroll, baseline.max_scroll);
+                            assert_eq!(scene.scroll_offset, baseline.scroll_offset);
+                            assert_eq!(state.selected_undelete_ids, selected);
+                            assert_eq!(state.selected_safe_paths, safe_selected);
+                            assert_eq!(state.selected_smart_ids, smart_selected);
+
+                            state.undelete_report = None;
+                            state.undelete_activity = None;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
