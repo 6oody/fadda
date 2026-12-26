@@ -4036,7 +4036,14 @@ mod tests {
                 state.drives = vec![crate::state::archive_test_drive("G")];
                 state.drives_loaded = true;
                 state.drives_busy = false;
-                state.summary = Some(crate::UiSummary::from_items(&[], 11, true, None, None, None));
+                state.summary = Some(crate::UiSummary::from_items(
+                    &[],
+                    11,
+                    true,
+                    None,
+                    None,
+                    None,
+                ));
                 state.inventory = Some(DriveInventoryReport {
                     drive_letter: "G".into(),
                     file_candidate_coverage: if known {

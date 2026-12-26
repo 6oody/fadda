@@ -16,21 +16,24 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify exact Stage44 and deny-only layout/host candidate
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '139ad8e240daa8bab49b813835f667e64f7c10e1' -or (git rev-parse HEAD^^).Trim() -cne '9f0f83e46906994ca605b4e58fd581d3c503d867' -or (git rev-parse HEAD^^^).Trim() -cne 'c0af4eb658d1fe9296fd9ed980ad7f2d8207b39d') { throw 'Unexpected exact Stage44 ancestry' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'eac9ba0562548602b347f2989df10b6e5dbe5824' -or (git rev-parse HEAD^^).Trim() -cne '139ad8e240daa8bab49b813835f667e64f7c10e1' -or (git rev-parse HEAD^^^).Trim() -cne '9f0f83e46906994ca605b4e58fd581d3c503d867' -or (git rev-parse HEAD^^^^).Trim() -cne 'c0af4eb658d1fe9296fd9ed980ad7f2d8207b39d') { throw 'Unexpected exact Stage44 ancestry' }
           $expected = @('windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs')
-          $actual = @(git -C .. diff --name-only HEAD^^^ HEAD^^)
+          $actual = @(git -C .. diff --name-only HEAD^^^^ HEAD^^^)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected retirement source scope' }
-          $early = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          $early = @(git -C .. diff --name-only HEAD^^^ HEAD^^)
           if ($LASTEXITCODE -ne 0 -or $early.Count -ne 1 -or $early[0] -cne 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') { throw 'Unexpected early refusal-only source scope' }
-          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
+          $workflow = @(git -C .. diff --name-only HEAD^^ HEAD^)
           if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage44-tree-direct-retirement.yml') { throw 'Unexpected workflow scope' }
+          $fmt = @(git -C .. diff --name-only HEAD^ HEAD)
+          $expectedFmt = @('windows-fadda/crates/fadda-ui/src/win_d2d.rs','.github/workflows/qa-stage44-tree-direct-retirement.yml')
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expectedFmt -DifferenceObject $fmt)) { throw 'Unexpected formatter-only scope' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b2b7ddc3bb178848e565eae0d21b5882b6ff914f') { throw 'Unexpected read-only Tree layout' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '535ac4a44feac78a7e8fb1777e4d8f76b5bd128f') { throw 'Unexpected stale action refusal source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '57c59c278fe52613ed591de61cc3b2b1168025c6') { throw 'Unexpected stale action refusal source' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'd058073f398ad0498e79c7c53be67db7e49af181') { throw 'State or Tree memory policy changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '359cfc581ff19642a32be9492191c079321b9f4b') { throw 'UI API changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne '62dd1803fb45cb213be2db33a85c81c5611c0672') { throw 'CLI/backend changed' }
@@ -38,7 +41,7 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '6d72c6dd924500303ca64627328fe54cf92e9728') { throw 'Index source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core eligibility source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile changed' }
-          Write-Output 'TREE_RETIRE_BASE=c0af4eb658d1fe9296fd9ed980ad7f2d8207b39d; TREE_RETIRE_SOURCE=9f0f83e46906994ca605b4e58fd581d3c503d867; EARLY_REFUSAL_SOURCE=139ad8e240daa8bab49b813835f667e64f7c10e1; STAGE44_VERIFIED=52026206569; HISTORICAL_DIRECT_HIT_EXPECTATIONS_VERSIONED=true; DIRECT_TREE_ACTION_RETIRED_ONLY'
+          Write-Output 'TREE_RETIRE_BASE=c0af4eb658d1fe9296fd9ed980ad7f2d8207b39d; TREE_RETIRE_SOURCE=9f0f83e46906994ca605b4e58fd581d3c503d867; EARLY_REFUSAL_SOURCE=139ad8e240daa8bab49b813835f667e64f7c10e1; STAGE44_VERIFIED=52026206569; PRIOR_FMT_PRETEST_RED=52027136229; HISTORICAL_DIRECT_HIT_EXPECTATIONS_VERSIONED=true; DIRECT_TREE_ACTION_RETIRED_ONLY'
       - name: Official pinned native Rust compiler and lint
         run: |
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
