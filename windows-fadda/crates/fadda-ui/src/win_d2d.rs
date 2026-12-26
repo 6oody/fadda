@@ -10335,11 +10335,13 @@ mod tests {
         const RATIO: &str = "250/250";
         let rect_for = |scene: &Scene, expected: &str, expected_rtl: bool| {
             scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, rtl, wrap: false, .. }
-                    if text == expected && *rtl == expected_rtl =>
-                {
-                    Some(*rect)
-                }
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl,
+                    wrap: false,
+                    ..
+                } if text == expected && *rtl == expected_rtl => Some(*rect),
                 _ => None,
             })
         };
@@ -10380,7 +10382,10 @@ mod tests {
                         false,
                     );
                     let rect = rect_for(&shown, text, rtl).unwrap();
-                    assert!(shown.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
+                    assert!(shown
+                        .hits
+                        .iter()
+                        .all(|hit| hit.rect.intersect(rect).is_none()));
                 }
                 let filters: Vec<_> = shown
                     .hits
@@ -10391,7 +10396,10 @@ mod tests {
                     })
                     .collect();
                 assert_eq!(
-                    filters.iter().map(|(filter, _)| *filter).collect::<Vec<_>>(),
+                    filters
+                        .iter()
+                        .map(|(filter, _)| *filter)
+                        .collect::<Vec<_>>(),
                     UndeleteCategoryFilter::ALL
                 );
                 let warning = rect_for(&shown, WARNING, true).unwrap();
@@ -10402,14 +10410,18 @@ mod tests {
                         shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
                         Some(&UiAction::SetUndeleteFilter(filter))
                     );
-                    assert!(shown.keyboard_target(&UiAction::SetUndeleteFilter(filter)).is_none());
+                    assert!(shown
+                        .keyboard_target(&UiAction::SetUndeleteFilter(filter))
+                        .is_none());
                 }
                 assert_eq!(state.selected_undelete_ids, selected);
 
                 // An unbound failed new scan is not a current disclosure.
                 // The existing category controls still carry their warning.
                 state.note_undelete_enqueue(
-                    UndeleteActivity::Scan { source_drive: "C".into() },
+                    UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    },
                     false,
                 );
                 state.set_current_scroll(0.0);
