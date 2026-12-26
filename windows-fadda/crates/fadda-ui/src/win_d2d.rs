@@ -7968,11 +7968,13 @@ mod tests {
                     let draw = scene
                         .cmds
                         .iter()
-                        .find(|cmd| matches!(
-                            cmd,
-                            DrawCmd::Text { text, rtl, wrap: false, .. }
-                                if text == expected && *rtl == expected_rtl
-                        ))
+                        .find(|cmd| {
+                            matches!(
+                                cmd,
+                                DrawCmd::Text { text, rtl, wrap: false, .. }
+                                    if text == expected && *rtl == expected_rtl
+                            )
+                        })
                         .expect("revealed compact Tree run");
                     let mut one = scene.clone();
                     one.cmds = vec![draw.clone()];
