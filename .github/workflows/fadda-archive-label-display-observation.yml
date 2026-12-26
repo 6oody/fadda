@@ -1,0 +1,83 @@
+name: Archive aggregate header-label display observation (isolated synthetic QA)
+on:
+  push:
+    branches: [dot/fadda-archive-label-display-observation-20261226]
+permissions:
+  contents: read
+jobs:
+  synthetic-only:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Verify exact snapshot and narrow source delta
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '3f16ee9dea3bd6dc3d953a3f0f2aa8fa3fa51294') { throw 'Unexpected snapshot' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '44c2d9f07e33d635c9146a07fc78fd4807111b85') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/backup.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected source blob windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'Unexpected source blob windows-fadda/crates/fadda-cli/src/main.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Unexpected source blob windows-fadda/crates/fadda-core/src/write_guard.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'c9fe3d0e5f040af65c8e02ecdb85cf99a8b5dbc3') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'd26a3ad199ffd0b626aeff78edb6cb070fcfbf1a') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '3bbbdcb449cec9fd857a252c059f888a1f1853af') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '5c4245b53e6b864a236ca183e1010b188524fc02') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          $actual = @(git diff --name-only 6ae49be25fc2f1e4e25ed52fc58845ff46dafbba HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-archive-label-display-observation.yml', 'windows-fadda/crates/fadda-mover/src/backup.rs', 'windows-fadda/crates/fadda-mover/src/lib.rs', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed path set' }
+      - name: Exact official toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Format gate
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failed' }
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Native compile and strict lint
+        run: |
+          cargo check --locked -p fadda-mover -p fadda-ui -p fadda --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+          cargo clippy --locked -p fadda-mover -p fadda-ui -p fadda --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+      - name: Exact inert header-label observation, native layout, and receipt guards
+        run: |
+          $tests = @(
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_header_label_observation_distinguishes_replacements_from_literal_unicode' },
+            @{ Package = 'fadda-ui'; Name = 'state::tests::archive_header_label_warning_requires_same_settled_list_and_bounded_counts' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::native_archive_label_warning_follows_all_notes_without_moving_restore_hit' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_list_header_categories_preserve_existing_messages_and_read_boundary' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_list_observation_keeps_sort_ties_rows_and_skip_categories_independent' },
+            @{ Package = 'fadda-ui'; Name = 'state::tests::archive_list_observation_is_coupled_to_current_rows_and_preserves_legacy_unknown' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::native_archive_list_observation_stays_with_reply_and_fits_partial_footer' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::compact_archive_list_visibility_caveats_fit_native_text_after_rows' },
+            @{ Package = 'fadda-ui'; Name = 'state::tests::archive_preleaf_receipt_keeps_prior_count_and_rejects_conflicting_evidence' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::compact_archive_preleaf_stop_counts_and_limits_fit_native_text' },
+            @{ Package = 'fadda-ui'; Name = 'state::tests::archive_list_detail_requires_current_receipt_and_retires_all_old_tokens' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::native_archive_list_detail_keeps_restore_geometry_and_retires_last_row_focus' }
+          )
+          foreach ($test in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $($test.Package) $($test.Name)"
+            $out = & cargo test --locked -p $test.Package --lib $test.Name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { throw "Exact selector failed: $($test.Name)" }
+          }
+          Write-Output 'ARCHIVE_LABEL_DISPLAY_EXPECTED_NAMED_CASES=12'
