@@ -1,0 +1,47 @@
+name: QA Stage41 Tree accepted-event retained backing
+on:
+  push:
+    branches: [ 'qa/stage41-tree-event-retained-backing-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-tree-event-retention:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage41 base and test-only hook
+        run: |
+          if ((git rev-parse HEAD^) -ne 'd6cca189e82d8373ed2612cda9d9c6d64ad87c83') { throw 'Unexpected Stage41 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state_tree_retention_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage41-tree-event-retained-backing.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-ui/src/state.rs") -ne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'Unexpected previous state source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state.rs") -ne '84fa8bd51fd13a6f4c7180a1c10e0a0a1565e565') { throw 'Unexpected test hook' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_tree_retention_qa.rs") -ne 'f0aa0068a5ce5f84a30ab55a6d145b7861afa8b6') { throw 'Unexpected pure QA source' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-ui/src/state.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "state_tree_retention_qa.rs"]' -or $added -cnotcontains '+mod state_tree_retention_qa;') { throw 'Unexpected non-test source change' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before witness
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-ui --all-targets
+      - name: Strict native all-target Clippy before witness
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Exact existing stale and local request controls
+        run: cargo test --locked -p fadda-ui --release --lib actual_tree_event_stale_navigation_controls_no_dispatch -- --nocapture --test-threads=1
+      - name: Pure actual local event retained Tree backing witness
+        run: cargo test --locked -p fadda-ui --release --lib actual_tree_event_retained_backing_witness_exact -- --nocapture --test-threads=1

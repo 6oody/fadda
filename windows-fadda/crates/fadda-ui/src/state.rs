@@ -7643,3 +7643,7 @@ mod tests {
         assert!(!st.undelete_busy());
     }
 }
+
+#[cfg(test)]
+#[path = "state_tree_retention_qa.rs"]
+mod state_tree_retention_qa;
