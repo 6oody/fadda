@@ -1908,21 +1908,9 @@ impl WindowHost {
                     self.state.show_root_tree();
                 }
             }
-            UiAction::QuarantineTreePath(path) => {
-                let unknown = self.state.file_candidates_require_full_analysis();
-                let displayed = self.state.tree_nodes.iter().any(|row| {
-                    row.full_path == path
-                        && (row.is_dir || !unknown)
-                        && fadda_core::tree_path_offers_manual_quarantine(&row.full_path)
-                });
-                if !self.state.cleaner_busy && displayed {
-                    self.state.cleaner_busy = true;
-                    let _ = self.cmd_tx.send(WorkerCmd::QuarantinePaths {
-                        paths: vec![path],
-                        drive: self.state.cleaner_drive.clone(),
-                    });
-                }
-            }
+            // Retire the direct Tree action, including a stale formerly
+            // visible hit. Browsing remains read-only until reviewed row consent.
+            UiAction::QuarantineTreePath(_) => return,
             UiAction::RunAnalyze => {
                 if !self.state.cleaner_busy && !self.state.drives.is_empty() {
                     self.keyboard_focus = None;
@@ -4017,6 +4005,133 @@ mod tests {
         assert_eq!(refused, 108);
         println!(
             "CLEANER_WRONG_ROUTE_GATE refused={refused}/108 worker_messages=0 exact_selection_focus=true no_worker"
+        );
+    }
+
+    // Direct quarantine used to be a pointer action on an indexed Tree row.
+    // Stage44 c0af4eb6 preserves that historical behavior; current Tree is
+    // intentionally read-only, with the stale enum retained only to refuse it.
+    #[test]
+    fn native_retired_tree_action_is_inert_even_for_current_eligible_rows() {
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage, TreeNodeSummary};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let mut refused = 0;
+        for known in [false, true] {
+            for is_dir in [false, true] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::new("synthetic".into(), false, false, false);
+                state.tab = ActiveTab::Cleaner;
+                state.cleaner_subtab = CleanerSubTab::Tree;
+                state.cleaner_drive = "G".into();
+                state.cleaner_busy = false;
+                state.completed_clean_scan = Some(73);
+                state.drives = vec![crate::state::archive_test_drive("G")];
+                state.drives_loaded = true;
+                state.drives_busy = false;
+                state.summary = Some(crate::UiSummary::from_items(&[], 11, true, None, None, None));
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    file_candidate_coverage: if known {
+                        FileCandidateCoverage::RecordedBounded { retained: 1 }
+                    } else {
+                        FileCandidateCoverage::RequiresFullAnalysis
+                    },
+                    ..Default::default()
+                });
+                assert_eq!(state.file_candidates_require_full_analysis(), !known);
+                state.tree_stack.push((5, "synthetic-parent".into()));
+                let path = PathBuf::from("synthetic-tree-row");
+                assert!(fadda_core::tree_path_offers_manual_quarantine(&path));
+                state.tree_nodes = vec![TreeNodeSummary {
+                    frn: if is_dir { 10 } else { 0 },
+                    parent_frn: 5,
+                    name: "synthetic-row".into(),
+                    full_path: path.clone(),
+                    size_bytes: 8192,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir,
+                    mtime_secs: 0,
+                }];
+                state.tree_tracked_count = known.then_some(1);
+                state
+                    .selected_safe_paths
+                    .insert(PathBuf::from("synthetic-safe"));
+                state.selected_smart_ids.insert("synthetic-smart".into());
+                assert!(!state.pending_recovery_request());
+
+                let mut host = synthetic_host(state, cmd_tx, evt_rx);
+                host.height_dip = 2000.0;
+                host.keyboard_focus = Some(UiAction::TreeGoUp);
+                host.last_scene = Some(host.cleaner_keyboard_scene());
+                let initial = host.last_scene.as_ref().unwrap();
+                assert!(initial.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. }
+                        if text == "للعرض فقط • الحجم المفهرس، مش استخدام القرص"
+                )));
+                assert_eq!(
+                    initial.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text == "synthetic-row"
+                    )),
+                    known || is_dir
+                );
+                assert!(!host
+                    .last_scene
+                    .as_ref()
+                    .unwrap()
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(&hit.action, UiAction::QuarantineTreePath(_))));
+                let rows = host.state.tree_nodes.clone();
+                let row_capacity = host.state.tree_nodes.capacity();
+                let row_ptr = host.state.tree_nodes.as_ptr();
+                let count = host.state.tree_tracked_count;
+                let stack = host.state.tree_stack.clone();
+                let safe = host.state.selected_safe_paths.clone();
+                let smart = host.state.selected_smart_ids.clone();
+                let focus = host.keyboard_focus.clone();
+                let status = host.state.cleaner_status.clone();
+                let scroll = host.state.current_scroll();
+                let invalidations = host.invalidation_requests.get();
+                let scene_counts = host
+                    .last_scene
+                    .as_ref()
+                    .map(|scene| (scene.cmds.len(), scene.hits.len()));
+
+                // Only a retired native action on an inert channel; no worker
+                // or backend is created and no current mutation is authorized.
+                host.handle_action(UiAction::QuarantineTreePath(path));
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                assert!(!host.state.cleaner_busy);
+                assert_eq!(host.state.tab, ActiveTab::Cleaner);
+                assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Tree);
+                assert_eq!(host.state.completed_clean_scan, Some(73));
+                assert_eq!(host.state.tree_nodes, rows);
+                assert_eq!(host.state.tree_nodes.capacity(), row_capacity);
+                assert_eq!(host.state.tree_nodes.as_ptr(), row_ptr);
+                assert_eq!(host.state.tree_tracked_count, count);
+                assert_eq!(host.state.tree_stack, stack);
+                assert_eq!(host.state.selected_safe_paths, safe);
+                assert_eq!(host.state.selected_smart_ids, smart);
+                assert_eq!(host.state.cleaner_status, status);
+                assert_eq!(host.keyboard_focus, focus);
+                assert_eq!(host.state.current_scroll(), scroll);
+                assert_eq!(host.invalidation_requests.get(), invalidations);
+                assert_eq!(
+                    host.last_scene
+                        .as_ref()
+                        .map(|scene| (scene.cmds.len(), scene.hits.len())),
+                    scene_counts
+                );
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, 4);
+        println!(
+            "TREE_DIRECT_RETIRED_GATE refused={refused}/4 rows_capacity_path_focus_preserved=true worker_messages=0 no_worker"
         );
     }
 
@@ -6997,7 +7112,7 @@ mod tests {
     }
 
     #[test]
-    fn native_tree_evidence_reading_focus_is_noncommand_and_preserves_hits() {
+    fn native_tree_read_only_evidence_focus_preserves_drill_and_inert_old_action_area() {
         use crate::state::archive_test_drive;
         use fadda_core::{DriveInventoryReport, FileCandidateCoverage, TreeNodeSummary};
         use std::sync::mpsc::{self, TryRecvError};
@@ -7110,7 +7225,11 @@ mod tests {
                     base.hit_test(row.right() - 20.0, row.y + 20.0),
                     Some(&drill)
                 );
-                assert_eq!(base.hit_test(row.x + 30.0, row.y + 20.0), Some(&quarantine));
+                assert_eq!(base.hit_test(row.x + 30.0, row.y + 20.0), None);
+                assert!(!base
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(&hit.action, UiAction::QuarantineTreePath(_))));
                 let painted = host.prepare_paint_scene();
                 let hit_map = |scene: &Scene| {
                     scene
@@ -11438,10 +11557,10 @@ mod tests {
     }
 
     #[test]
-    fn compact_nested_cleaner_tree_keeps_the_not_disk_usage_qualifier() {
+    fn compact_nested_tree_read_only_scope_keeps_not_disk_usage_qualifier() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
-        const SCOPE: &str = "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص";
+        const SCOPE: &str = "للعرض فقط • الحجم المفهرس، مش استخدام القرص";
         const EPS: f32 = 0.75;
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), false);
         state.tab = ActiveTab::Cleaner;
