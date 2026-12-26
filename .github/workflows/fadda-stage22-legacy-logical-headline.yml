@@ -1,0 +1,89 @@
+name: Stage22 legacy logical candidate headline truthfulness
+on:
+  push:
+    branches: [dot/fadda-stage22-legacy-logical-headline-20261226]
+permissions:
+  contents: read
+jobs:
+  logical-headline:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact Stage22 ancestor and headline-only source scope
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'bf4f81c2648b460504f08adabdd1b150608f7d43' -or (git rev-parse HEAD^^).Trim() -cne 'e9f35cebc1093fb8e347ebb03a3f6701274474dc') { throw 'Unexpected snapshot or ancestry' }
+          $changed=@(git diff --name-only 'e9f35cebc1093fb8e347ebb03a3f6701274474dc' HEAD | Sort-Object)
+          $expected=@('.github/workflows/fadda-stage22-legacy-logical-headline.yml','windows-fadda/crates/fadda-ui/src/lib.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '98ae08c21de95a2bbcd6103343f1f1d5912b72b4') { throw 'Headline source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'CLI action source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '07134d28df4b7feeb2136a9a9f8753bcd6756fbf') { throw 'Native layout source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'ad4a7a700f2ed65d3cd9803f73300ab5e166a06c') { throw 'State/action mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-exec/src/lib.rs').Trim() -cne '49b756172dfd52c6b8b5c25dfc58d6c96444d4c8') { throw 'Existing executor mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile mismatch' }
+          Write-Output 'LEGACY_HEADLINE_SCOPE_OK'
+      - name: Pinned native compilation and inert summary wording verification
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          $rustfmt=Join-Path $tc 'rustfmt.exe'
+          $cargoFmt=Join-Path $tc 'cargo-fmt.exe'
+          $cargoClippy=Join-Path $tc 'cargo-clippy.exe'
+          $clippyDriver=Join-Path $tc 'clippy-driver.exe'
+          foreach ($f in @($rustc,$cargo,$rustfmt,$cargoFmt,$cargoClippy,$clippyDriver)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTFMT=$rustfmt
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+          Write-Output 'LEGACY_HEADLINE_FMT_OK'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-ui --all-targets
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI check failed' }
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda --bin fadda
+          if ($LASTEXITCODE -ne 0) { throw 'Native CLI compile check failed' }
+          Write-Output 'LEGACY_HEADLINE_NATIVE_OK'
+          & $cargo clippy --locked --target x86_64-pc-windows-msvc -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+          Write-Output 'LEGACY_HEADLINE_CLIPPY_OK'
+          $tests=@(
+            'ui_summary_headline_tests::legacy_headline_reports_recorded_logical_candidate_size_without_reclaim_claim',
+            'layout::tests::cleaner_hero_exposes_unknown_candidates_without_moving_actions'
+          )
+          foreach ($name in $tests) {
+            $out=@(& $cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $name -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+            $code=$LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+            if ($code -ne 0 -or $actual -ne 1) { throw "Exact QA test failed: $name" }
+            if ($name -eq $tests[0]) {
+              $marker=@($out | Where-Object { $_ -ceq 'LEGACY_HEADLINE_LOGICAL empty_and_known_zero=true four_size_boundaries=true numeric_elapsed_unchanged=true tiers_selection_unchanged=true no_reclaim_claim=true no_worker=true' }).Count
+              if ($marker -ne 1) { throw 'Missing synthetic logical candidate headline witness' }
+            }
+          }
+          Write-Output 'LEGACY_HEADLINE_TWO_QA_OK'
