@@ -570,7 +570,7 @@ impl PersistentIndex {
                 {
                     Some((
                         SmartFileCategory::LargeForgotten,
-                        format!("حجم منطقي كبير للمراجعة؛ تعديل {age_days} يوم"),
+                        format!("حجم منطقي كبير؛ تعديل {age_days} يوم؛ راجع"),
                     ))
                 }
                 _ => None,
@@ -1529,7 +1529,7 @@ mod tests {
                 && row.review_origin == SmartReviewOrigin::IndexedFileMetadata
             {
                 let expected = if after {
-                    format!("حجم منطقي كبير للمراجعة؛ تعديل {} يوم", row.age_days)
+                    format!("حجم منطقي كبير؛ تعديل {} يوم؛ راجع", row.age_days)
                 } else {
                     format!(
                         "ملف ضخم لم يُعدّل منذ {} يوماً — راجعه لتوفير مساحة كبيرة",

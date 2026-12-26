@@ -14301,7 +14301,7 @@ mod tests {
         ] {
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 for age_days in [60u32, 365, 36_500, u32::MAX] {
-                    let reason = format!("حجم منطقي كبير للمراجعة؛ تعديل {age_days} يوم");
+                    let reason = format!("حجم منطقي كبير؛ تعديل {age_days} يوم؛ راجع");
                     let old_reason = format!(
                         "ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة"
                     );
