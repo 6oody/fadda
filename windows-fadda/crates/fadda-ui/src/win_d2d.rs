@@ -8575,14 +8575,21 @@ mod tests {
                             Some(&cancel)
                         );
                         assert_eq!(
-                            scene.hits.iter().filter(|hit| hit.action == confirm).count(),
+                            scene
+                                .hits
+                                .iter()
+                                .filter(|hit| hit.action == confirm)
+                                .count(),
                             usize::from(!busy)
                         );
                         assert!(scene.keyboard_target(&confirm).is_none());
                         assert_eq!(state.pending_move_idx, Some(0));
                         assert_eq!(state.appmove_target_drive, selected);
                         assert_eq!(state.apps[0].name, "Fixture");
-                        assert_eq!(state.apps[0].install_path, PathBuf::from(r"C:\Fixture\Tool"));
+                        assert_eq!(
+                            state.apps[0].install_path,
+                            PathBuf::from(r"C:\Fixture\Tool")
+                        );
                     }
                 }
             }
