@@ -1933,3 +1933,7 @@ mod root_report_compaction_product_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "smart_findings_retention_qa.rs"]
+mod smart_findings_retention_qa;
