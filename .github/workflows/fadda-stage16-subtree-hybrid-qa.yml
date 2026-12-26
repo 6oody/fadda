@@ -16,13 +16,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact Stage16 ancestor and QA-only changed paths
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6354dab36f69807151ca882bebcbe0ff04897551' -or (git rev-parse HEAD^^).Trim() -cne '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7') { throw 'Unexpected head or ancestors' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '86eb27969b6a557d2fcbf8f819cbd1a3ec3d49f3' -or (git rev-parse HEAD^^).Trim() -cne '6354dab36f69807151ca882bebcbe0ff04897551' -or (git rev-parse HEAD^^^).Trim() -cne '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7') { throw 'Unexpected head or ancestors' }
           $changed = @(git diff --name-only '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7' HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-stage16-subtree-hybrid-qa.yml','windows-fadda/crates/fadda-index/tests/subtree_hybrid_qa.rs') | Sort-Object
           if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
@@ -69,8 +69,6 @@ jobs:
           $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
           $marker=@($out | Where-Object { $_ -ceq 'HYBRID_BENCH scenarios=15 held_out=9 rounds=9 setup_outside=true checks_outside=true decision_included=true no_real_io=true production_baseline=true candidate_test_only=true' }).Count
           $timing=@($out | Where-Object { $_ -match '^HYBRID_TIMING case=' }).Count
-          $perf=@($out | Where-Object { $_ -match '^HYBRID_PERF_GATE excess_regression_cases=\d+ substantial_wins=\d+ evaluate_for_integration=(true|false)
-          Write-Output 'HYBRID_QA_BENCH_OK'
- }).Count
+          $perf=@($out | Where-Object { $_ -match '^HYBRID_PERF_GATE excess_regression_cases=\d+ substantial_wins=\d+ evaluate_for_integration=(true|false)$' }).Count
           if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $timing -ne 15 -or $perf -ne 1) { throw 'Benchmark correctness gate failed' }
           Write-Output 'HYBRID_QA_BENCH_OK'
