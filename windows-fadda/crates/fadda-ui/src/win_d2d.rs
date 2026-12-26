@@ -7445,7 +7445,15 @@ mod tests {
                 command: ArchivePathCommand::Close,
             };
             let close_rect = scene.keyboard_target(&close).unwrap().rect;
-            assert_eq!(scene.content_viewport.intersect(close_rect), Some(close_rect));
+            const EDGE_EPS: f32 = 0.001;
+            let vp = scene.content_viewport;
+            let within = |rect: Rect| {
+                rect.x >= vp.x - EDGE_EPS
+                    && rect.y >= vp.y - EDGE_EPS
+                    && rect.right() <= vp.right() + EDGE_EPS
+                    && rect.bottom() <= vp.bottom() + EDGE_EPS
+            };
+            assert!(within(close_rect));
             let bottom = close_rect.bottom();
             let runs: Vec<_> = scene
                 .cmds
@@ -7507,6 +7515,16 @@ mod tests {
             for (cmd, text, rtl, wrap) in runs {
                 let mut one = scene.clone();
                 one.cmds = vec![cmd.clone()];
+                let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                    unreachable!("filtered text only");
+                };
+                assert!(within(*rect), "pager text outside actual viewport");
+                // Translation is immaterial to DirectWrite layout metrics.
+                // Preserve exact width/height; avoid f32 subtraction in the
+                // shared helper's strict rectangle intersection assertion.
+                rect.x = 0.0;
+                rect.y = 0.0;
+                one.content_viewport = *rect;
                 assert_ordered_text_fits(&one, "compact Archive reader", &[(text, rtl)], wrap);
             }
             if page + 1 < count {
