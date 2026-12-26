@@ -1813,7 +1813,9 @@ mod root_report_compaction_product_tests {
                     nested_bytes += bytes;
                     nested_count += 1;
                 }
-                index.nodes.insert(frn, node(frn, parent, path, name, bytes));
+                index
+                    .nodes
+                    .insert(frn, node(frn, parent, path, name, bytes));
             }
             if nested_count > 0 {
                 let group = index.nodes.get_mut(&100).expect("fabricated parent");
@@ -1863,11 +1865,18 @@ mod root_report_compaction_product_tests {
             assert_eq!(report.total_dirs, index.nodes.len() as u64);
             assert_eq!(
                 report.total_files,
-                index.nodes.values().map(|row| row.own_files as u64).sum::<u64>()
+                index
+                    .nodes
+                    .values()
+                    .map(|row| row.own_files as u64)
+                    .sum::<u64>()
             );
             assert_eq!(report.total_bytes, total_bytes + root_file_bytes);
             assert_eq!(report.top_dirs_tracked_count, direct.tracked_count);
-            assert_eq!(report.file_candidate_coverage, index.file_candidate_coverage());
+            assert_eq!(
+                report.file_candidate_coverage,
+                index.file_candidate_coverage()
+            );
             assert_exact_rows(&report.top_dirs, &direct.rows);
             assert_eq!(direct.rows.capacity(), direct_capacity);
             if known {
