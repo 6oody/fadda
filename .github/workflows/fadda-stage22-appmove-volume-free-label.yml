@@ -1,0 +1,95 @@
+name: Stage22 AppMove destination volume-free display truthfulness
+on:
+  push:
+    branches: [dot/fadda-stage22-appmove-volume-free-label-20261226]
+permissions:
+  contents: read
+jobs:
+  appmove-display:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify exact Stage22 ancestor and isolated display/test sources
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4bd4e243c75390da0d9659cf189a125194db07cd' -or (git rev-parse HEAD^^).Trim() -cne '2c112dfff568eab3dbb8926b9963a26f06b7ba98' -or (git rev-parse HEAD^^^).Trim() -cne 'e9f35cebc1093fb8e347ebb03a3f6701274474dc') { throw 'Unexpected snapshot or ancestry' }
+          $changed=@(git diff --name-only 'e9f35cebc1093fb8e347ebb03a3f6701274474dc' HEAD | Sort-Object)
+          $expected=@('.github/workflows/fadda-stage22-appmove-volume-free-label.yml','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '11c591f84e3e7db8c414bec735ba01bf91f2e6a7') { throw 'Layout/source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'dcb25f50534d355a1ca29430f767dc0ee55fdbaf') { throw 'DWrite test source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'ad4a7a700f2ed65d3cd9803f73300ab5e166a06c') { throw 'State/action source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/drives.rs').Trim() -cne '4fb8db890cee009483508f64e77421741be6bc6c') { throw 'Existing capacity source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile mismatch' }
+          Write-Output 'APPMOVE_VOLUME_FREE_SCOPE_OK'
+      - name: Native check and targeted synthetic quota and display-fit verification
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          $rustfmt=Join-Path $tc 'rustfmt.exe'
+          $cargoFmt=Join-Path $tc 'cargo-fmt.exe'
+          $cargoClippy=Join-Path $tc 'cargo-clippy.exe'
+          $clippyDriver=Join-Path $tc 'clippy-driver.exe'
+          foreach ($f in @($rustc,$cargo,$rustfmt,$cargoFmt,$cargoClippy,$clippyDriver)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTFMT=$rustfmt
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+          Write-Output 'APPMOVE_VOLUME_FREE_FMT_OK'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-ui --all-targets
+          if ($LASTEXITCODE -ne 0) { throw 'Native check failed' }
+          Write-Output 'APPMOVE_VOLUME_FREE_NATIVE_OK'
+          & $cargo clippy --locked --target x86_64-pc-windows-msvc -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+          Write-Output 'APPMOVE_VOLUME_FREE_CLIPPY_OK'
+          $tests=@(
+            'layout::tests::appmove_destination_badge_reports_volume_free_not_caller_headroom',
+            'win_d2d::tests::compact_appmove_destination_free_basis_fits_directwrite',
+            'layout::tests::appmove_walks_from_local_destination_to_explicit_app_review',
+            'layout::tests::appmove_personal_folders_keep_direct_action_and_manage_stays_disabled',
+            'layout::tests::compact_appmove_same_drive_badge_is_not_a_move_receipt',
+            'layout::tests::installed_app_size_preserves_source_in_both_native_rows',
+            'layout::tests::cleaner_drive_badge_distinguishes_known_zero_from_unavailable_capacity'
+          )
+          foreach ($name in $tests) {
+            $out=@(& $cargo test --locked --target x86_64-pc-windows-msvc -p fadda-ui --lib $name -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+            $code=$LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+            if ($code -ne 0 -or $actual -ne 1) { throw "Exact QA test failed: $name" }
+            if ($name -eq $tests[0]) {
+              $marker=@($out | Where-Object { $_ -ceq 'APPMOVE_VOLUME_FREE_BADGE quota_7_60_30=true unknown_not_zero=true actions_geometry_unchanged=true three_subtabs_three_widths=true no_worker=true' }).Count
+              if ($marker -ne 1) { throw 'Missing inert quota scene witness' }
+            }
+            if ($name -eq $tests[1]) {
+              $marker=@($out | Where-Object { $_ -ceq 'APPMOVE_VOLUME_FREE_DWRITE compact_three_widths=true three_subtabs=true quota_zero_unknown=true no_trim=true no_worker=true' }).Count
+              if ($marker -ne 1) { throw 'Missing native DirectWrite witness' }
+            }
+          }
+          Write-Output 'APPMOVE_VOLUME_FREE_SEVEN_QA_OK'
