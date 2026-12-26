@@ -11421,11 +11421,9 @@ mod tests {
                     }
                     let find = |word: &str, rtl_expected: bool| {
                         scene.cmds.iter().find_map(|cmd| match cmd {
-                            DrawCmd::Text { text, rect, rtl, .. }
-                                if text == word && *rtl == rtl_expected =>
-                            {
-                                Some(*rect)
-                            }
+                            DrawCmd::Text {
+                                text, rect, rtl, ..
+                            } if text == word && *rtl == rtl_expected => Some(*rect),
                             _ => None,
                         })
                     };
@@ -11445,9 +11443,12 @@ mod tests {
                             .cmds
                             .iter()
                             .find_map(|cmd| match cmd {
-                                DrawCmd::Text { text, rect, rtl: false, .. }
-                                    if text == expected && rect.x == label.x && rect.y > label.y =>
-                                {
+                                DrawCmd::Text {
+                                    text,
+                                    rect,
+                                    rtl: false,
+                                    ..
+                                } if text == expected && rect.x == label.x && rect.y > label.y => {
                                     Some(*rect)
                                 }
                                 _ => None,

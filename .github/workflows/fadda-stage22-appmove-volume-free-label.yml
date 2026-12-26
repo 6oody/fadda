@@ -16,17 +16,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify exact Stage22 ancestor and isolated display/test sources
         run: |
           $ErrorActionPreference='Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4bd4e243c75390da0d9659cf189a125194db07cd' -or (git rev-parse HEAD^^).Trim() -cne '2c112dfff568eab3dbb8926b9963a26f06b7ba98' -or (git rev-parse HEAD^^^).Trim() -cne 'e9f35cebc1093fb8e347ebb03a3f6701274474dc') { throw 'Unexpected snapshot or ancestry' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6ea31509c82801bb775ecf6d45d36219fbbdd7ec' -or (git rev-parse HEAD^^).Trim() -cne '4bd4e243c75390da0d9659cf189a125194db07cd' -or (git rev-parse HEAD^^^).Trim() -cne '2c112dfff568eab3dbb8926b9963a26f06b7ba98' -or (git rev-parse HEAD^^^^).Trim() -cne 'e9f35cebc1093fb8e347ebb03a3f6701274474dc') { throw 'Unexpected snapshot or ancestry' }
           $changed=@(git diff --name-only 'e9f35cebc1093fb8e347ebb03a3f6701274474dc' HEAD | Sort-Object)
           $expected=@('.github/workflows/fadda-stage22-appmove-volume-free-label.yml','windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
           if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '11c591f84e3e7db8c414bec735ba01bf91f2e6a7') { throw 'Layout/source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '549650c39e0ef67a9bc2d12ee1f4783b3f5faab7') { throw 'Layout/source pin mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'dcb25f50534d355a1ca29430f767dc0ee55fdbaf') { throw 'DWrite test source mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'ad4a7a700f2ed65d3cd9803f73300ab5e166a06c') { throw 'State/action source mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/drives.rs').Trim() -cne '4fb8db890cee009483508f64e77421741be6bc6c') { throw 'Existing capacity source mismatch' }
