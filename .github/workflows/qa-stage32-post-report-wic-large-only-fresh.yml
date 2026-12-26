@@ -1,0 +1,42 @@
+name: QA Stage32 large-only renderer and fresh holdout
+on:
+  push:
+    branches: [ 'qa/stage32-post-report-wic-large-only-fresh-20261226' ]
+permissions:
+  contents: read
+jobs:
+  inert-wic-fresh:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact QA parent
+        run: |
+          if ((git rev-parse HEAD^) -ne 'e9684a81482c24fe882a6dabde25afe5c19516fc') { throw 'Unexpected Stage32 base' }
+          git diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before any measurement
+        run: cargo fmt --all -- --check
+      - name: Native UI check
+        run: cargo check --locked -p fadda-ui --all-targets
+      - name: Strict native Clippy before measurement
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Original controls plus fresh exact paired gates
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo test --locked -p fadda-ui --release --lib native_post_report_clip_text_skip_equivalence_and_perf -- --nocapture --test-threads=1
+          $original = $LASTEXITCODE
+          cargo test --locked -p fadda-ui --release --lib native_post_report_clip_text_large_only_fresh_holdout -- --nocapture --test-threads=1
+          $fresh = $LASTEXITCODE
+          if ($original -ne 0 -or $fresh -ne 0) { exit 1 }
