@@ -27,7 +27,8 @@ use fadda_core::{
     TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
-    AppUsageStatus, ArchiveRestoreError, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
+    AppUsageStatus, ArchiveRestoreError, ArchiveRestorePreLeafStopEvidence,
+    ArchiveRestorePreLeafStopPhase, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
     ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary,
     BackupListObservation, BackupListReport, BackupOutcome, DetectedApp, DiscoveredProductKey,
     LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
@@ -808,7 +809,7 @@ where
         backend,
         notify_ui,
         false,
-        |event, _, _, _| event,
+        |event, _, _, _, _| event,
         None,
         None,
     )
@@ -832,6 +833,15 @@ pub(crate) enum DesktopWorkerMessage {
         archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
         observation: BackupListObservation,
     },
+    // Only a native typed pre-leaf reply uses this extra coupled envelope;
+    // existing Event and ArchiveListEvent constructors remain unchanged.
+    ArchivePreLeafListEvent {
+        event: Box<WorkerEvent>,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        evidence: ArchiveRestorePreLeafStopEvidence,
+        observation: BackupListObservation,
+    },
     InventoryReturned(InventoryReturnedNotice),
 }
 
@@ -848,8 +858,21 @@ where
         backend,
         notify_ui,
         true,
-        move |event, archive_written_prefix, archive_stop_evidence, archive_list_observation| {
+        move |event,
+              archive_written_prefix,
+              archive_stop_evidence,
+              archive_preleaf_stop_evidence,
+              archive_list_observation| {
             if let Some(observation) = archive_list_observation {
+                if let Some(evidence) = archive_preleaf_stop_evidence {
+                    return DesktopWorkerMessage::ArchivePreLeafListEvent {
+                        event: Box::new(event),
+                        archive_written_prefix,
+                        archive_stop_evidence,
+                        evidence,
+                        observation,
+                    };
+                }
                 return DesktopWorkerMessage::ArchiveListEvent {
                     event: Box::new(event),
                     archive_written_prefix,
@@ -887,6 +910,7 @@ where
             WorkerEvent,
             Option<ArchiveRestoreWritePrefix>,
             Option<ArchiveRestoreStopEvidence>,
+            Option<ArchiveRestorePreLeafStopEvidence>,
             Option<BackupListObservation>,
         ) -> T
         + Send
@@ -900,6 +924,7 @@ where
         while let Ok(cmd) = cmd_rx.recv() {
             let mut archive_written_prefix = None;
             let mut archive_stop_evidence = None;
+            let mut archive_preleaf_stop_evidence = None;
             let mut archive_list_observation = None;
             let evt = match cmd {
                 WorkerCmd::Init => {
@@ -916,7 +941,13 @@ where
                 WorkerCmd::RunFastOverview(job) => {
                     fast_overview::run(job, |event| {
                         if evt_tx
-                            .send(pack(WorkerEvent::FastOverview(event), None, None, None))
+                            .send(pack(
+                                WorkerEvent::FastOverview(event),
+                                None,
+                                None,
+                                None,
+                                None,
+                            ))
                             .is_ok()
                         {
                             notify_ui();
@@ -1171,9 +1202,11 @@ where
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
                         Err(failure) => {
-                            let (error, prefix, stop_evidence) = failure.into_native_parts();
+                            let (error, prefix, stop_evidence, preleaf) =
+                                failure.into_native_parts_with_preleaf();
                             archive_written_prefix = prefix;
                             archive_stop_evidence = stop_evidence;
+                            archive_preleaf_stop_evidence = preleaf;
                             WorkerEvent::BackupRestoreFailed { error, backups }
                         }
                     })
@@ -1218,6 +1251,7 @@ where
                     ev,
                     archive_written_prefix,
                     archive_stop_evidence,
+                    archive_preleaf_stop_evidence,
                     archive_list_observation,
                 ));
                 notify_ui();
@@ -1280,6 +1314,32 @@ fn counted_archive_other_stop(
         }
         ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened => {
             "كتابة الملف الحالي فشلت؛ قد يكون جزء منه اتكتب ومش داخل العدّ."
+        }
+    };
+    ArchiveOutcome::RestoreStopped {
+        status: StatusBanner {
+            tone: StatusTone::Warning,
+            text: stop_text.into(),
+        },
+        written_prefix: Some(prefix),
+        _detail_ar: detail_ar,
+    }
+}
+
+fn counted_archive_preleaf_stop(
+    phase: ArchiveRestorePreLeafStopPhase,
+    prefix: ArchiveRestoreWritePrefix,
+    detail_ar: String,
+) -> ArchiveOutcome {
+    let stop_text = match phase {
+        ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf => {
+            "تجهيز الملف التالي من النسخة ما اكتملش.\nما حاولناش نكتب بياناته."
+        }
+        ArchiveRestorePreLeafStopPhase::ParentPreparationFailed => {
+            "تجهيز مجلدات الملف التالي وقف.\nقد تكون مجلدات اتعملت.\nما حاولناش نكتب بيانات الملف."
+        }
+        ArchiveRestorePreLeafStopPhase::LeafOpenFailed => {
+            "فتح ملف الاستخراج الجديد ما نجحش.\nما بدأناش كتابة بياناته.\nوجود الملف مش متحقق."
         }
     };
     ArchiveOutcome::RestoreStopped {
@@ -2536,6 +2596,64 @@ impl AppState {
         archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
         archive_list_observation: Option<BackupListObservation>,
     ) {
+        self.apply_event_with_archive_preleaf_observation(
+            ev,
+            archive_written_prefix,
+            archive_stop_evidence,
+            None,
+            archive_list_observation,
+        );
+    }
+
+    pub(crate) fn apply_event_with_archive_preleaf_observation(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        archive_preleaf_stop_evidence: Option<ArchiveRestorePreLeafStopEvidence>,
+        archive_list_observation: Option<BackupListObservation>,
+    ) {
+        self.apply_event_with_archive_receipt_projection(
+            ev,
+            archive_written_prefix,
+            archive_stop_evidence,
+            archive_preleaf_stop_evidence
+                .map(|evidence| (evidence.phase(), evidence.completed_prefix())),
+            archive_list_observation,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_fabricated_archive_preleaf_failure_for_test(
+        &mut self,
+        phase: ArchiveRestorePreLeafStopPhase,
+        prefix: ArchiveRestoreWritePrefix,
+    ) {
+        self.apply_event_with_archive_receipt_projection(
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other("تفاصيل صناعية".into()),
+                backups: vec![],
+            },
+            None,
+            None,
+            Some((phase, prefix)),
+            None,
+        );
+    }
+
+    // UI-local projection after admission of sealed engine evidence. Tests
+    // exercise fabricated phases/counts here without a provider or a writer.
+    fn apply_event_with_archive_receipt_projection(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        archive_preleaf_stop_evidence: Option<(
+            ArchiveRestorePreLeafStopPhase,
+            ArchiveRestoreWritePrefix,
+        )>,
+        archive_list_observation: Option<BackupListObservation>,
+    ) {
         match ev {
             WorkerEvent::ProfileAdvisory(completion) => {
                 self.profile_advisory.finish(completion);
@@ -2948,7 +3066,10 @@ impl AppState {
                 self.transfer_archive_outcome = Some(match error {
                     ArchiveRestoreError::DestinationOccupied(detail_ar) => {
                         let mut text = "الاستعادة وقفت: ملف موجود ما اتبدّلش.".to_owned();
-                        if archive_written_prefix.is_none() {
+                        // Pre-leaf evidence never belongs to a collision.
+                        let prefix = archive_written_prefix
+                            .filter(|_| archive_preleaf_stop_evidence.is_none());
+                        if prefix.is_none() {
                             text.push_str("\nممكن تلاقي ملفات اتحفظت قبله.");
                         }
                         ArchiveOutcome::RestoreStopped {
@@ -2956,24 +3077,28 @@ impl AppState {
                                 tone: StatusTone::Warning,
                                 text,
                             },
-                            written_prefix: archive_written_prefix,
+                            written_prefix: prefix,
                             _detail_ar: detail_ar,
                         }
                     }
                     ArchiveRestoreError::Other(text) => {
-                        if let Some(evidence) =
-                            archive_stop_evidence.filter(|_| archive_written_prefix.is_none())
-                        {
-                            counted_archive_other_stop(
+                        match (
+                            archive_written_prefix,
+                            archive_stop_evidence,
+                            archive_preleaf_stop_evidence,
+                        ) {
+                            (None, Some(evidence), None) => counted_archive_other_stop(
                                 evidence.phase(),
                                 evidence.completed_prefix(),
                                 text,
-                            )
-                        } else {
-                            ArchiveOutcome::Banner(StatusBanner {
+                            ),
+                            (None, None, Some((phase, prefix))) => {
+                                counted_archive_preleaf_stop(phase, prefix, text)
+                            }
+                            _ => ArchiveOutcome::Banner(StatusBanner {
                                 tone: StatusTone::Error,
                                 text,
-                            })
+                            }),
                         }
                     }
                 });
@@ -3895,7 +4020,7 @@ mod tests {
             Box::new(ArchiveOnly),
             || {},
             false,
-            |event, _, _, _| event,
+            |event, _, _, _, _| event,
             None,
             Some(fake_source_paths),
         );
@@ -4013,6 +4138,145 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn archive_preleaf_receipt_keeps_prior_count_and_rejects_conflicting_evidence() {
+        const DETAIL: &str = "التفاصيل الصناعية الأصلية";
+        let mut state = AppState::new("synthetic-root".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let directory = Path::new("synthetic-root").join("backups");
+        let listed = || BackupArchiveSummary {
+            archive_path: directory.join("listed.faddabak"),
+            label: "نسخة صناعية".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 9,
+        };
+        let failure = || WorkerEvent::BackupRestoreFailed {
+            error: ArchiveRestoreError::Other(DETAIL.into()),
+            backups: vec![listed()],
+        };
+        let observation = || BackupListObservation::Enumerated {
+            directory: directory.clone(),
+            accepted_rows: 1,
+            nonmatching_entries: 0,
+            iterator_errors: 0,
+            unread_headers: 0,
+            unsupported_versions: 0,
+            rejected_headers: 0,
+        };
+        for (phase, expected) in [
+            (
+                ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf,
+                "تجهيز الملف التالي من النسخة ما اكتملش.\nما حاولناش نكتب بياناته.",
+            ),
+            (
+                ArchiveRestorePreLeafStopPhase::ParentPreparationFailed,
+                "تجهيز مجلدات الملف التالي وقف.\nقد تكون مجلدات اتعملت.\nما حاولناش نكتب بيانات الملف.",
+            ),
+            (
+                ArchiveRestorePreLeafStopPhase::LeafOpenFailed,
+                "فتح ملف الاستخراج الجديد ما نجحش.\nما بدأناش كتابة بياناته.\nوجود الملف مش متحقق.",
+            ),
+        ] {
+            for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
+                let prefix = ArchiveRestoreWritePrefix { files_written, logical_bytes };
+                state.apply_event(WorkerEvent::BackupDone {
+                    result: Ok(BackupOutcome {
+                        archive_path: PathBuf::from("synthetic-prior"),
+                        files_processed: 1,
+                        total_bytes: 5,
+                        message_ar: "إيصال صناعي سابق".into(),
+                    }),
+                    backups: vec![listed()],
+                });
+                assert!(state.displayed_created_archive_path().is_some());
+                state.transfer_subtab = TransferSubTab::LanTransfer;
+                state.transfer_busy = true;
+                state.apply_event_with_archive_receipt_projection(
+                    failure(),
+                    None,
+                    None,
+                    Some((phase, prefix)),
+                    Some(observation()),
+                );
+                assert!(!state.transfer_busy);
+                assert!(state.displayed_archive_written_prefix().is_none());
+                state.transfer_subtab = TransferSubTab::BackupRestore;
+                assert_eq!(state.displayed_archive_written_prefix(), Some(prefix));
+                assert_eq!(state.displayed_transfer_status().unwrap().tone, StatusTone::Warning);
+                assert_eq!(state.displayed_transfer_status().unwrap().text, expected);
+                assert!(matches!(
+                    state.transfer_archive_outcome.as_ref(),
+                    Some(ArchiveOutcome::RestoreStopped {
+                        _detail_ar,
+                        written_prefix: Some(writes),
+                        ..
+                    }) if _detail_ar == DETAIL && *writes == prefix
+                ));
+                assert!(state.displayed_archive_restore().is_none());
+                assert!(state.displayed_created_archive_path().is_none());
+                assert!(state.displayed_archive_logical_bytes().is_none());
+                assert_eq!(state.backups[0].archive_path, listed().archive_path);
+                assert_eq!(
+                    state.displayed_archive_list_visibility_caveat(),
+                    Some("اتقرت ترويسات النسخ الظاهرة في القراءة دي.")
+                );
+                assert!(state.archive_reviewed_target().is_none());
+
+                // The legacy reply must replace the previous typed receipt.
+                state.apply_event(failure());
+                assert_eq!(state.displayed_transfer_status().unwrap().text, DETAIL);
+                assert_eq!(state.displayed_transfer_status().unwrap().tone, StatusTone::Error);
+                assert!(state.displayed_archive_written_prefix().is_none());
+            }
+        }
+
+        let prefix = ArchiveRestoreWritePrefix {
+            files_written: 1,
+            logical_bytes: 7,
+        };
+        let preleaf = Some((ArchiveRestorePreLeafStopPhase::LeafOpenFailed, prefix));
+        // Evidence on an unrelated fabricated event must not attach to a
+        // later legacy restore failure.
+        state.apply_event_with_archive_receipt_projection(
+            WorkerEvent::ArchiveSourcePathsReviewed {
+                request_id: 99,
+                rows: unresolved_rows(ArchiveSourcePathIssue::LookupFailed),
+            },
+            None,
+            None,
+            preleaf,
+            None,
+        );
+        state.apply_event(failure());
+        assert_eq!(state.displayed_transfer_status().unwrap().text, DETAIL);
+        assert!(state.displayed_archive_written_prefix().is_none());
+        state.apply_event_with_archive_receipt_projection(
+            failure(),
+            Some(prefix),
+            None,
+            preleaf,
+            None,
+        );
+        assert_eq!(state.displayed_transfer_status().unwrap().text, DETAIL);
+        assert!(state.displayed_archive_written_prefix().is_none());
+        state.apply_event_with_archive_receipt_projection(
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::DestinationOccupied(DETAIL.into()),
+                backups: vec![],
+            },
+            Some(prefix),
+            None,
+            preleaf,
+            None,
+        );
+        assert_eq!(
+            state.displayed_transfer_status().unwrap().text,
+            "الاستعادة وقفت: ملف موجود ما اتبدّلش.\nممكن تلاقي ملفات اتحفظت قبله."
+        );
+        assert!(state.displayed_archive_written_prefix().is_none());
     }
 
     #[test]
@@ -4408,7 +4672,7 @@ mod tests {
             Box::new(LegacyList(calls.clone())),
             || {},
             false,
-            |event, _, _, observation| (event, observation),
+            |event, _, _, _, observation| (event, observation),
             None,
             None,
         );

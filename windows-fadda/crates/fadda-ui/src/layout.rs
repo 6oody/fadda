@@ -11,7 +11,7 @@ use crate::archive_source_review::{ArchivePathViewer, ARCHIVE_SOURCE_LABELS};
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
-use crate::recovery_recorded_text::RecoveryTextBinding;
+use crate::recovery_recorded_text::{RecoveryTextBinding, RECORDED_TEXT_BYTE_BUDGET};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal,
     RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode, TransferSubTab,
@@ -3696,6 +3696,9 @@ fn build_cleaner_smart_panel(
 
     // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
     let compact = w < 500.0;
+    // Wide controls retain their original hit rectangles. A separate line
+    // keeps the exact selected count and logical total out of the narrow button.
+    let wide_selection_detail = !compact && selectable_count > 0;
     let files_notice_h = if unknown_files {
         if compact {
             40.0
@@ -3720,12 +3723,16 @@ fn build_cleaner_smart_panel(
     };
     let coverage_y = if compact && selectable_count > 0 {
         94.0
+    } else if wide_selection_detail {
+        82.0
     } else {
         56.0
     };
     let coverage_h = if compact { 64.0 } else { 20.0 };
     let files_notice_y = if compact {
         coverage_y + coverage_h + 4.0
+    } else if wide_selection_detail {
+        104.0
     } else {
         78.0
     };
@@ -3736,7 +3743,7 @@ fn build_cleaner_smart_panel(
             coverage_y + coverage_h + 8.0
         }
     } else {
-        82.0 + files_notice_h
+        82.0 + files_notice_h + if wide_selection_detail { 26.0 } else { 0.0 }
     };
     let bar = Rect::new(x, y, w, bar_h);
     b.card(bar);
@@ -3806,13 +3813,15 @@ fn build_cleaner_smart_panel(
     if selectable_count > 0 {
         b.button(
             Rect::new(bar.x + 14.0, bar.y + action_y, quarantine_w, 34.0),
-            &if sel_cnt > 0 {
+            &if sel_cnt == 0 {
+                "حدد عناصر للحجر".into()
+            } else if compact {
                 format!(
                     "حجر المختار ({sel_cnt} • {})",
                     format_bytes_human(sel_bytes)
                 )
             } else {
-                "حدد عناصر للحجر".into()
+                "حجر المختار".into()
             },
             p.success_btn,
             Color::rgb(12, 102, 52),
@@ -3834,6 +3843,22 @@ fn build_cleaner_smart_panel(
             Some(p.border),
             !state.cleaner_busy,
             UiAction::ToggleSmartSelectAll,
+        );
+    }
+    if wide_selection_detail {
+        b.text(
+            format!(
+                "المختار: {sel_cnt} • الحجم المنطقي: {}",
+                format_bytes_human(sel_bytes)
+            ),
+            Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 22.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
         );
     }
     b.text(
@@ -4012,8 +4037,10 @@ fn build_cleaner_smart_panel(
                 Rect::new(tx, ry + 32.0, tw, 20.0),
             )
         };
+        // Make explicit formatting marks visible in the recorded name only;
+        // the original finding and its review/action identity are unchanged.
         b.text(
-            &f.name,
+            display_fragment(&f.name),
             name_rect,
             13.0,
             TextWeight::SemiBold,
@@ -4810,27 +4837,47 @@ fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f
         .iter()
         .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
     {
-        let (text, rtl) = if d.total_bytes == 0 {
-            ("المساحة مش معروفة".into(), true)
-        } else {
-            (format_bytes_human(d.free_bytes), false)
-        };
-        b.text(
-            text,
-            Rect::new(x + 16.0, y + 36.0, 102.0, 19.0),
-            11.5,
-            TextWeight::Regular,
-            p.muted,
-            rtl,
-            TextAlign::Left,
-            VAlign::Center,
-            false,
-        );
-        if d.total_bytes != 0 {
+        if d.total_bytes == 0 {
             b.text(
-                "المتاح على الوجهة",
-                Rect::new(x + 16.0, y + 14.0, 112.0, 19.0),
+                "المساحة مش معروفة",
+                Rect::new(x + 16.0, y + 36.0, 102.0, 19.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            // NativeDriveInfo retains volume-wide free space, not the
+            // caller's available space (which may be quota-limited).
+            b.text(
+                "فراغ القرص",
+                Rect::new(x + 16.0, y + 6.0, 112.0, 16.0),
                 10.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                format_bytes_human(d.free_bytes),
+                Rect::new(x + 16.0, y + 23.0, 102.0, 19.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                "المتاح لك غير مقاس",
+                Rect::new(x + 16.0, y + 43.0, 112.0, 16.0),
+                10.0,
                 TextWeight::Regular,
                 p.muted,
                 true,
@@ -7094,6 +7141,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 }
 
 const CARVED_SAVE_CAUTION_ROW_H: f32 = 40.0;
+// Formatting ceiling for the embedded report sample, not a visible-byte count.
+const RECOVERY_PREVIEW_SAMPLE_BYTES: usize = 160;
 
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
@@ -7834,10 +7883,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             {
                 build_recovery_recorded_text_page(b, binding, pcard);
             } else {
-                let recorded_path = entry
-                    .original_path
-                    .as_deref()
-                    .filter(|path| !path.trim().is_empty());
+                let raw_path = entry.original_path.as_deref();
+                let recorded_path = raw_path.filter(|path| !path.trim().is_empty());
                 b.text(
                     if recorded_path.is_some() {
                         "المسار المسجّل"
@@ -7853,10 +7900,30 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
-                if let Some(path) = recorded_path {
+                let unavailable = match recorded_path {
+                    Some(path) if path.len() > RECORDED_TEXT_BYTE_BUDGET => {
+                        Some("النص أطول من حد العرض الكامل.")
+                    }
+                    None if raw_path.is_some() => Some("النص المسجّل فارغ."),
+                    _ => None,
+                };
+                let value = Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0);
+                if let Some(reason) = unavailable {
+                    b.text(
+                        reason,
+                        value,
+                        11.5,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                } else if let Some(path) = recorded_path {
                     b.text(
                         path_display(path),
-                        Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                        value,
                         11.5,
                         TextWeight::Regular,
                         p.ink,
@@ -7928,7 +7995,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     fadda_undelete::PayloadLocation::Resident(bytes) => {
                         let caption = Rect::new(body.x, body.y, body.w, 24.0);
                         b.text(
-                            "عيّنة بايتات بس، من غير مقارنة بالأصل.",
+                            format!("عيّنة حتى {RECOVERY_PREVIEW_SAMPLE_BYTES} بايت؛ من غير مقارنة بالأصل."),
                             caption,
                             11.5,
                             TextWeight::Regular,
@@ -7941,7 +8008,13 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         body.y += caption.h;
                         body.h -= caption.h;
                         // Same byte limit as the pre-existing summary.
-                        (fadda_undelete::format_hex_preview(bytes, 160), false)
+                        (
+                            fadda_undelete::format_hex_preview(
+                                bytes,
+                                RECOVERY_PREVIEW_SAMPLE_BYTES,
+                            ),
+                            false,
+                        )
                     }
                     _ => (fadda_undelete::preview_entry_summary(entry), false),
                 };
@@ -8875,7 +8948,20 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     y += cq.h + 14.0;
 
     // Card 3: System & Storage info
-    let c3 = Rect::new(x, y, w, 212.0);
+    // Keep labels, values and the existing elevation control distinct on
+    // narrow panes. The actual state and action authority are unchanged.
+    let compact_status = w < 680.0;
+    let compact_status_h = 328.0 + if state.is_elevated { 0.0 } else { 44.0 };
+    let c3 = Rect::new(
+        x,
+        y,
+        w,
+        if compact_status {
+            compact_status_h
+        } else {
+            212.0
+        },
+    );
     b.card(c3);
 
     let rows: [(&str, String, bool); 4] = [
@@ -8913,10 +8999,23 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         if idx > 0 {
             b.hairline(c3.x + 18.0, c3.right() - 18.0, ry);
         }
-        let rh = 53.0;
+        let rh = if compact_status {
+            if idx == 2 && !state.is_elevated {
+                126.0
+            } else {
+                82.0
+            }
+        } else {
+            53.0
+        };
+        let label_rect = if compact_status {
+            Rect::new(c3.x + 18.0, ry + 6.0, c3.w - 36.0, 22.0)
+        } else {
+            Rect::new(c3.right() - 250.0, ry, 230.0, rh)
+        };
         b.text(
             *label,
-            Rect::new(c3.right() - 250.0, ry, 230.0, rh),
+            label_rect,
             13.0,
             TextWeight::SemiBold,
             p.ink,
@@ -8925,7 +9024,44 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Center,
             false,
         );
-        if idx == 2 && !state.is_elevated {
+        if compact_status {
+            let color = if idx == 2 {
+                if state.is_elevated {
+                    p.success_fg
+                } else {
+                    p.warning_fg
+                }
+            } else {
+                p.muted
+            };
+            b.text(
+                val,
+                Rect::new(c3.x + 18.0, ry + 30.0, c3.w - 36.0, 42.0),
+                12.5,
+                TextWeight::Regular,
+                color,
+                *rtl_val,
+                if *rtl_val {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
+                VAlign::Center,
+                true,
+            );
+            if idx == 2 && !state.is_elevated {
+                b.button(
+                    Rect::new(c3.x + 20.0, ry + 78.0, 128.0, 33.0),
+                    "تشغيل كمسؤول",
+                    p.accent,
+                    p.accent_hover,
+                    Color::WHITE,
+                    None,
+                    true,
+                    UiAction::ElevateAdmin,
+                );
+            }
+        } else if idx == 2 && !state.is_elevated {
             b.button(
                 Rect::new(c3.x + 20.0, ry + 10.0, 128.0, 33.0),
                 "تشغيل كمسؤول",
@@ -9040,6 +9176,12 @@ mod tests {
                 .iter()
                 .any(|h| h.action == UiAction::ToggleSmartFinding(folder.id.clone())));
             assert!(!has(&b, "حجر المختار (1"));
+            if w >= 500.0 {
+                assert!(has(&b, "المختار: 0 • الحجم المنطقي: 0 B"));
+                assert!(!has(&b, "المختار: 1 •"));
+            } else {
+                assert!(!has(&b, "المختار: 0 • الحجم المنطقي:"));
+            }
             let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
             build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
             assert!(has(&b, "المجلدات فقط"));
@@ -9260,6 +9402,141 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn settings_compact_status_preserves_exact_values_and_elevation_hit() {
+        let root = r"G:\Fixture\مجلد فضّي🙂";
+        let labels = [
+            "مجلد تخزين فضّي (خارج C:)",
+            "سياسة الحجر المؤقت",
+            "مستوى الصلاحيات",
+            "البنية التقنية",
+        ];
+        for width in [352.0, 679.0, 680.0, 740.0] {
+            let compact = width < 680.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for elevated in [false, true] {
+                    let mut state = AppState::new(root.into(), false, false, elevated);
+                    state.theme = theme;
+                    state.quarantine_days = 14;
+                    let palette = Palette::for_theme(theme);
+                    let mut b = Builder::new(palette, None, None);
+                    build_settings_tab(&mut b, &state, 0.0, 0.0, width);
+                    let values = [
+                        root,
+                        "احتفاظ آمن لمدة 14 يوماً خارج C: مع استرجاع بضغطة واحدة",
+                        if elevated {
+                            "مسؤول النظام (Administrator)"
+                        } else {
+                            "مستخدم قياسي (Standard)"
+                        },
+                        "Rust أصلي • Win32 + Direct2D + DirectWrite • بدون WebView",
+                    ];
+                    let run = |value: &str| {
+                        b.cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text {
+                                    text,
+                                    rect,
+                                    rtl,
+                                    align,
+                                    wrap,
+                                    color,
+                                    ..
+                                } if text == value => Some((*rect, *rtl, *align, *wrap, *color)),
+                                _ => None,
+                            })
+                            .expect("exact Settings status text")
+                    };
+                    let top = run(labels[0]).0.y - if compact { 6.0 } else { 0.0 };
+                    let card_h = if compact {
+                        328.0 + if elevated { 0.0 } else { 44.0 }
+                    } else {
+                        212.0
+                    };
+                    let card = Rect::new(0.0, top, width, card_h);
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == card && *radius == 12.0
+                    )));
+                    let elevation_hits: Vec<_> = b
+                        .hits
+                        .iter()
+                        .filter(|hit| hit.action == UiAction::ElevateAdmin)
+                        .map(|hit| hit.rect)
+                        .collect();
+                    assert_eq!(elevation_hits.len(), if elevated { 0 } else { 1 });
+                    let mut y = top;
+                    for (idx, (&label, &value)) in labels.iter().zip(values.iter()).enumerate() {
+                        let standard_row = idx == 2 && !elevated;
+                        let rh = if compact {
+                            if standard_row {
+                                126.0
+                            } else {
+                                82.0
+                            }
+                        } else {
+                            53.0
+                        };
+                        let row = Rect::new(0.0, y, width, rh);
+                        let label_rect = if compact {
+                            Rect::new(18.0, y + 6.0, width - 36.0, 22.0)
+                        } else {
+                            Rect::new(width - 250.0, y, 230.0, rh)
+                        };
+                        let value_rect = if compact {
+                            Rect::new(18.0, y + 30.0, width - 36.0, 42.0)
+                        } else if standard_row {
+                            Rect::new(160.0, y, (width - 420.0).max(80.0), rh)
+                        } else {
+                            Rect::new(20.0, y, (width - 280.0).max(120.0), rh)
+                        };
+                        let value_color = if standard_row {
+                            palette.warning_fg
+                        } else if idx == 2 {
+                            palette.success_fg
+                        } else {
+                            palette.muted
+                        };
+                        let value_align = if compact && idx != 0 {
+                            TextAlign::Right
+                        } else {
+                            TextAlign::Left
+                        };
+                        assert_eq!(
+                            run(label),
+                            (label_rect, true, TextAlign::Right, false, palette.ink)
+                        );
+                        assert_eq!(
+                            run(value),
+                            (value_rect, idx != 0, value_align, compact, value_color)
+                        );
+                        assert_eq!(row.intersect(label_rect), Some(label_rect));
+                        assert_eq!(row.intersect(value_rect), Some(value_rect));
+                        assert!(label_rect.intersect(value_rect).is_none());
+                        if standard_row {
+                            let button =
+                                Rect::new(20.0, y + if compact { 78.0 } else { 10.0 }, 128.0, 33.0);
+                            assert_eq!(elevation_hits, vec![button]);
+                            assert!(button.intersect(label_rect).is_none());
+                            assert!(button.intersect(value_rect).is_none());
+                            assert_eq!(row.intersect(button), Some(button));
+                        }
+                        y += rh;
+                    }
+                    assert_eq!(y, card.bottom());
+                    assert!(!b
+                        .keyboard_targets
+                        .iter()
+                        .any(|hit| hit.action == UiAction::ElevateAdmin));
+                    assert_eq!(state.storage_root_display, root);
+                    assert_eq!(state.quarantine_days, 14);
+                    assert_eq!(state.is_elevated, elevated);
+                }
+            }
+        }
     }
 
     #[test]
@@ -11346,6 +11623,124 @@ mod tests {
             .hits
             .iter()
             .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+    }
+
+    #[test]
+    fn appmove_destination_badge_reports_volume_free_not_caller_headroom() {
+        use fadda_core::drives::NativeDriveInfo;
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const LABEL: &str = "فراغ القرص";
+        const NOTE: &str = "المتاح لك غير مقاس";
+        const UNKNOWN: &str = "المساحة مش معروفة";
+        let scenarios = [
+            // Fabricated API sample: caller headroom 7, caller total 60,
+            // volume free 30 GiB. Only total/free survive in NativeDriveInfo.
+            (60 * GIB, 30 * GIB, 30 * GIB, Some("30.00 GB")),
+            (128 * GIB, 0, 129 * GIB, Some("129.00 GB")),
+            (128 * GIB, 128 * GIB, 0, Some("0 B")),
+            (0, 0, 0, None),
+            (0, 0, 30 * GIB, None),
+        ];
+
+        for width in [640.0, 820.0, 1060.0] {
+            for subtab in [
+                AppSubTab::Move,
+                AppSubTab::PersonalFolders,
+                AppSubTab::UnusedAndManage,
+            ] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::AppMove;
+                state.app_subtab = subtab;
+                state.appmove_target_drive = "G".into();
+                let mut baseline_actions = None;
+                for (total_bytes, used_bytes, free_bytes, expected) in scenarios {
+                    state.drives = vec![NativeDriveInfo {
+                        letter: "G".into(),
+                        label: "Fixture drive".into(),
+                        filesystem: "NTFS".into(),
+                        drive_type: "Fixed".into(),
+                        total_bytes,
+                        used_bytes,
+                        free_bytes,
+                        is_system_drive: false,
+                    }];
+                    let scene = build_scene(&state, width, 720.0, None, None);
+                    let actions: Vec<_> = scene
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect();
+                    if let Some(ref baseline) = baseline_actions {
+                        assert_eq!(baseline, &actions);
+                    } else {
+                        baseline_actions = Some(actions);
+                    }
+                    let find = |word: &str, rtl_expected: bool| {
+                        scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text, rect, rtl, ..
+                            } if text == word && *rtl == rtl_expected => Some(*rect),
+                            _ => None,
+                        })
+                    };
+                    assert!(find("المتاح على الوجهة", true).is_none());
+                    let target_action = UiAction::SelectAppMoveTarget("G".into());
+                    let target = scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == target_action)
+                        .expect("target remains selectable")
+                        .rect;
+                    assert_eq!(
+                        scene.hit_test(target.x + 2.0, target.y + 2.0),
+                        Some(&target_action)
+                    );
+                    if let Some(expected) = expected {
+                        let label = find(LABEL, true).expect("volume-wide free label");
+                        let note = find(NOTE, true).expect("caller headroom not measured");
+                        let value = scene
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text {
+                                    text,
+                                    rect,
+                                    rtl: false,
+                                    ..
+                                } if text == expected && rect.x == label.x && rect.y > label.y => {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .expect("recorded volume-free value");
+                        assert!(label.bottom() <= value.y && value.bottom() <= note.y);
+                        assert!(note.bottom() <= target.y);
+                        for rect in [label, note, value] {
+                            assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                        }
+                        assert!(find(UNKNOWN, true).is_none());
+                        assert!(!scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == "7.00 GB" && rect.x == label.x
+                                    && rect.y >= label.y && rect.bottom() <= note.bottom()
+                        )));
+                    } else {
+                        let unknown = find(UNKNOWN, true).expect("unavailable capacity label");
+                        assert_eq!(scene.content_viewport.intersect(unknown), Some(unknown));
+                        assert!(find(LABEL, true).is_none() && find(NOTE, true).is_none());
+                        assert!(!scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if (text == "30.00 GB" || text == "0 B")
+                                    && rect.x == unknown.x && rect.y == unknown.y
+                        )));
+                    }
+                }
+            }
+        }
+        println!(
+            "APPMOVE_VOLUME_FREE_BADGE quota_7_60_30=true unknown_not_zero=true actions_geometry_unchanged=true three_subtabs_three_widths=true no_worker=true"
+        );
     }
 
     #[test]
@@ -15806,6 +16201,120 @@ mod tests {
     }
 
     #[test]
+    fn smart_recorded_name_escapes_preserve_identity_reasons_and_evidence() {
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage};
+
+        let raw_names = ["a\u{061c}\u{200e}ب", "x\u{200f}\u{202e}ع", "ع\u{0651}"];
+        let shown_names = [r"a\u{61c}\u{200e}ب", r"x\u{200f}\u{202e}ع", "ع\u{0651}"];
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|drive| drive.letter == "G");
+        state.clean_scan_id = 7;
+        state.completed_clean_scan = Some(7);
+        state.cleaner_busy = false;
+        let mut raw = vec![
+            smart_layout_finding("eligible-raw-id", SmartFileCategory::OldInstaller, 7),
+            smart_layout_finding("observation-raw-id", SmartFileCategory::ObservationOnly, 6),
+            smart_layout_finding("ordinary-raw-id", SmartFileCategory::TempOrCache, 5),
+        ];
+        for (finding, name) in raw.iter_mut().zip(raw_names) {
+            finding.name = name.into();
+            finding.path = PathBuf::from(format!(r"G:\Fixture\{name}"));
+        }
+        raw[0].reason_ar = "سبب مسجّل: راجع قبل الحجر.".into();
+        raw[1].reason_ar = "المراجعة فقط؛ لا يثبت الاحتفاظ.".into();
+        raw[2].reason_ar = "راجع الملاحظات.".into();
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 3 },
+            smart_findings: raw.clone(),
+            ..Default::default()
+        });
+        state.selected_smart_ids.insert(raw[0].id.clone());
+        // A recorded observation selection still cannot add quarantine authority.
+        state.selected_smart_ids.insert(raw[1].id.clone());
+        let selected = state.selected_smart_ids.clone();
+        let mut presentation_control = state.clone();
+        for (finding, shown) in presentation_control
+            .inventory
+            .as_mut()
+            .unwrap()
+            .smart_findings
+            .iter_mut()
+            .zip(shown_names)
+        {
+            finding.name = shown.into();
+        }
+
+        for width in [352.0, 499.0, 500.0, 532.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let palette = Palette::for_theme(theme);
+                let mut b = Builder::new(palette, None, None);
+                let mut control = Builder::new(palette, None, None);
+                build_cleaner_smart_panel(&mut b, &state, 30.0, 20.0, width);
+                build_cleaner_smart_panel(&mut control, &presentation_control, 30.0, 20.0, width);
+                // Equal projection against the synthetic already-escaped names,
+                // with original IDs, paths, reasons and selection on both sides.
+                assert_eq!(b.cmds, control.cmds);
+                let hits = |builder: &Builder<'_>| {
+                    builder
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(hits(&b), hits(&control));
+                assert!(b.keyboard_targets.is_empty());
+                assert!(control.keyboard_targets.is_empty());
+                let evidence = |builder: &Builder<'_>| {
+                    builder
+                        .smart_evidence_rows
+                        .iter()
+                        .map(|row| (row.key.clone(), row.rect))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(evidence(&b), evidence(&control));
+                assert_eq!(b.smart_evidence_rows.len(), 3);
+                for (ordinal, row) in b.smart_evidence_rows.iter().enumerate() {
+                    assert_eq!(row.key.id, raw[ordinal].id);
+                    assert_eq!(row.key.ordinal, ordinal);
+                    assert_eq!(row.key.scan_id, 7);
+                    assert_eq!(row.key.drive, "G");
+                }
+                let drawn_names: Vec<_> = b
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text, rtl: false, ..
+                        } if shown_names.contains(&text.as_str()) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(drawn_names.as_slice(), &shown_names);
+                for finding in &raw {
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text == &finding.reason_ar
+                    )));
+                    let action = UiAction::ToggleSmartFinding(finding.id.clone());
+                    assert_eq!(
+                        b.hits.iter().any(|hit| hit.action == action),
+                        finding.offers_manual_quarantine()
+                    );
+                }
+                assert!(!b.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. }
+                        if text == raw_names[0] || text == raw_names[1]
+                )));
+                assert_eq!(state.inventory.as_ref().unwrap().smart_findings, raw);
+                assert_eq!(state.selected_smart_ids, selected);
+            }
+        }
+    }
+
+    #[test]
     fn smart_review_display_preserves_source_order_actions_and_distinct_uncertain_sizes() {
         use crate::smart_review_display::SMART_REVIEW_ORDER_AR;
         use SmartFileCategory::*;
@@ -15873,7 +16382,8 @@ mod tests {
                 "صفر مسجّل",
                 "عند الحد",
                 "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي",
-                "حجر المختار (1 • 7.0 MB)",
+                "حجر المختار",
+                "المختار: 1 • الحجم المنطقي: 7.0 MB",
             ] {
                 assert!(texts.contains(&text), "missing {text}");
             }
@@ -15990,7 +16500,10 @@ mod tests {
         assert!(has_target(&UiAction::ToggleSmartSelectAll));
         assert!(!has_target(&observation_action));
         assert!(ready.cmds.iter().any(|cmd| matches!(
-            cmd, DrawCmd::Text { text, .. } if text == "حجر المختار (1 • 2.0 MB)"
+            cmd, DrawCmd::Text { text, .. } if text == "حجر المختار"
+        )));
+        assert!(ready.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "المختار: 1 • الحجم المنطقي: 2.0 MB"
         )));
         assert!(!ready.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, .. } if text.starts_with("حجر آمن")
@@ -16904,7 +17417,7 @@ mod tests {
 
         const TITLE: &str = "معاينة دليل الفحص";
         const NAME: &str = "تقرير-١٢.pdf";
-        const SAMPLE: &str = "عيّنة بايتات بس، من غير مقارنة بالأصل.";
+        const SAMPLE: &str = "عيّنة حتى 160 بايت؛ من غير مقارنة بالأصل.";
         const EMPTY: &str = "مفيش عيّنة بايتات للعرض.";
         const DEEP: &str = "حجم الملف الأصلي مش معروف، والمقطع ما اتقارنش بالأصل.";
         let mut state = AppState::demo_preview("synthetic".into(), false);
@@ -16928,8 +17441,10 @@ mod tests {
         };
         let mut bytes = vec![b'A'; 160];
         bytes.extend_from_slice(b"DONT_SHOW");
+        assert_eq!(RECOVERY_PREVIEW_SAMPLE_BYTES, 160);
         let cases = [
             (PayloadLocation::Resident(bytes), "0090:", false),
+            (PayloadLocation::Resident(vec![b'B'; 24]), "0000:", false),
             (PayloadLocation::Resident(vec![]), EMPTY, true),
             (
                 PayloadLocation::DataRuns(vec![(17, 2)]),
@@ -16951,6 +17466,12 @@ mod tests {
             ),
         ];
         for (payload, expected, body_rtl) in cases {
+            let expected_sample = match &payload {
+                PayloadLocation::Resident(bytes) if !bytes.is_empty() => {
+                    Some(fadda_undelete::format_hex_preview(bytes, 160))
+                }
+                _ => None,
+            };
             let report = state.undelete_report.as_mut().unwrap();
             report.files.truncate(1);
             let entry = &mut report.files[0];
@@ -16978,12 +17499,20 @@ mod tests {
                 assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
             }
 
-            if expected == "0090:" {
-                let sample = run(&shown, SAMPLE, true, true).expect("neutral sample caption");
+            if let Some(expected_sample) = expected_sample {
+                let sample = run(&shown, SAMPLE, true, true).expect("sample ceiling caption");
                 assert!(recorded_name.bottom() <= sample.y && sample.bottom() <= body.y);
+                assert!(shown.cmds.iter().any(|cmd| matches!(cmd,
+                    DrawCmd::Text { text, rect, rtl: false, wrap: true, .. }
+                        if text == &expected_sample && *rect == body
+                )));
                 assert!(run(&shown, "0000:", false, true).is_some());
                 assert!(run(&shown, "00A0:", false, true).is_none());
                 assert!(run(&shown, "DONT_SHOW", false, true).is_none());
+                assert_eq!(
+                    run(&shown, "0090:", false, true).is_some(),
+                    expected == "0090:"
+                );
                 assert!(body.h <= 92.0);
             } else {
                 assert!(run(&shown, SAMPLE, true, true).is_none());
@@ -17423,6 +17952,7 @@ mod tests {
                 }
 
                 for missing in [None, Some("   ".into())] {
+                    let blank = missing.is_some();
                     state.undelete_report.as_mut().unwrap().files[1].original_path = missing;
                     state.undelete_preview_id = Some(B.into());
                     let scene = reveal(&mut state);
@@ -17430,10 +17960,16 @@ mod tests {
                     assert!(in_card(&scene, card, UNKNOWN, true).is_some());
                     assert!(in_card(&scene, card, RECORDED, true).is_none());
                     let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
-                    assert!(!scene
-                        .cmds
-                        .iter()
-                        .any(|cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)));
+                    if blank {
+                        assert_eq!(
+                            in_card(&scene, card, "النص المسجّل فارغ.", true),
+                            Some(value)
+                        );
+                    } else {
+                        assert!(!scene.cmds.iter().any(
+                            |cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)
+                        ));
+                    }
                     assert!(in_card(&scene, card, PATH_A, false).is_none());
                     assert!(in_card(&scene, card, PATH_B, false).is_none());
                 }
@@ -17465,6 +18001,65 @@ mod tests {
                 assert!(pending.recovery_preview_card.is_none());
                 state.undelete_activity = None;
             }
+        }
+    }
+
+    #[test]
+    fn recorded_preview_states_why_full_text_is_unavailable_without_rebinding() {
+        use RecoveryTextCommand::*;
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_subtab = UndeleteSubTab::Recovery;
+        let entry = &mut st.undelete_report.as_mut().unwrap().files[0];
+        let id = entry.id.clone();
+        entry.original_path = Some(format!("relative\\{}tail", "x".repeat(180)));
+        let selected = st.selected_undelete_ids.clone();
+        assert!(st.toggle_undelete_preview(id.clone()));
+        let open = st.recovery_text_action(Open).unwrap();
+        assert!(st.apply_recovery_text_action(&open));
+        let stale = st.recovery_text_action(Next).unwrap();
+
+        for (raw, label, note) in [
+            (
+                Some("x".repeat(RECORDED_TEXT_BYTE_BUDGET + 1)),
+                "المسار المسجّل",
+                Some("النص أطول من حد العرض الكامل."),
+            ),
+            (
+                Some("   ".into()),
+                "المسار الأصلي غير معروف",
+                Some("النص المسجّل فارغ."),
+            ),
+            (None, "المسار الأصلي غير معروف", None),
+        ] {
+            st.undelete_report.as_mut().unwrap().files[0].original_path = raw;
+            assert!(!st.apply_recovery_text_action(&stale));
+            assert!(st.recovery_text_action(Open).is_none());
+            let initial = build_scene(&st, 640.0, 460.0, None, None);
+            st.set_current_scroll(initial.reveal_recovery_preview_card().unwrap());
+            let scene = build_scene(&st, 640.0, 460.0, None, None);
+            let card = scene.recovery_preview_card.unwrap();
+            assert_eq!(card.h, 254.0);
+            assert_eq!(scene.content_viewport.intersect(card), Some(card));
+            let label_rect = Rect::new(card.x + 14.0, card.y + 55.0, card.w - 28.0, 16.0);
+            assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+                DrawCmd::Text { text, rect, rtl: true, .. }
+                    if text == label && *rect == label_rect
+            )));
+            let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
+            let actual = scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if *rect == value => Some((text.as_str(), *rtl)),
+                _ => None,
+            });
+            assert_eq!(actual, note.map(|reason| (reason, true)));
+            assert!(!scene
+                .hits
+                .iter()
+                .any(|hit| matches!(&hit.action, UiAction::RecoveryRecordedText(_))));
+            assert_eq!(st.selected_undelete_ids, selected);
+            assert_eq!(st.undelete_preview_id.as_deref(), Some(id.as_str()));
         }
     }
 

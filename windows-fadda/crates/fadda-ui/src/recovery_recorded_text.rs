@@ -8,8 +8,7 @@ use crate::archive_path_reader::{
 };
 
 // Explicit presentation budget, not a Windows path validity/length rule.
-#[cfg(any(windows, test))]
-const RECORDED_TEXT_BYTE_BUDGET: usize = 131_072;
+pub(crate) const RECORDED_TEXT_BYTE_BUDGET: usize = 131_072;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryTextCommand {
