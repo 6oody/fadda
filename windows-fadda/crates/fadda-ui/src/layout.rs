@@ -9423,7 +9423,8 @@ mod tests {
                         } = cmd
                         {
                             assert!(!text.contains("إمكانية الاسترجاع لمدة"));
-                            if text.starts_with("مدة الاحتفاظ المحددة للحجر:") {
+                            if text.starts_with("مدة الاحتفاظ المحددة للحجر:")
+                            {
                                 assert_eq!(text.as_str(), expected.as_str());
                                 assert!(*rtl && !*wrap);
                                 *text = baseline_label.into();
@@ -9446,7 +9447,10 @@ mod tests {
                         geometry(&baseline.keyboard_targets)
                     );
                     assert!(scene.keyboard_target(&UiAction::RunAnalyze).is_some());
-                    assert!(scene.hits.iter().any(|hit| hit.action == UiAction::RunAnalyze));
+                    assert!(scene
+                        .hits
+                        .iter()
+                        .any(|hit| hit.action == UiAction::RunAnalyze));
                     assert_eq!(state.quarantine_days, days);
                     assert!(state.summary.is_none());
                 }
