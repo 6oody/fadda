@@ -1,0 +1,87 @@
+name: Archive member text fidelity (isolated synthetic QA)
+on:
+  push:
+    branches: [dot/fadda-archive-strict-member-text-20261226]
+permissions:
+  contents: read
+jobs:
+  synthetic-only:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Verify exact snapshot and narrow source delta
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '517f99262510daec0fb440aa328a7c55f0fe6218') { throw 'Unexpected snapshot' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '111fb076ffe7cb54651e4247fc23212b3db832a2') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/backup.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected source blob windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'Unexpected source blob windows-fadda/crates/fadda-cli/src/main.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Unexpected source blob windows-fadda/crates/fadda-core/src/write_guard.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne '4915fc068122aa8f8de445e7d2d5d8a0cd4a4161') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '07134d28df4b7feeb2136a9a9f8753bcd6756fbf') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'ad4a7a700f2ed65d3cd9803f73300ab5e166a06c') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '71f8a58acae03074ceb3009764a76b9ffa5a8ff4') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          $actual = @(git diff --name-only fdad2d2e85ec74434a9a83f07104410bc43942a4 HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-archive-strict-member-text.yml', 'windows-fadda/crates/fadda-mover/src/backup.rs') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed path set' }
+      - name: Exact official toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Format gate
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failed' }
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Native compile and strict lint
+        run: |
+          cargo check --locked -p fadda-mover -p fadda-ui -p fadda --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+          cargo clippy --locked -p fadda-mover -p fadda-ui -p fadda --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+      - name: Exact inert member name, plan, and receipt regression selectors
+        run: |
+          $tests = @(
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_member_serialization_preserves_valid_names_and_refuses_fabricated_fallback' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_member_serialization_rejects_invalid_utf16_and_consumes_partial_plan' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_source_observation_keeps_unknown_error_distinct_from_empty' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_serialization_preflight_checks_utf8_byte_boundaries_in_existing_plan' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_serialization_preflight_refuses_later_member_and_preserves_explicit_no_start_note' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_source_preflight_never_returns_partial_plan_after_root_error' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_source_preflight_preserves_known_empty_and_zero_byte_file' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_source_entry_iterator_propagates_early_late_and_nested_errors' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_capture_length_accepts_equal_observations_including_empty' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_capture_length_rejects_grow_and_shrink_with_exact_observations' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_list_header_categories_preserve_existing_messages_and_read_boundary' },
+            @{ Package = 'fadda-mover'; Name = 'backup::tests::archive_list_observation_keeps_sort_ties_rows_and_skip_categories_independent' },
+            @{ Package = 'fadda-ui'; Name = 'state::tests::archive_channel_rejection_clears_receipt_without_losing_list' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::compact_archive_publication_failure_receipts_fit_native_text_metrics' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::compact_archive_created_file_only_scope_receipt_fits_native_text' },
+            @{ Package = 'fadda-ui'; Name = 'state::tests::archive_list_observation_is_coupled_to_current_rows_and_preserves_legacy_unknown' }
+          )
+          foreach ($test in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $($test.Package) $($test.Name)"
+            $out = & cargo test --locked -p $test.Package --lib $test.Name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { throw "Exact selector failed: $($test.Name)" }
+          }
+          Write-Output 'ARCHIVE_STRICT_MEMBER_TEXT_EXPECTED_NAMED_CASES=16'
