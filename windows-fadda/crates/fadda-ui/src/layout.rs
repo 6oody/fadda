@@ -13296,7 +13296,10 @@ mod tests {
                     // nonbusy view, including ordinary recorded row order.
                     state.apps_busy = false;
                     let nonbusy = actual_scene(&state, w, h, false);
-                    assert_eq!(fingerprint(&actual_scene(&state, w, h, true)), fingerprint(&nonbusy));
+                    assert_eq!(
+                        fingerprint(&actual_scene(&state, w, h, true)),
+                        fingerprint(&nonbusy)
+                    );
                     let presented = nonbusy.cmds.iter().filter(|cmd| matches!(
                         cmd, DrawCmd::Text { text, .. } if text.starts_with("usage-fixture-")
                     )).count();
