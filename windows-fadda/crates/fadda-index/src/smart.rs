@@ -1933,3 +1933,7 @@ mod root_report_compaction_product_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "smart_root_summary_candidate_qa.rs"]
+mod smart_root_summary_candidate_qa;
