@@ -4810,27 +4810,47 @@ fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f
         .iter()
         .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
     {
-        let (text, rtl) = if d.total_bytes == 0 {
-            ("المساحة مش معروفة".into(), true)
-        } else {
-            (format_bytes_human(d.free_bytes), false)
-        };
-        b.text(
-            text,
-            Rect::new(x + 16.0, y + 36.0, 102.0, 19.0),
-            11.5,
-            TextWeight::Regular,
-            p.muted,
-            rtl,
-            TextAlign::Left,
-            VAlign::Center,
-            false,
-        );
-        if d.total_bytes != 0 {
+        if d.total_bytes == 0 {
             b.text(
-                "المتاح على الوجهة",
-                Rect::new(x + 16.0, y + 14.0, 112.0, 19.0),
+                "المساحة مش معروفة",
+                Rect::new(x + 16.0, y + 36.0, 102.0, 19.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+        } else {
+            // NativeDriveInfo retains volume-wide free space, not the
+            // caller's available space (which may be quota-limited).
+            b.text(
+                "فراغ القرص",
+                Rect::new(x + 16.0, y + 6.0, 112.0, 16.0),
                 10.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                format_bytes_human(d.free_bytes),
+                Rect::new(x + 16.0, y + 23.0, 102.0, 19.0),
+                11.5,
+                TextWeight::Regular,
+                p.muted,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                "المتاح لك غير مقاس",
+                Rect::new(x + 16.0, y + 43.0, 112.0, 16.0),
+                10.0,
                 TextWeight::Regular,
                 p.muted,
                 true,
@@ -11346,6 +11366,120 @@ mod tests {
             .hits
             .iter()
             .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+    }
+
+    #[test]
+    fn appmove_destination_badge_reports_volume_free_not_caller_headroom() {
+        use fadda_core::drives::NativeDriveInfo;
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const LABEL: &str = "فراغ القرص";
+        const NOTE: &str = "المتاح لك غير مقاس";
+        const UNKNOWN: &str = "المساحة مش معروفة";
+        let scenarios = [
+            // Fabricated API sample: caller headroom 7, caller total 60,
+            // volume free 30 GiB. Only total/free survive in NativeDriveInfo.
+            (60 * GIB, 30 * GIB, 30 * GIB, Some("30.00 GB")),
+            (128 * GIB, 0, 129 * GIB, Some("129.00 GB")),
+            (128 * GIB, 128 * GIB, 0, Some("0 B")),
+            (0, 0, 0, None),
+            (0, 0, 30 * GIB, None),
+        ];
+
+        for width in [640.0, 820.0, 1060.0] {
+            for subtab in [
+                AppSubTab::Move,
+                AppSubTab::PersonalFolders,
+                AppSubTab::UnusedAndManage,
+            ] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::AppMove;
+                state.app_subtab = subtab;
+                state.appmove_target_drive = "G".into();
+                let mut baseline_actions = None;
+                for (total_bytes, used_bytes, free_bytes, expected) in scenarios {
+                    state.drives = vec![NativeDriveInfo {
+                        letter: "G".into(),
+                        label: "Fixture drive".into(),
+                        filesystem: "NTFS".into(),
+                        drive_type: "Fixed".into(),
+                        total_bytes,
+                        used_bytes,
+                        free_bytes,
+                        is_system_drive: false,
+                    }];
+                    let scene = build_scene(&state, width, 720.0, None, None);
+                    let actions: Vec<_> = scene
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect();
+                    if let Some(ref baseline) = baseline_actions {
+                        assert_eq!(baseline, &actions);
+                    } else {
+                        baseline_actions = Some(actions);
+                    }
+                    let find = |word: &str, rtl_expected: bool| {
+                        scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, rtl, .. }
+                                if text == word && *rtl == rtl_expected =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                    };
+                    assert!(find("المتاح على الوجهة", true).is_none());
+                    let target = scene
+                        .keyboard_target(&UiAction::SelectAppMoveTarget("G".into()))
+                        .expect("target remains selectable")
+                        .rect;
+                    assert_eq!(
+                        scene.hit_test(target.x + 2.0, target.y + 2.0),
+                        Some(&UiAction::SelectAppMoveTarget("G".into()))
+                    );
+                    if let Some(expected) = expected {
+                        let label = find(LABEL, true).expect("volume-wide free label");
+                        let note = find(NOTE, true).expect("caller headroom not measured");
+                        let value = scene
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text { text, rect, rtl: false, .. }
+                                    if text == expected && rect.x == label.x && rect.y > label.y =>
+                                {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .expect("recorded volume-free value");
+                        assert!(label.bottom() <= value.y && value.bottom() <= note.y);
+                        assert!(note.bottom() <= target.y);
+                        for rect in [label, note, value] {
+                            assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                        }
+                        assert!(find(UNKNOWN, true).is_none());
+                        assert!(!scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == "7.00 GB" && rect.x == label.x
+                                    && rect.y >= label.y && rect.bottom() <= note.bottom()
+                        )));
+                    } else {
+                        let unknown = find(UNKNOWN, true).expect("unavailable capacity label");
+                        assert_eq!(scene.content_viewport.intersect(unknown), Some(unknown));
+                        assert!(find(LABEL, true).is_none() && find(NOTE, true).is_none());
+                        assert!(!scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if (text == "30.00 GB" || text == "0 B")
+                                    && rect.x == unknown.x && rect.y == unknown.y
+                        )));
+                    }
+                }
+            }
+        }
+        println!(
+            "APPMOVE_VOLUME_FREE_BADGE quota_7_60_30=true unknown_not_zero=true actions_geometry_unchanged=true three_subtabs_three_widths=true no_worker=true"
+        );
     }
 
     #[test]
