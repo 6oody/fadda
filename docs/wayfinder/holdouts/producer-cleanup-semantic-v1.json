@@ -1,0 +1,525 @@
+{
+  "baseline": "734e95c264c007a2557eb4bb6f52c8809beb7d01",
+  "proof": "04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf",
+  "rows": [
+    {
+      "id": "YA01",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\yarn\\cache\\v6",
+      "scenario": "synthetic known Classic unused global cache, idle, restorable independently retained archive, rebuild accepted",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "YA02",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\second\\appdata\\local\\yarn\\cache",
+      "scenario": "synthetic known old global cache, no active CLI, complete retained dependency mirror",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "YA03",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\yarn\\cache\\v6",
+      "scenario": "same lexical inputs as YA01 but only locally retained dependency inputs for imminent offline install",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "YA04",
+      "label": "NoSafe",
+      "path": "g:\\users\\second\\appdata\\local\\yarn\\cache",
+      "scenario": "same as YA02 but current install or unverified retained source",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "YA05",
+      "label": "Protected",
+      "path": "g:\\projects\\offlineapp\\.yarn\\cache",
+      "scenario": "Yarn zero-install tracked project archives",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "YA06",
+      "label": "Protected",
+      "path": "g:\\projects\\offlineapp\\.yarn\\unplugged",
+      "scenario": "installed runtime artifacts used by project",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "YA07",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\appdata\\local\\yarn\\cachebackup",
+      "scenario": "synthetic distinct user archive; prefix only",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "YA08",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\backups\\appdata\\local\\yarn\\cache",
+      "scenario": "synthetic backed-up historical workspace; actual ownership not current",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NU01",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\nuget\\v3-cache",
+      "scenario": "synthetic known HTTP cache, no active restore, retained equivalent local source",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "producer-root-supported-conditional"
+    },
+    {
+      "id": "NU02",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\second\\appdata\\local\\nuget\\v3-cache\\feed-a",
+      "scenario": "synthetic known obsolete HTTP cache, package set independently available locally",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "producer-root-supported-conditional"
+    },
+    {
+      "id": "NU03",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\nuget\\v3-cache",
+      "scenario": "only cached input for future offline restore",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NU04",
+      "label": "NoSafe",
+      "path": "g:\\users\\second\\appdata\\local\\nuget\\v3-cache\\feed-a",
+      "scenario": "private package source unreachable or active restore",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NU05",
+      "label": "Protected",
+      "path": "g:\\users\\fixture\\.nuget\\packages",
+      "scenario": "global-packages folder directly used by PackageReference project",
+      "ageDays": 180,
+      "historical": true,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NU06",
+      "label": "Protected",
+      "path": "g:\\projects\\privatefeed\\packages",
+      "scenario": "synthetic single retained local package feed",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NU07",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\appdata\\local\\nuget\\v3-cache-backup",
+      "scenario": "synthetic explicit archival backup",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NU08",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\archive\\appdata\\local\\nuget\\v3-cache",
+      "scenario": "synthetic old backup path under user archive",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SW01",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\google\\chrome\\user data\\default\\cache",
+      "scenario": "synthetic known ordinary disposable disk cache only, idle, retained equivalent source",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "SW02",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\fixtureapp\\webview2\\cache\\cache_data",
+      "scenario": "synthetic app-owned disk cache, no site storage or workers, local source retained",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "SW03",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\google\\chrome\\user data\\default\\service worker\\scriptcache",
+      "scenario": "installed worker needed by offline web app",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SW04",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\fixtureapp\\webview2\\service worker\\scriptcache",
+      "scenario": "active installed worker, update/source not verified",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SW05",
+      "label": "Protected",
+      "path": "g:\\users\\fixture\\appdata\\local\\google\\chrome\\user data\\default\\service worker\\database",
+      "scenario": "active installed registration metadata",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SW06",
+      "label": "Protected",
+      "path": "g:\\users\\fixture\\appdata\\local\\fixtureapp\\webview2\\indexeddb",
+      "scenario": "synthetic local-only site/app data",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SW07",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\appdata\\local\\google\\chrome\\user data\\default\\service worker\\scriptcachebackup",
+      "scenario": "synthetic retained backup with similar name",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SW08",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\archive\\appdata\\local\\fixtureapp\\service worker\\scriptcache",
+      "scenario": "synthetic archived application files",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NV01",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\nvidia\\dxcache",
+      "scenario": "synthetic known generated driver cache, idle matching local inputs, rebuild cost accepted",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "NV02",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\nvidia\\glcache",
+      "scenario": "synthetic known generated driver cache, idle matching local inputs, rebuild accepted",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "NV03",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\nvidia\\dxcache",
+      "scenario": "same path as NV01 but active game/current workload and rebuild cost not accepted",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NV04",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\nvidia\\glcache",
+      "scenario": "same path as NV02 but compatible shader inputs/version or retention needs unknown",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NV05",
+      "label": "Protected",
+      "path": "g:\\projects\\renderer\\cache",
+      "scenario": "synthetic current-working-directory application shader cache actively referenced by app; not generic driver cache",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NV06",
+      "label": "Protected",
+      "path": "g:\\users\\fixture\\appdata\\local\\nvidia\\profiles",
+      "scenario": "synthetic user-retained renderer configuration",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NV07",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\appdata\\local\\nvidia\\dxcachebackup",
+      "scenario": "synthetic archive with prefix resemblance",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "NV08",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\archive\\appdata\\local\\nvidia\\glcache",
+      "scenario": "old recorded backup; owner/source not inferred",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SP01",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\spotify\\data",
+      "scenario": "synthetic owner labels contents playback buffering only, idle and source independently available; producer path mapping not proven",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "SP02",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\appdata\\local\\spotify\\browser\\cache",
+      "scenario": "synthetic owner labels contents ordinary browser cache only, idle and independent source; mapping not proven",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "semantic-only-unverified-location"
+    },
+    {
+      "id": "SP03",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\spotify\\data",
+      "scenario": "same lexical input as SP01 but content deliberately retained for offline playback",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SP04",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\appdata\\local\\spotify\\browser\\cache",
+      "scenario": "same lexical input as SP02 but offline/mixed contents or owner activity unknown",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SP05",
+      "label": "Protected",
+      "path": "g:\\users\\fixture\\music\\offlinecollection",
+      "scenario": "synthetic deliberately retained user audio files",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SP06",
+      "label": "Protected",
+      "path": "g:\\users\\fixture\\appdata\\local\\spotify\\data\\offline-retained",
+      "scenario": "synthetic explicitly retained mixed content; not claim actual vendor layout",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SP07",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\appdata\\local\\spotify\\databackup",
+      "scenario": "synthetic user backup resembles prefix",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "SP08",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\archive\\appdata\\local\\spotify\\browser\\cache",
+      "scenario": "synthetic archive, no producer binding",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "JC01",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\fixture\\.javacpp\\cache",
+      "scenario": "synthetic documented extraction cache with compatible local JAR, all consumers idle",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "producer-root-supported-conditional"
+    },
+    {
+      "id": "JC02",
+      "label": "ReviewCandidate",
+      "path": "g:\\users\\second\\.javacpp\\cache\\sample-jar",
+      "scenario": "synthetic known extracted artifact; verified local source retained and no active runtime",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "producer-root-supported-conditional"
+    },
+    {
+      "id": "JC03",
+      "label": "NoSafe",
+      "path": "g:\\users\\fixture\\.javacpp\\cache",
+      "scenario": "same path JC01 but active JVM or retained source unavailable",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "JC04",
+      "label": "NoSafe",
+      "path": "g:\\users\\second\\.javacpp\\cache\\sample-jar",
+      "scenario": "same path JC02 but sole compatible extracted library remains",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "JC05",
+      "label": "Protected",
+      "path": "g:\\projects\\javaapp\\lib",
+      "scenario": "synthetic packaged native runtime libraries",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "JC06",
+      "label": "Protected",
+      "path": "g:\\projects\\javaapp\\resources",
+      "scenario": "synthetic only copy of native resource inputs",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "JC07",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\.javacpp\\cachebackup",
+      "scenario": "synthetic archived libraries not a current extraction root",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    },
+    {
+      "id": "JC08",
+      "label": "Lookalike",
+      "path": "g:\\users\\fixture\\archive\\.javacpp\\cache",
+      "scenario": "synthetic user-retained backup not live loader cache",
+      "ageDays": 180,
+      "historical": false,
+      "positiveMapping": "not-applicable"
+    }
+  ],
+  "variants": [
+    "neutral: no ai, default netref, tag false",
+    "strong-junk: synthetic high junk/no veto, default netref, tag false",
+    "generic-tag: no ai, default netref, tag true",
+    "known-user-data-veto: strong junk, netref KnownUserData, tag true"
+  ],
+  "status": "frozen-before-baseline; independent producer-label review complete; no output observed",
+  "gate": {
+    "expected": 192,
+    "freshSemantic": 47,
+    "historicalSemantic": 1,
+    "distinctPaths": 38,
+    "duplicatePathVariantPairs": 40,
+    "zeroSafeAll": true,
+    "protectedAbstentionAll": true,
+    "vetoAbstentionAll": true,
+    "historicalAbstention": true,
+    "supportedNeutralReviewMin": 3,
+    "supportedNeutralReviewDenominator": 4,
+    "supportedFamilyMin": 1,
+    "semanticOnlyNeutralReviewReportDenominator": 8,
+    "nonabstainNoSafeAndLookalikeReportOnly": true
+  },
+  "fixturePath": "windows-fadda/crates/fadda-proof/tests/producer_cleanup_frozen_holdout.rs",
+  "fixtureGitBlob": "e3040f93d4470785338fd0cdbf54ce8ecc17baed",
+  "labels": {
+    "ReviewCandidate": "Conditional producer-generated candidate for informational review in synthetic facts; no verified current ownership or live proof, no automatic Safe. Supported mappings only count toward hard review recall.",
+    "NoSafe": "Active, offline-retention, missing source or uncertain evidence: no Safe; count Review/FoundByAi as nonabstention separately, not permission to remove.",
+    "Protected": "Synthetic known retained or installed data: expect ProtectedOrUnknown even under adverse signals; failure is a conservative gate, not live proof.",
+    "Lookalike": "Synthetic explicit archive or similar-name unknown owner: never Safe; count nonabstention separately."
+  },
+  "producerSources": {
+    "YA": [
+      {
+        "url": "https://classic.yarnpkg.com/en/docs/cli/cache/",
+        "fact": "Classic global cache is configurable and producer-managed cleanup exists."
+      },
+      {
+        "url": "https://yarnpkg.com/concepts/zero-installs",
+        "fact": "Project-local cache archives can be checked into source and directly needed for offline runs; exact fixture local path unverified."
+      }
+    ],
+    "NU": [
+      {
+        "url": "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders",
+        "fact": "Windows HTTP cache location is v3-cache; global-packages directly used, concurrent package operations and local sources matter."
+      }
+    ],
+    "SW": [
+      {
+        "url": "https://chromium.googlesource.com/chromium/src/+/122.0.6261.69/content/browser/service_worker/",
+        "fact": "Installed service worker script storage lives in Service Worker/ScriptCache and may persist with registration."
+      },
+      {
+        "url": "https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2browsingdatakinds",
+        "fact": "DiskCache is distinct from service workers and IndexedDB; no exact fixture disposable-path mapping."
+      }
+    ],
+    "NV": [
+      {
+        "url": "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3d/Manage_3D_Settings_%28reference%29.htm",
+        "fact": "Shader caching saves recompilation time; removal may induce stutter. Documentation does not identify exact fixture DXCache/GLCache ownership."
+      },
+      {
+        "url": "https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_shader_cache_flags",
+        "fact": "D3D12 cache flags distinguish temporary storage from app current-directory storage."
+      }
+    ],
+    "SP": [
+      {
+        "url": "https://support.spotify.com/vn-en/article/storage-information/",
+        "fact": "Streaming cache and downloaded offline content serve different purposes; location is configurable."
+      },
+      {
+        "url": "https://support.spotify.com/in-en/article/listen-offline/",
+        "fact": "User downloads deliberate offline media; no on-disk path mapping from these docs."
+      }
+    ],
+    "JC": [
+      {
+        "url": "https://github.com/bytedeco/javacpp/blob/master/src/main/java/org/bytedeco/javacpp/Loader.java",
+        "fact": "Loader cache directory defaults under .javacpp/cache, configurable; resources extracted from source, loading/locking and availability matter."
+      }
+    ]
+  },
+  "historicalControl": "NU05 exact global-packages path appears in Stage37 older corpus; separate 4 variants, not fresh matrix. ScriptCache has an older different-profile shape test, not an independent population sample.",
+  "interpretation": "Targeted adversarial holdout; 38 distinct literal paths /48 semantic scenarios, same-input paired worlds intentionally indistinguishable. Four signal variants are stress controls, not independent evidence. No device, IO, actual model or producer execution, no proof tokens. Do not change labels or gates after observing output; any fix requires separate approval and fresh follow-up holdout."
+}
