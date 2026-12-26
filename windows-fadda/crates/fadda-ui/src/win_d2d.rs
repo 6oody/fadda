@@ -12040,6 +12040,13 @@ mod tests {
                             .unwrap();
                         state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
                         let shown = build_scene(&state, w, height, None, None);
+                        assert!(!shown.hits.iter().any(|hit| matches!(
+                            &hit.action,
+                            UiAction::ConfirmArchiveTarget(_)
+                                | UiAction::CreatePersonalBackup(_)
+                                | UiAction::RestoreBackup(_, _)
+                                | UiAction::SelectAppMoveTarget(_)
+                        )));
                         assert_ordered_text_fits(
                             &shown,
                             "Archive destination choice explanation",
@@ -12070,8 +12077,20 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.action == UiAction::CreatePersonalBackup("H".into())));
+        // Pointer hits are clipped to the viewport. Reveal the existing
+        // Restore control before checking its unchanged admission.
         let restore = UiAction::RestoreBackup(row.archive_path, "H".into());
-        assert!(reviewed.hits.iter().any(|hit| hit.action == restore));
+        let restore_text = reviewed
+            .cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == "استعادة النسخة" => Some(*rect),
+                _ => None,
+            })
+            .unwrap();
+        state.set_current_scroll((restore_text.y - 24.0).clamp(0.0, reviewed.max_scroll));
+        let revealed = build_scene(&state, 820.0, 560.0, None, None);
+        assert!(revealed.hits.iter().any(|hit| hit.action == restore));
     }
 
     #[test]
