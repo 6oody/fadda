@@ -13618,52 +13618,86 @@ mod tests {
         state.tab = ActiveTab::Transfer;
         let leaf = "آخر-🙂.faddabak";
         let path = format!(r"G:\ReceiverFixture\{}{}", "مجلد\\".repeat(30), leaf);
-        let row = BackupArchiveSummary {
-            archive_path: PathBuf::from(path),
-            label: "ع".repeat(140),
-            created_unix: 123,
-            entry_count: 42,
-            archive_bytes: 123_456,
-        };
-        state.apply_event(WorkerEvent::TransferHubLoaded {
-            backups: vec![row],
-            keys: vec![],
-        });
-        let generation = state.archive_list_detail_generation(0).unwrap();
-        assert!(state.archive_list_detail_action(generation, 0, true));
-        for theme in [ThemeMode::Light, ThemeMode::Dark] {
-            state.theme = theme;
-            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
-                let label = "ع".repeat(128);
-                for (text, rtl) in [
-                    ("الاسم المقروء من الترويسة (مختصر)", true),
-                    (label.as_str(), false),
-                    ("اسم ملف النسخة", true),
-                    (leaf, false),
-                    ("بداية المسار (مختصر؛ البقية مش ظاهرة)", true),
-                    ("طول ملف النسخة عند الحصر (بايت)", true),
-                    ("123456", false),
-                    ("عدد سجلات الملفات المعلن في الترويسة", true),
-                    ("وقت الإنشاء المعلن (ثواني Unix UTC)", true),
-                ] {
-                    state.set_current_scroll(0.0);
-                    let top = build_scene(&state, w, h, None, None);
-                    let rect = top
-                        .cmds
-                        .iter()
-                        .find_map(|cmd| match cmd {
-                            DrawCmd::Text {
-                                text: actual,
-                                rect,
-                                wrap: true,
-                                ..
-                            } if actual == text => Some(*rect),
-                            _ => None,
-                        })
-                        .expect("current bounded detail field");
-                    state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
-                    let scene = build_scene(&state, w, h, None, None);
-                    assert_ordered_text_fits(&scene, "archive list detail", &[(text, rtl)], true);
+        let exact = format!(r"G:\ReceiverFixture\{}ع\{}", "مجلد\\".repeat(44), leaf);
+        let longer = format!(r"G:\ReceiverFixture\{}عع\{}", "مجلد\\".repeat(44), leaf);
+        let escaped = format!(
+            r"G:\ReceiverFixture\{}{}\{}",
+            "مجلد\\".repeat(42),
+            "ععع\u{200f}",
+            leaf
+        );
+        let shown_escape = format!(
+            r"G:\ReceiverFixture\{}ععع\u{{200f}}\{}",
+            "مجلد\\".repeat(42),
+            leaf
+        );
+        assert_eq!(path.encode_utf16().count(), 184);
+        assert_eq!(exact.encode_utf16().count(), 256);
+        assert_eq!(longer.encode_utf16().count(), 257);
+        assert_eq!(shown_escape.encode_utf16().count(), 256);
+        let shortened = longer.strip_suffix('k').unwrap();
+        for (path, path_label, shown_path) in [
+            (path.as_str(), "المسار المقروء من القائمة", path.as_str()),
+            (exact.as_str(), "المسار المقروء من القائمة", exact.as_str()),
+            (
+                escaped.as_str(),
+                "المسار المقروء من القائمة",
+                shown_escape.as_str(),
+            ),
+            (
+                longer.as_str(),
+                "بداية المسار (مختصر؛ البقية مش ظاهرة)",
+                shortened,
+            ),
+        ] {
+            let row = BackupArchiveSummary {
+                archive_path: PathBuf::from(path),
+                label: "ع".repeat(140),
+                created_unix: 123,
+                entry_count: 42,
+                archive_bytes: 123_456,
+            };
+            state.apply_event(WorkerEvent::TransferHubLoaded {
+                backups: vec![row],
+                keys: vec![],
+            });
+            let generation = state.archive_list_detail_generation(0).unwrap();
+            assert!(state.archive_list_detail_action(generation, 0, true));
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                    let label = "ع".repeat(128);
+                    for (text, rtl) in [
+                        ("الاسم المقروء من الترويسة (مختصر)", true),
+                        (label.as_str(), false),
+                        ("اسم ملف النسخة", true),
+                        (leaf, false),
+                        (path_label, true),
+                        (shown_path, false),
+                        ("طول ملف النسخة عند الحصر (بايت)", true),
+                        ("123456", false),
+                        ("عدد سجلات الملفات المعلن في الترويسة", true),
+                        ("وقت الإنشاء المعلن (ثواني Unix UTC)", true),
+                    ] {
+                        state.set_current_scroll(0.0);
+                        let top = build_scene(&state, w, h, None, None);
+                        let rect = top
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text {
+                                    text: actual,
+                                    rect,
+                                    wrap: true,
+                                    ..
+                                } if actual == text => Some(*rect),
+                                _ => None,
+                            })
+                            .expect("current bounded detail field");
+                        state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                        let scene = build_scene(&state, w, h, None, None);
+                        assert_ordered_text_fits(&scene, "archive list detail", &[(text, rtl)], true);
+                    }
                 }
             }
         }

@@ -6684,7 +6684,7 @@ fn archive_list_detail_fields(
         ),
         (
             path,
-            80,
+            256,
             "المسار المقروء من القائمة",
             "بداية المسار (مختصر؛ البقية مش ظاهرة)",
             "تعذّر عرض المسار بدقة.",
@@ -13622,7 +13622,7 @@ mod tests {
         );
         assert_eq!(bounded_archive_detail_text(raw, 2), ("ع".into(), true));
         assert_eq!(bounded_archive_detail_text("🙂x", 2), ("🙂".into(), true));
-        let row = fadda_mover::BackupArchiveSummary {
+        let mut row = fadda_mover::BackupArchiveSummary {
             archive_path: PathBuf::from(if cfg!(windows) {
                 r"G:\Receiver\first.faddabak"
             } else {
@@ -13640,6 +13640,33 @@ mod tests {
         assert_eq!(fields[3].1, "123456");
         assert_eq!(fields[4].1, "21");
         assert_eq!(fields[5].1, u64::MAX.to_string());
+
+        const FULL: &str = "المسار المقروء من القائمة";
+        const SHORT: &str = "بداية المسار (مختصر؛ البقية مش ظاهرة)";
+        let prefix = "ع".repeat(254);
+        let exact = format!("{prefix}🙂");
+        let longer = format!("{exact}x");
+        let unfit_scalar_prefix = format!("{prefix}ع");
+        let unfit_scalar = format!("{unfit_scalar_prefix}🙂");
+        let escaped_prefix = "ع".repeat(248);
+        let escaped_exact = format!("{escaped_prefix}\u{200f}");
+        let shown_escape = format!("{escaped_prefix}{}", display_fragment("\u{200f}"));
+        assert_eq!(shown_escape.encode_utf16().count(), 256);
+        let escaped_longer = format!("{escaped_exact}x");
+        let unfit_escape_prefix = format!("{escaped_prefix}ع");
+        let unfit_escape = format!("{unfit_escape_prefix}\u{200f}");
+        for (raw, status, shown) in [
+            (exact.as_str(), FULL, exact.as_str()),
+            (longer.as_str(), SHORT, exact.as_str()),
+            (unfit_scalar.as_str(), SHORT, unfit_scalar_prefix.as_str()),
+            (escaped_exact.as_str(), FULL, shown_escape.as_str()),
+            (escaped_longer.as_str(), SHORT, shown_escape.as_str()),
+            (unfit_escape.as_str(), SHORT, unfit_escape_prefix.as_str()),
+        ] {
+            row.archive_path = PathBuf::from(raw);
+            let fields = archive_list_detail_fields(&row);
+            assert_eq!(fields[2], (status, shown.to_string()));
+        }
     }
 
     #[test]
