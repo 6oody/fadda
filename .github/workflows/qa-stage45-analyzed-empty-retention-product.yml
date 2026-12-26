@@ -19,13 +19,14 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage45 base and narrow source pins
         run: |
-          if ((git rev-parse HEAD^) -ne 'b892c7a41e8c238ca5c8d40421f1ae7b28568674') { throw 'Unexpected Stage45 base' }
-          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ((git rev-parse HEAD^^) -ne 'b892c7a41e8c238ca5c8d40421f1ae7b28568674') { throw 'Unexpected Stage45 base' }
+          if ((git rev-parse HEAD^) -ne '36fb4985aa5e2ab9d88c71edd0604edfa4065007') { throw 'Unexpected formatter parent' }
+          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
           if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_product_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage45-analyzed-empty-retention-product.yml') { throw 'Unexpected changed paths' }
-          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-ui/src/state.rs") -ne '2cc56fc76c421c15a81e1dd90cdce0093768fd20') { throw 'Unexpected previous state source' }
+          if ((git -C .. rev-parse "HEAD^^:windows-fadda/crates/fadda-ui/src/state.rs") -ne '2cc56fc76c421c15a81e1dd90cdce0093768fd20') { throw 'Unexpected previous state source' }
           if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state.rs") -ne '9c40033c7b6a56cc4d2321a0a04fcd2c1c62f7f1') { throw 'Unexpected product candidate source' }
-          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_product_qa.rs") -ne '3ac7a58d87e54f7ac9ae8dae76e997705212bbff') { throw 'Unexpected pure QA source' }
-          git -C .. diff --stat HEAD^ HEAD
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_product_qa.rs") -ne 'e16972b2a10a57928eabb2bc5890119b677745ee') { throw 'Unexpected pure QA source' }
+          git -C .. diff --stat HEAD^^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy

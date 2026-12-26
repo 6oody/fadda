@@ -421,7 +421,10 @@ fn local_drive_retirement_empty_analyzed_product_exact() {
                 format!("{:?}", state.analyzed_items),
                 live_metadata.as_ref().unwrap().as_str()
             );
-            assert_eq!(&owners(&state.analyzed_items), live_owners.as_ref().unwrap());
+            assert_eq!(
+                &owners(&state.analyzed_items),
+                live_owners.as_ref().unwrap()
+            );
             assert_eq!(
                 format!("{:?}", state.summary),
                 live_summary.as_ref().unwrap().as_str()
@@ -507,7 +510,10 @@ fn local_drive_retirement_empty_analyzed_product_exact() {
         if present {
             assert_eq!(owners(&state.analyzed_items), live_owners.unwrap());
             assert_eq!(owners(&prior.analyzed_items), prior_owners.unwrap());
-            assert_eq!(format!("{:?}", state.analyzed_items), live_metadata.unwrap());
+            assert_eq!(
+                format!("{:?}", state.analyzed_items),
+                live_metadata.unwrap()
+            );
             assert_eq!(format!("{:?}", state.summary), live_summary.unwrap());
             assert_eq!(state.selected_safe_paths, live_safe.unwrap());
             assert_eq!(state.tree_nodes, live_tree.unwrap());
