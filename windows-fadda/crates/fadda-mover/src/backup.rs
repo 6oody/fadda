@@ -60,8 +60,9 @@ impl BackupListObservation {
     pub fn directory(&self) -> Option<&Path> {
         match self {
             Self::UnknownLegacy => None,
-            Self::DirectoryUnavailable { directory, .. }
-            | Self::Enumerated { directory, .. } => Some(directory),
+            Self::DirectoryUnavailable { directory, .. } | Self::Enumerated { directory, .. } => {
+                Some(directory)
+            }
         }
     }
 
@@ -1083,8 +1084,14 @@ mod tests {
         let mut reader = io::Cursor::new(trailing.as_slice());
         let row = read_backup_header(&mut reader, path, 777).unwrap();
         assert_eq!(reader.position(), exact.len() as u64);
-        assert_eq!(row.label, String::from_utf8_lossy(&[0xff, b'a']).into_owned());
-        assert_eq!((row.created_unix, row.entry_count, row.archive_bytes), (12, 3, 777));
+        assert_eq!(
+            row.label,
+            String::from_utf8_lossy(&[0xff, b'a']).into_owned()
+        );
+        assert_eq!(
+            (row.created_unix, row.entry_count, row.archive_bytes),
+            (12, 3, 777)
+        );
         assert_eq!(parse(&header(BACKUP_VERSION, 0, &[])).unwrap().label, "");
 
         let short = parse(b"x").unwrap_err();
@@ -1129,9 +1136,8 @@ mod tests {
             entry_count: 1,
             archive_bytes: 2,
         };
-        let failure = |kind| {
-            BackupListEntry::Header(Err(HeaderRejection::new(kind, "synthetic message")))
-        };
+        let failure =
+            |kind| BackupListEntry::Header(Err(HeaderRejection::new(kind, "synthetic message")));
         let entries = [
             BackupListEntry::Header(Ok(row("first-tie", 2))),
             BackupListEntry::Nonmatching,
@@ -1145,7 +1151,9 @@ mod tests {
         ];
         let (rows, observation) = collect_backup_list(dir.clone(), entries).into_parts();
         assert_eq!(
-            rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
             ["newer", "first-tie", "second-tie"]
         );
         assert_eq!(

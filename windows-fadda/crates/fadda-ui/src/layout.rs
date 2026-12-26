@@ -6592,7 +6592,10 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 for (index, note) in visibility_lines.into_iter().flatten().enumerate() {
                     b.text(
                         note,
-                        right_line(rows_bottom + 6.0 + index as f32 * caveat_row_h, caveat_row_h),
+                        right_line(
+                            rows_bottom + 6.0 + index as f32 * caveat_row_h,
+                            caveat_row_h,
+                        ),
                         12.0,
                         if index == 0 {
                             TextWeight::SemiBold

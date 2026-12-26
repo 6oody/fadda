@@ -26,10 +26,9 @@ use fadda_core::{
 };
 use fadda_mover::{
     AppUsageStatus, ArchiveRestoreError, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
-    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary, BackupListObservation,
-    BackupListReport, BackupOutcome,
-    DetectedApp, DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry,
-    PersonalFolderInfo, RescueOutcome,
+    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary,
+    BackupListObservation, BackupListReport, BackupOutcome, DetectedApp, DiscoveredProductKey,
+    LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -803,7 +802,14 @@ pub fn spawn_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, false, |event, _, _, _| event, None, None)
+    spawn_worker_with(
+        backend,
+        notify_ui,
+        false,
+        |event, _, _, _| event,
+        None,
+        None,
+    )
 }
 
 // Counted restore details stay coupled to their exact event without changing
@@ -1860,7 +1866,10 @@ impl AppState {
         // This comparison is not a filesystem identity or authority check.
         if !observation.agrees_with_row_count(self.backups.len())
             || directory.to_str().is_none()
-            || directory != Path::new(&self.storage_root_display).join("backups").as_path()
+            || directory
+                != Path::new(&self.storage_root_display)
+                    .join("backups")
+                    .as_path()
         {
             return None;
         }
@@ -1879,7 +1888,9 @@ impl AppState {
                 lines[0] = Some("مجلد البحث ما اتفتحش في المحاولة دي.");
                 lines[1] = Some(match kind {
                     std::io::ErrorKind::NotFound => "رد النظام: المسار غير موجود. القائمة لم تُفحص.",
-                    std::io::ErrorKind::PermissionDenied => "رد النظام: الصلاحية مرفوضة. القائمة لم تُفحص.",
+                    std::io::ErrorKind::PermissionDenied => {
+                        "رد النظام: الصلاحية مرفوضة. القائمة لم تُفحص."
+                    }
                     _ => "القائمة لم تُفحص؛ راجع المجلد والصلاحيات.",
                 });
             }
@@ -1930,7 +1941,9 @@ impl AppState {
                 } else {
                     "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود."
                 });
-                lines[1] = Some("بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.");
+                lines[1] = Some(
+                    "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.",
+                );
             }
         }
         lines
@@ -4034,8 +4047,7 @@ mod tests {
     #[test]
     fn archive_list_observation_is_coupled_to_current_rows_and_preserves_legacy_unknown() {
         use std::io::ErrorKind;
-        const LEGACY: &str =
-            "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
+        const LEGACY: &str = "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
         const PARTIAL: &str = "القائمة ما اكتملتش في القراءة دي.";
         let mut state = AppState::new("synthetic-root".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
@@ -4060,7 +4072,10 @@ mod tests {
         };
         let apply_hub = |state: &mut AppState, backups, observation| {
             state.apply_event_with_archive_list_observation(
-                WorkerEvent::TransferHubLoaded { backups, keys: vec![] },
+                WorkerEvent::TransferHubLoaded {
+                    backups,
+                    keys: vec![],
+                },
                 None,
                 None,
                 Some(observation),
@@ -4145,7 +4160,10 @@ mod tests {
                 error: ArchiveRestoreError::Other("رفض صناعي".into()),
                 backups: vec![row()],
             },
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             state.apply_event_with_archive_list_observation(
                 event,
                 None,
@@ -4203,14 +4221,29 @@ mod tests {
         // Count and displayed-directory inconsistencies fail closed to the
         // generic legacy explanation, never to an observed-empty assertion.
         apply_hub(&mut state, vec![], observed(1, 0, 0, 0, 0, 0));
-        assert_eq!(state.displayed_archive_list_visibility_caveat(), Some(LEGACY));
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
         apply_hub(&mut state, vec![], observed(0, 0, 0, 0, 0, 0));
         state.storage_root_display = "different-synthetic-root".into();
-        assert_eq!(state.displayed_archive_list_visibility_caveat(), Some(LEGACY));
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
         state.storage_root_display = "synthetic-root".into();
-        assert_ne!(state.displayed_archive_list_visibility_caveat(), Some(LEGACY));
-        state.apply_event(WorkerEvent::TransferHubLoaded { backups: vec![], keys: vec![] });
-        assert_eq!(state.displayed_archive_list_visibility_caveat(), Some(LEGACY));
+        assert_ne!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![],
+            keys: vec![],
+        });
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
         state.note_transfer_hub_send(false);
         assert!(state.displayed_archive_list_visibility_caveat().is_none());
     }
@@ -4218,8 +4251,8 @@ mod tests {
     #[test]
     fn legacy_archive_list_worker_observation_calls_rows_backend_once_per_request() {
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
         struct LegacyList(Arc<AtomicUsize>);
         impl DesktopGuiBackend for LegacyList {
@@ -4282,12 +4315,16 @@ mod tests {
         );
         tx.send(WorkerCmd::LoadTransferHub).unwrap();
         let (event, observation) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-        assert!(matches!(event, WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty()));
+        assert!(
+            matches!(event, WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty())
+        );
         assert_eq!(observation, Some(BackupListObservation::UnknownLegacy));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let (tx, rx) = spawn_worker(Box::new(LegacyList(calls.clone())), || {});
         tx.send(WorkerCmd::LoadTransferHub).unwrap();
-        assert!(matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty()));
+        assert!(
+            matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty())
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 

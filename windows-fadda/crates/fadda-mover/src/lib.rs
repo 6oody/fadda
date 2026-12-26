@@ -27,8 +27,8 @@ pub mod usage;
 mod winget_review;
 
 pub use backup::{
-    backups_dir, create_backup_archive, inspect_backup_archive, list_backups, list_backups_observed,
-    restore_backup_archive, restore_backup_archive_reported,
+    backups_dir, create_backup_archive, inspect_backup_archive, list_backups,
+    list_backups_observed, restore_backup_archive, restore_backup_archive_reported,
     restore_backup_archive_with_write_prefix, ArchiveRestoreError, ArchiveRestoreStopEvidence,
     ArchiveRestoreStopPhase, ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
     BackupArchiveSummary, BackupListObservation, BackupListReport, BackupOutcome,

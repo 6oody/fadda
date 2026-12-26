@@ -9240,7 +9240,12 @@ mod tests {
         });
         let restore = UiAction::RestoreBackup(row.archive_path.clone(), "H".into());
         let old = build_scene(&state, 820.0, 600.0, None, None);
-        let old_rect = old.hits.iter().find(|hit| hit.action == restore).unwrap().rect;
+        let old_rect = old
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
         let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
         let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
         evt_tx
@@ -9266,9 +9271,17 @@ mod tests {
         let lines = host.state.displayed_archive_list_visibility_lines();
         assert_eq!(lines.iter().flatten().count(), 6);
         let current = build_scene(&host.state, 820.0, 600.0, None, None);
-        let restore_rect = current.hits.iter().find(|hit| hit.action == restore).unwrap().rect;
+        let restore_rect = current
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
         assert_eq!(restore_rect, old_rect);
-        assert_eq!(current.hit_test(restore_rect.x + 4.0, restore_rect.y + 4.0), Some(&restore));
+        assert_eq!(
+            current.hit_test(restore_rect.x + 4.0, restore_rect.y + 4.0),
+            Some(&restore)
+        );
 
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             host.state.theme = theme;
@@ -9276,13 +9289,25 @@ mod tests {
                 for text in lines.into_iter().flatten() {
                     host.state.set_current_scroll(0.0);
                     let top = build_scene(&host.state, w, h, None, None);
-                    let rect = top.cmds.iter().find_map(|cmd| match cmd {
-                        DrawCmd::Text { text: actual, rect, .. } if actual == text => Some(*rect),
-                        _ => None,
-                    }).unwrap();
-                    host.state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                    let rect = top
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text: actual, rect, ..
+                            } if actual == text => Some(*rect),
+                            _ => None,
+                        })
+                        .unwrap();
+                    host.state
+                        .set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
                     let shown = build_scene(&host.state, w, h, None, None);
-                    assert_ordered_text_fits(&shown, "typed partial list receipt", &[(text, true)], true);
+                    assert_ordered_text_fits(
+                        &shown,
+                        "typed partial list receipt",
+                        &[(text, true)],
+                        true,
+                    );
                 }
             }
         }
