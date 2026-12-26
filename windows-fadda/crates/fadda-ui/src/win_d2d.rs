@@ -9158,8 +9158,9 @@ mod tests {
             let activate_page = |host: &mut WindowHost,
                                  command: RecoveryTextCommand,
                                  expected: RecoveryTextCommand| {
-                let action =
-                    UiAction::RecoveryRecordedText(host.state.recovery_text_action(command).unwrap());
+                let action = UiAction::RecoveryRecordedText(
+                    host.state.recovery_text_action(command).unwrap(),
+                );
                 let scene = host.cleaner_keyboard_scene();
                 host.focus_cleaner_target(&scene, &action);
                 host.activate_cleaner_keyboard_focus(false);
