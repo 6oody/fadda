@@ -19,11 +19,12 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage36 parent and QA-only changes
         run: |
-          if ((git rev-parse HEAD^) -ne 'fcc5683bd0b046428e0446d6adfb288763cfdc1c') { throw 'Unexpected Stage36 base' }
-          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ((git rev-parse HEAD^) -ne '6712afaf0ca5b17ad0e6064aef1375f0fce8f376') { throw 'Unexpected QA parent' }
+          if ((git rev-parse HEAD^^) -ne 'fcc5683bd0b046428e0446d6adfb288763cfdc1c') { throw 'Unexpected Stage36 base' }
+          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
           if ($paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/tests/post_paint_scene_retention_fixture.rs' -or $paths -notcontains '.github/workflows/qa-stage36-published-paint-payload-retention.yml') { throw 'Unexpected changed paths' }
-          git -C .. diff --stat HEAD^ HEAD
-          git -C .. diff --exit-code HEAD^ HEAD -- windows-fadda/crates/fadda-ui/src
+          git -C .. diff --stat HEAD^^ HEAD
+          git -C .. diff --exit-code HEAD^^ HEAD -- windows-fadda/crates/fadda-ui/src
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy

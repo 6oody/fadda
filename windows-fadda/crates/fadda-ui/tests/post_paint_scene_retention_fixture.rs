@@ -99,7 +99,6 @@ fn count_allocations<T>(work: impl FnOnce() -> T) -> (T, AllocationEvents) {
     (value, events)
 }
 
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PaintFootprint {
     commands: usize,
@@ -129,12 +128,7 @@ fn paint_footprint(scene: &Scene) -> PaintFootprint {
     count
 }
 
-fn fabricated_state(
-    subtab: CleanerSubTab,
-    rows: usize,
-    theme: ThemeMode,
-    known: bool,
-) -> AppState {
+fn fabricated_state(subtab: CleanerSubTab, rows: usize, theme: ThemeMode, known: bool) -> AppState {
     let mut state = AppState::demo_preview("fabricated display".into(), false);
     state.tab = ActiveTab::Cleaner;
     state.cleaner_subtab = subtab;
@@ -222,7 +216,10 @@ fn retain_scene_without_paint(slot: &mut Option<Scene>, mut scene: Scene) {
 }
 
 fn assert_before_publish_equal(old: &Scene, new: &Scene) {
-    assert_eq!(old.cmds, new.cmds, "same actual paint commands before release");
+    assert_eq!(
+        old.cmds, new.cmds,
+        "same actual paint commands before release"
+    );
     assert_eq!(paint_footprint(old), paint_footprint(new));
     assert_eq!(format!("{old:?}"), format!("{new:?}"));
 }
@@ -296,8 +293,14 @@ fn add_drop(a: (usize, usize), b: (usize, usize)) -> (usize, usize) {
 
 fn subtract_paint(total: (usize, usize), paint: PaintFootprint) -> (usize, usize) {
     (
-        total.0.checked_sub(paint.allocations).expect("paint included"),
-        total.1.checked_sub(paint.bytes).expect("paint bytes included"),
+        total
+            .0
+            .checked_sub(paint.allocations)
+            .expect("paint included"),
+        total
+            .1
+            .checked_sub(paint.bytes)
+            .expect("paint bytes included"),
     )
 }
 
@@ -328,10 +331,7 @@ fn synthetic_published_scene_releases_only_draw_payload_earlier() {
                             retain_scene_without_paint(&mut new_slot, new_first)
                         });
                         assert_eq!(dealloc_only(old_publish1), (0, 0));
-                        assert_eq!(
-                            dealloc_only(new_publish1),
-                            (first.allocations, first.bytes)
-                        );
+                        assert_eq!(dealloc_only(new_publish1), (first.allocations, first.bytes));
                         assert_eq!(paint_footprint(old_slot.as_ref().unwrap()), first);
                         assert_nonpaint_exact(
                             old_slot.as_ref().unwrap(),
