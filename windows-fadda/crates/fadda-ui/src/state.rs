@@ -1301,7 +1301,9 @@ where
 #[cfg_attr(not(windows), allow(dead_code))] // Production dispatch is Windows-only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UndeleteActivity {
-    Scan { source_drive: String },
+    Scan {
+        source_drive: String,
+    },
     Save {
         destination: PathBuf,
         // Selected at accepted request, not a verified physical source.
@@ -1309,14 +1311,18 @@ pub(crate) enum UndeleteActivity {
     },
     DiskHealth,
     VaultSnapshot,
-    ByteBackup { source_drive: String },
+    ByteBackup {
+        source_drive: String,
+    },
 }
 
 #[cfg(any(windows, test))]
 impl UndeleteActivity {
     pub(crate) fn save_request(destination: PathBuf, selected_source: &str) -> Self {
         let selected_source_letter = match selected_source.as_bytes() {
-            [letter] if letter.is_ascii_alphabetic() => Some(char::from(letter.to_ascii_uppercase())),
+            [letter] if letter.is_ascii_alphabetic() => {
+                Some(char::from(letter.to_ascii_uppercase()))
+            }
             _ => None,
         };
         Self::Save {
@@ -7591,7 +7597,9 @@ mod tests {
                 first_error: (!ok).then(|| "synthetic failure".into()),
                 single_saved_name: ok.then(|| "synthetic-name".into()),
             });
-            let receipt = state.visible_recovery_save_details().expect("bound receipt");
+            let receipt = state
+                .visible_recovery_save_details()
+                .expect("bound receipt");
             assert_eq!(receipt.selected_source_letter, Some('C'));
             assert_eq!(receipt.destination.as_ref(), Some(&destination));
             assert_eq!(state.undelete_source_drive, "H");
