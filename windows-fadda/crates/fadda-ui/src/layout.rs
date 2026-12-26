@@ -11,7 +11,7 @@ use crate::archive_source_review::{ArchivePathViewer, ARCHIVE_SOURCE_LABELS};
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
-use crate::recovery_recorded_text::RecoveryTextBinding;
+use crate::recovery_recorded_text::{RecoveryTextBinding, RECORDED_TEXT_BYTE_BUDGET};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal,
     RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode, TransferSubTab,
@@ -7094,6 +7094,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
 }
 
 const CARVED_SAVE_CAUTION_ROW_H: f32 = 40.0;
+// Formatting ceiling for the embedded report sample, not a visible-byte count.
+const RECOVERY_PREVIEW_SAMPLE_BYTES: usize = 160;
 
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
@@ -7834,10 +7836,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             {
                 build_recovery_recorded_text_page(b, binding, pcard);
             } else {
-                let recorded_path = entry
-                    .original_path
-                    .as_deref()
-                    .filter(|path| !path.trim().is_empty());
+                let raw_path = entry.original_path.as_deref();
+                let recorded_path = raw_path.filter(|path| !path.trim().is_empty());
                 b.text(
                     if recorded_path.is_some() {
                         "المسار المسجّل"
@@ -7853,10 +7853,30 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
-                if let Some(path) = recorded_path {
+                let unavailable = match recorded_path {
+                    Some(path) if path.len() > RECORDED_TEXT_BYTE_BUDGET => {
+                        Some("النص أطول من حد العرض الكامل.")
+                    }
+                    None if raw_path.is_some() => Some("النص المسجّل فارغ."),
+                    _ => None,
+                };
+                let value = Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0);
+                if let Some(reason) = unavailable {
+                    b.text(
+                        reason,
+                        value,
+                        11.5,
+                        TextWeight::Regular,
+                        p.muted,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                } else if let Some(path) = recorded_path {
                     b.text(
                         path_display(path),
-                        Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                        value,
                         11.5,
                         TextWeight::Regular,
                         p.ink,
@@ -7928,7 +7948,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     fadda_undelete::PayloadLocation::Resident(bytes) => {
                         let caption = Rect::new(body.x, body.y, body.w, 24.0);
                         b.text(
-                            "عيّنة بايتات بس، من غير مقارنة بالأصل.",
+                            format!("عيّنة حتى {RECOVERY_PREVIEW_SAMPLE_BYTES} بايت؛ من غير مقارنة بالأصل."),
                             caption,
                             11.5,
                             TextWeight::Regular,
@@ -7941,7 +7961,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         body.y += caption.h;
                         body.h -= caption.h;
                         // Same byte limit as the pre-existing summary.
-                        (fadda_undelete::format_hex_preview(bytes, 160), false)
+                        (
+                            fadda_undelete::format_hex_preview(bytes, RECOVERY_PREVIEW_SAMPLE_BYTES),
+                            false,
+                        )
                     }
                     _ => (fadda_undelete::preview_entry_summary(entry), false),
                 };
@@ -16904,7 +16927,7 @@ mod tests {
 
         const TITLE: &str = "معاينة دليل الفحص";
         const NAME: &str = "تقرير-١٢.pdf";
-        const SAMPLE: &str = "عيّنة بايتات بس، من غير مقارنة بالأصل.";
+        const SAMPLE: &str = "عيّنة حتى 160 بايت؛ من غير مقارنة بالأصل.";
         const EMPTY: &str = "مفيش عيّنة بايتات للعرض.";
         const DEEP: &str = "حجم الملف الأصلي مش معروف، والمقطع ما اتقارنش بالأصل.";
         let mut state = AppState::demo_preview("synthetic".into(), false);
@@ -16928,8 +16951,10 @@ mod tests {
         };
         let mut bytes = vec![b'A'; 160];
         bytes.extend_from_slice(b"DONT_SHOW");
+        assert_eq!(RECOVERY_PREVIEW_SAMPLE_BYTES, 160);
         let cases = [
             (PayloadLocation::Resident(bytes), "0090:", false),
+            (PayloadLocation::Resident(vec![b'B'; 24]), "0000:", false),
             (PayloadLocation::Resident(vec![]), EMPTY, true),
             (
                 PayloadLocation::DataRuns(vec![(17, 2)]),
@@ -16951,6 +16976,12 @@ mod tests {
             ),
         ];
         for (payload, expected, body_rtl) in cases {
+            let expected_sample = match &payload {
+                PayloadLocation::Resident(bytes) if !bytes.is_empty() => {
+                    Some(fadda_undelete::format_hex_preview(bytes, 160))
+                }
+                _ => None,
+            };
             let report = state.undelete_report.as_mut().unwrap();
             report.files.truncate(1);
             let entry = &mut report.files[0];
@@ -16978,12 +17009,17 @@ mod tests {
                 assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
             }
 
-            if expected == "0090:" {
-                let sample = run(&shown, SAMPLE, true, true).expect("neutral sample caption");
+            if let Some(expected_sample) = expected_sample {
+                let sample = run(&shown, SAMPLE, true, true).expect("sample ceiling caption");
                 assert!(recorded_name.bottom() <= sample.y && sample.bottom() <= body.y);
+                assert!(shown.cmds.iter().any(|cmd| matches!(cmd,
+                    DrawCmd::Text { text, rect, rtl: false, wrap: true, .. }
+                        if text == &expected_sample && *rect == body
+                )));
                 assert!(run(&shown, "0000:", false, true).is_some());
                 assert!(run(&shown, "00A0:", false, true).is_none());
                 assert!(run(&shown, "DONT_SHOW", false, true).is_none());
+                assert_eq!(run(&shown, "0090:", false, true).is_some(), expected == "0090:");
                 assert!(body.h <= 92.0);
             } else {
                 assert!(run(&shown, SAMPLE, true, true).is_none());
@@ -17423,6 +17459,7 @@ mod tests {
                 }
 
                 for missing in [None, Some("   ".into())] {
+                    let blank = missing.is_some();
                     state.undelete_report.as_mut().unwrap().files[1].original_path = missing;
                     state.undelete_preview_id = Some(B.into());
                     let scene = reveal(&mut state);
@@ -17430,10 +17467,17 @@ mod tests {
                     assert!(in_card(&scene, card, UNKNOWN, true).is_some());
                     assert!(in_card(&scene, card, RECORDED, true).is_none());
                     let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
-                    assert!(!scene
-                        .cmds
-                        .iter()
-                        .any(|cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)));
+                    if blank {
+                        assert_eq!(
+                            in_card(&scene, card, "النص المسجّل فارغ.", true),
+                            Some(value)
+                        );
+                    } else {
+                        assert!(!scene
+                            .cmds
+                            .iter()
+                            .any(|cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)));
+                    }
                     assert!(in_card(&scene, card, PATH_A, false).is_none());
                     assert!(in_card(&scene, card, PATH_B, false).is_none());
                 }
@@ -17465,6 +17509,62 @@ mod tests {
                 assert!(pending.recovery_preview_card.is_none());
                 state.undelete_activity = None;
             }
+        }
+    }
+
+    #[test]
+    fn recorded_preview_states_why_full_text_is_unavailable_without_rebinding() {
+        use RecoveryTextCommand::*;
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_subtab = UndeleteSubTab::Recovery;
+        let entry = &mut st.undelete_report.as_mut().unwrap().files[0];
+        let id = entry.id.clone();
+        entry.original_path = Some(format!("relative\\{}tail", "x".repeat(180)));
+        let selected = st.selected_undelete_ids.clone();
+        assert!(st.toggle_undelete_preview(id.clone()));
+        let open = st.recovery_text_action(Open).unwrap();
+        assert!(st.apply_recovery_text_action(&open));
+        let stale = st.recovery_text_action(Next).unwrap();
+
+        for (raw, label, note) in [
+            (
+                Some("x".repeat(RECORDED_TEXT_BYTE_BUDGET + 1)),
+                "المسار المسجّل",
+                Some("النص أطول من حد العرض الكامل."),
+            ),
+            (
+                Some("   ".into()),
+                "المسار الأصلي غير معروف",
+                Some("النص المسجّل فارغ."),
+            ),
+            (None, "المسار الأصلي غير معروف", None),
+        ] {
+            st.undelete_report.as_mut().unwrap().files[0].original_path = raw;
+            assert!(!st.apply_recovery_text_action(&stale));
+            assert!(st.recovery_text_action(Open).is_none());
+            let initial = build_scene(&st, 640.0, 460.0, None, None);
+            st.set_current_scroll(initial.reveal_recovery_preview_card().unwrap());
+            let scene = build_scene(&st, 640.0, 460.0, None, None);
+            let card = scene.recovery_preview_card.unwrap();
+            assert_eq!(card.h, 254.0);
+            assert_eq!(scene.content_viewport.intersect(card), Some(card));
+            let label_rect = Rect::new(card.x + 14.0, card.y + 55.0, card.w - 28.0, 16.0);
+            assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+                DrawCmd::Text { text, rect, rtl: true, .. }
+                    if text == label && *rect == label_rect
+            )));
+            let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
+            let actual = scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl, .. } if *rect == value => {
+                    Some((text.as_str(), *rtl))
+                }
+                _ => None,
+            });
+            assert_eq!(actual, note.map(|reason| (reason, true)));
+            assert!(!scene.hits.iter().any(|hit| matches!(&hit.action, UiAction::RecoveryRecordedText(_))));
+            assert_eq!(st.selected_undelete_ids, selected);
+            assert_eq!(st.undelete_preview_id.as_deref(), Some(id.as_str()));
         }
     }
 
