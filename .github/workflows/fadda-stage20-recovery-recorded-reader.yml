@@ -1,0 +1,100 @@
+name: Isolated Stage20 Recovery recorded text reader (local UI QA)
+on:
+  push:
+    branches: [dot/fadda-stage20-recovery-recorded-reader-20261226]
+permissions:
+  contents: read
+jobs:
+  recorded-text-ui-qa:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Verify exact hosted checkout, pins and UI-only path allowlist
+        run: |
+          $base = '8aa75fd99ee181bdbdaa7bf43c47673570dd8142'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6e39ba8ff5b8707b070f560dc986abd9cea1967f') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage20 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '2482d19d99cac7fd9a58de3ae792ef88098263e9') { throw 'Source mismatch: archive_path_reader.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'f5b4ae06c035bac47661b1ed3469b5f897647dea') { throw 'Source mismatch: recovery_recorded_text.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'acaa1f7d073160ad08b6739c32cf2323a6541c0b') { throw 'Source mismatch: lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'c7c69d1871896427e2374a23ca920ac1f1552d0c') { throw 'Source mismatch: state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'd98ba7cfbacc95e6c3b195c712ec4a015feb35d8') { throw 'Source mismatch: layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '50e1b979b1e48f7d499481855e9a5ab2897b7508') { throw 'Source mismatch: win_d2d.rs' }
+          $expected = @('.github/workflows/fadda-stage20-recovery-recorded-reader.yml', 'windows-fadda/crates/fadda-ui/src/archive_path_reader.rs', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/lib.rs', 'windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected code or workflow changes' }
+      - name: Use pinned Stage20 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Run exact opaque range, local state, compact scene and headless native selectors
+        id: tests
+        continue-on-error: true
+        run: |
+          $tests = @(
+            'archive_path_reader::tests::opaque_recorded_ranges_preserve_original_order_visible_budget_and_marks',
+            'archive_path_reader::tests::opaque_recorded_range_visit_reports_only_delivered_prefix',
+            'archive_path_reader::tests::archive_path_reader_keeps_bounded_common_arabic_marks_with_base',
+            'recovery_recorded_text::tests::recorded_text_binding_rejects_old_page_revisions_and_changed_exact_raw',
+            'recovery_recorded_text::tests::recorded_text_binding_budget_is_presentation_only',
+            'state::tests::recovery_recorded_text_observed_same_id_change_retires_local_binding',
+            'state::tests::undelete_save_reply_cannot_replace_an_unbound_or_other_typed_activity',
+            'layout::tests::recorded_reader_keeps_compact_preview_geometry_and_distinguishes_opaque_tails',
+            'layout::tests::recovery_preview_identity_uses_current_capped_projection_not_report_totals',
+            'layout::tests::recovery_preview_shows_only_the_current_recorded_location_or_unknown',
+            'layout::tests::compact_recovery_preview_labels_scan_evidence_without_expanding_the_sample',
+            'layout::tests::recovery_preview_opener_marks_the_open_id_independently_of_selection',
+            'layout::tests::recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation',
+            'win_d2d::tests::compact_recorded_text_pages_fit_actual_preview_body_in_directwrite',
+            'win_d2d::tests::recovery_recorded_reader_local_keyboard_exit_preserves_original_preview_return',
+            'win_d2d::tests::compact_recovery_preview_identity_fits_and_remains_read_only_in_directwrite',
+            'win_d2d::tests::recovery_preview_reveals_card_restores_latest_row_and_retires_scope'
+          )
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { throw "Exact UI selector failed: $name" }
+          }
+          Write-Output 'RECOVERY_RECORDED_READER_EXPECTED_NAMED_CASES=17'
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
