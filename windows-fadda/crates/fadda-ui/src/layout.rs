@@ -10185,7 +10185,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0)
     };
     b.text(
-        "مدة الاحتفاظ بالحجر قبل الحذف التلقائي",
+        "مدة الاحتفاظ المحددة للحجر",
         title_rect,
         13.5,
         TextWeight::SemiBold,
@@ -10196,7 +10196,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         compact_retention,
     );
     b.text(
-        "يُحفظ تلقائياً في settings.json على القرص غير C:",
+        "إعداد محفوظ خارج C: • انتهاء المدة لا يحذف تلقائياً",
         note_rect,
         11.5,
         TextWeight::Regular,
@@ -10985,8 +10985,8 @@ mod tests {
 
     #[test]
     fn settings_retention_compact_warning_keeps_exact_day_actions_and_style() {
-        const TITLE: &str = "مدة الاحتفاظ بالحجر قبل الحذف التلقائي";
-        const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
+        const TITLE: &str = "مدة الاحتفاظ المحددة للحجر";
+        const NOTE: &str = "إعداد محفوظ خارج C: • انتهاء المدة لا يحذف تلقائياً";
         for width in [352.0, 599.0, 600.0, 740.0] {
             let compact = width < 600.0;
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
