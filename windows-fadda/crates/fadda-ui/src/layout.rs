@@ -5513,9 +5513,21 @@ fn build_appmove_confirmation(
         false,
     );
     let half = (w - 38.0) / 2.0;
+    // A recorded choice is not a proof of move eligibility or capacity.
+    let destination_label = if !state.appmove_target_drive.eq_ignore_ascii_case("G") {
+        "وجهة غير مسموحة"
+    } else if !state
+        .drives
+        .iter()
+        .any(|d| d.letter.eq_ignore_ascii_case("G"))
+    {
+        "الوجهة مش ظاهرة"
+    } else {
+        "الوجهة المختارة"
+    };
     for (cell_x, label, drive) in [
         (x + w - 14.0 - half, "القرص الحالي", &app.drive_letter),
-        (x + 14.0, "القرص الوجهة", &state.appmove_target_drive),
+        (x + 14.0, destination_label, &state.appmove_target_drive),
     ] {
         b.text(
             label,
@@ -12493,7 +12505,7 @@ mod tests {
         let pending = build(&state);
         let prompt = run_rect(&pending, "٣. اتأكد من البرنامج والوجهة", true);
         let old_drive = run_rect(&pending, "القرص الحالي", true);
-        let new_drive = run_rect(&pending, "القرص الوجهة", true);
+        let new_drive = run_rect(&pending, "الوجهة المختارة", true);
         let c = run_rect(&pending, "C:", false);
         // Separate LTR drive value in confirmation (not the earlier policy label/pill).
         let g = pending
