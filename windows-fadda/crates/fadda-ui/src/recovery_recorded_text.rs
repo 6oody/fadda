@@ -173,7 +173,12 @@ mod tests {
 
     #[test]
     fn recorded_path_summary_uses_bounded_escaped_original_prefix() {
-        for raw in ["", "relative-text", r"Q:\مجلد\صورة🙂.png", "ع\u{0651}\u{064e}"] {
+        for raw in [
+            "",
+            "relative-text",
+            r"Q:\مجلد\صورة🙂.png",
+            "ع\u{0651}\u{064e}",
+        ] {
             assert_eq!(recorded_path_summary(raw), raw);
         }
         let controls = "rel\u{061c}\u{200e}\u{200f}\u{202e}\u{2069}";
@@ -181,10 +186,7 @@ mod tests {
             recorded_path_summary(controls),
             r"rel\u{61c}\u{200e}\u{200f}\u{202e}\u{2069}"
         );
-        assert_eq!(
-            recorded_path_summary("ع\u{064e}\u{064e}\u{064e}tail"),
-            "ع…"
-        );
+        assert_eq!(recorded_path_summary("ع\u{064e}\u{064e}\u{064e}tail"), "ع…");
         assert_eq!(
             recorded_path_summary(&"x".repeat(RECORDED_TEXT_DISPLAY_UNITS)),
             "x".repeat(RECORDED_TEXT_DISPLAY_UNITS)
@@ -193,10 +195,7 @@ mod tests {
             recorded_path_summary(&"x".repeat(RECORDED_TEXT_DISPLAY_UNITS + 1)),
             format!("{}…", "x".repeat(RECORDED_TEXT_DISPLAY_UNITS))
         );
-        assert_eq!(
-            recorded_path_summary(&"🙂".repeat(40)),
-            "🙂".repeat(40)
-        );
+        assert_eq!(recorded_path_summary(&"🙂".repeat(40)), "🙂".repeat(40));
         assert_eq!(
             recorded_path_summary(&"🙂".repeat(41)),
             format!("{}…", "🙂".repeat(40))
@@ -204,7 +203,10 @@ mod tests {
 
         // A UTF-8 scalar crosses the input cap; the raw summary prefix is
         // still a valid original slice, and a very large input stays bounded.
-        let boundary = format!("{}🙂tail", "x".repeat(RECORDED_PATH_SUMMARY_PREFIX_BYTES - 1));
+        let boundary = format!(
+            "{}🙂tail",
+            "x".repeat(RECORDED_PATH_SUMMARY_PREFIX_BYTES - 1)
+        );
         let large = format!("{}TAIL", "x".repeat(RECORDED_TEXT_BYTE_BUDGET + 17));
         for raw in [boundary, large] {
             let before = raw.clone();
