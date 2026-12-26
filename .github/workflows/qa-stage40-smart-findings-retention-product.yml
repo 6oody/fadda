@@ -1,0 +1,41 @@
+name: QA Stage40 Smart report retained backing product
+on:
+  push:
+    branches: [ 'qa/stage40-smart-findings-retention-product-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-smart-report-compaction:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage40 base and source pins
+        run: |
+          if ((git rev-parse HEAD^) -ne 'bd147951748dd22246f591659916f3aebf7cea45') { throw 'Unexpected Stage40 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_findings_retention_product_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage40-smart-findings-retention-product.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-index/src/smart.rs") -ne '18cb19881a094615681ae65edeb75dfc4bbaf849') { throw 'Unexpected previous source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart.rs") -ne 'eb37a9e6262511352c5669d89f8a790988b0734a') { throw 'Unexpected product candidate source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_findings_retention_product_qa.rs") -ne 'b6cecc22c9f6355577cf63789667bcdc33c967c2') { throw 'Unexpected pure QA source' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before native witness
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-index --all-targets
+      - name: Strict native all-target Clippy before witness
+        run: cargo clippy --locked -p fadda-index --all-targets -- -D warnings
+      - name: Actual product and exact prior full report parity plus actual helper refusal
+        run: cargo test --locked -p fadda-index --release --lib pure_smart_report_product_compaction_exact -- --nocapture --test-threads=1

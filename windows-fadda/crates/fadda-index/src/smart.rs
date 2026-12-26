@@ -614,6 +614,7 @@ impl PersistentIndex {
 
         findings.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         findings.truncate(150);
+        compact_smart_report_rows(&mut findings);
         compact_root_report_rows(&mut root_projection.rows);
 
         DriveInventoryReport {
@@ -644,6 +645,25 @@ fn compact_root_report_rows(rows: &mut Vec<TreeNodeSummary>) {
         .capacity()
         .saturating_sub(rows.len())
         .saturating_mul(std::mem::size_of::<TreeNodeSummary>());
+    if unused_bytes < MIN_UNUSED_BYTES {
+        return;
+    }
+    let mut packed = Vec::new();
+    if packed.try_reserve_exact(rows.len()).is_err() {
+        return;
+    }
+    packed.append(rows);
+    *rows = packed;
+}
+
+/// Keep only substantial retained Smart row backing. This moves existing
+/// findings after the original ranking/cap, with no new review decisions.
+fn compact_smart_report_rows(rows: &mut Vec<SmartFinding>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    let unused_bytes = rows
+        .capacity()
+        .saturating_sub(rows.len())
+        .saturating_mul(std::mem::size_of::<SmartFinding>());
     if unused_bytes < MIN_UNUSED_BYTES {
         return;
     }
@@ -1933,3 +1953,7 @@ mod root_report_compaction_product_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "smart_findings_retention_product_qa.rs"]
+mod smart_findings_retention_product_qa;
