@@ -1,14 +1,32 @@
 //! Local read-only paging of the active Recovery preview's recorded text.
 //! No path authority, filesystem/provider access, or selection dispatch.
 
-#[cfg(any(windows, test))]
-use crate::archive_path_reader::visit_recorded_text_ranges;
 use crate::archive_path_reader::{
-    display_fragment, OpaqueDisplayRange, RECORDED_TEXT_DISPLAY_UNITS,
+    display_fragment, visit_recorded_text_ranges, OpaqueDisplayRange, RECORDED_TEXT_DISPLAY_UNITS,
 };
 
 // Explicit presentation budget, not a Windows path validity/length rule.
 pub(crate) const RECORDED_TEXT_BYTE_BUDGET: usize = 131_072;
+
+// The list and normal preview are single-line summaries, not the full reader.
+// Bound input inspected and output produced independently of the full raw text.
+const RECORDED_PATH_SUMMARY_PREFIX_BYTES: usize = 1024;
+
+pub(crate) fn recorded_path_summary(raw: &str) -> String {
+    let mut prefix_end = raw.len().min(RECORDED_PATH_SUMMARY_PREFIX_BYTES);
+    while !raw.is_char_boundary(prefix_end) {
+        prefix_end -= 1;
+    }
+    let prefix = &raw[..prefix_end];
+    // Stop after one opaque range. The range engine's existing 80-unit
+    // budget and escaping also apply here; no path syntax or identity inference.
+    let visit = visit_recorded_text_ranges(prefix, |_| false);
+    let mut shown = display_fragment(&prefix[..visit.delivered_end]);
+    if visit.delivered_end < raw.len() {
+        shown.push('…');
+    }
+    shown
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryTextCommand {
@@ -152,6 +170,59 @@ impl RecoveryTextBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_path_summary_uses_bounded_escaped_original_prefix() {
+        for raw in [
+            "",
+            "relative-text",
+            r"Q:\مجلد\صورة🙂.png",
+            "ع\u{0651}\u{064e}",
+        ] {
+            assert_eq!(recorded_path_summary(raw), raw);
+        }
+        let controls = "rel\u{061c}\u{200e}\u{200f}\u{202e}\u{2069}";
+        assert_eq!(
+            recorded_path_summary(controls),
+            r"rel\u{61c}\u{200e}\u{200f}\u{202e}\u{2069}"
+        );
+        assert_eq!(recorded_path_summary("ع\u{064e}\u{064e}\u{064e}tail"), "ع…");
+        assert_eq!(
+            recorded_path_summary(&"x".repeat(RECORDED_TEXT_DISPLAY_UNITS)),
+            "x".repeat(RECORDED_TEXT_DISPLAY_UNITS)
+        );
+        assert_eq!(
+            recorded_path_summary(&"x".repeat(RECORDED_TEXT_DISPLAY_UNITS + 1)),
+            format!("{}…", "x".repeat(RECORDED_TEXT_DISPLAY_UNITS))
+        );
+        assert_eq!(recorded_path_summary(&"🙂".repeat(40)), "🙂".repeat(40));
+        assert_eq!(
+            recorded_path_summary(&"🙂".repeat(41)),
+            format!("{}…", "🙂".repeat(40))
+        );
+
+        // A UTF-8 scalar crosses the input cap; the raw summary prefix is
+        // still a valid original slice, and a very large input stays bounded.
+        let boundary = format!(
+            "{}🙂tail",
+            "x".repeat(RECORDED_PATH_SUMMARY_PREFIX_BYTES - 1)
+        );
+        let large = format!("{}TAIL", "x".repeat(RECORDED_TEXT_BYTE_BUDGET + 17));
+        for raw in [boundary, large] {
+            let before = raw.clone();
+            assert_eq!(
+                recorded_path_summary(&raw),
+                format!("{}…", "x".repeat(RECORDED_TEXT_DISPLAY_UNITS))
+            );
+            assert_eq!(raw, before);
+        }
+        let dense = "\u{064e}".repeat(RECORDED_PATH_SUMMARY_PREFIX_BYTES * 4);
+        let shown = recorded_path_summary(&dense);
+        assert!(shown.starts_with(r"\u{64e}"));
+        assert!(shown.ends_with('…'));
+        assert!(!shown.contains('\u{064e}'));
+        assert!(shown.encode_utf16().count() <= RECORDED_TEXT_DISPLAY_UNITS + 1);
+    }
 
     #[test]
     fn recorded_text_binding_rejects_old_page_revisions_and_changed_exact_raw() {
