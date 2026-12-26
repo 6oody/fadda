@@ -6501,10 +6501,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             };
             let visibility_lines = state.displayed_archive_list_visibility_lines();
             let visibility_count = visibility_lines.iter().flatten().count();
+            let label_warning = state.displayed_archive_label_warning();
+            let footer_count = visibility_count + usize::from(label_warning.is_some());
             let caveat_row_h = if w < 480.0 { 48.0 } else { 36.0 };
             let rows_bottom = heading_h + count as f32 * row_h;
-            let caveat_h = if visibility_count > 0 {
-                visibility_count as f32 * caveat_row_h + 12.0
+            let caveat_h = if footer_count > 0 {
+                footer_count as f32 * caveat_row_h + 12.0
             } else {
                 0.0
             };
@@ -6713,7 +6715,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     ry += row_h;
                 }
             }
-            if visibility_count > 0 {
+            if footer_count > 0 {
                 // Appended after all list rows; existing receipt, paths,
                 // Restore buttons and their first-page geometry are unchanged.
                 b.hairline(card.x + 16.0, card.right() - 16.0, card.y + rows_bottom);
@@ -6731,6 +6733,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                             TextWeight::Regular
                         },
                         if index == 0 { p.ink } else { p.muted },
+                        true,
+                        TextAlign::Right,
+                        VAlign::Top,
+                        true,
+                    );
+                }
+                if let Some(note) = label_warning {
+                    b.text(
+                        note,
+                        right_line(
+                            rows_bottom + 6.0 + visibility_count as f32 * caveat_row_h,
+                            caveat_row_h,
+                        ),
+                        12.0,
+                        TextWeight::Regular,
+                        p.muted,
                         true,
                         TextAlign::Right,
                         VAlign::Top,

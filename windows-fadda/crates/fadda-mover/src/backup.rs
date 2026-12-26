@@ -76,11 +76,30 @@ impl BackupListObservation {
     }
 }
 
+/// Aggregate encoding observation of accepted header labels in one list pass.
+/// Not a per-row identity, header authenticity, or restore capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupHeaderLabelObservation {
+    accepted_rows: usize,
+    replacement_display_rows: usize,
+}
+
+impl BackupHeaderLabelObservation {
+    pub fn accepted_rows(self) -> usize {
+        self.accepted_rows
+    }
+
+    pub fn replacement_display_rows(self) -> usize {
+        self.replacement_display_rows
+    }
+}
+
 /// Same rows and the observation from their existing listing pass.
 #[derive(Debug, Clone)]
 pub struct BackupListReport {
     rows: Vec<BackupArchiveSummary>,
     observation: BackupListObservation,
+    label_observation: Option<BackupHeaderLabelObservation>,
 }
 
 impl BackupListReport {
@@ -88,11 +107,22 @@ impl BackupListReport {
         Self {
             rows,
             observation: BackupListObservation::UnknownLegacy,
+            label_observation: None,
         }
     }
 
     pub fn into_parts(self) -> (Vec<BackupArchiveSummary>, BackupListObservation) {
         (self.rows, self.observation)
+    }
+
+    pub fn into_parts_with_label_observation(
+        self,
+    ) -> (
+        Vec<BackupArchiveSummary>,
+        BackupListObservation,
+        Option<BackupHeaderLabelObservation>,
+    ) {
+        (self.rows, self.observation, self.label_observation)
     }
 }
 
@@ -328,10 +358,16 @@ impl HeaderRejection {
     }
 }
 
+#[derive(Debug)]
+struct ObservedBackupHeader {
+    summary: BackupArchiveSummary,
+    replacement_display: bool,
+}
+
 enum BackupListEntry {
     Nonmatching,
     IteratorError,
-    Header(Result<BackupArchiveSummary, HeaderRejection>),
+    Header(Result<ObservedBackupHeader, HeaderRejection>),
 }
 
 fn collect_backup_list(
@@ -339,6 +375,7 @@ fn collect_backup_list(
     entries: impl IntoIterator<Item = BackupListEntry>,
 ) -> BackupListReport {
     let mut rows = Vec::new();
+    let mut replacement_display_rows = 0;
     let mut nonmatching_entries = 0u64;
     let mut iterator_errors = 0u64;
     let mut unread_headers = 0u64;
@@ -352,7 +389,10 @@ fn collect_backup_list(
             BackupListEntry::IteratorError => {
                 iterator_errors = iterator_errors.saturating_add(1);
             }
-            BackupListEntry::Header(Ok(summary)) => rows.push(summary),
+            BackupListEntry::Header(Ok(header)) => {
+                replacement_display_rows += usize::from(header.replacement_display);
+                rows.push(header.summary);
+            }
             BackupListEntry::Header(Err(error)) => {
                 let count = match error.kind {
                     HeaderRejectionKind::Unread => &mut unread_headers,
@@ -377,6 +417,10 @@ fn collect_backup_list(
             unsupported_versions,
             rejected_headers,
         },
+        label_observation: Some(BackupHeaderLabelObservation {
+            accepted_rows,
+            replacement_display_rows,
+        }),
     }
 }
 
@@ -391,6 +435,7 @@ pub fn list_backups_observed(storage: &StorageRoot) -> BackupListReport {
                 directory,
                 kind: error.kind(),
             },
+            label_observation: None,
         },
         Ok(rd) => collect_backup_list(
             directory,
@@ -414,12 +459,14 @@ pub fn list_backups_observed(storage: &StorageRoot) -> BackupListReport {
 
 /// Reads only the header of a `.faddabak` file without scanning payload bytes.
 pub fn inspect_backup_archive(archive_path: &Path) -> Result<BackupArchiveSummary, String> {
-    inspect_backup_archive_observed(archive_path).map_err(|failure| failure.message)
+    inspect_backup_archive_observed(archive_path)
+        .map(|header| header.summary)
+        .map_err(|failure| failure.message)
 }
 
 fn inspect_backup_archive_observed(
     archive_path: &Path,
-) -> Result<BackupArchiveSummary, HeaderRejection> {
+) -> Result<ObservedBackupHeader, HeaderRejection> {
     let meta = fs::metadata(archive_path)
         .map_err(|e| HeaderRejection::unread(format!("تعذّر قراءة ملف النسخة: {e}")))?;
     let mut f = File::open(archive_path)
@@ -433,7 +480,7 @@ fn read_backup_header(
     f: &mut impl Read,
     archive_path: &Path,
     archive_bytes: u64,
-) -> Result<BackupArchiveSummary, HeaderRejection> {
+) -> Result<ObservedBackupHeader, HeaderRejection> {
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic)
         .map_err(|_| HeaderRejection::unread("ملف النسخة الاحتياطية غير مكتمل"))?;
@@ -461,14 +508,21 @@ fn read_backup_header(
     let mut label_buf = vec![0u8; label_len];
     f.read_exact(&mut label_buf)
         .map_err(|_| HeaderRejection::unread("تعذّر قراءة اسم النسخة"))?;
-    let label = String::from_utf8_lossy(&label_buf).into_owned();
+    let label = String::from_utf8_lossy(&label_buf);
+    // The existing conversion borrows valid UTF-8 (including literal U+FFFD)
+    // and owns a replacement display only for invalid UTF-8.
+    let replacement_display = matches!(&label, std::borrow::Cow::Owned(_));
+    let label = label.into_owned();
     let entry_count = read_u64(f).map_err(HeaderRejection::unread)?;
-    Ok(BackupArchiveSummary {
-        archive_path: archive_path.to_path_buf(),
-        label,
-        created_unix,
-        entry_count,
-        archive_bytes,
+    Ok(ObservedBackupHeader {
+        summary: BackupArchiveSummary {
+            archive_path: archive_path.to_path_buf(),
+            label,
+            created_unix,
+            entry_count,
+            archive_bytes,
+        },
+        replacement_display,
     })
 }
 
@@ -1375,7 +1429,9 @@ mod tests {
         let mut trailing = exact.clone();
         trailing.extend(b"unread synthetic payload");
         let mut reader = io::Cursor::new(trailing.as_slice());
-        let row = read_backup_header(&mut reader, path, 777).unwrap();
+        let observed = read_backup_header(&mut reader, path, 777).unwrap();
+        assert!(observed.replacement_display);
+        let row = observed.summary;
         assert_eq!(reader.position(), exact.len() as u64);
         assert_eq!(
             row.label,
@@ -1385,7 +1441,9 @@ mod tests {
             (row.created_unix, row.entry_count, row.archive_bytes),
             (12, 3, 777)
         );
-        assert_eq!(parse(&header(BACKUP_VERSION, 0, &[])).unwrap().label, "");
+        let empty = parse(&header(BACKUP_VERSION, 0, &[])).unwrap();
+        assert_eq!(empty.summary.label, "");
+        assert!(!empty.replacement_display);
 
         let short = parse(b"x").unwrap_err();
         assert_eq!(short.kind, HeaderRejectionKind::Unread);
@@ -1420,14 +1478,86 @@ mod tests {
     }
 
     #[test]
+    fn archive_header_label_observation_distinguishes_replacements_from_literal_unicode() {
+        let header = |label: &[u8], include_count: bool| {
+            let mut bytes = BACKUP_MAGIC.to_vec();
+            bytes.extend(BACKUP_VERSION.to_le_bytes());
+            bytes.extend(12u64.to_le_bytes());
+            bytes.extend((label.len() as u32).to_le_bytes());
+            bytes.extend(label);
+            if include_count {
+                bytes.extend(3u64.to_le_bytes());
+            }
+            bytes
+        };
+        let parse = |name: &str, label: &[u8], complete: bool| {
+            let bytes = header(label, complete);
+            let mut reader = io::Cursor::new(bytes.as_slice());
+            let parsed = read_backup_header(&mut reader, Path::new(name), 777);
+            if complete {
+                assert_eq!(reader.position(), bytes.len() as u64);
+            }
+            parsed
+        };
+        let invalid = parse("first-tie", &[0xff, b'a'], true).unwrap();
+        let literal = parse("second-tie", "�a".as_bytes(), true).unwrap();
+        assert_eq!(invalid.summary.label, literal.summary.label);
+        assert!(invalid.replacement_display);
+        assert!(!literal.replacement_display);
+
+        let mut entries = vec![
+            BackupListEntry::Header(Ok(invalid)),
+            BackupListEntry::Header(Ok(literal)),
+            BackupListEntry::Header(parse("unread", &[0xff], false)),
+        ];
+        for (name, label) in [("arabic", "نسخة"), ("emoji", "😀"), ("empty", "")] {
+            let row = parse(name, label.as_bytes(), true).unwrap();
+            assert_eq!(row.summary.label, label);
+            assert!(!row.replacement_display);
+            entries.push(BackupListEntry::Header(Ok(row)));
+        }
+        let directory = PathBuf::from("synthetic-search");
+        let (rows, observation, labels) =
+            collect_backup_list(directory.clone(), entries).into_parts_with_label_observation();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].archive_path, Path::new("first-tie"));
+        assert_eq!(rows[1].archive_path, Path::new("second-tie"));
+        let labels = labels.unwrap();
+        assert_eq!(labels.accepted_rows(), 5);
+        assert_eq!(labels.replacement_display_rows(), 1);
+        assert!(matches!(
+            observation,
+            BackupListObservation::Enumerated {
+                accepted_rows: 5,
+                unread_headers: 1,
+                ..
+            }
+        ));
+        let (legacy_rows, legacy_observation, legacy_labels) =
+            BackupListReport::legacy(rows).into_parts_with_label_observation();
+        assert_eq!(legacy_rows.len(), 5);
+        assert_eq!(legacy_observation, BackupListObservation::UnknownLegacy);
+        assert!(legacy_labels.is_none());
+
+        let (_, _, empty_labels) =
+            collect_backup_list(directory, []).into_parts_with_label_observation();
+        let empty_labels = empty_labels.unwrap();
+        assert_eq!(empty_labels.accepted_rows(), 0);
+        assert_eq!(empty_labels.replacement_display_rows(), 0);
+    }
+
+    #[test]
     fn archive_list_observation_keeps_sort_ties_rows_and_skip_categories_independent() {
         let dir = PathBuf::from("synthetic-search");
-        let row = |name: &str, created_unix| BackupArchiveSummary {
-            archive_path: PathBuf::from(name),
-            label: name.into(),
-            created_unix,
-            entry_count: 1,
-            archive_bytes: 2,
+        let row = |name: &str, created_unix| ObservedBackupHeader {
+            summary: BackupArchiveSummary {
+                archive_path: PathBuf::from(name),
+                label: name.into(),
+                created_unix,
+                entry_count: 1,
+                archive_bytes: 2,
+            },
+            replacement_display: false,
         };
         let failure =
             |kind| BackupListEntry::Header(Err(HeaderRejection::new(kind, "synthetic message")));

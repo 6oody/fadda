@@ -1332,6 +1332,7 @@ impl WindowHost {
                 archive_stop_evidence,
                 archive_preleaf_stop_evidence,
                 archive_list_observation,
+                archive_label_observation,
                 analyze_ready_at,
             ) = match self.evt_rx.try_recv() {
                 Ok(DesktopWorkerMessage::InventoryReturned(notice)) => {
@@ -1350,6 +1351,7 @@ impl WindowHost {
                     archive_stop_evidence,
                     None,
                     None,
+                    None,
                     analyze_ready_at,
                 ),
                 Ok(DesktopWorkerMessage::ArchiveListEvent {
@@ -1364,6 +1366,7 @@ impl WindowHost {
                     None,
                     Some(observation),
                     None,
+                    None,
                 ),
                 Ok(DesktopWorkerMessage::ArchivePreLeafListEvent {
                     event,
@@ -1377,6 +1380,23 @@ impl WindowHost {
                     archive_stop_evidence,
                     Some(evidence),
                     Some(observation),
+                    None,
+                    None,
+                ),
+                Ok(DesktopWorkerMessage::ArchiveLabelListEvent {
+                    event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    archive_preleaf_stop_evidence,
+                    observation,
+                    label_observation,
+                }) => (
+                    *event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    archive_preleaf_stop_evidence,
+                    Some(observation),
+                    Some(label_observation),
                     None,
                 ),
                 Err(err) => break err,
@@ -1417,12 +1437,13 @@ impl WindowHost {
             {
                 self.keyboard_focus = None;
             }
-            self.state.apply_event_with_archive_preleaf_observation(
+            self.state.apply_event_with_archive_label_observation(
                 ev,
                 archive_written_prefix,
                 archive_stop_evidence,
                 archive_preleaf_stop_evidence,
                 archive_list_observation,
+                archive_label_observation,
             );
             if let Some((id, eligible)) = timing_event {
                 if let Some(timing) = self.review_timing.as_mut().filter(|t| t.scan_id == id) {
@@ -11038,6 +11059,107 @@ mod tests {
             Some("رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.")
         );
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_archive_label_warning_follows_all_notes_without_moving_restore_hit() {
+        use crate::state::archive_test_drive;
+        use fadda_mover::{BackupArchiveSummary, BackupListObservation};
+
+        let _com = init_com();
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        state.confirm_archive_destination("H");
+        let directory = PathBuf::from(r"G:\ReceiverFixture\backups");
+        let row = BackupArchiveSummary {
+            archive_path: directory.join("existing.faddabak"),
+            label: "�a".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 128,
+        };
+        let observation = BackupListObservation::Enumerated {
+            directory,
+            accepted_rows: 1,
+            nonmatching_entries: 2,
+            iterator_errors: 1,
+            unread_headers: 1,
+            unsupported_versions: 1,
+            rejected_headers: 1,
+        };
+        let reply = || WorkerEvent::TransferHubLoaded {
+            backups: vec![row.clone()],
+            keys: vec![],
+        };
+        state.apply_event_with_archive_list_observation(
+            reply(),
+            None,
+            None,
+            Some(observation.clone()),
+        );
+        let restore = UiAction::RestoreBackup(row.archive_path.clone(), "H".into());
+        let old = build_scene(&state, 820.0, 600.0, None, None);
+        let old_rect = old
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
+        let old_notes = state.displayed_archive_list_visibility_lines();
+        assert_eq!(old_notes.iter().flatten().count(), 6);
+
+        state.apply_fabricated_archive_label_list_for_test(
+            reply(),
+            Some(observation),
+            Some((1, 1)),
+        );
+        let warning = state.displayed_archive_label_warning().unwrap();
+        assert_eq!(state.displayed_archive_list_visibility_lines(), old_notes);
+        let current = build_scene(&state, 820.0, 600.0, None, None);
+        let restore_rect = current
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
+        assert_eq!(restore_rect, old_rect);
+        assert_eq!(
+            current.hit_test(restore_rect.x + 4.0, restore_rect.y + 4.0),
+            Some(&restore)
+        );
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                state.set_current_scroll(0.0);
+                let top = build_scene(&state, w, h, None, None);
+                let text_rect = |wanted: &str| {
+                    top.cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == wanted => Some(*rect),
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                let warning_rect = text_rect(&warning);
+                for note in old_notes.into_iter().flatten() {
+                    assert!(warning_rect.y >= text_rect(note).bottom());
+                }
+                state.set_current_scroll((warning_rect.y - 12.0).clamp(0.0, top.max_scroll));
+                let shown = build_scene(&state, w, h, None, None);
+                assert_ordered_text_fits(
+                    &shown,
+                    "aggregate header-label warning",
+                    &[(warning.as_str(), true)],
+                    true,
+                );
+            }
+        }
     }
 
     #[test]

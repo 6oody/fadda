@@ -32,7 +32,8 @@ pub use backup::{
     restore_backup_archive_with_write_prefix, ArchiveRestoreError,
     ArchiveRestorePreLeafStopEvidence, ArchiveRestorePreLeafStopPhase, ArchiveRestoreStopEvidence,
     ArchiveRestoreStopPhase, ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix,
-    BackupArchiveSummary, BackupListObservation, BackupListReport, BackupOutcome,
+    BackupArchiveSummary, BackupHeaderLabelObservation, BackupListObservation, BackupListReport,
+    BackupOutcome,
 };
 pub use folders::{discover_personal_folders, move_personal_folder, PersonalFolderInfo};
 pub use keys::{
