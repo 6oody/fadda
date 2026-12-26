@@ -10947,9 +10947,13 @@ mod tests {
                 .cmds
                 .iter()
                 .find_map(|cmd| match cmd {
-                    DrawCmd::Text { text, rect, rtl: true, wrap, .. } if text == label => {
-                        Some((*rect, *wrap))
-                    }
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        wrap,
+                        ..
+                    } if text == label => Some((*rect, *wrap)),
                     _ => None,
                 })
                 .unwrap();
@@ -10957,10 +10961,15 @@ mod tests {
                 .cmds
                 .iter()
                 .find_map(|cmd| match cmd {
-                    DrawCmd::Text { text, rect, rtl: false, wrap: scope_wrap, .. }
-                        if text == scope
-                            && *scope_wrap == wrap
-                            && (rect.y - label_rect.bottom() - 1.0).abs() < 0.01 =>
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: false,
+                        wrap: scope_wrap,
+                        ..
+                    } if text == scope
+                        && *scope_wrap == wrap
+                        && (rect.y - label_rect.bottom() - 1.0).abs() < 0.01 =>
                     {
                         Some(*rect)
                     }
@@ -10985,13 +10994,17 @@ mod tests {
                         let selected = state.selected_undelete_ids.clone();
                         let (activity, label, scope) = if saving {
                             (
-                                UndeleteActivity::Save { destination: SUBMITTED.into() },
+                                UndeleteActivity::Save {
+                                    destination: SUBMITTED.into(),
+                                },
                                 SAVE,
                                 SUBMITTED,
                             )
                         } else {
                             (
-                                UndeleteActivity::Scan { source_drive: "C".into() },
+                                UndeleteActivity::Scan {
+                                    source_drive: "C".into(),
+                                },
                                 SCAN,
                                 "C:",
                             )
