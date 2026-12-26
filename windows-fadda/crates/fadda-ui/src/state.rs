@@ -1554,6 +1554,25 @@ pub struct AppState {
     pub anim_tick: u32,
 }
 
+/// Retain only needed backing for the already accepted, filtered tree rows.
+/// Move existing rows after a fallible reservation; leave them unchanged on refusal.
+fn compact_accepted_tree_rows(rows: &mut Vec<TreeNodeSummary>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    let unused_bytes = rows
+        .capacity()
+        .saturating_sub(rows.len())
+        .saturating_mul(std::mem::size_of::<TreeNodeSummary>());
+    if unused_bytes < MIN_UNUSED_BYTES {
+        return;
+    }
+    let mut packed = Vec::new();
+    if packed.try_reserve_exact(rows.len()).is_err() {
+        return;
+    }
+    packed.append(rows);
+    *rows = packed;
+}
+
 impl AppState {
     pub fn new(
         storage_root_display: String,
@@ -2948,6 +2967,7 @@ impl AppState {
                         .into_iter()
                         .filter(|row| row.is_dir || !unknown)
                         .collect();
+                    compact_accepted_tree_rows(&mut self.tree_nodes);
                     self.tree_tracked_count = if unknown {
                         None
                     } else {
@@ -7641,5 +7661,131 @@ mod tests {
         );
         assert!(st.selected_undelete_ids.contains("synthetic-selection"));
         assert!(!st.undelete_busy());
+    }
+
+    #[test]
+    fn accepted_tree_rows_compact_only_large_backing_exact() {
+        use fadda_core::FileCandidateCoverage;
+        let unit = std::mem::size_of::<TreeNodeSummary>();
+        let floor = 1_048_576;
+        let owners = |rows: &[TreeNodeSummary]| {
+            rows.iter()
+                .map(|r| {
+                    [
+                        r.name.as_ptr() as usize,
+                        r.name.capacity(),
+                        r.full_path.as_os_str().as_encoded_bytes().as_ptr() as usize,
+                        r.full_path.capacity(),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut passed = 0;
+        for (capacity, len, known, all_files, pack) in [
+            (32usize, 19usize, true, false, false),
+            (4096, 150, true, false, false),
+            (131_072, 150, true, false, true),
+            (131_072, 150, false, false, true),
+            (131_072, 150, false, true, true),
+        ] {
+            let mut state = AppState::new("fabricated".into(), false, false, false);
+            state.cleaner_drive = "G".into();
+            state.inventory = Some(DriveInventoryReport {
+                drive_letter: "G".into(),
+                file_candidate_coverage: if known {
+                    FileCandidateCoverage::RecordedBounded { retained: 150 }
+                } else {
+                    FileCandidateCoverage::RequiresFullAnalysis
+                },
+                ..Default::default()
+            });
+            state.tree_stack.push((10, "fabricated-parent".into()));
+            state.selected_smart_ids.insert("inert-selection".into());
+            let stack = state.tree_stack.clone();
+            let selection = state.selected_smart_ids.clone();
+            let WorkerCmd::TreeChildren { request_id, .. } = state.request_tree_children(10) else {
+                unreachable!()
+            };
+            let mut rows = Vec::with_capacity(capacity);
+            for i in 0..len {
+                let is_dir = !all_files && i.is_multiple_of(2);
+                rows.push(TreeNodeSummary {
+                    frn: if is_dir { 10 + i as u64 } else { 0 },
+                    parent_frn: 10,
+                    name: format!("fabricated-{i}"),
+                    full_path: PathBuf::from(format!("fabricated-مسار-{i}")),
+                    size_bytes: i as u64 + 1,
+                    pct_of_drive: if i.is_multiple_of(3) {
+                        None
+                    } else {
+                        Some(i as f32)
+                    },
+                    file_count: 1,
+                    is_dir,
+                    mtime_secs: i as u64,
+                });
+            }
+            let cap = rows.capacity();
+            let ptr = rows.as_ptr();
+            let expected: Vec<_> = rows.iter().filter(|r| r.is_dir || known).cloned().collect();
+            let expected_owners: Vec<_> = rows
+                .iter()
+                .filter(|r| r.is_dir || known)
+                .map(|r| {
+                    [
+                        r.name.as_ptr() as usize,
+                        r.name.capacity(),
+                        r.full_path.as_os_str().as_encoded_bytes().as_ptr() as usize,
+                        r.full_path.capacity(),
+                    ]
+                })
+                .collect();
+            assert_eq!((cap - expected.len()) * unit >= floor, pack);
+            state.apply_event(WorkerEvent::TreeChildrenLoaded {
+                request_id,
+                projection: TreeChildrenProjection {
+                    rows,
+                    tracked_count: Some(len),
+                },
+            });
+            assert_eq!(state.tree_nodes, expected);
+            for (a, b) in state.tree_nodes.iter().zip(&expected) {
+                assert_eq!(a.full_path.as_os_str(), b.full_path.as_os_str());
+                assert_eq!(
+                    a.pct_of_drive.map(f32::to_bits),
+                    b.pct_of_drive.map(f32::to_bits)
+                );
+            }
+            assert_eq!(owners(&state.tree_nodes), expected_owners);
+            assert_eq!(state.tree_tracked_count, known.then_some(len));
+            assert!(!state.tree_loading);
+            assert_eq!(state.tree_stack, stack);
+            assert_eq!(state.selected_smart_ids, selection);
+            if pack {
+                assert!(state.tree_nodes.capacity() < cap);
+                assert_ne!(state.tree_nodes.as_ptr(), ptr);
+            } else {
+                assert_eq!(state.tree_nodes.capacity(), cap);
+                assert_eq!(state.tree_nodes.as_ptr(), ptr);
+            }
+            let accepted_cap = state.tree_nodes.capacity();
+            let accepted_ptr = state.tree_nodes.as_ptr();
+            state.apply_event(WorkerEvent::TreeChildrenLoaded {
+                request_id,
+                projection: TreeChildrenProjection {
+                    rows: Vec::new(),
+                    tracked_count: Some(0),
+                },
+            });
+            assert_eq!(state.tree_nodes, expected);
+            assert_eq!(state.tree_nodes.capacity(), accepted_cap);
+            assert_eq!(state.tree_nodes.as_ptr(), accepted_ptr);
+            assert_eq!(owners(&state.tree_nodes), expected_owners);
+            assert_eq!(state.tree_tracked_count, known.then_some(len));
+            assert!(!state.tree_loading);
+            passed += 1;
+        }
+        assert_eq!(passed, 5);
+        println!("TREE_RETAINED_PRODUCT_GATE cases={passed}/5 exact_filter_order_coverage=true moved_owners=true stale_ignored=true no_worker=true");
     }
 }

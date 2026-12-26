@@ -1609,6 +1609,23 @@ impl WindowHost {
         self.state.note_undelete_enqueue(activity, accepted);
     }
 
+    // A remembered action from a different view must not open a hidden
+    // Cleaner preview or reach a current selection's mutation request.
+    // This is route admission only; existing correct-route guards remain.
+    fn cleaner_request_route_current(
+        tab: ActiveTab,
+        subtab: CleanerSubTab,
+        action: &UiAction,
+    ) -> bool {
+        let required = match action {
+            UiAction::RequestConfirmClean | UiAction::ConfirmClean => CleanerSubTab::Safe,
+            UiAction::QuarantineSelectedSmart => CleanerSubTab::Smart,
+            UiAction::QuarantineTreePath(_) => CleanerSubTab::Tree,
+            _ => return true,
+        };
+        tab == ActiveTab::Cleaner && subtab == required
+    }
+
     fn handle_action(&mut self, action: UiAction) {
         // Deny new Cleaner mutation requests while the accepted Recovery
         // request is pending, even if a stale action does not match the route.
@@ -1622,6 +1639,10 @@ impl WindowHost {
                     | UiAction::QuarantineSelectedSmart
                     | UiAction::QuarantineTreePath(_)
             )
+        {
+            return;
+        }
+        if !Self::cleaner_request_route_current(self.state.tab, self.state.cleaner_subtab, &action)
         {
             return;
         }
@@ -3784,6 +3805,220 @@ unsafe fn render_scene_to_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleaner_request_route_matrix_keeps_only_four_current_route_actions() {
+        let cases = [
+            (UiAction::RequestConfirmClean, CleanerSubTab::Safe),
+            (UiAction::ConfirmClean, CleanerSubTab::Safe),
+            (UiAction::QuarantineSelectedSmart, CleanerSubTab::Smart),
+            (
+                UiAction::QuarantineTreePath(PathBuf::from("synthetic-row")),
+                CleanerSubTab::Tree,
+            ),
+        ];
+        let unaffected = [
+            UiAction::RunUndo,
+            UiAction::CancelConfirmClean,
+            UiAction::ToggleSafeItem(0),
+            UiAction::ToggleSmartSelectAll,
+            UiAction::DrillTreeNode(1, "synthetic".into()),
+            UiAction::TreeGoUp,
+            UiAction::SwitchTab(ActiveTab::Home),
+            UiAction::RunAnalyze,
+        ];
+        let mut current = 0;
+        let mut stale = 0;
+        let mut other = 0;
+        for tab in ActiveTab::ALL {
+            for subtab in CleanerSubTab::ALL {
+                for (action, required) in &cases {
+                    let expected = tab == ActiveTab::Cleaner && subtab == *required;
+                    assert_eq!(
+                        WindowHost::cleaner_request_route_current(tab, subtab, action),
+                        expected
+                    );
+                    if expected {
+                        current += 1;
+                    } else {
+                        stale += 1;
+                    }
+                }
+                for action in &unaffected {
+                    assert!(WindowHost::cleaner_request_route_current(
+                        tab, subtab, action
+                    ));
+                    other += 1;
+                }
+            }
+        }
+        assert_eq!((current, stale, other), (4, 108, 224));
+        println!(
+            "CLEANER_ROUTE_MATRIX current={current}/4 stale={stale}/108 unaffected={other}/224"
+        );
+    }
+
+    #[test]
+    fn native_wrong_route_cleaner_requests_preserve_state_and_empty_inbox() {
+        use fadda_core::{
+            AnalyzedItem, DriveInventoryReport, FileCandidateCoverage, SmartFileCategory,
+            SmartFinding, TreeNodeSummary, VerdictTier,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let safe = PathBuf::from("synthetic-safe-review");
+        let tree = PathBuf::from("synthetic-tree-row");
+        assert!(fadda_core::tree_path_offers_manual_quarantine(&tree));
+        let actions = [
+            (UiAction::RequestConfirmClean, CleanerSubTab::Safe),
+            (UiAction::ConfirmClean, CleanerSubTab::Safe),
+            (UiAction::QuarantineSelectedSmart, CleanerSubTab::Smart),
+            (
+                UiAction::QuarantineTreePath(tree.clone()),
+                CleanerSubTab::Tree,
+            ),
+        ];
+        let mut refused = 0usize;
+        for tab in ActiveTab::ALL {
+            for subtab in CleanerSubTab::ALL {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::new("synthetic".into(), false, false, false);
+                state.tab = tab;
+                state.cleaner_subtab = subtab;
+                state.cleaner_drive = "G".into();
+                state.cleaner_busy = false;
+                state.completed_clean_scan = Some(73);
+                state.analyzed_items = vec![AnalyzedItem {
+                    path: safe.clone(),
+                    size_bytes: 8192,
+                    file_count: 1,
+                    tier: VerdictTier::Safe,
+                    rule_id: None,
+                    owner_app: None,
+                    reason_ar: "synthetic".into(),
+                    reason_en: "synthetic".into(),
+                    ai: None,
+                    netref: Default::default(),
+                    selected: false,
+                }];
+                state.selected_safe_paths.insert(safe.clone());
+                let smart = SmartFinding {
+                    id: "eligible-review".into(),
+                    path: PathBuf::from("synthetic-smart-review"),
+                    name: "synthetic-smart-review".into(),
+                    size_bytes: 2 * 1024 * 1024,
+                    file_count: 1,
+                    age_days: 1,
+                    category: SmartFileCategory::OldInstaller,
+                    reason_ar: "مراجعة".into(),
+                    is_dir: false,
+                    review_origin: fadda_core::SmartReviewOrigin::Unavailable,
+                    selected: false,
+                };
+                assert!(smart.offers_manual_quarantine());
+                state.selected_smart_ids.insert(smart.id.clone());
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    total_files: 1,
+                    total_dirs: 1,
+                    total_bytes: 4 * 1024 * 1024,
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![smart],
+                    ..Default::default()
+                });
+                state.tree_nodes = vec![TreeNodeSummary {
+                    frn: 10,
+                    parent_frn: 5,
+                    name: "synthetic-folder".into(),
+                    full_path: tree.clone(),
+                    size_bytes: 8192,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir: true,
+                    mtime_secs: 0,
+                }];
+                assert!(!state.pending_recovery_request());
+                let mut host = synthetic_host(state, cmd_tx, evt_rx);
+
+                for (action, required) in &actions {
+                    if tab == ActiveTab::Cleaner && subtab == *required {
+                        // The pure matrix covers current routes; never invoke a
+                        // current mutation request, even on this inert channel.
+                        continue;
+                    }
+                    host.state.pending_clean = None;
+                    if *action == UiAction::ConfirmClean {
+                        // Deliberately leave a formerly valid review snapshot
+                        // behind in this stale direct-action fixture. Normal
+                        // navigation already cancels the current preview.
+                        host.state.tab = ActiveTab::Cleaner;
+                        host.state.cleaner_subtab = CleanerSubTab::Safe;
+                        host.state.begin_safe_preview();
+                        assert!(host.state.pending_clean.is_some());
+                        host.state.tab = tab;
+                        host.state.cleaner_subtab = subtab;
+                    }
+                    host.keyboard_focus = Some(UiAction::RunAnalyze);
+                    host.last_scene = Some(host.cleaner_keyboard_scene());
+                    let pending = host.state.pending_clean.clone();
+                    let safe_selection = host.state.selected_safe_paths.clone();
+                    let smart_selection = host.state.selected_smart_ids.clone();
+                    let rows = host.state.tree_nodes.clone();
+                    let findings = host
+                        .state
+                        .inventory
+                        .as_ref()
+                        .unwrap()
+                        .smart_findings
+                        .clone();
+                    let status = host.state.cleaner_status.clone();
+                    let focus = host.keyboard_focus.clone();
+                    let scroll = host.state.current_scroll();
+                    let invalidations = host.invalidation_requests.get();
+                    let scene_counts = host
+                        .last_scene
+                        .as_ref()
+                        .map(|scene| (scene.cmds.len(), scene.hits.len()));
+
+                    host.handle_action(action.clone());
+                    assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                    assert!(!host.state.cleaner_busy);
+                    assert_eq!(host.state.tab, tab);
+                    assert_eq!(host.state.cleaner_subtab, subtab);
+                    assert_eq!(host.state.completed_clean_scan, Some(73));
+                    assert_eq!(host.state.cleaner_drive, "G");
+                    assert_eq!(host.state.pending_clean, pending);
+                    assert_eq!(host.state.selected_safe_paths, safe_selection);
+                    assert_eq!(host.state.selected_smart_ids, smart_selection);
+                    assert_eq!(host.state.tree_nodes, rows);
+                    assert_eq!(
+                        host.state.inventory.as_ref().unwrap().smart_findings,
+                        findings
+                    );
+                    assert_eq!(host.state.analyzed_items.len(), 1);
+                    assert_eq!(host.state.analyzed_items[0].path, safe);
+                    assert_eq!(host.state.cleaner_status, status);
+                    assert_eq!(host.keyboard_focus, focus);
+                    assert_eq!(host.state.current_scroll(), scroll);
+                    assert_eq!(host.invalidation_requests.get(), invalidations);
+                    assert_eq!(
+                        host.last_scene
+                            .as_ref()
+                            .map(|scene| (scene.cmds.len(), scene.hits.len())),
+                        scene_counts
+                    );
+                    assert!(!host.state.pending_recovery_request());
+                    refused += 1;
+                }
+            }
+        }
+        assert_eq!(refused, 108);
+        println!(
+            "CLEANER_WRONG_ROUTE_GATE refused={refused}/108 worker_messages=0 exact_selection_focus=true no_worker"
+        );
+    }
 
     #[test]
     fn warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine() {
