@@ -10174,7 +10174,10 @@ mod tests {
                     .join("Documents");
                 let target_text = target.to_string_lossy();
                 assert_eq!(state.rescue_copy_target(&state.offline_profiles[0]), None);
-                assert_eq!(state.rescue_copy_target(&state.offline_profiles[1]), Some("G"));
+                assert_eq!(
+                    state.rescue_copy_target(&state.offline_profiles[1]),
+                    Some("G")
+                );
                 for (width, inner, row_h) in [
                     (640.0, 352.0, 116.0),
                     (787.0, 499.0, 116.0),
@@ -10225,13 +10228,20 @@ mod tests {
                         let count_rect = text_rect(&scene, &count);
                         assert_eq!(
                             count_rect,
-                            Rect::new(card.x + 140.0, ry, 140.0, if compact { 54.0 } else { row_h })
+                            Rect::new(
+                                card.x + 140.0,
+                                ry,
+                                140.0,
+                                if compact { 54.0 } else { row_h }
+                            )
                         );
                         let pieces = [button, count_rect, name_rect, source_rect];
                         for (idx, &rect) in pieces.iter().enumerate() {
                             assert!(within(rect, row));
                             assert!(within(rect, scene.content_viewport));
-                            assert!(pieces[..idx].iter().all(|other| rect.intersect(*other).is_none()));
+                            assert!(pieces[..idx]
+                                .iter()
+                                .all(|other| rect.intersect(*other).is_none()));
                         }
                         assert_eq!(
                             scene.hit_test(button.x + 2.0, button.y + 2.0),
@@ -10247,10 +10257,16 @@ mod tests {
                             (entry.folder_label_ar.as_str(), true, false),
                             (raw.as_ref(), false, compact),
                         ] {
-                            let cmd = scene.cmds.iter().find(|cmd| matches!(
-                                cmd, DrawCmd::Text { text, rect, .. }
-                                    if text == expected && within(*rect, row)
-                            )).expect("exact emitted row label");
+                            let cmd = scene
+                                .cmds
+                                .iter()
+                                .find(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Text { text, rect, .. }
+                                            if text == expected && within(*rect, row)
+                                    )
+                                })
+                                .expect("exact emitted row label");
                             let mut one = scene.clone();
                             one.cmds = vec![cmd.clone()];
                             let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
@@ -10279,9 +10295,15 @@ mod tests {
                         ("مسار الحفظ المقصود:", true, false),
                         (target_text.as_ref(), false, true),
                     ] {
-                        let cmd = scene.cmds.iter().find(|cmd| matches!(
-                            cmd, DrawCmd::Text { text, .. } if text == expected
-                        )).unwrap();
+                        let cmd = scene
+                            .cmds
+                            .iter()
+                            .find(|cmd| {
+                                matches!(
+                                    cmd, DrawCmd::Text { text, .. } if text == expected
+                                )
+                            })
+                            .unwrap();
                         let mut one = scene.clone();
                         one.cmds = vec![cmd.clone()];
                         let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
@@ -10292,7 +10314,10 @@ mod tests {
                         rect.y = 0.0;
                         one.content_viewport = *rect;
                         assert_ordered_text_fits(
-                            &one, "Data Rescue planned destination", &[(expected, rtl)], wrap,
+                            &one,
+                            "Data Rescue planned destination",
+                            &[(expected, rtl)],
+                            wrap,
                         );
                     }
                     assert!(!scene.hits.iter().any(|hit| hit.action == stale));
@@ -10312,8 +10337,17 @@ mod tests {
                         .find(|hit| hit.action == current)
                         .expect("exact current profile reachable");
                     assert_eq!(hit.rect.y, card.y + row_h + 15.0 - scroll);
-                    assert_eq!(revealed.hit_test(hit.rect.x + 2.0, hit.rect.y + 2.0), Some(&current));
-                    let source = text_rect(&revealed, state.offline_profiles[1].source_path.to_string_lossy().as_ref());
+                    assert_eq!(
+                        revealed.hit_test(hit.rect.x + 2.0, hit.rect.y + 2.0),
+                        Some(&current)
+                    );
+                    let source = text_rect(
+                        &revealed,
+                        state.offline_profiles[1]
+                            .source_path
+                            .to_string_lossy()
+                            .as_ref(),
+                    );
                     let preview = text_rect(&revealed, target_text.as_ref());
                     assert!(within(source, revealed.content_viewport));
                     assert!(within(preview, revealed.content_viewport));
