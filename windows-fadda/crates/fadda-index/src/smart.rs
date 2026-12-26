@@ -1561,17 +1561,57 @@ mod tests {
         const DAY: u64 = 86_400;
         let now = 1_800_000_000u64;
         let mut rows = vec![
-            large_review_copy_entry("threshold.bin", r"G:\qa-large\threshold.bin", 100 * MIB, now - 60 * DAY),
-            large_review_copy_entry("size-below.bin", r"G:\qa-large\size-below.bin", 100 * MIB - 1, now - 60 * DAY),
-            large_review_copy_entry("age-below.bin", r"G:\qa-large\age-below.bin", 101 * MIB, now - 59 * DAY),
+            large_review_copy_entry(
+                "threshold.bin",
+                r"G:\qa-large\threshold.bin",
+                100 * MIB,
+                now - 60 * DAY,
+            ),
+            large_review_copy_entry(
+                "size-below.bin",
+                r"G:\qa-large\size-below.bin",
+                100 * MIB - 1,
+                now - 60 * DAY,
+            ),
+            large_review_copy_entry(
+                "age-below.bin",
+                r"G:\qa-large\age-below.bin",
+                101 * MIB,
+                now - 59 * DAY,
+            ),
             large_review_copy_entry("future.bin", r"G:\qa-large\future.bin", 102 * MIB, now + 1),
             large_review_copy_entry("unknown.bin", r"G:\qa-large\unknown.bin", 103 * MIB, 0),
-            large_review_copy_entry("large.bin", r"G:\qa-large\large.bin", 1024 * 1024 * MIB, now - 365 * DAY),
-            large_review_copy_entry("download.bin", r"G:\qa-large\Downloads\download.bin", 110 * MIB, now - 61 * DAY),
-            large_review_copy_entry("package.msi", r"G:\qa-large\package.msi", 8 * MIB, now - 30 * DAY),
-            large_review_copy_entry("backup.zip", r"G:\qa-large\backup.zip", 32 * MIB, now - 45 * DAY),
+            large_review_copy_entry(
+                "large.bin",
+                r"G:\qa-large\large.bin",
+                1024 * 1024 * MIB,
+                now - 365 * DAY,
+            ),
+            large_review_copy_entry(
+                "download.bin",
+                r"G:\qa-large\Downloads\download.bin",
+                110 * MIB,
+                now - 61 * DAY,
+            ),
+            large_review_copy_entry(
+                "package.msi",
+                r"G:\qa-large\package.msi",
+                8 * MIB,
+                now - 30 * DAY,
+            ),
+            large_review_copy_entry(
+                "backup.zip",
+                r"G:\qa-large\backup.zip",
+                32 * MIB,
+                now - 45 * DAY,
+            ),
             large_review_copy_entry("trace.log", r"G:\qa-large\trace.log", 2 * MIB, now - DAY),
-            large_review_copy_entry("shadow.bin", r"G:\qa-large\shadow.bin", 600 * MIB, now - 365 * DAY),
+            large_review_copy_entry(
+                "shadow.bin",
+                r"G:\qa-large\shadow.bin",
+                600 * MIB,
+                now - 365 * DAY,
+            ),
         ];
         rows.push(rows[0].clone());
         let shadow = AnalyzedItem {
@@ -1591,7 +1631,12 @@ mod tests {
         let threshold = large_review_copy_report(rows.clone(), &items, now, true);
         assert_eq!(threshold.smart_findings.len(), 7);
         let find = |name: &str| threshold.smart_findings.iter().find(|row| row.name == name);
-        for absent in ["size-below.bin", "age-below.bin", "future.bin", "unknown.bin"] {
+        for absent in [
+            "size-below.bin",
+            "age-below.bin",
+            "future.bin",
+            "unknown.bin",
+        ] {
             assert!(find(absent).is_none(), "{absent}");
         }
         let exact = find("threshold.bin").unwrap();
@@ -1600,9 +1645,15 @@ mod tests {
         assert_eq!(find("large.bin").unwrap().age_days, 365);
         let personal = find("download.bin").unwrap();
         assert_eq!(personal.category, SmartFileCategory::ObservationOnly);
-        assert_eq!(personal.reason_ar, "ملف في التنزيلات الشخصية؛ للعرض فقط، مش ترشيح للحذف.");
+        assert_eq!(
+            personal.reason_ar,
+            "ملف في التنزيلات الشخصية؛ للعرض فقط، مش ترشيح للحذف."
+        );
         assert!(!personal.offers_manual_quarantine());
-        assert_eq!(find("shadow.bin").unwrap().reason_ar, "unchanged folder review");
+        assert_eq!(
+            find("shadow.bin").unwrap().reason_ar,
+            "unchanged folder review"
+        );
         large_review_copy_normalized_signature("thresholds-and-other-kinds", threshold, after, 2);
 
         let capped_rows = (0..165u64)
@@ -1626,10 +1677,18 @@ mod tests {
         let max_now = u64::from(u32::MAX) * DAY + 1;
         let max_rows = vec![
             large_review_copy_entry("max-age.bin", r"G:\qa-large\max-age.bin", 111 * MIB, 1),
-            large_review_copy_entry("ordinary-age.bin", r"G:\qa-large\ordinary-age.bin", 112 * MIB, max_now - 60 * DAY),
+            large_review_copy_entry(
+                "ordinary-age.bin",
+                r"G:\qa-large\ordinary-age.bin",
+                112 * MIB,
+                max_now - 60 * DAY,
+            ),
         ];
         let max_age = large_review_copy_report(max_rows, &[], max_now, true);
-        assert!(max_age.smart_findings.iter().any(|row| row.age_days == u32::MAX));
+        assert!(max_age
+            .smart_findings
+            .iter()
+            .any(|row| row.age_days == u32::MAX));
         large_review_copy_normalized_signature("age-boundary", max_age, after, 2);
 
         let unknown = large_review_copy_report(rows, &items, now, false);

@@ -14302,9 +14302,8 @@ mod tests {
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 for age_days in [60u32, 365, 36_500, u32::MAX] {
                     let reason = format!("حجم منطقي كبير؛ تعديل {age_days} يوم؛ راجع");
-                    let old_reason = format!(
-                        "ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة"
-                    );
+                    let old_reason =
+                        format!("ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة");
                     let mut state = AppState::demo_preview("synthetic".into(), false);
                     state.tab = ActiveTab::Cleaner;
                     state.cleaner_subtab = CleanerSubTab::Smart;
@@ -14348,13 +14347,15 @@ mod tests {
                     state.selected_smart_ids.insert(finding.id.clone());
                     state.set_current_scroll(0.0);
                     let initial = build_scene(&state, width, 460.0, None, None);
-                    let initial_rect = initial.cmds.iter().find_map(|cmd| match cmd {
-                        DrawCmd::Text { text, rect, .. } if text == &reason => Some(*rect),
-                        _ => None,
-                    }).expect("actual Smart reason");
-                    state.set_current_scroll(
-                        (initial_rect.y - 8.0).clamp(0.0, initial.max_scroll),
-                    );
+                    let initial_rect = initial
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == &reason => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("actual Smart reason");
+                    state.set_current_scroll((initial_rect.y - 8.0).clamp(0.0, initial.max_scroll));
                     let scene = build_scene(&state, width, 460.0, None, None);
                     let mut baseline_state = state.clone();
                     baseline_state.inventory.as_mut().unwrap().smart_findings[0].reason_ar =
@@ -14362,22 +14363,36 @@ mod tests {
                     let baseline = build_scene(&baseline_state, width, 460.0, None, None);
 
                     let mut normalized = scene.cmds.clone();
-                    let runs: Vec<_> = normalized.iter_mut().filter_map(|cmd| match cmd {
-                        DrawCmd::Text {
-                            text, rect, size, weight, rtl, align, valign, wrap, ..
-                        } if text == &reason => {
-                            *text = old_reason.clone();
-                            Some((*rect, TextFormatKey {
-                                size_tenths: (*size * 10.0).round() as u32,
-                                weight: *weight,
-                                rtl: *rtl,
-                                align: *align,
-                                valign: *valign,
-                                wrap: *wrap,
-                            }))
-                        }
-                        _ => None,
-                    }).collect();
+                    let runs: Vec<_> = normalized
+                        .iter_mut()
+                        .filter_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                size,
+                                weight,
+                                rtl,
+                                align,
+                                valign,
+                                wrap,
+                                ..
+                            } if text == &reason => {
+                                *text = old_reason.clone();
+                                Some((
+                                    *rect,
+                                    TextFormatKey {
+                                        size_tenths: (*size * 10.0).round() as u32,
+                                        weight: *weight,
+                                        rtl: *rtl,
+                                        align: *align,
+                                        valign: *valign,
+                                        wrap: *wrap,
+                                    },
+                                ))
+                            }
+                            _ => None,
+                        })
+                        .collect();
                     assert_eq!(runs.len(), 1);
                     let (rect, key) = runs[0];
                     assert_eq!(key.size_tenths, 110);
@@ -14391,8 +14406,16 @@ mod tests {
                     assert_eq!(scene.content_height, baseline.content_height);
                     assert_eq!(scene.max_scroll, baseline.max_scroll);
                     assert_eq!(
-                        scene.hits.iter().map(|h| (&h.action, h.rect)).collect::<Vec<_>>(),
-                        baseline.hits.iter().map(|h| (&h.action, h.rect)).collect::<Vec<_>>()
+                        scene
+                            .hits
+                            .iter()
+                            .map(|h| (&h.action, h.rect))
+                            .collect::<Vec<_>>(),
+                        baseline
+                            .hits
+                            .iter()
+                            .map(|h| (&h.action, h.rect))
+                            .collect::<Vec<_>>()
                     );
                     for action in [
                         UiAction::ToggleSmartFinding(finding.id.clone()),
@@ -14413,12 +14436,16 @@ mod tests {
                         );
                     }
                     assert!(state.selected_smart_ids.contains(&finding.id));
-                    assert_eq!(state.inventory.as_ref().unwrap().smart_findings, vec![finding]);
+                    assert_eq!(
+                        state.inventory.as_ref().unwrap().smart_findings,
+                        vec![finding]
+                    );
 
                     let format = d2d.text_format(key).expect("actual Smart format");
                     let utf16 = to_utf16(&reason);
                     unsafe {
-                        let layout = d2d.dwrite_factory
+                        let layout = d2d
+                            .dwrite_factory
                             .CreateTextLayout(&utf16, &format, rect.w, rect.h)
                             .expect("actual Smart reason layout");
                         let mut m = DWRITE_TEXT_METRICS::default();
@@ -14428,15 +14455,20 @@ mod tests {
                         layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
                         let ink = layout.GetOverhangMetrics().unwrap();
                         let units = lines.iter().map(|l| l.length as usize).sum::<usize>();
-                        let ok = (if compact { (1..=2).contains(&count) } else { count == 1 })
-                            && count == m.lineCount
+                        let ok = (if compact {
+                            (1..=2).contains(&count)
+                        } else {
+                            count == 1
+                        }) && count == m.lineCount
                             && units == utf16.len()
                             && lines.iter().all(|l| !l.isTrimmed.as_bool())
                             && m.top >= -EPS
                             && m.top + m.height <= rect.h + EPS
                             && m.left >= -EPS
                             && m.left + m.width <= rect.w + EPS
-                            && [ink.left, ink.top, ink.right, ink.bottom].iter().all(|v| *v <= EPS);
+                            && [ink.left, ink.top, ink.right, ink.bottom]
+                                .iter()
+                                .all(|v| *v <= EPS);
                         println!("LARGE_REVIEW_NATIVE width={width} theme={theme:?} age={age_days} compact={compact} rect={}x{} lines={count} units={units}/{} width_metric={} height_metric={} ok={ok}", rect.w, rect.h, utf16.len(), m.width, m.height);
                         assert!(ok, "complete reason did not fit at {width}, age {age_days}");
                     }

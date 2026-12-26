@@ -16,21 +16,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact Stage29 parent and one production literal change
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'ecb41d0b66885bbe5b3bbcb47307dc28fb3c6521' -or (git rev-parse HEAD^^).Trim() -cne '902b7254a6f28b9919a83ea45a1f9382ace8fc7e') { throw 'Unexpected exact parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'f966f2d2492bdf8256328a1c052133de5c5d4cab' -or (git rev-parse HEAD^^).Trim() -cne 'ecb41d0b66885bbe5b3bbcb47307dc28fb3c6521' -or (git rev-parse HEAD^^^).Trim() -cne '902b7254a6f28b9919a83ea45a1f9382ace8fc7e') { throw 'Unexpected exact parent' }
           $expected = @('.github/workflows/fadda-stage29-large-review-copy.yml', 'windows-fadda/crates/fadda-index/src/smart.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
-          $actual = @(git diff --name-only HEAD^^ HEAD)
+          $actual = @(git diff --name-only HEAD^^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
-          if ((git rev-parse 'HEAD^^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Unexpected production source baseline' }
-          if ((git rev-parse 'HEAD^^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'dbf5edbd75e28d9af9cf0734e54f60d439b6cfb0') { throw 'Unexpected native baseline' }
+          if ((git rev-parse 'HEAD^^^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Unexpected production source baseline' }
+          if ((git rev-parse 'HEAD^^^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'dbf5edbd75e28d9af9cf0734e54f60d439b6cfb0') { throw 'Unexpected native baseline' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2d6081c26fad79e283dd84fe56185c42c5b3e1ef') { throw 'Product layout changed' }
-          $num = (git diff --numstat HEAD^^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
+          $num = (git diff --numstat HEAD^^^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
           if ($LASTEXITCODE -ne 0 -or $num.Length -lt 3 -or [int]$num[1] -ne 0) { throw 'Expected native test append only' }
-          $before = ((git show 'HEAD^^:windows-fadda/crates/fadda-index/src/smart.rs') -join [char]10)
+          $before = ((git show 'HEAD^^^:windows-fadda/crates/fadda-index/src/smart.rs') -join [char]10)
           $after = ((git show 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs') -join [char]10)
           $anchor = "#[cfg(test)]" + [char]10 + "mod tests {"
           $i = $before.IndexOf($anchor)
