@@ -1933,3 +1933,7 @@ mod root_report_compaction_product_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "smart_report_phase_attribution_qa.rs"]
+mod smart_report_phase_attribution_qa;

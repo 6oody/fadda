@@ -1,0 +1,42 @@
+name: QA Stage38 pure held report phase attribution
+on:
+  push:
+    branches: [ 'qa/stage38-held-report-phase-attribution-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-report-phase:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage38 base and test-only module hook
+        run: |
+          if ((git rev-parse HEAD^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_report_phase_attribution_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage38-held-report-phase-attribution.yml') { throw 'Unexpected changed paths' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_report_phase_attribution_qa.rs"]' -or $added -cnotcontains '+mod smart_report_phase_attribution_qa;') { throw 'Unexpected non-test changes' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before measurement
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-index --all-targets
+      - name: Strict native all-target Clippy before measurement
+        run: cargo clippy --locked -p fadda-index --all-targets -- -D warnings
+      - name: Explicit release-only held report attribution selector
+        run: cargo test --locked -p fadda-index --release --lib pure_report_phase_attribution_100k_1m -- --ignored --nocapture --test-threads=1
