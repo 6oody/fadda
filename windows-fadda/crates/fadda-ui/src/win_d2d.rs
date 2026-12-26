@@ -14659,6 +14659,130 @@ mod tests {
     }
 
     #[test]
+    fn native_created_archive_list_spelling_fits_without_moving_existing_hits() {
+        use crate::state::archive_test_drive;
+        use fadda_mover::{BackupArchiveSummary, BackupListObservation, BackupOutcome};
+
+        const SEEN: &str = "على الجهاز ده: نفس كتابة مسار النسخة المحفوظة ظهرت في القائمة الحالية. ده مش فحص للمحتوى.";
+        const UNSEEN: &str = "على الجهاز ده: كتابة مسار النسخة المحفوظة مش ضمن الصفوف الظاهرة في القائمة الحالية. ده مش دليل إن الملف مش موجود.";
+        let mut initial = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        initial.tab = ActiveTab::Transfer;
+        initial.appmove_target_drive = "H".into();
+        initial.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        initial.confirm_archive_destination("H");
+        let directory = Path::new(&initial.storage_root_display).join("backups");
+        let saved = directory.join("saved.faddabak");
+        let find = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        for (listed, note) in [
+            (saved.clone(), SEEN),
+            (directory.join("SAVED.faddabak"), UNSEEN),
+        ] {
+            let create = || WorkerEvent::BackupDone {
+                result: Ok(BackupOutcome {
+                    archive_path: saved.clone(),
+                    files_processed: 1,
+                    total_bytes: 128,
+                    message_ar: "اتحفظت نسخة ملفات.".into(),
+                }),
+                backups: vec![BackupArchiveSummary {
+                    archive_path: listed.clone(),
+                    label: "نسخة تجريبية".into(),
+                    created_unix: 1,
+                    entry_count: 1,
+                    archive_bytes: 256,
+                }],
+            };
+            let mut legacy = initial.clone();
+            legacy.apply_event(create());
+            let mut typed = initial.clone();
+            typed.apply_event_with_archive_list_observation(
+                create(),
+                None,
+                None,
+                Some(BackupListObservation::Enumerated {
+                    directory: directory.clone(),
+                    accepted_rows: 1,
+                    nonmatching_entries: 0,
+                    iterator_errors: 0,
+                    unread_headers: 0,
+                    unsupported_versions: 0,
+                    rejected_headers: 0,
+                }),
+            );
+            let generation = legacy.archive_list_detail_generation(0).unwrap();
+            assert_eq!(typed.archive_list_detail_generation(0), Some(generation));
+
+            for opened in [false, true] {
+                if opened {
+                    assert!(legacy.archive_list_detail_action(generation, 0, true));
+                    assert!(typed.archive_list_detail_action(generation, 0, true));
+                }
+                let detail = UiAction::ReviewListedArchive {
+                    generation,
+                    ordinal: 0,
+                    open: !opened,
+                };
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    legacy.theme = theme;
+                    typed.theme = theme;
+                    for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                        legacy.set_current_scroll(0.0);
+                        typed.set_current_scroll(0.0);
+                        let before = build_scene(&legacy, w, h, None, None);
+                        let after = build_scene(&typed, w, h, None, None);
+                        assert!(find(&before, SEEN).is_none() && find(&before, UNSEEN).is_none());
+                        let note_rect = find(&after, note).unwrap();
+                        assert!(find(&after, if note == SEEN { UNSEEN } else { SEEN }).is_none());
+                        assert!(after.max_scroll > before.max_scroll);
+                        let restore_label = find(&before, "استعادة النسخة").unwrap();
+                        let restore_scroll = (restore_label.y - 12.0).clamp(0.0, before.max_scroll);
+                        for scroll in [0.0, restore_scroll, before.max_scroll] {
+                            legacy.set_current_scroll(scroll);
+                            typed.set_current_scroll(scroll);
+                            let old = build_scene(&legacy, w, h, None, None);
+                            let new = build_scene(&typed, w, h, None, None);
+                            assert_eq!(new.hits.len(), old.hits.len());
+                            for (a, b) in new.hits.iter().zip(&old.hits) {
+                                assert_eq!((&a.action, a.rect), (&b.action, b.rect));
+                            }
+                            for action in [
+                                UiAction::RefreshTransferHub,
+                                UiAction::ReviewArchiveSourcePaths,
+                                detail.clone(),
+                            ] {
+                                assert_eq!(
+                                    new.keyboard_target(&action).map(|target| target.rect),
+                                    old.keyboard_target(&action).map(|target| target.rect)
+                                );
+                            }
+                            if scroll == restore_scroll {
+                                let restore = UiAction::RestoreBackup(listed.clone(), "H".into());
+                                assert!(new.hits.iter().any(|hit| hit.action == restore));
+                            }
+                        }
+                        typed.set_current_scroll((note_rect.y - 12.0).clamp(0.0, after.max_scroll));
+                        let scene = build_scene(&typed, w, h, None, None);
+                        assert_ordered_text_fits(
+                            &scene,
+                            "created/listed spelling relation",
+                            &[(note, true)],
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_archive_list_detail_fits_native_text_and_marks_limits() {
         use fadda_mover::BackupArchiveSummary;
         let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);

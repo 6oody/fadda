@@ -7747,6 +7747,24 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             if let Some((generation, ordinal, row)) = state.displayed_archive_list_detail() {
                 y = build_archive_list_detail(b, generation, ordinal, row, x, y, w);
             }
+            // Keep each existing list/Restore/detail hit in the same place.
+            // This local receipt comparison comes after all current controls.
+            if let Some(note) = state.displayed_created_archive_list_spelling() {
+                let relation = Rect::new(x, y, w, if w < 480.0 { 76.0 } else { 60.0 });
+                b.card(relation);
+                b.text(
+                    note,
+                    Rect::new(x + 16.0, y + 8.0, w - 32.0, relation.h - 16.0),
+                    12.0,
+                    TextWeight::Regular,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Top,
+                    true,
+                );
+                y += relation.h + 12.0;
+            }
         }
         TransferSubTab::LanTransfer => {
             let card = Rect::new(x, y, w, 104.0);
