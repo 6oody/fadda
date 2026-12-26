@@ -10934,7 +10934,6 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-
     #[test]
     fn settings_storage_snapshot_requires_settled_unique_recorded_letter() {
         let mut state = AppState::new(r"g:\Fixture".into(), false, false, false);
