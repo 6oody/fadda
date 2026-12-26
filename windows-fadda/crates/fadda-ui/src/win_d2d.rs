@@ -1833,19 +1833,19 @@ impl WindowHost {
                 }
             }
             UiAction::ToggleSmartFinding(id) => {
-                let selectable = self.state.inventory.as_ref().is_some_and(|inventory| {
-                    inventory
-                        .visible_smart_findings()
-                        .any(|finding| finding.id == id && finding.offers_manual_quarantine())
-                });
+                let selectable = self
+                    .state
+                    .smart_display_rows()
+                    .any(|finding| finding.id == id && finding.offers_manual_quarantine());
                 if !self.state.selected_smart_ids.remove(&id) && selectable {
                     self.state.selected_smart_ids.insert(id);
                 }
             }
             UiAction::ToggleSmartSelectAll => {
-                if let Some(ref inv) = self.state.inventory {
-                    let eligible: Vec<_> = inv
-                        .visible_smart_findings()
+                if self.state.inventory.is_some() {
+                    let eligible: Vec<_> = self
+                        .state
+                        .smart_display_rows()
                         .filter(|finding| finding.offers_manual_quarantine())
                         .collect();
                     let all_sel = eligible
@@ -1854,37 +1854,29 @@ impl WindowHost {
                     if all_sel {
                         self.state.selected_smart_ids.clear();
                     } else {
-                        self.state.selected_smart_ids = eligible
+                        let selection = eligible
                             .into_iter()
                             .map(|finding| finding.id.clone())
                             .collect();
+                        self.state.selected_smart_ids = selection;
                     }
                 }
             }
             UiAction::QuarantineSelectedSmart => {
-                if !self.state.cleaner_busy && !self.state.selected_smart_ids.is_empty() {
-                    let paths: Vec<PathBuf> = self
-                        .state
-                        .inventory
-                        .as_ref()
-                        .map(|inv| {
-                            inv.visible_smart_findings()
-                                .filter(|f| {
-                                    f.offers_manual_quarantine()
-                                        && self.state.selected_smart_ids.contains(&f.id)
-                                })
-                                .map(|f| f.path.clone())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !paths.is_empty() {
-                        self.state.cleaner_busy = true;
-                        let _ = self.cmd_tx.send(WorkerCmd::QuarantinePaths {
-                            paths,
-                            drive: self.state.cleaner_drive.clone(),
-                        });
-                    }
+                use crate::state::SmartSelectionProjection;
+                let selection = self.state.smart_selection_projection();
+                if !self.state.can_submit_smart_selection(&selection) {
+                    return;
                 }
+                let SmartSelectionProjection::Current { rows, .. } = selection else {
+                    return;
+                };
+                let paths = rows.into_iter().map(|finding| finding.path.clone()).collect();
+                self.state.cleaner_busy = true;
+                let _ = self.cmd_tx.send(WorkerCmd::QuarantinePaths {
+                    paths,
+                    drive: self.state.cleaner_drive.clone(),
+                });
             }
             UiAction::DrillTreeNode(frn, name) => {
                 if frn > 0 {
@@ -4019,6 +4011,97 @@ mod tests {
         println!(
             "CLEANER_WRONG_ROUTE_GATE refused={refused}/108 worker_messages=0 exact_selection_focus=true no_worker"
         );
+    }
+
+    #[test]
+    fn native_smart_selection_guard_refuses_stale_and_keeps_exact_inert_request_order() {
+        use crate::state::{smart_selection_fixture, smart_selection_fixture_finding};
+        use std::sync::mpsc::{self, TryRecvError};
+        let _com = init_com();
+        let fixture = || {
+            let mut state = smart_selection_fixture(vec![
+                smart_selection_fixture_finding("third", 7),
+                smart_selection_fixture_finding("first", 11),
+                smart_selection_fixture_finding("second", 13),
+            ]);
+            state.selected_smart_ids.extend(["second".into(), "third".into()]);
+            state
+        };
+        for case in 0..10 {
+            let mut state = fixture();
+            match case {
+                0 => state.completed_clean_scan = None,
+                1 => {
+                    state.selected_smart_ids.insert("stale".into());
+                }
+                2 => {
+                    state.inventory.as_mut().unwrap().smart_findings[1].id = "third".into();
+                }
+                3 => {
+                    state.inventory.as_mut().unwrap().smart_findings[2].path =
+                        PathBuf::from("synthetic-third");
+                }
+                4 => {
+                    state.inventory.as_mut().unwrap().smart_findings[0].category =
+                        fadda_core::SmartFileCategory::ObservationOnly;
+                }
+                5 => state.inventory.as_mut().unwrap().smart_findings[0].size_bytes = u64::MAX,
+                6 => state.cleaner_busy = true,
+                7 => {
+                    state.undelete_activity = Some(UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    });
+                }
+                8 => state.cleaner_subtab = CleanerSubTab::Safe,
+                _ => state.drives.clear(),
+            }
+            let selected = state.selected_smart_ids.clone();
+            let busy = state.cleaner_busy;
+            let (cmd_tx, cmd_rx) = mpsc::channel();
+            let (_evt_tx, evt_rx) = mpsc::channel();
+            let mut host = synthetic_host(state, cmd_tx, evt_rx);
+            host.handle_action(UiAction::QuarantineSelectedSmart);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)), "{case}");
+            assert_eq!(host.state.selected_smart_ids, selected);
+            assert_eq!(host.state.cleaner_busy, busy);
+        }
+
+        // A positive case reaches only the inert inbox, never a worker/backend.
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = synthetic_host(fixture(), cmd_tx, evt_rx);
+        host.handle_action(UiAction::QuarantineSelectedSmart);
+        match cmd_rx.try_recv().expect("one inert request") {
+            WorkerCmd::QuarantinePaths { paths, drive } => {
+                assert_eq!(drive, "G");
+                assert_eq!(
+                    paths,
+                    [PathBuf::from("synthetic-third"), PathBuf::from("synthetic-second")]
+                );
+            }
+            _ => panic!("unchanged quarantine message expected"),
+        }
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let state = smart_selection_fixture(
+            (0..151)
+                .map(|i| smart_selection_fixture_finding(&format!("row-{i}"), 1))
+                .collect(),
+        );
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+        host.handle_action(UiAction::ToggleSmartSelectAll);
+        assert_eq!(host.state.selected_smart_ids.len(), 150);
+        assert!(host.state.selected_smart_ids.contains("row-149"));
+        assert!(!host.state.selected_smart_ids.contains("row-150"));
+        host.handle_action(UiAction::ToggleSmartFinding("row-150".into()));
+        assert!(!host.state.selected_smart_ids.contains("row-150"));
+        host.state.selected_smart_ids.insert("row-150".into());
+        host.handle_action(UiAction::QuarantineSelectedSmart);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!host.state.cleaner_busy);
+        println!("SMART_SELECTION_INERT denied=11 exact_existing_request=1 hidden_select_all=false no_worker=true");
     }
 
     #[test]
@@ -12233,9 +12316,38 @@ mod tests {
                     )));
                     assert_eq!(state.selected_smart_ids, snapshot);
 
+                    // Refuse the entire nonempty stale selection. The new
+                    // warning stays in the existing header geometry.
+                    state.cleaner_busy = false;
+                    state.selected_smart_ids.insert("stale-selection".into());
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, width, height, None, None);
+                    let start = rect(text(&initial, &heading));
+                    state.set_current_scroll((start.y - 16.0).clamp(0.0, initial.max_scroll));
+                    let invalid = build_scene(&state, width, height, None, None);
+                    let disabled = fit(&mut d2d, text(&invalid, "أعد الاختيار"), false);
+                    let warning = fit(&mut d2d, text(&invalid, "أعد تحديد العناصر."), false);
+                    assert_eq!(quarantine.intersect(disabled), Some(disabled));
+                    assert_eq!(guide, warning);
+                    assert!(!invalid
+                        .hits
+                        .iter()
+                        .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+                    if !compact {
+                        let detail = fit(
+                            &mut d2d,
+                            text(&invalid, "الاختيار اتغيّر؛ أعد تحديد العناصر."),
+                            false,
+                        );
+                        assert_eq!(
+                            detail,
+                            Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 22.0)
+                        );
+                    }
+                    state.selected_smart_ids = snapshot.clone();
+
                     // Wide zero selection has the same header geometry without
                     // an actionable quarantine button and with exact zero values.
-                    state.cleaner_busy = false;
                     if !compact {
                         state.selected_smart_ids.clear();
                         state.set_current_scroll(0.0);
