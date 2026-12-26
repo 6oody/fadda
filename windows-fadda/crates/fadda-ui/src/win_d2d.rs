@@ -14278,4 +14278,173 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         println!("EPIC_GUIDANCE_STALE_SCOPE scroll_clamped=true old_pointer_retired=true worker_messages=0");
     }
+
+    #[test]
+    fn large_review_reason_native_compact_and_wide_fit_preserves_scene_authority() {
+        use crate::state::archive_test_drive;
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut cases = 0;
+        for (width, compact) in [
+            (640.0, true),
+            (787.0, true),
+            (788.0, false),
+            (820.0, false),
+            (1060.0, false),
+        ] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for age_days in [60u32, 365, 36_500, u32::MAX] {
+                    let reason = format!("حجم منطقي كبير للمراجعة؛ تعديل {age_days} يوم");
+                    let old_reason = format!(
+                        "ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة"
+                    );
+                    let mut state = AppState::demo_preview("synthetic".into(), false);
+                    state.tab = ActiveTab::Cleaner;
+                    state.cleaner_subtab = CleanerSubTab::Smart;
+                    state.theme = theme;
+                    state.apply_drives(vec![archive_test_drive("G")], false);
+                    state.cleaner_drive = "G".into();
+                    let finding = SmartFinding {
+                        id: "qa-large-reason".into(),
+                        path: PathBuf::from(r"G:\qa-only\large.bin"),
+                        name: "large.bin".into(),
+                        size_bytes: 100 * 1024 * 1024,
+                        file_count: 1,
+                        age_days,
+                        category: SmartFileCategory::LargeForgotten,
+                        reason_ar: reason.clone(),
+                        review_origin: SmartReviewOrigin::IndexedFileMetadata,
+                        is_dir: false,
+                        selected: false,
+                    };
+                    let inventory = DriveInventoryReport {
+                        drive_letter: "G".into(),
+                        total_files: 1,
+                        total_bytes: finding.size_bytes,
+                        file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
+                            retained: 1,
+                        },
+                        smart_findings: vec![finding.clone()],
+                        ..Default::default()
+                    };
+                    let items = vec![];
+                    let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+                    let scan_id = state.begin_clean_scan();
+                    state.apply_event(WorkerEvent::Analyzed {
+                        drive: "G".into(),
+                        scan_id,
+                        summary,
+                        items,
+                        inventory: Some(inventory),
+                        has_quarantine: false,
+                    });
+                    state.selected_smart_ids.insert(finding.id.clone());
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, width, 460.0, None, None);
+                    let initial_rect = initial.cmds.iter().find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == &reason => Some(*rect),
+                        _ => None,
+                    }).expect("actual Smart reason");
+                    state.set_current_scroll(
+                        (initial_rect.y - 8.0).clamp(0.0, initial.max_scroll),
+                    );
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let mut baseline_state = state.clone();
+                    baseline_state.inventory.as_mut().unwrap().smart_findings[0].reason_ar =
+                        old_reason.clone();
+                    let baseline = build_scene(&baseline_state, width, 460.0, None, None);
+
+                    let mut normalized = scene.cmds.clone();
+                    let runs: Vec<_> = normalized.iter_mut().filter_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text, rect, size, weight, rtl, align, valign, wrap, ..
+                        } if text == &reason => {
+                            *text = old_reason.clone();
+                            Some((*rect, TextFormatKey {
+                                size_tenths: (*size * 10.0).round() as u32,
+                                weight: *weight,
+                                rtl: *rtl,
+                                align: *align,
+                                valign: *valign,
+                                wrap: *wrap,
+                            }))
+                        }
+                        _ => None,
+                    }).collect();
+                    assert_eq!(runs.len(), 1);
+                    let (rect, key) = runs[0];
+                    assert_eq!(key.size_tenths, 110);
+                    assert_eq!(key.weight, TextWeight::Regular);
+                    assert!(key.rtl);
+                    assert_eq!(key.align, TextAlign::Right);
+                    assert_eq!(key.valign, VAlign::Center);
+                    assert_eq!(key.wrap, compact);
+                    assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                    assert_eq!(normalized, baseline.cmds);
+                    assert_eq!(scene.content_height, baseline.content_height);
+                    assert_eq!(scene.max_scroll, baseline.max_scroll);
+                    assert_eq!(
+                        scene.hits.iter().map(|h| (&h.action, h.rect)).collect::<Vec<_>>(),
+                        baseline.hits.iter().map(|h| (&h.action, h.rect)).collect::<Vec<_>>()
+                    );
+                    for action in [
+                        UiAction::ToggleSmartFinding(finding.id.clone()),
+                        UiAction::ToggleSmartSelectAll,
+                        UiAction::QuarantineSelectedSmart,
+                    ] {
+                        assert_eq!(
+                            scene.keyboard_target(&action).map(|h| h.rect),
+                            baseline.keyboard_target(&action).map(|h| h.rect)
+                        );
+                    }
+                    let evidence = scene.smart_evidence_edge(false);
+                    assert_eq!(evidence, baseline.smart_evidence_edge(false));
+                    if let Some(key) = evidence {
+                        assert_eq!(
+                            scene.smart_evidence_rect(key),
+                            baseline.smart_evidence_rect(key)
+                        );
+                    }
+                    assert!(state.selected_smart_ids.contains(&finding.id));
+                    assert_eq!(state.inventory.as_ref().unwrap().smart_findings, vec![finding]);
+
+                    let format = d2d.text_format(key).expect("actual Smart format");
+                    let utf16 = to_utf16(&reason);
+                    unsafe {
+                        let layout = d2d.dwrite_factory
+                            .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                            .expect("actual Smart reason layout");
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        layout.GetMetrics(&mut m).unwrap();
+                        let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                        let mut count = 0;
+                        layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
+                        let ink = layout.GetOverhangMetrics().unwrap();
+                        let units = lines.iter().map(|l| l.length as usize).sum::<usize>();
+                        let ok = (if compact { (1..=2).contains(&count) } else { count == 1 })
+                            && count == m.lineCount
+                            && units == utf16.len()
+                            && lines.iter().all(|l| !l.isTrimmed.as_bool())
+                            && m.top >= -EPS
+                            && m.top + m.height <= rect.h + EPS
+                            && m.left >= -EPS
+                            && m.left + m.width <= rect.w + EPS
+                            && [ink.left, ink.top, ink.right, ink.bottom].iter().all(|v| *v <= EPS);
+                        println!("LARGE_REVIEW_NATIVE width={width} theme={theme:?} age={age_days} compact={compact} rect={}x{} lines={count} units={units}/{} width_metric={} height_metric={} ok={ok}", rect.w, rect.h, utf16.len(), m.width, m.height);
+                        assert!(ok, "complete reason did not fit at {width}, age {age_days}");
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 40);
+        println!("LARGE_REVIEW_NATIVE_GATE cases=40 exact_other_draws=true hits_unchanged=true no_authority_change=true");
+    }
 }

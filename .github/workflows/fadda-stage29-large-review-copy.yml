@@ -1,0 +1,90 @@
+name: Stage29 LargeForgotten logical review copy truth (isolated)
+on:
+  push:
+    branches: [dot/fadda-stage29-large-review-copy-20261226]
+permissions:
+  contents: read
+jobs:
+  reason-copy:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact Stage29 parent and one production literal change
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '902b7254a6f28b9919a83ea45a1f9382ace8fc7e') { throw 'Unexpected exact parent' }
+          $expected = @('.github/workflows/fadda-stage29-large-review-copy.yml', 'windows-fadda/crates/fadda-index/src/smart.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
+          $actual = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Unexpected production source baseline' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'dbf5edbd75e28d9af9cf0734e54f60d439b6cfb0') { throw 'Unexpected native baseline' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2d6081c26fad79e283dd84fe56185c42c5b3e1ef') { throw 'Product layout changed' }
+          $num = (git diff --numstat HEAD^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
+          if ($LASTEXITCODE -ne 0 -or $num.Length -lt 3 -or [int]$num[1] -ne 0) { throw 'Expected native test append only' }
+          $before = ((git show 'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs') -join [char]10)
+          $after = ((git show 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs') -join [char]10)
+          $anchor = "#[cfg(test)]" + [char]10 + "mod tests {"
+          $i = $before.IndexOf($anchor)
+          $j = $after.IndexOf($anchor)
+          if ($i -lt 0 -or $j -lt 0) { throw 'Missing source/test boundary' }
+          $old = 'ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة'
+          $new = 'حجم منطقي كبير للمراجعة؛ تعديل {age_days} يوم'
+          if ($before.Substring(0,$i).Replace($old,$new) -cne $after.Substring(0,$j)) { throw 'Production changes beyond the one reason literal' }
+      - name: Select pinned hosted Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact frozen report before-after signatures
+        run: |
+          $out = & cargo test --locked -p fadda-index --lib --target x86_64-pc-windows-msvc smart::tests::large_review_copy_after_reason_truth -- --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output "$_" }
+          if ($code -ne 0 -or -not ($out -match 'test result: ok\. 1 passed; 0 failed; 0 ignored')) { throw 'Frozen candidate report test failed' }
+          $sigs = @($out | ForEach-Object { $s = "$_"; $i = $s.IndexOf('LARGE_REVIEW_SIGNATURE '); if ($i -ge 0) { $s.Substring($i).Trim() } })
+          $expected = @(
+            'LARGE_REVIEW_SIGNATURE label=thresholds-and-other-kinds targets=2 smart=7 largest=12 total=1100935593983 sha256=a1301e8f4bc0c21bbece2702c0611f4a9f2c986e62ea918d477ab25ebc9fbcc4',
+            'LARGE_REVIEW_SIGNATURE label=ranking-and-caps targets=150 smart=150 largest=120 total=31488737280 sha256=5d609c934aa3220ef671f82d3fd9e39eae5b2948738037f1bd09ce11436bbe5c',
+            'LARGE_REVIEW_SIGNATURE label=age-boundary targets=2 smart=2 largest=2 total=233832448 sha256=05dc05a882cc00eaa3e9bbf8ee16d1d2842ad063f53548f29e7340e4ab29b31d',
+            'LARGE_REVIEW_SIGNATURE label=unknown-file-coverage targets=0 smart=1 largest=0 total=1100935593983 sha256=ca1b8aaf1c265a98015da7eb09313ff42440e797e2523d9c31cba03a6b968b0e'
+          )
+          if ($sigs.Count -ne 4 -or ($sigs -join [char]10) -cne ($expected -join [char]10)) { throw 'Report/selection signature drift from actual Stage29 before run52004760768' }
+          Write-Output 'LARGE_REVIEW_UNCHANGED reports=4 exact_normalized_signature=true before_run=52004760768'
+      - name: Existing exact ordinary pure producer regressions
+        run: |
+          $tests = @(
+            'smart::tests::synthetic_cleanup_smart_observations_do_not_imply_deletion',
+            'smart::tests::smart_diagnostic_reason_does_not_promise_safe_cleanup',
+            'smart::tests::smart_review_origin_preserves_exact_report_identity_through_dedup_sort_and_cap'
+          )
+          foreach ($name in $tests) {
+            $out = & cargo test --locked -p fadda-index --lib --target x86_64-pc-windows-msvc $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output "$_" }
+            if ($code -ne 0 -or -not ($out -match 'test result: ok\. 1 passed; 0 failed; 0 ignored')) { throw "Ordinary regression failed $name" }
+          }
+      - name: Exact native compact and wide Smart reason fit
+        run: |
+          cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc win_d2d::tests::large_review_reason_native_compact_and_wide_fit_preserves_scene_authority -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'HOLD LargeForgotten copy: complete reason or scene parity failed' }
+      - name: Format and native consumer compile only
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting failed' }
+          cargo check --locked -p fadda-index -p fadda-ui -p fadda --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+      - name: Strict targeted Clippy
+        run: |
+          cargo clippy --locked -p fadda-index -p fadda-ui --lib --tests --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
