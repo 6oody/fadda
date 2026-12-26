@@ -1,6 +1,8 @@
 //! In-memory witness for the private Engine handoff's unread retained clone.
 //! No Engine, backend, scanner, token, filesystem operation, or real data.
-use fadda_core::{AiSuggestion, AnalyzedItem, FolderClass, NetRefLabel, NetRefVerdict, VerdictTier};
+use fadda_core::{
+    AiSuggestion, AnalyzedItem, FolderClass, NetRefLabel, NetRefVerdict, VerdictTier,
+};
 use fadda_ui::UiSummary;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -366,11 +368,9 @@ fn synthetic_unread_report_clone_allocation_and_move_parity() {
             let old_summary = expected_summary.clone();
             let new_summary = expected_summary.clone();
             let mut retained = prior_template.clone();
-            let (old, old_events) = count_allocations(|| {
-                legacy_handoff(&mut retained, old_summary, old_items)
-            });
-            let (new, new_events) =
-                count_allocations(|| move_handoff(new_summary, new_items));
+            let (old, old_events) =
+                count_allocations(|| legacy_handoff(&mut retained, old_summary, old_items));
+            let (new, new_events) = count_allocations(|| move_handoff(new_summary, new_items));
             assert_output_exact(
                 &template,
                 &expected_summary,
