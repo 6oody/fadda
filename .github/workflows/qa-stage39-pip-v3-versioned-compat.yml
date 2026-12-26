@@ -1,0 +1,81 @@
+name: Prospective pip V3 pure compatibility (no historical rerun)
+on:
+  push:
+    branches: [qa/stage39-pip-v3-versioned-compat-20261226]
+permissions:
+  contents: read
+jobs:
+  isolated-versioned-pure-compat:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify frozen versioned compatibility and exact prior source
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '227ecb31f264e548a320c23d8d9c216cf9faf839' -or (git rev-parse HEAD^^).Trim() -cne '53c5cefd440d367b4411f38d4ab61e6f8ed1aef6') { throw 'Unexpected exact compatibility ancestry' }
+          $expected = @('windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v3.rs', 'windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v3.rs', 'docs/wayfinder/holdouts/pip-path-only-compat-v3.json')
+          $actual = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Versioned freeze changed unexpected paths' }
+          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage39-pip-v3-versioned-compat.yml') { throw 'Execution cannot change frozen compatibility case data' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'bb87064bd9e513ec97edf1ee5a71d8c9f6f6214f') { throw 'Unexpected pip corrected proof source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/pip_path_only_v3_regression.rs').Trim() -cne 'a6900da21a59ce4c8365d86c879b44ed22e8d60e') { throw 'Unexpected pure guard source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v3.rs').Trim() -cne 'dcd1edce71ba72f9f47cf39101e5c74e71de6877') { throw 'Unexpected V3 compatibility source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v3.rs').Trim() -cne 'd14aabe9e444bb58f9e08fa8380b99865021718e') { throw 'Unexpected V3 Epic source' }
+          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/pip-path-only-compat-v3.json').Trim() -cne 'b873ec3713d2f483d33f60efc0d17053fbdb8c1c') { throw 'Unexpected held compatibility manifest' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs').Trim() -cne 'a0f92df0a571b9ad4251bad4148694ed866c3e42') { throw 'Historical V2 source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs').Trim() -cne '70433df4436261830fb17baad6a0d794735f214b') { throw 'Historical V2 Epic source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/pip_path_only_fresh_v3.rs').Trim() -cne '853dee65521a1881ecd641ffdd58d9afd69346b2') { throw 'Fresh semantic fixture changed' }
+          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/pip-path-only-fresh-v3.json').Trim() -cne 'afdcf66340fabfd5c8d21e6c6157e84eb5949ccc') { throw 'Fresh semantic labels changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected lockfile' }
+          Write-Output 'PIP_V3_COMPAT_BASE=53c5cefd440d367b4411f38d4ab61e6f8ed1aef6; FROZEN_COMPAT=227ecb31f264e548a320c23d8d9c216cf9faf839; OLD_V2_ARTIFACTS_UNCHANGED=true; PRIOR_FRESH_BASELINE_RED=52021996107; PRIOR_CORRECTED_SEMANTIC=52022662139; PRIOR_FORMAT_ONLY=52023004558'
+      - name: Official pinned native Rust compiler and lint components
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Exact new compatibility formatting diagnostic
+        id: fmt
+        continue-on-error: true
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-proof/tests/producer_cleanup_legacy_compat_v3.rs crates/fadda-proof/tests/epic_retirement_current_compat_v3.rs
+          if ($LASTEXITCODE -ne 0) { throw 'V3 compatibility formatting drift' }
+      - name: Native proof check and strict lint
+        run: |
+          cargo check --locked -p fadda-proof --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native proof compile failed' }
+          cargo clippy --locked -p fadda-proof --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict proof lint failed' }
+      - name: Four exact new prospective pure selectors only
+        run: |
+          $tests = @(
+            @{ Binary = 'producer_cleanup_legacy_compat_v3'; Name = 'v3_legacy_control_rows_keep_exact_unrelated_outcomes' },
+            @{ Binary = 'producer_cleanup_legacy_compat_v3'; Name = 'v3_legacy_browser_rule_control_only_withholds_chrome' },
+            @{ Binary = 'producer_cleanup_legacy_compat_v3'; Name = 'v3_prior_calibration_keeps_frozen_truth_and_pip_metadata_delta' },
+            @{ Binary = 'epic_retirement_current_compat_v3'; Name = 'v3_epic_legacy_signatures_only_restricted_deltas' }
+          )
+          foreach ($test in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-proof $($test.Name)"
+            $out = & cargo test --locked -p fadda-proof --test $test.Binary --target x86_64-pc-windows-msvc $test.Name -- --exact --nocapture --test-threads=1 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch 'running 1 test' -or $result -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact versioned pure selector failed: $($test.Name)" }
+          }
+          Write-Output 'PIP_V3_COMPAT_NAMED_CASES=4/4; FRESH_FIXTURE_NOT_REPEATED=true; HISTORICAL_RESULTS_UNCHANGED=true; FULL_LEGACY_SUITE_NOT_RUN=true; MINT=not_attempted; EVALUATOR=not_attempted; ACTION=not_attempted'
+      - name: Final strict formatting receipt
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -ne 'success') { throw 'Versioned formatting gate failed; preserve actual pure receipt, no historical rerun' }
+          Write-Output 'PIP_V3_COMPAT_FORMAT=green'
