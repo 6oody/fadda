@@ -1646,6 +1646,11 @@ impl WindowHost {
         {
             return;
         }
+        // Retired direct Tree hits are inert even on the correct route. Refuse
+        // before evidence/pointer retirement or any dispatcher side effect.
+        if matches!(&action, UiAction::QuarantineTreePath(_)) {
+            return;
+        }
         if let UiAction::RecoveryRecordedText(reader_action) = &action {
             let retired = self.retire_stale_recovery_text_focus();
             if !self.state.can_recovery_text_action(reader_action)
