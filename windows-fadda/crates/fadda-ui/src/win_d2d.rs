@@ -10379,6 +10379,207 @@ mod tests {
     }
 
     #[test]
+    fn recovery_recorded_path_summary_bounds_rows_and_preserves_reader_return() {
+        use crate::recovery_recorded_text::RECORDED_TEXT_BYTE_BUDGET;
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+        use RecoveryTextCommand::*;
+
+        const NAME: &str = "bounded-recorded-path.txt";
+        const UNAVAILABLE: &str = "النص أطول من حد العرض الكامل.";
+        let samples = [
+            (r"D:\ع".into(), r"D:\ع".into(), true),
+            ("rel\u{061c}".into(), r"rel\u{61c}".into(), true),
+            ("x\u{200e}\u{200f}".into(), r"x\u{200e}\u{200f}".into(), true),
+            ("x\u{202e}.txt".into(), r"x\u{202e}.txt".into(), true),
+            (
+                format!("{}TAIL", "W".repeat(2048)),
+                format!("{}…", "W".repeat(80)),
+                false,
+            ),
+            (
+                "z".repeat(RECORDED_TEXT_BYTE_BUDGET + 1),
+                format!("{}…", "z".repeat(80)),
+                false,
+            ),
+        ];
+        let card_value = |scene: &Scene| {
+            let heading = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == "معاينة دليل الفحص" => Some(*rect),
+                    _ => None,
+                })
+                .unwrap();
+            let name = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. }
+                        if text == NAME
+                            && rect.y >= heading.bottom()
+                            && rect.y <= heading.bottom() + 32.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            Rect::new(name.x, name.y + 38.0, name.w, 18.0)
+        };
+        let _com = init_com();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.undelete_filter = UndeleteCategoryFilter::All;
+                state.theme = theme;
+                let report = state.undelete_report.as_mut().unwrap();
+                report.files.truncate(1);
+                report.files[0].name = NAME.into();
+                let id = report.files[0].id.clone();
+                let preview = UiAction::ToggleUndeletePreview(id.clone());
+                let selected = state.selected_undelete_ids.clone();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+                host.width_dip = width;
+                host.height_dip = height;
+
+                for (raw, expected, measure) in &samples {
+                    host.state.clear_undelete_preview();
+                    host.state.set_current_scroll(0.0);
+                    host.state.undelete_report.as_mut().unwrap().files[0].original_path =
+                        Some(raw.clone());
+                    assert!(expected.encode_utf16().count() <= 81);
+                    let initial = host.cleaner_keyboard_scene();
+                    host.focus_cleaner_target(&initial, &preview);
+                    let mut row = host.cleaner_keyboard_scene();
+                    let original = row.keyboard_target(&preview).unwrap().rect;
+                    assert_eq!(
+                        row.keyboard_activation(&preview, false),
+                        Some(preview.clone())
+                    );
+                    if raw != expected {
+                        assert!(!row.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. } if text == raw
+                        )));
+                    }
+                    row.cmds.retain(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rtl: false, wrap: false, .. }
+                            if text == expected
+                    ));
+                    assert_eq!(row.cmds.len(), 1);
+                    if *measure {
+                        assert_ordered_text_fits(
+                            &row,
+                            "Recovery finite row path summary",
+                            &[(expected.as_str(), false)],
+                            false,
+                        );
+                    }
+
+                    host.activate_cleaner_keyboard_focus(false);
+                    assert_eq!(host.keyboard_focus.as_ref(), Some(&preview));
+                    assert_eq!(host.state.undelete_preview_id.as_deref(), Some(id.as_str()));
+                    assert_eq!(host.state.selected_undelete_ids, selected);
+                    let anchor = host.state.undelete_preview_return.clone();
+                    let over_budget = raw.len() > RECORDED_TEXT_BYTE_BUDGET;
+                    let value_text = if over_budget { UNAVAILABLE } else { expected.as_str() };
+                    let mut card = host.cleaner_keyboard_scene();
+                    let value = card_value(&card);
+                    let vp = card.content_viewport;
+                    assert!(
+                        value.x >= vp.x && value.y >= vp.y
+                            && value.right() <= vp.right() && value.bottom() <= vp.bottom()
+                    );
+                    card.cmds.retain(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rect, rtl, wrap: false, .. }
+                            if text == value_text && *rtl == over_budget
+                                && (rect.x - value.x).abs() < 0.01
+                                && (rect.y - value.y).abs() < 0.01
+                                && (rect.w - value.w).abs() < 0.01
+                                && (rect.h - value.h).abs() < 0.01
+                    ));
+                    assert_eq!(card.cmds.len(), 1);
+                    if *measure || over_budget {
+                        assert_ordered_text_fits(
+                            &card,
+                            "Recovery finite card path summary / unavailable note",
+                            &[(value_text, over_budget)],
+                            false,
+                        );
+                    }
+                    let entry = host.state.visible_undelete_entries().next().unwrap();
+                    assert_eq!(entry.original_path.as_deref(), Some(raw.as_str()));
+                    if over_budget {
+                        assert!(host.state.recovery_recorded_text_for_entry(entry).is_none());
+                        assert!(host.state.recovery_text_action(Open).is_none());
+                    } else {
+                        assert!(host
+                            .state
+                            .recovery_recorded_text_for_entry(entry)
+                            .is_some_and(|binding| binding.matches(&id, raw)));
+                        let open = UiAction::RecoveryRecordedText(
+                            host.state.recovery_text_action(Open).unwrap(),
+                        );
+                        host.move_cleaner_keyboard_focus(false);
+                        assert_eq!(host.keyboard_focus.as_ref(), Some(&open));
+                        host.activate_cleaner_keyboard_focus(false);
+                        assert!(
+                            matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back)
+                        );
+                        let entry = host.state.visible_undelete_entries().next().unwrap();
+                        let page = host
+                            .state
+                            .recovery_recorded_text_for_entry(entry)
+                            .unwrap()
+                            .displayed_page()
+                            .unwrap();
+                        if expected.ends_with('…') {
+                            assert!(page.1 > 1);
+                            assert!(!page.2.ends_with('…'));
+                            assert_eq!(page.2, "W".repeat(80));
+                        } else {
+                            assert_eq!(&page.2, expected);
+                        }
+                        host.activate_cleaner_keyboard_focus(false); // Back
+                        assert!(
+                            matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Open)
+                        );
+                        host.move_cleaner_keyboard_focus(true); // canonical Close
+                        assert_eq!(host.keyboard_focus.as_ref(), Some(&preview));
+                        assert_eq!(host.state.undelete_preview_return, anchor);
+                        let restored = host.cleaner_keyboard_scene();
+                        let value = card_value(&restored);
+                        assert!(restored.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, wrap: false, .. }
+                                if text == expected && (rect.y - value.y).abs() < 0.01
+                        )));
+                    }
+                    host.activate_cleaner_keyboard_focus(false); // Close
+                    assert!(host.state.undelete_preview_id.is_none());
+                    assert!(host.state.undelete_preview_return.is_none());
+                    assert_eq!(host.keyboard_focus.as_ref(), Some(&preview));
+                    assert_eq!(host.state.selected_undelete_ids, selected);
+                    let returned = host.cleaner_keyboard_scene();
+                    let rect = returned.keyboard_target(&preview).unwrap().rect;
+                    assert!((rect.y - original.y).abs() < 0.5);
+                    assert!(returned.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rtl: false, wrap: false, .. } if text == expected
+                    )));
+                    let entry = host.state.visible_undelete_entries().next().unwrap();
+                    assert_eq!(entry.original_path.as_deref(), Some(raw.as_str()));
+                }
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
+        }
+    }
+
+    #[test]
     fn compact_recorded_text_pages_fit_actual_preview_body_in_directwrite() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
         use RecoveryTextCommand::*;
