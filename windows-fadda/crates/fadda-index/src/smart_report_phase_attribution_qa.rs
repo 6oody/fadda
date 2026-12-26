@@ -315,7 +315,9 @@ fn assert_report(a: &DriveInventoryReport, b: &DriveInventoryReport) {
     assert_eq!(a.smart_findings.capacity(), b.smart_findings.capacity());
     assert_eq!(a.duplicate_groups.capacity(), b.duplicate_groups.capacity());
     assert!(a.smart_findings.iter().all(|x| !x.selected));
-    assert!(a.top_dirs.len() <= 150 && a.largest_files.len() <= 120 && a.smart_findings.len() <= 150);
+    assert!(
+        a.top_dirs.len() <= 150 && a.largest_files.len() <= 120 && a.smart_findings.len() <= 150
+    );
     assert_eq!(a.duplicate_coverage, None);
     assert!(a.duplicate_groups.is_empty());
 }
@@ -485,16 +487,14 @@ fn shadow_report(
         };
 
         let maybe_reason: Option<(SmartFileCategory, String)> = match f.category {
-            SmartFileCategory::OldInstaller if f.size_bytes >= 5 * 1024 * 1024 => {
-                Some((
-                    SmartFileCategory::OldInstaller,
-                    if age_days >= 14 {
-                        format!("ملف تثبيت لم يُعدّل منذ {age_days} يوماً؛ مش دليل إنه اتثبت أو مش مطلوب.")
-                    } else {
-                        "ملف تثبيت/صورة قرص للمراجعة؛ مش دليل إنه زائد.".into()
-                    },
-                ))
-            }
+            SmartFileCategory::OldInstaller if f.size_bytes >= 5 * 1024 * 1024 => Some((
+                SmartFileCategory::OldInstaller,
+                if age_days >= 14 {
+                    format!("ملف تثبيت لم يُعدّل منذ {age_days} يوماً؛ مش دليل إنه اتثبت أو مش مطلوب.")
+                } else {
+                    "ملف تثبيت/صورة قرص للمراجعة؛ مش دليل إنه زائد.".into()
+                },
+            )),
             SmartFileCategory::LogOrDump if f.size_bytes >= 1024 * 1024 => Some((
                 SmartFileCategory::LogOrDump,
                 "ملف تشخيص للمراجعة؛ ممكن يحتوي بيانات شخصية.".into(),
@@ -666,8 +666,7 @@ fn pure_report_phase_attribution_100k_1m() {
         }
         let (actual50, actual95) = percentile(&actual_ns);
         let (shadow50, shadow95) = percentile(&shadow_ns);
-        let attribution_close = shadow50 * 100 >= actual50 * 80
-            && shadow50 * 100 <= actual50 * 120;
+        let attribution_close = shadow50 * 100 >= actual50 * 80 && shadow50 * 100 <= actual50 * 120;
         attribution_cases += attribution_close as usize;
         println!(
             "REPORT_PHASE_TOTAL case={} dirs={} root_fanout={} files={} analyzed={} \
