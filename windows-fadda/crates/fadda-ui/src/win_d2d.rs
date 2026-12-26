@@ -8167,6 +8167,133 @@ mod tests {
     }
 
     #[test]
+    fn native_compact_settings_status_values_and_elevation_label_fit() {
+        const ROOT: &str = r"G:\Fixture\مجلد فضّي🙂";
+        const LABELS: [&str; 4] = [
+            "مجلد تخزين فضّي (خارج C:)",
+            "سياسة الحجر المؤقت",
+            "مستوى الصلاحيات",
+            "البنية التقنية",
+        ];
+        const EDGE_EPS: f32 = 0.001;
+
+        for width in [640.0, 967.0, 968.0] {
+            let compact = width < 968.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for elevated in [false, true] {
+                    let mut state = AppState::new(ROOT.into(), false, false, elevated);
+                    state.tab = ActiveTab::Settings;
+                    state.theme = theme;
+                    state.quarantine_days = 14;
+                    let values = [
+                        ROOT,
+                        "احتفاظ آمن لمدة 14 يوماً خارج C: مع استرجاع بضغطة واحدة",
+                        if elevated {
+                            "مسؤول النظام (Administrator)"
+                        } else {
+                            "مستخدم قياسي (Standard)"
+                        },
+                        "Rust أصلي • Win32 + Direct2D + DirectWrite • بدون WebView",
+                    ];
+                    let root_label = |scene: &Scene| {
+                        scene
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text { text, rect, .. } if text == LABELS[0] => {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .expect("storage label")
+                    };
+                    let initial = build_scene(&state, width, 460.0, None, None);
+                    let top = root_label(&initial).y - if compact { 6.0 } else { 0.0 };
+                    let card_h = if compact {
+                        328.0 + if elevated { 0.0 } else { 44.0 }
+                    } else {
+                        212.0
+                    };
+                    state.set_current_scroll(
+                        (top + card_h + 8.0 - initial.content_viewport.bottom())
+                            .clamp(0.0, initial.max_scroll),
+                    );
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let vp = scene.content_viewport;
+                    let card_top = root_label(&scene).y - if compact { 6.0 } else { 0.0 };
+                    let card = Rect::new(28.0, card_top, vp.w - 56.0, card_h);
+                    let within = |rect: Rect| {
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    };
+                    assert!(within(card));
+                    let button_hits: Vec<_> = scene
+                        .hits
+                        .iter()
+                        .filter(|hit| hit.action == UiAction::ElevateAdmin)
+                        .map(|hit| hit.rect)
+                        .collect();
+                    if elevated {
+                        assert!(button_hits.is_empty());
+                    } else {
+                        let row_top = card.y + if compact { 164.0 } else { 106.0 };
+                        let button = Rect::new(
+                            card.x + 20.0,
+                            row_top + if compact { 78.0 } else { 10.0 },
+                            128.0,
+                            33.0,
+                        );
+                        assert_eq!(button_hits, vec![button]);
+                        assert_eq!(
+                            scene.hit_test(button.x + 64.0, button.y + 16.5),
+                            Some(&UiAction::ElevateAdmin)
+                        );
+                    }
+                    assert!(scene.keyboard_target(&UiAction::ElevateAdmin).is_none());
+
+                    let mut expected = Vec::new();
+                    for (idx, (&label, &value)) in LABELS.iter().zip(values.iter()).enumerate() {
+                        expected.push((label, true, false));
+                        expected.push((value, idx != 0, compact));
+                    }
+                    if !elevated {
+                        expected.push(("تشغيل كمسؤول", true, false));
+                    }
+                    for (expected, rtl, wrap) in expected {
+                        let draw = scene
+                            .cmds
+                            .iter()
+                            .find(|cmd| {
+                                matches!(
+                                    cmd,
+                                    DrawCmd::Text { text, rtl: direction, wrap: actual, .. }
+                                        if text == expected && *direction == rtl && *actual == wrap
+                                )
+                            })
+                            .expect("actual visible Settings status text");
+                        let mut one = scene.clone();
+                        one.cmds = vec![draw.clone()];
+                        let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                            unreachable!("matched status text");
+                        };
+                        assert!(within(*rect));
+                        assert_eq!(card.intersect(*rect), Some(*rect));
+                        rect.x = 0.0;
+                        rect.y = 0.0;
+                        one.content_viewport = *rect;
+                        assert_ordered_text_fits(&one, "Settings status", &[(expected, rtl)], wrap);
+                    }
+                    assert_eq!(state.storage_root_display, ROOT);
+                    assert_eq!(state.quarantine_days, 14);
+                    assert_eq!(state.is_elevated, elevated);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_settings_retention_warning_and_day_buttons_fit() {
         const TITLE: &str = "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي";
         const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
@@ -8506,6 +8633,115 @@ mod tests {
                 let cy = (button.y + button.h / 2.0).floor() as usize;
                 let center = cy * STRIDE + (x0 + 4) * 4;
                 assert_eq!(&focused[center..center + 4], &unfocused[center..center + 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn native_smart_recorded_name_escapes_fit_without_identity_changes() {
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+
+        let names = ["a\u{061c}\u{200e}ب", "x\u{200f}\u{202e}ع"];
+        let shown = [r"a\u{61c}\u{200e}ب", r"x\u{200f}\u{202e}ع"];
+        let reason = ["سبب مسجّل: راجع قبل الحجر.", "المراجعة فقط؛ لا يثبت الاحتفاظ."];
+        let raw: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| SmartFinding {
+                id: format!("opaque-id-{index}"),
+                path: PathBuf::from(format!(r"G:\Fixture\{name}")),
+                name: (*name).into(),
+                size_bytes: 1024 * 1024,
+                file_count: 1,
+                age_days: 1,
+                category: if index == 0 {
+                    SmartFileCategory::OldInstaller
+                } else {
+                    SmartFileCategory::ObservationOnly
+                },
+                reason_ar: reason[index].into(),
+                review_origin: SmartReviewOrigin::Unavailable,
+                is_dir: false,
+                selected: false,
+            })
+            .collect();
+
+        for width in [640.0, 787.0, 788.0, 820.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Cleaner;
+                state.cleaner_subtab = CleanerSubTab::Smart;
+                state.cleaner_drive = "G".into();
+                state.drives.retain(|drive| drive.letter == "G");
+                state.theme = theme;
+                state.clean_scan_id = 7;
+                state.completed_clean_scan = Some(7);
+                state.cleaner_busy = false;
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 2 },
+                    smart_findings: raw.clone(),
+                    ..Default::default()
+                });
+                state.selected_smart_ids.insert(raw[0].id.clone());
+                state.selected_smart_ids.insert(raw[1].id.clone());
+                let selected = state.selected_smart_ids.clone();
+                let initial = build_scene(&state, width, 460.0, None, None);
+                let first = initial.smart_evidence_edge(false).unwrap().clone();
+                let second = initial.step_smart_evidence(&first, false).unwrap().clone();
+
+                for (index, key) in [&first, &second].into_iter().enumerate() {
+                    let current = build_scene(&state, width, 460.0, None, None);
+                    state.set_current_scroll(current.reveal_smart_evidence(key).unwrap());
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let row = scene.smart_evidence_rect(key).unwrap();
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::Text { text, rtl: false, wrap: false, .. }
+                                    if text == shown[index]
+                            )
+                        })
+                        .expect("visible Smart name");
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text == reason[index]
+                    )));
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched Smart name");
+                    };
+                    let vp = scene.content_viewport;
+                    const EDGE_EPS: f32 = 0.001;
+                    assert!(
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    );
+                    assert_eq!(row.intersect(*rect), Some(*rect));
+                    let raw_action = UiAction::ToggleSmartFinding(raw[index].id.clone());
+                    assert_eq!(
+                        scene.hit_test(rect.x + 1.0, rect.y + 1.0),
+                        (index == 0).then_some(&raw_action)
+                    );
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "Smart escaped name",
+                        &[(shown[index], false)],
+                        false,
+                    );
+                }
+                assert_eq!(state.inventory.as_ref().unwrap().smart_findings, raw);
+                assert_eq!(state.selected_smart_ids, selected);
             }
         }
     }
