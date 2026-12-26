@@ -7900,6 +7900,112 @@ mod tests {
     }
 
     #[test]
+    fn compact_cleaner_tree_escaped_name_and_separate_count_fit() {
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage, TreeNodeSummary};
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_drive = "G".into();
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.drives.retain(|drive| drive.letter == "G");
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+            total_files: 2,
+            total_dirs: 1,
+            total_bytes: 8192,
+            ..Default::default()
+        });
+        state.tree_nodes = [("ع\u{061c}b", true), ("a\u{200e}ب", false)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, is_dir))| TreeNodeSummary {
+                frn: index as u64 + 10,
+                parent_frn: 5,
+                name: name.into(),
+                full_path: PathBuf::from(format!("fixture-{name}")),
+                size_bytes: 4096,
+                pct_of_drive: None,
+                file_count: 3,
+                is_dir,
+                mtime_secs: 0,
+            })
+            .collect();
+        state.tree_tracked_count = Some(2);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for nested in [false, true] {
+                state.tree_stack = vec![(5, "أ\u{200f}ب".into())];
+                let location = if nested {
+                    state.tree_stack.push((6, "x\u{202e}y".into()));
+                    r"x\u{202e}y"
+                } else {
+                    r"G:\أ\u{200f}ب\"
+                };
+                for (expected, expected_rtl) in [
+                    (location, false),
+                    (r"ع\u{61c}b", false),
+                    (r"a\u{200e}ب", false),
+                    ("(3 ملف)", true),
+                ] {
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, 640.0, 460.0, None, None);
+                    let rect = initial
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text, rect, rtl, ..
+                            } if text == expected && *rtl == expected_rtl => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("actual compact Tree run");
+                    state.set_current_scroll(
+                        (rect.bottom() + 8.0 - initial.content_viewport.bottom())
+                            .clamp(0.0, initial.max_scroll),
+                    );
+                    let scene = build_scene(&state, 640.0, 460.0, None, None);
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| matches!(
+                            cmd,
+                            DrawCmd::Text { text, rtl, wrap: false, .. }
+                                if text == expected && *rtl == expected_rtl
+                        ))
+                        .expect("revealed compact Tree run");
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched Tree text");
+                    };
+                    let vp = scene.content_viewport;
+                    const EDGE_EPS: f32 = 0.001;
+                    assert!(
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    );
+                    if expected == "(3 ملف)" {
+                        assert_eq!(rect.h, 14.0);
+                    }
+                    // Exact dimensions and format, origin-relative metrics.
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "compact escaped Tree",
+                        &[(expected, expected_rtl)],
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_nested_cleaner_tree_keeps_the_not_disk_usage_qualifier() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
