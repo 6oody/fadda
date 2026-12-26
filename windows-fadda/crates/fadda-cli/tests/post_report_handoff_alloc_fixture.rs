@@ -167,7 +167,7 @@ fn fabricated_rows(count: usize, dense: bool, seed: usize) -> Vec<AnalyzedItem> 
         .map(|i| {
             let n = i + seed;
             let name = names[n % names.len()];
-            let path = if !dense && n % 17 == 0 {
+            let path = if !dense && n.is_multiple_of(17) {
                 PathBuf::new()
             } else {
                 PathBuf::from(format!(
@@ -177,11 +177,11 @@ fn fabricated_rows(count: usize, dense: bool, seed: usize) -> Vec<AnalyzedItem> 
                     "z".repeat((n % 8) * 23)
                 ))
             };
-            let ai = (dense || n % 3 == 0).then(|| {
+            let ai = (dense || n.is_multiple_of(3)).then(|| {
                 let mut probs = std::array::from_fn(|j| ((j + n % 7) as f32) / 32.0);
                 // Exact float-bit witness for synthetic retained metadata,
                 // including signed zero/NaN. No model or classifier runs.
-                if n % 13 == 0 {
+                if n.is_multiple_of(13) {
                     probs[0] = -0.0;
                     probs[9] = f32::from_bits(0x7fc0_0001);
                 }
@@ -191,7 +191,7 @@ fn fabricated_rows(count: usize, dense: bool, seed: usize) -> Vec<AnalyzedItem> 
                     top_confidence: 0.8,
                     junk_confidence: 0.3,
                     veto_confidence: 0.15,
-                    abstained: n % 2 == 0,
+                    abstained: n.is_multiple_of(2),
                     explanation_ar: format!("دليل تجريبي فقط {name} {n}"),
                     explanation_en: format!("fabricated evidence only {name} {n}"),
                 }
@@ -207,19 +207,19 @@ fn fabricated_rows(count: usize, dense: bool, seed: usize) -> Vec<AnalyzedItem> 
                     _ => VerdictTier::ProtectedOrUnknown,
                 },
                 rule_id: (dense || n % 5 < 2).then(|| {
-                    if !dense && n % 19 == 0 {
+                    if !dense && n.is_multiple_of(19) {
                         String::new()
                     } else {
                         format!("fabricated-rule-{}", n % 23)
                     }
                 }),
                 owner_app: (dense || n % 4 == 1).then(|| format!("owner {name}")),
-                reason_ar: if !dense && n % 11 == 0 {
+                reason_ar: if !dense && n.is_multiple_of(11) {
                     String::new()
                 } else {
                     format!("بيانات وصفية {name} {n}")
                 },
-                reason_en: if !dense && n % 7 == 0 {
+                reason_en: if !dense && n.is_multiple_of(7) {
                     String::new()
                 } else {
                     format!("inert recorded metadata {name} {n}")
@@ -227,12 +227,12 @@ fn fabricated_rows(count: usize, dense: bool, seed: usize) -> Vec<AnalyzedItem> 
                 ai,
                 netref: NetRefVerdict {
                     label: NetRefLabel::from_u8((n % 4) as u8),
-                    source: if !dense && n % 6 == 0 {
+                    source: if !dense && n.is_multiple_of(6) {
                         String::new()
                     } else {
                         format!("fabricated source {name}")
                     },
-                    from_live_query: n % 3 == 0,
+                    from_live_query: n.is_multiple_of(3),
                 },
                 selected: n % 3 == 1,
             }
