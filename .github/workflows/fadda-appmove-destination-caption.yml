@@ -1,0 +1,108 @@
+name: AppMove destination choice caption fit (isolated native UI QA)
+on:
+  push:
+    branches: [dot/fadda-appmove-destination-caption-20261226]
+    paths:
+      - '.github/workflows/fadda-appmove-destination-caption.yml'
+permissions:
+  contents: read
+jobs:
+  local-reader:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify exact isolated source and host
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-destination-caption-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'd75293c3fce92689e24ae525748beb9b4f41e8a1') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~3).Trim() -cne '7f833b9a6e01c3a71842ac17059c3ad4f9c8ed60') { throw 'Unexpected verified base' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne 'f30cfb92038ab656adf8b54a386649e26bea9c8e') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aca65724aab2c39531cac938855993b60c18435a') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne '183b89ff173f7baecc3fc984c5a014eba816aa7d') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'aadc30a3fb783c93366cb59419ef6553f3d75759') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '9de747a48d72a41d400a79508c0c280a5a3e1712') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '0df0296daf5366cb53f689c6fd53263ef1bbace8') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'e3e74ebb3c102c30f2d27255123a332041266199') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/fast_overview.rs').Trim() -cne '818956a9afeb08a1cb922f7f338bf715714a0d0c') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/fast_overview.rs' }
+          $actual = @(git diff --name-only '7f833b9a6e01c3a71842ac17059c3ad4f9c8ed60' HEAD | Sort-Object)
+          $expected = @('windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/fadda-appmove-destination-caption.yml') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected scope' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'c9fe3d0e5f040af65c8e02ecdb85cf99a8b5dbc3') { throw 'Unexpected changed mover source' }
+          Write-Output 'EXACT_APPMOVE_CAPTION_PINS=10'
+      - name: Use pinned official Rust
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Formatting independently on immutable checkout
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting must be committed before acceptance' }
+      - name: Native workspace and UI all-target compile
+        id: compile
+        run: |
+          cargo check --locked --workspace --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI tests compile failed' }
+      - name: Strict UI Clippy
+        id: lint
+        continue-on-error: true
+        run: |
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict UI Clippy failed' }
+      - name: Exact AppMove destination caption and unchanged raw selection synthetic native fit
+        id: tests
+        run: |
+          $tests = @(
+            'win_d2d::tests::native_appmove_destination_caption_distinguishes_recorded_choice_from_policy',
+            'layout::tests::appmove_walks_from_local_destination_to_explicit_app_review',
+            'layout::tests::appmove_selected_free_volume_letter_is_distinct_from_the_g_policy',
+            'win_d2d::tests::native_appmove_selected_volume_header_and_policy_fit',
+            'layout::tests::compact_appmove_same_drive_badge_is_not_a_move_receipt',
+            'layout::tests::compact_appmove_review_preserves_selected_name_with_a_same_prefix_neighbor',
+            'win_d2d::tests::compact_local_app_fidelity_scope_and_unverified_launch_fit'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $lines = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $lines | ForEach-Object { Write-Output $_ }
+            $raw = $lines -join "`n"
+            if ($code -ne 0 -or $raw -notmatch 'running 1 test\b' -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+              $failed += $name
+              Write-Output "NAMED_TEST_FAILED $name"
+            } else {
+              Write-Output "NAMED_TEST_OK $name"
+            }
+          }
+          if ($failed.Count -ne 0) { throw "Exact tests failed: $($failed -join ', ')" }
+          Write-Output "NAMED_TESTS_VERIFIED=$($tests.Count)"
+          if ((git status --porcelain).Length -ne 0) { throw 'Checkout unexpectedly changed' }
+      - name: Require all independent gates
+        if: always()
+        env:
+          FMT_RESULT: ${{ steps.fmt.outcome }}
+          COMPILE_RESULT: ${{ steps.compile.outcome }}
+          LINT_RESULT: ${{ steps.lint.outcome }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          foreach ($result in @($env:FMT_RESULT, $env:COMPILE_RESULT, $env:LINT_RESULT, $env:TEST_RESULT)) {
+            if ($result -cne 'success') { throw "Gate not green: $result" }
+          }
+          Write-Output 'APPMOVE_CAPTION_NO_MOVE_GATES=VERIFIED'
