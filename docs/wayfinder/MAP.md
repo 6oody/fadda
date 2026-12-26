@@ -11,6 +11,7 @@
 ## Decisions so far
 
 - [القياس المتحقق لحد دلوقتي](tickets/00-current-baseline.md): نسخة QA مثبتة على بيئة ويندوز تجريبية؛ مش منتجًا جاهزًا للبيع.
+- [قرار قبول Stage27 والأهداف المفتوحة](acceptance-stage27.md): 37/37 اختبارًا محددًا و52 بصمة، Epic/Archive/Data Rescue/Recovery؛ بوابة الحزمة موقوفة. [Stage24 السابق](https://github.com/6oody/fadda/blob/f66aae5c44087c2175816d0b021e249598061e55/docs/wayfinder/acceptance-stage24.md) و[قائمة preflight](https://github.com/6oody/fadda/blob/a0c3b607051c3d9c14c8bd16051e2c5e6cc9bdfe/docs/wayfinder/preflight-checklist.md).
 
 ## Decision frontier
 
