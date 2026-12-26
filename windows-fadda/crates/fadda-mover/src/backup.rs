@@ -644,6 +644,7 @@ enum ArchiveSourceWalkPhase {
     Metadata,
     OpenDirectory,
     DirectoryEntry,
+    MemberText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -725,10 +726,12 @@ fn archive_source_stop_message(
         ArchiveSourceWalkPhase::Metadata => "تعذّرت قراءة بيانات ملف أو مجلد",
         ArchiveSourceWalkPhase::OpenDirectory => "تعذّر فتح مجلد للحصر",
         ArchiveSourceWalkPhase::DirectoryEntry => "تعذّرت قراءة عنصر أثناء الحصر",
+        ArchiveSourceWalkPhase::MemberText => "تعذّر تمثيل مسار ملف في النسخة من غير تغيير اسمه",
     };
-    let reason = match failure.kind {
-        io::ErrorKind::NotFound => "المسار مش موجود وقت الحصر",
-        io::ErrorKind::PermissionDenied => "الصلاحيات ما سمحتش بالقراءة",
+    let reason = match (failure.phase, failure.kind) {
+        (ArchiveSourceWalkPhase::MemberText, _) => "صيغة الاسم أو المسار مش مدعومة",
+        (_, io::ErrorKind::NotFound) => "المسار مش موجود وقت الحصر",
+        (_, io::ErrorKind::PermissionDenied) => "الصلاحيات ما سمحتش بالقراءة",
         _ => "القراءة ما اكتملتش",
     };
     format!(
@@ -1066,6 +1069,32 @@ fn sanitize_relative_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Serialize only an already-observed member path, without replacing an
+/// unrepresentable name or inventing a basename. This is not path identity
+/// or authorization, and it does not inspect the filesystem.
+fn archive_member_serialized_text(
+    base: &Path,
+    cur: &Path,
+    root_tag: &str,
+) -> Result<String, ArchiveSourceWalkFailure> {
+    let rejected = ArchiveSourceWalkFailure {
+        phase: ArchiveSourceWalkPhase::MemberText,
+        kind: io::ErrorKind::InvalidData,
+    };
+    let relative = cur.strip_prefix(base).map_err(|_| rejected)?;
+    if relative.as_os_str().is_empty() {
+        // The explicitly supplied source can itself be an ordinary file.
+        let name = cur
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .ok_or(rejected)?;
+        return Ok(format!("{root_tag}/{name}"));
+    }
+    let rel = relative.to_str().ok_or(rejected)?;
+    Ok(format!("{root_tag}/{}", rel.replace('\\', "/")))
+}
+
 fn collect_files_recursive(
     base: &Path,
     cur: &Path,
@@ -1078,19 +1107,7 @@ fn collect_files_recursive(
         return Ok(());
     }
     if meta.is_file() {
-        let rel = cur
-            .strip_prefix(base)
-            .ok()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
-        let entry_rel = if rel.is_empty() {
-            format!(
-                "{root_tag}/{}",
-                cur.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-            )
-        } else {
-            format!("{root_tag}/{rel}")
-        };
+        let entry_rel = archive_member_serialized_text(base, cur, root_tag)?;
         out.push((entry_rel, cur.to_path_buf(), meta.len()));
         return Ok(());
     }
@@ -1605,6 +1622,90 @@ mod tests {
             Ok(())
         );
         assert_eq!(visited, vec![2, 4]);
+    }
+
+    #[test]
+    fn archive_member_serialization_preserves_valid_names_and_refuses_fabricated_fallback() {
+        let base = Path::new("synthetic-root");
+        for leaf in ["plain.txt", "عربي.txt", "ملف😀.txt", "literal�.txt"] {
+            let nested = base.join("فرعي").join(leaf);
+            assert_eq!(
+                archive_member_serialized_text(base, &nested, "documents"),
+                Ok(format!("documents/فرعي/{leaf}"))
+            );
+            assert_eq!(
+                archive_member_serialized_text(&nested, &nested, "documents"),
+                Ok(format!("documents/{leaf}"))
+            );
+        }
+        let rejected = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::MemberText,
+            kind: io::ErrorKind::InvalidData,
+        };
+        let unrelated = Path::new("synthetic-other/valid.txt");
+        assert_eq!(
+            archive_member_serialized_text(base, unrelated, "documents"),
+            Err(rejected)
+        );
+        let no_name = Path::new("");
+        assert_eq!(
+            archive_member_serialized_text(no_name, no_name, "documents"),
+            Err(rejected)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn archive_member_serialization_rejects_invalid_utf16_and_consumes_partial_plan() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let base = Path::new("synthetic-root");
+        let rejected = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::MemberText,
+            kind: io::ErrorKind::InvalidData,
+        };
+        for lone in [0xd800u16, 0xdc00u16] {
+            let invalid = OsString::from_wide(&[u16::from(b'a'), lone, u16::from(b'b')]);
+            let bad_leaf = base.join(&invalid);
+            let bad_parent = bad_leaf.join("valid.txt");
+            for (observed_base, observed_member) in [
+                (base, bad_leaf.as_path()),
+                (base, bad_parent.as_path()),
+                (bad_leaf.as_path(), bad_leaf.as_path()),
+            ] {
+                assert_eq!(
+                    archive_member_serialized_text(observed_base, observed_member, "documents"),
+                    Err(rejected)
+                );
+            }
+
+            let good = base.join("literal�.txt");
+            let not_visited = base.join("later.txt");
+            let selected = [good, bad_parent, not_visited];
+            let mut visited = 0;
+            let mut reached_next_step = false;
+            let result = collect_archive_source_plan(&selected, |member, files| {
+                visited += 1;
+                files.push(archive_member_serialized_text(base, member, "documents")?);
+                Ok(())
+            })
+            .inspect(|_| reached_next_step = true);
+            assert_eq!(
+                result,
+                Err(ArchiveSourcePreflightFailure::Observation {
+                    source_index: 1,
+                    error: rejected,
+                })
+            );
+            assert_eq!(visited, 2);
+            assert!(!reached_next_step);
+            let receipt = archive_source_stop_message("documents", 2, rejected);
+            assert_eq!(
+                receipt,
+                "حصر ملفات المستندات (المصدر رقم 2) ما اكتملش.\nتعذّر تمثيل مسار ملف في النسخة من غير تغيير اسمه: صيغة الاسم أو المسار مش مدعومة.\nإنشاء النسخة ما بدأش."
+            );
+        }
     }
 
     #[test]
