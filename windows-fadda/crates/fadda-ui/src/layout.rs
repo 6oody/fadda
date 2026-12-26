@@ -11428,13 +11428,16 @@ mod tests {
                         })
                     };
                     assert!(find("المتاح على الوجهة", true).is_none());
+                    let target_action = UiAction::SelectAppMoveTarget("G".into());
                     let target = scene
-                        .keyboard_target(&UiAction::SelectAppMoveTarget("G".into()))
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == target_action)
                         .expect("target remains selectable")
                         .rect;
                     assert_eq!(
                         scene.hit_test(target.x + 2.0, target.y + 2.0),
-                        Some(&UiAction::SelectAppMoveTarget("G".into()))
+                        Some(&target_action)
                     );
                     if let Some(expected) = expected {
                         let label = find(LABEL, true).expect("volume-wide free label");
