@@ -1871,7 +1871,10 @@ impl WindowHost {
                 let SmartSelectionProjection::Current { rows, .. } = selection else {
                     return;
                 };
-                let paths = rows.into_iter().map(|finding| finding.path.clone()).collect();
+                let paths = rows
+                    .into_iter()
+                    .map(|finding| finding.path.clone())
+                    .collect();
                 self.state.cleaner_busy = true;
                 let _ = self.cmd_tx.send(WorkerCmd::QuarantinePaths {
                     paths,
@@ -4024,7 +4027,9 @@ mod tests {
                 smart_selection_fixture_finding("first", 11),
                 smart_selection_fixture_finding("second", 13),
             ]);
-            state.selected_smart_ids.extend(["second".into(), "third".into()]);
+            state
+                .selected_smart_ids
+                .extend(["second".into(), "third".into()]);
             state
         };
         for case in 0..10 {
@@ -4061,7 +4066,10 @@ mod tests {
             let (_evt_tx, evt_rx) = mpsc::channel();
             let mut host = synthetic_host(state, cmd_tx, evt_rx);
             host.handle_action(UiAction::QuarantineSelectedSmart);
-            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)), "{case}");
+            assert!(
+                matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)),
+                "{case}"
+            );
             assert_eq!(host.state.selected_smart_ids, selected);
             assert_eq!(host.state.cleaner_busy, busy);
         }
@@ -4076,7 +4084,10 @@ mod tests {
                 assert_eq!(drive, "G");
                 assert_eq!(
                     paths,
-                    [PathBuf::from("synthetic-third"), PathBuf::from("synthetic-second")]
+                    [
+                        PathBuf::from("synthetic-third"),
+                        PathBuf::from("synthetic-second")
+                    ]
                 );
             }
             _ => panic!("unchanged quarantine message expected"),
