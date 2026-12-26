@@ -6589,6 +6589,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         // Archive banner. Arbitrarily long backend detail may still wrap.
         let extra_lines = status.text.lines().count().saturating_sub(2).min(4);
         let status_height = 42.0 + 22.0 * extra_lines as f32;
+        // A positive multiline Create receipt may now report observed omissions.
+        // Allow for wrapping without changing the existing two-line receipt
+        // or failure-banner height. This affects display only.
+        let status_height = if extra_lines > 0 && state.displayed_created_archive_path().is_some() {
+            let units_per_line = (((w - 28.0) / 9.0) as usize).max(1);
+            let lines = status
+                .text
+                .lines()
+                .take(6)
+                .map(|line| line.encode_utf16().count().div_ceil(units_per_line).max(1))
+                .sum::<usize>()
+                .min(12);
+            status_height.max(lines as f32 * 18.0 + 12.0)
+        } else {
+            status_height
+        };
         b.status_banner(Rect::new(x, y, w, status_height), status);
         y += status_height + 12.0;
     }

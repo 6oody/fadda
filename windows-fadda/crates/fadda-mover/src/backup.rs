@@ -754,6 +754,50 @@ fn archive_creation_receipt(files: usize, retained_alias: bool) -> String {
     message
 }
 
+/// Counts from completed ordinary-file observation only, not unique paths,
+/// target contents, all reparse points, or an exhaustive filesystem census.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ArchiveSourceOmissionObservation {
+    roots_without_members: usize,
+    skipped_symlink_entries: usize,
+    skipped_other_entries: usize,
+}
+
+impl ArchiveSourceOmissionObservation {
+    fn note_completed_root(&mut self, before: usize, after: usize) {
+        if before == after {
+            self.roots_without_members = self.roots_without_members.saturating_add(1);
+        }
+    }
+
+    fn note_skipped_symlink(&mut self) {
+        self.skipped_symlink_entries = self.skipped_symlink_entries.saturating_add(1);
+    }
+
+    fn note_skipped_other(&mut self) {
+        self.skipped_other_entries = self.skipped_other_entries.saturating_add(1);
+    }
+}
+
+fn archive_creation_receipt_with_omissions(
+    files: usize,
+    retained_alias: bool,
+    observation: ArchiveSourceOmissionObservation,
+) -> String {
+    let mut message = archive_creation_receipt(files, retained_alias);
+    for (label, count) in [
+        ("مصادر لم تسجّل ملفات عادية", observation.roots_without_members),
+        ("روابط رمزية مرصودة لم تُضمّ", observation.skipped_symlink_entries),
+        ("عناصر أخرى مرصودة غير عادية لم تُضمّ", observation.skipped_other_entries),
+    ] {
+        if count > 0 {
+            message.push('\n');
+            message.push_str(&format!("{label}: {count}."));
+        }
+    }
+    message
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveSourceWalkPhase {
     Metadata,
@@ -824,6 +868,26 @@ fn collect_archive_source_plan<S, T>(
     } else {
         Ok(files)
     }
+}
+
+/// A failed or empty plan returns no omission observation for a success
+/// receipt. Count only roots whose existing collector completed.
+fn collect_archive_source_plan_with_omissions<S, T>(
+    sources: &[S],
+    mut collect: impl FnMut(
+        &S,
+        &mut Vec<T>,
+        &mut ArchiveSourceOmissionObservation,
+    ) -> Result<(), ArchiveSourceWalkFailure>,
+) -> Result<(Vec<T>, ArchiveSourceOmissionObservation), ArchiveSourcePreflightFailure> {
+    let mut observation = ArchiveSourceOmissionObservation::default();
+    let files = collect_archive_source_plan(sources, |source, files| {
+        let before = files.len();
+        collect(source, files, &mut observation)?;
+        observation.note_completed_root(before, files.len());
+        Ok(())
+    })?;
+    Ok((files, observation))
 }
 
 fn archive_source_stop_message(
@@ -921,9 +985,10 @@ pub fn create_backup_archive(
 
     // Complete the ordinary-file observation of every supplied root before
     // creating a directory or temporary archive. Never publish a partial plan.
-    let files = collect_archive_source_plan(sources, |(root_tag, src), files| {
-        collect_files_recursive(src, src, root_tag, files)
-    })
+    let (files, omissions) =
+        collect_archive_source_plan_with_omissions(sources, |(root_tag, src), files, observation| {
+            collect_files_recursive(src, src, root_tag, files, observation)
+        })
     .map_err(|failure| match failure {
         ArchiveSourcePreflightFailure::Observation {
             source_index,
@@ -1018,7 +1083,7 @@ pub fn create_backup_archive(
         archive_path: dest_archive_path.to_path_buf(),
         files_processed: files.len() as u64,
         total_bytes,
-        message_ar: archive_creation_receipt(files.len(), retained_alias),
+        message_ar: archive_creation_receipt_with_omissions(files.len(), retained_alias, omissions),
     })
 }
 
@@ -1373,10 +1438,12 @@ fn collect_files_recursive(
     cur: &Path,
     root_tag: &str,
     out: &mut Vec<(String, PathBuf, u64)>,
+    observation: &mut ArchiveSourceOmissionObservation,
 ) -> Result<(), ArchiveSourceWalkFailure> {
     let meta =
         archive_source_observation(ArchiveSourceWalkPhase::Metadata, fs::symlink_metadata(cur))?;
     if meta.file_type().is_symlink() {
+        observation.note_skipped_symlink();
         return Ok(());
     }
     if meta.is_file() {
@@ -1388,8 +1455,10 @@ fn collect_files_recursive(
         let rd =
             archive_source_observation(ArchiveSourceWalkPhase::OpenDirectory, fs::read_dir(cur))?;
         visit_archive_source_entries(rd, |entry| {
-            collect_files_recursive(base, &entry.path(), root_tag, out)
+            collect_files_recursive(base, &entry.path(), root_tag, out, observation)
         })?;
+    } else {
+        observation.note_skipped_other();
     }
     Ok(())
 }
@@ -2490,6 +2559,118 @@ mod tests {
                 "حصر ملفات المستندات (المصدر رقم 2) ما اكتملش.\nتعذّر تمثيل مسار ملف في النسخة من غير تغيير اسمه: صيغة الاسم أو المسار مش مدعومة.\nإنشاء النسخة ما بدأش."
             );
         }
+    }
+
+    #[test]
+    fn archive_source_omission_receipt_counts_completed_roots_and_existing_skip_branches() {
+        let sources = [(2usize, 0, 0), (0, 2, 0), (0, 0, 3), (1, 1, 0)];
+        let (files, observed) =
+            collect_archive_source_plan_with_omissions(&sources, |root, files, observation| {
+                for _ in 0..root.0 {
+                    files.push(0u64);
+                }
+                for _ in 0..root.1 {
+                    observation.note_skipped_symlink();
+                }
+                for _ in 0..root.2 {
+                    observation.note_skipped_other();
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(
+            observed,
+            ArchiveSourceOmissionObservation {
+                roots_without_members: 2,
+                skipped_symlink_entries: 3,
+                skipped_other_entries: 3,
+            }
+        );
+        for retained_alias in [false, true] {
+            let original = archive_creation_receipt(3, retained_alias);
+            assert_eq!(
+                archive_creation_receipt_with_omissions(
+                    3,
+                    retained_alias,
+                    ArchiveSourceOmissionObservation::default(),
+                ),
+                original
+            );
+            assert_eq!(
+                archive_creation_receipt_with_omissions(3, retained_alias, observed),
+                format!(
+                    "{original}\nمصادر لم تسجّل ملفات عادية: 2.\nروابط رمزية مرصودة لم تُضمّ: 3.\nعناصر أخرى مرصودة غير عادية لم تُضمّ: 3."
+                )
+            );
+            for (single, note) in [
+                (
+                    ArchiveSourceOmissionObservation {
+                        roots_without_members: 1,
+                        ..ArchiveSourceOmissionObservation::default()
+                    },
+                    "مصادر لم تسجّل ملفات عادية: 1.",
+                ),
+                (
+                    ArchiveSourceOmissionObservation {
+                        skipped_symlink_entries: 1,
+                        ..ArchiveSourceOmissionObservation::default()
+                    },
+                    "روابط رمزية مرصودة لم تُضمّ: 1.",
+                ),
+                (
+                    ArchiveSourceOmissionObservation {
+                        skipped_other_entries: 1,
+                        ..ArchiveSourceOmissionObservation::default()
+                    },
+                    "عناصر أخرى مرصودة غير عادية لم تُضمّ: 1.",
+                ),
+            ] {
+                assert_eq!(
+                    archive_creation_receipt_with_omissions(3, retained_alias, single),
+                    format!("{original}\n{note}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn archive_source_omission_observation_never_admits_failed_or_empty_plan() {
+        let failed = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::Metadata,
+            kind: io::ErrorKind::PermissionDenied,
+        };
+        let mut visited = Vec::new();
+        let result = collect_archive_source_plan_with_omissions(
+            &[0, 1, 2],
+            |root, files, observation| {
+                visited.push(*root);
+                observation.note_skipped_symlink();
+                files.push(1u64);
+                if *root == 1 {
+                    Err(failed)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(
+            result,
+            Err(ArchiveSourcePreflightFailure::Observation {
+                source_index: 1,
+                error: failed,
+            })
+        );
+        assert_eq!(visited, vec![0, 1]);
+
+        let empty: Result<(Vec<u64>, _), _> = collect_archive_source_plan_with_omissions(
+            &[0, 1],
+            |_, _, observation| {
+                observation.note_skipped_other();
+                Ok(())
+            },
+        );
+        assert_eq!(empty, Err(ArchiveSourcePreflightFailure::NoEligibleFiles));
     }
 
     #[test]

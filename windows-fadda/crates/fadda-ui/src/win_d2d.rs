@@ -11975,6 +11975,71 @@ mod tests {
     }
 
     #[test]
+    fn compact_archive_created_omission_receipt_fits_without_claiming_empty_sources() {
+        const SAVED: &str = r"G:\Fixture\saved.faddabak";
+        const NOTE: &str = "نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.";
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        for retained_alias in [false, true] {
+            let alias = if retained_alias {
+                " النسخة المؤقتة قد تبقى باسم تاني؛ فضّي ما حاولش يحذفها."
+            } else {
+                ""
+            };
+            let receipt = format!(
+                "اتحفظت نسخة ملفات محلية غير مشفّرة (3 ملف). فضّي ما بعتهاش لجهاز تاني، ومش بتثبّت برامج.{alias}\nالمجلدات الفاضية مش محفوظة في الأرشيف؛ دي مش نسخة مطابقة للمجلدات.\nمصادر لم تسجّل ملفات عادية: 2.\nروابط رمزية مرصودة لم تُضمّ: 3.\nعناصر أخرى مرصودة غير عادية لم تُضمّ: 3."
+            );
+            state.apply_event(WorkerEvent::BackupDone {
+                result: Ok(fadda_mover::BackupOutcome {
+                    archive_path: PathBuf::from(SAVED),
+                    files_processed: 3,
+                    total_bytes: 16,
+                    message_ar: receipt.clone(),
+                }),
+                backups: vec![],
+            });
+            assert_eq!(state.displayed_created_archive_path(), Some(Path::new(SAVED)));
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for (w, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                    state.set_current_scroll(0.0);
+                    let top = build_scene(&state, w, height, None, None);
+                    let rect = top
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == &receipt => Some(*rect),
+                            _ => None,
+                        })
+                        .unwrap();
+                    state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                    let shown = build_scene(&state, w, height, None, None);
+                    assert_ordered_text_fits(
+                        &shown,
+                        "Archive Create observed omissions receipt",
+                        &[(receipt.as_str(), true)],
+                        true,
+                    );
+                    assert!(shown.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::Text { text, .. } if text == NOTE
+                    )));
+                }
+            }
+        }
+        state.apply_event(WorkerEvent::BackupDone {
+            result: Err("النسخة ما اكتملتش.".into()),
+            backups: vec![],
+        });
+        assert!(state.displayed_created_archive_path().is_none());
+        assert!(!state
+            .displayed_transfer_status()
+            .unwrap()
+            .text
+            .contains("مرصودة"));
+    }
+
+    #[test]
     fn compact_archive_handoff_and_current_pc_directory_labels_fit_native_text() {
         const TITLE: &str = "لو هتنقل النسخة لجهاز تاني";
         const ROWS: [(&str, bool); 4] = [
