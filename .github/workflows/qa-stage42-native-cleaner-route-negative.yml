@@ -1,0 +1,72 @@
+name: Native Cleaner wrong-route negative admission (isolated QA)
+on:
+  push:
+    branches: [qa/stage42-native-cleaner-route-negative-20261226]
+permissions:
+  contents: read
+jobs:
+  native-route-guard:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact Stage42 and isolated native-only source
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '49b7da0d1cdc5b3002056cb1871ac7a01d76c657' -or (git rev-parse HEAD^^).Trim() -cne 'da075208c507511e52c6dd22a8153810e5f1a509') { throw 'Unexpected exact Stage42 ancestry' }
+          $source = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ($LASTEXITCODE -ne 0 -or $source.Count -ne 1 -or $source[0] -cne 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') { throw 'Unexpected source change' }
+          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage42-native-cleaner-route-negative.yml') { throw 'Unexpected workflow scope' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '5a1166c4917b23cbafea25b66437c007d8cc1b58') { throw 'Unexpected native candidate source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'State source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '85fce9a395caba42dff504776052eb6d10b239fb') { throw 'Layout source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '359cfc581ff19642a32be9492191c079321b9f4b') { throw 'UI API changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne '16d32baa201196a4ae6c6e1110720d8866f869c3') { throw 'Backend/CLI changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'bb87064bd9e513ec97edf1ee5a71d8c9f6f6214f') { throw 'Proof source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '6d72c6dd924500303ca64627328fe54cf92e9728') { throw 'Index source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile changed' }
+          Write-Output 'CLEANER_ROUTE_BASE=da075208c507511e52c6dd22a8153810e5f1a509; CLEANER_ROUTE_SOURCE=49b7da0d1cdc5b3002056cb1871ac7a01d76c657; NATIVE_ONLY=true; STAGE42_VERIFIED=52024477813'
+      - name: Official pinned native Rust compiler and lint
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Strict exact formatting before measurement
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting drift before native QA' }
+      - name: Locked native UI all-target check and strict lint
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI strict lint failed' }
+      - name: Exact route matrix and synthetic wrong-route refusal plus current active guard
+        run: |
+          $tests = @(
+            'win_d2d::tests::cleaner_request_route_matrix_keeps_only_four_current_route_actions',
+            'win_d2d::tests::native_wrong_route_cleaner_requests_preserve_state_and_empty_inbox',
+            'win_d2d::tests::native_pending_recovery_denies_stale_cleaner_mutations_before_dispatch',
+            'win_d2d::tests::warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine'
+          )
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = & cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture --test-threads=1 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch 'running 1 test' -or $result -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact native synthetic selector failed: $name" }
+          }
+          Write-Output 'CLEANER_ROUTE_NAMED_CASES=4; NATIVE_ONLY_NEGATIVE_ADMISSION; ACTIVE_RECOVERY_DENY_RETAINED; NO_ACTUAL_WORKER_OR_BACKEND; TREE_DIRECT_BEHAVIOR_UNCHANGED; NO_DEVICE; NO_RELEASE'
