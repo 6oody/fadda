@@ -8434,6 +8434,172 @@ mod tests {
     }
 
     #[test]
+    fn native_appmove_selected_volume_header_and_policy_fit() {
+        use crate::state::{archive_test_drive, AppSubTab};
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native AppMove typography");
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for width in [640.0, 820.0, 1060.0] {
+                for subtab in [
+                    AppSubTab::Move,
+                    AppSubTab::PersonalFolders,
+                    AppSubTab::UnusedAndManage,
+                ] {
+                    state.app_subtab = subtab;
+                    let caption = if subtab == AppSubTab::UnusedAndManage {
+                        "وجهة نقل البرامج والمجلدات"
+                    } else {
+                        "١. اختار وجهة النقل"
+                    };
+                    for (recorded, selected, include_g, known) in [
+                        ("H", "G", true, true),
+                        ("H", "H", true, true),
+                        ("h", "H", true, true),
+                        ("h", "H", false, true),
+                        ("h", "H", true, false),
+                        ("H", "Z", true, true),
+                    ] {
+                        state.drives = vec![archive_test_drive(recorded)];
+                        state.drives[0].total_bytes = if known { 60 * GIB } else { 0 };
+                        state.drives[0].free_bytes = 7 * GIB;
+                        if include_g {
+                            let mut drive = archive_test_drive("G");
+                            drive.total_bytes = 60 * GIB;
+                            drive.free_bytes = 30 * GIB;
+                            state.drives.push(drive);
+                        }
+                        state.appmove_target_drive = selected.into();
+                        let scene = build_scene(&state, width, 720.0, None, None);
+                        let (heading, heading_key) = scene
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text {
+                                    text, rect, size, weight, rtl, align, valign, wrap, ..
+                                } if text == caption => Some((
+                                    *rect,
+                                    TextFormatKey {
+                                        size_tenths: (*size * 10.0).round() as u32,
+                                        weight: *weight,
+                                        rtl: *rtl,
+                                        align: *align,
+                                        valign: *valign,
+                                        wrap: *wrap,
+                                    },
+                                )),
+                                _ => None,
+                            })
+                            .expect("actual AppMove target heading");
+                        assert_ordered_text_fits(
+                            &scene,
+                            "AppMove target heading",
+                            &[(caption, true)],
+                            false,
+                        );
+                        let x = heading.x - 16.0;
+                        let y = heading.y - 8.0;
+                        let w = heading.w + 32.0;
+                        let gate_w = (w - 146.0).min(220.0);
+                        let gate_x = x + w - 16.0 - gate_w;
+                        let policy_letter_rect = Rect::new(gate_x, y + 36.0, 34.0, 19.0);
+                        let marker_rect = Rect::new(x + 16.0, y + 6.0, 26.0, 16.0);
+                        let label_rect = Rect::new(x + 46.0, y + 6.0, 82.0, 16.0);
+                        let check_exact = |rect: Rect, expected: &str, expected_rtl: bool| {
+                            let cmd = scene.cmds.iter().find(|cmd| matches!(
+                                cmd,
+                                DrawCmd::Text { text, rect: actual, .. }
+                                    if text == expected && *actual == rect
+                            )).expect("distinct actual target-card run");
+                            let mut one = scene.clone();
+                            one.cmds = vec![cmd.clone()];
+                            let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                                unreachable!("only text");
+                            };
+                            const EDGE_EPS: f32 = 0.001;
+                            let vp = scene.content_viewport;
+                            assert!(
+                                rect.x >= vp.x - EDGE_EPS
+                                    && rect.y >= vp.y - EDGE_EPS
+                                    && rect.right() <= vp.right() + EDGE_EPS
+                                    && rect.bottom() <= vp.bottom() + EDGE_EPS
+                            );
+                            rect.x = 0.0;
+                            rect.y = 0.0;
+                            one.content_viewport = *rect;
+                            assert_ordered_text_fits(
+                                &one,
+                                "AppMove exact target-card text",
+                                &[(expected, expected_rtl)],
+                                false,
+                            );
+                        };
+                        // Do not accidentally measure the G selector instead of the
+                        // policy or the selected volume's separate recorded letter.
+                        check_exact(policy_letter_rect, "G:", false);
+                        let selected_record = state
+                            .drives
+                            .iter()
+                            .find(|d| d.letter.eq_ignore_ascii_case(selected));
+                        if let Some(d) = selected_record {
+                            check_exact(marker_rect, &format!("{}:", d.letter), false);
+                            check_exact(label_rect, "فراغ القرص", true);
+                            assert!(marker_rect.intersect(label_rect).is_none());
+                            assert!(label_rect.right() < policy_letter_rect.x);
+                            if d.total_bytes == 0 {
+                                check_exact(
+                                    Rect::new(x + 16.0, y + 36.0, 102.0, 19.0),
+                                    "المساحة مش معروفة",
+                                    true,
+                                );
+                            } else {
+                                let value = if selected == "G" { "30.00 GB" } else { "7.00 GB" };
+                                check_exact(
+                                    Rect::new(x + 16.0, y + 23.0, 102.0, 19.0),
+                                    value,
+                                    false,
+                                );
+                                check_exact(
+                                    Rect::new(x + 16.0, y + 43.0, 112.0, 16.0),
+                                    "المتاح لك غير مقاس",
+                                    true,
+                                );
+                            }
+                            // The old full-width heading rectangle overlaps the left
+                            // band, so check actual measured heading ink as well as fit.
+                            let format = d2d.text_format(heading_key).expect("target heading format");
+                            unsafe {
+                                let text = to_utf16(caption);
+                                let layout = d2d
+                                    .dwrite_factory
+                                    .CreateTextLayout(&text, &format, heading.w, heading.h)
+                                    .expect("target heading actual layout");
+                                let mut metrics = DWRITE_TEXT_METRICS::default();
+                                layout.GetMetrics(&mut metrics).expect("heading metrics");
+                                let ink = layout.GetOverhangMetrics().expect("heading ink");
+                                assert!(
+                                    heading.x + metrics.left >= label_rect.right()
+                                        && heading.x - ink.left >= label_rect.right(),
+                                    "AppMove heading ink overlaps the left band: {caption} {metrics:?} {ink:?}"
+                                );
+                            }
+                        } else {
+                            assert!(!scene.cmds.iter().any(|cmd| matches!(
+                                cmd, DrawCmd::Text { rect, .. }
+                                    if *rect == marker_rect || *rect == label_rect
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_smart_review_origin_captions_fit_existing_geometry() {
         use fadda_core::{
             DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
