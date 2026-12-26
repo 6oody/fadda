@@ -16,19 +16,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact Stage27 parent and test-only source append
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7') { throw 'Unexpected exact parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '3c0ebcb719570b0bd1b6b095d5c20f1cca7f9935' -or (git rev-parse HEAD^^).Trim() -cne 'dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7') { throw 'Unexpected exact parent' }
           $expected = @('.github/workflows/fadda-stage27-epic-guidance-fit-qa.yml', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
-          $actual = @(git diff --name-only HEAD^ HEAD)
+          $actual = @(git diff --name-only HEAD^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'ec32051107c15f9ca1ada8d11b84c576583ef5d1') { throw 'Unexpected native baseline' }
+          if ((git rev-parse 'HEAD^^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'ec32051107c15f9ca1ada8d11b84c576583ef5d1') { throw 'Unexpected native baseline' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b6a07c0d9a7a9947a1a21828c620d9884e057ed0') { throw 'Product layout changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf') { throw 'Retired proof changed' }
-          $num = (git diff --numstat HEAD^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
+          $num = (git diff --numstat HEAD^^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
           if ($LASTEXITCODE -ne 0 -or $num.Length -lt 3 -or [int]$num[1] -ne 0) { throw 'Expected append-only native QA source' }
       - name: Select pinned hosted Rust toolchain
         run: |

@@ -12812,8 +12812,8 @@ mod tests {
         let mut max_body_lines = 0u32;
         let mut min_inner = f32::INFINITY;
         for client_w in [640.0_f32, 800.0, 820.0, 1060.0, 1128.0] {
-            let card_w = (client_w - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0)
-                .clamp(320.0, CONTENT_MAX_WIDTH);
+            let card_w =
+                (client_w - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0).clamp(320.0, CONTENT_MAX_WIDTH);
             let card = Rect::new(0.0, 0.0, card_w, CARD_H);
             let inner_w = card_w - 28.0;
             min_inner = min_inner.min(inner_w);
@@ -12917,7 +12917,8 @@ mod tests {
                             let ink = layout.GetOverhangMetrics().expect("actual ink metrics");
                             (m, lines, line_count, ink)
                         };
-                        let measured_units = lines.iter().map(|line| line.length as usize).sum::<usize>();
+                        let measured_units =
+                            lines.iter().map(|line| line.length as usize).sum::<usize>();
                         let trimmed = lines.iter().any(|line| line.isTrimmed.as_bool());
                         let line_fit = if wrap {
                             max_body_lines = max_body_lines.max(line_count);
