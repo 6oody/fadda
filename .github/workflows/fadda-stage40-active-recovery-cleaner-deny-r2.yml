@@ -1,0 +1,96 @@
+name: Active Recovery Cleaner request denial isolated QA
+on:
+  push:
+    branches: [dot/fadda-stage40-active-recovery-cleaner-deny-r2-20261226]
+permissions:
+  contents: read
+jobs:
+  active-recovery-cleaner-qa:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify exact source-only UI candidate
+        run: |
+          $base = 'bd147951748dd22246f591659916f3aebf7cea45'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'b0f80eff7e2b86c58897fb3c327e4d3797af17e1') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage40 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'Unexpected state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '85fce9a395caba42dff504776052eb6d10b239fb') { throw 'Unexpected layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '974df0b884f27fc1f4436a06b44a529ac85cff45') { throw 'Unexpected win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '00f8d1ea7c1d5f9f42e45e08731a9bb555990599') { throw 'Unexpected lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'e3e74ebb3c102c30f2d27255123a332041266199') { throw 'Unexpected recovery_recorded_text.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Unexpected archive_path_reader.rs' }
+          $expected = @('.github/workflows/fadda-stage40-active-recovery-cleaner-deny-r2.yml', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected source changes' }
+      - name: Pinned Stage40 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Exact active-only denial and original guards
+        id: tests
+        continue-on-error: true
+        run: |
+          $tests = @(
+            'layout::tests::cleaner_recovery_warning_requires_accepted_activity_or_scoped_held_report',
+            'layout::tests::cleaner_recovery_warning_is_fixed_advice_with_exact_scene_authority_parity',
+            'win_d2d::tests::native_cleaner_recovery_fixed_warning_fits_directwrite_at_all_scrolls',
+            'layout::tests::cleaner_pending_recovery_denies_only_five_fresh_mutation_controls',
+            'win_d2d::tests::native_pending_recovery_denies_stale_cleaner_mutations_before_dispatch',
+            'layout::tests::compact_safe_confirmation_keeps_logical_size_and_caveat_above_controls',
+            'layout::tests::smart_mixed_result_limits_quarantine_to_eligible_rows_and_disables_busy_controls',
+            'state::tests::undelete_save_reply_cannot_replace_an_unbound_or_other_typed_activity',
+            'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report',
+            'layout::tests::recovery_pending_skips_projection_without_changing_any_scene_or_control',
+            'win_d2d::tests::warm_unknown_candidate_dispatch_never_enqueues_stale_file_quarantine',
+            'layout::tests::recovery_bound_save_failure_retains_current_report_disclosures'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { $failed += $name }
+          }
+          if ($failed.Count -gt 0) { throw "Exact UI selectors failed: $($failed -join ', ')" }
+          Write-Output 'ACTIVE_RECOVERY_CLEANER_DENIAL_GUARDS=12; NEW_LOCAL_REQUEST_DENIAL_ONLY; HELD_REPORT_ADVICE_ONLY; NO_WORKER_DEVICE_OR_RELEASE'
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
