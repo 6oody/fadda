@@ -614,6 +614,7 @@ impl PersistentIndex {
 
         findings.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         findings.truncate(150);
+        compact_smart_report_rows(&mut findings);
         compact_root_report_rows(&mut root_projection.rows);
 
         DriveInventoryReport {
@@ -644,6 +645,25 @@ fn compact_root_report_rows(rows: &mut Vec<TreeNodeSummary>) {
         .capacity()
         .saturating_sub(rows.len())
         .saturating_mul(std::mem::size_of::<TreeNodeSummary>());
+    if unused_bytes < MIN_UNUSED_BYTES {
+        return;
+    }
+    let mut packed = Vec::new();
+    if packed.try_reserve_exact(rows.len()).is_err() {
+        return;
+    }
+    packed.append(rows);
+    *rows = packed;
+}
+
+/// Keep only substantial retained Smart row backing. This moves existing
+/// findings after the original ranking/cap, with no new review decisions.
+fn compact_smart_report_rows(rows: &mut Vec<SmartFinding>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    let unused_bytes = rows
+        .capacity()
+        .saturating_sub(rows.len())
+        .saturating_mul(std::mem::size_of::<SmartFinding>());
     if unused_bytes < MIN_UNUSED_BYTES {
         return;
     }
@@ -1931,5 +1951,128 @@ mod root_report_compaction_product_tests {
              direct_projection_unchanged=true below_floor_identity=true moved_owners=true \
              report_only=true no_scan_worker_or_action"
         );
+    }
+
+    #[test]
+    fn smart_report_compacts_retained_findings_exact() {
+        let unit = std::mem::size_of::<SmartFinding>();
+        let floor = 1_048_576usize;
+        let smart_owners = |rows: &[SmartFinding]| {
+            rows.iter()
+                .map(|row| {
+                    let (rule_ptr, rule_cap) = match &row.review_origin {
+                        SmartReviewOrigin::RecordedReviewRule { rule_id } => {
+                            (rule_id.as_ptr() as usize, rule_id.capacity())
+                        }
+                        _ => (0, 0),
+                    };
+                    [
+                        row.id.as_ptr() as usize,
+                        row.id.capacity(),
+                        row.path.as_os_str().as_encoded_bytes().as_ptr() as usize,
+                        row.path.capacity(),
+                        row.name.as_ptr() as usize,
+                        row.name.capacity(),
+                        row.reason_ar.as_ptr() as usize,
+                        row.reason_ar.capacity(),
+                        rule_ptr,
+                        rule_cap,
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut passed = 0;
+        for (count, known, expect_pack) in [
+            (47usize, true, false),
+            (0, false, false),
+            (20_003, true, true),
+            (20_003, false, true),
+        ] {
+            let mut index = PersistentIndex::new(0, 0, 0);
+            index.nodes.insert(
+                5,
+                node(
+                    5,
+                    5,
+                    PathBuf::from("fabricated-smart-root"),
+                    String::new(),
+                    1 << 40,
+                ),
+            );
+            if known {
+                index.record_file_candidates(Vec::new());
+            }
+            let items: Vec<_> = (0..count)
+                .map(|i| AnalyzedItem {
+                    path: PathBuf::from(format!("fabricated-smart-row-{i}")),
+                    size_bytes: 1_048_576 + i as u64,
+                    file_count: 1,
+                    tier: if i.is_multiple_of(2) {
+                        VerdictTier::Review
+                    } else {
+                        VerdictTier::FoundByAi
+                    },
+                    rule_id: i.is_multiple_of(2).then(|| "fixture_rule".into()),
+                    owner_app: None,
+                    reason_ar: "مراجعة تجريبية".into(),
+                    reason_en: "synthetic".into(),
+                    ai: None,
+                    netref: fadda_core::NetRefVerdict::default(),
+                    selected: false,
+                })
+                .collect();
+            let report = index.build_inventory_report("Q", 0, 0, &items);
+            assert_eq!(report.file_candidates_recorded(), known);
+            assert_eq!(report.smart_findings.len(), count.min(150));
+            for (row, item) in report.smart_findings.iter().zip(items.iter().rev()) {
+                assert_eq!(row.path.as_os_str(), item.path.as_os_str());
+                assert_eq!(row.size_bytes, item.size_bytes);
+                assert_eq!(row.file_count, item.file_count);
+                assert!(row.is_dir && !row.selected);
+                if item.tier == VerdictTier::Review {
+                    assert_eq!(row.category, SmartFileCategory::DeadLeftover);
+                    assert_eq!(
+                        row.review_origin,
+                        SmartReviewOrigin::RecordedReviewRule {
+                            rule_id: "fixture_rule".into(),
+                        }
+                    );
+                    assert_eq!(row.reason_ar, item.reason_ar);
+                } else {
+                    assert_eq!(row.category, SmartFileCategory::ObservationOnly);
+                    assert_eq!(row.review_origin, SmartReviewOrigin::AnalyzedObservation);
+                }
+            }
+            let mut raw = Vec::new();
+            for row in &report.smart_findings {
+                raw.push(row.clone());
+            }
+            if expect_pack {
+                assert!(report.smart_findings.capacity() < count);
+                assert!(
+                    (report.smart_findings.capacity() - report.smart_findings.len()) * unit < floor
+                );
+                raw.reserve_exact(floor.div_ceil(unit));
+            } else {
+                assert_eq!(report.smart_findings.capacity(), raw.capacity());
+            }
+            let cap = raw.capacity();
+            let ptr = raw.as_ptr();
+            let owned = smart_owners(&raw);
+            assert_eq!((cap - raw.len()) * unit >= floor, expect_pack);
+            compact_smart_report_rows(&mut raw);
+            assert_eq!(raw, report.smart_findings);
+            assert_eq!(smart_owners(&raw), owned);
+            if expect_pack {
+                assert!(raw.capacity() < cap);
+                assert_ne!(raw.as_ptr(), ptr);
+            } else {
+                assert_eq!(raw.capacity(), cap);
+                assert_eq!(raw.as_ptr(), ptr);
+            }
+            passed += 1;
+        }
+        assert_eq!(passed, 4);
+        println!("SMART_REPORT_COMPACTION_GATE reports={passed}/4 exact_order_origins=true moved_owners=true small_unchanged=true no_scan=true");
     }
 }

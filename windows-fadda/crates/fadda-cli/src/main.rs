@@ -1312,12 +1312,16 @@ impl Engine {
     }
 }
 
+fn legacy_cleanup_callback_refusal_ar() -> &'static str {
+    "التنظيف من الواجهة القديمة متوقف. افتح الواجهة الحديثة لفضّي وراجع العناصر المختارة قبل الحجر. لم ينفّذ هذا الطلب أي نقل أو حذف."
+}
+
 impl UiCallbacks for Engine {
     fn on_analyze(&mut self) -> (UiSummary, Vec<AnalyzedItem>) {
         self.analyze()
     }
     fn on_delete(&mut self) -> String {
-        self.delete_safe(false)
+        legacy_cleanup_callback_refusal_ar().to_owned()
     }
     fn on_undo(&mut self) -> String {
         self.undo_outcome().message().to_string()
@@ -2382,6 +2386,14 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_cleanup_callback_refusal_is_static_guidance() {
+        assert_eq!(
+            legacy_cleanup_callback_refusal_ar(),
+            "التنظيف من الواجهة القديمة متوقف. افتح الواجهة الحديثة لفضّي وراجع العناصر المختارة قبل الحجر. لم ينفّذ هذا الطلب أي نقل أو حذف."
+        );
+    }
 
     #[test]
     fn cleanup_dry_run_copy_reports_estimate_not_a_safety_guarantee() {

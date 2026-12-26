@@ -1586,6 +1586,21 @@ impl WindowHost {
     }
 
     fn handle_action(&mut self, action: UiAction) {
+        // Deny new Cleaner mutation requests while the accepted Recovery
+        // request is pending, even if a stale action does not match the route.
+        // This is local admission only; it cannot stop earlier queued work.
+        if self.state.pending_recovery_request()
+            && matches!(
+                &action,
+                UiAction::RequestConfirmClean
+                    | UiAction::ConfirmClean
+                    | UiAction::RunUndo
+                    | UiAction::QuarantineSelectedSmart
+                    | UiAction::QuarantineTreePath(_)
+            )
+        {
+            return;
+        }
         if let UiAction::RecoveryRecordedText(reader_action) = &action {
             let retired = self.retire_stale_recovery_text_focus();
             if !self.state.can_recovery_text_action(reader_action)
@@ -4099,6 +4114,212 @@ mod tests {
             timer_running: false,
             cursor_arrow: HCURSOR::default(),
             cursor_hand: HCURSOR::default(),
+        }
+    }
+
+    #[test]
+    fn native_pending_recovery_denies_stale_cleaner_mutations_before_dispatch() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            TreeNodeSummary,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        for save in [false, true] {
+            for switch_source in [false, true] {
+                // Only an inert channel: no WorkerCmd is processed and no worker
+                // or backend exists. Exercise the existing native enqueue path.
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.undelete_filter = UndeleteCategoryFilter::All;
+                state.undelete_source_drive = state
+                    .undelete_report
+                    .as_ref()
+                    .expect("synthetic report")
+                    .drive_letter
+                    .clone();
+                state.undelete_dest_dir = r"G:\SyntheticRecovered".into();
+                state.selected_undelete_ids.clear();
+                state.toggle_visible_undelete_entries();
+                let selected_recovery = state.selected_undelete_ids.clone();
+                let expected_ids: Vec<_> = state
+                    .undelete_entries_to_recover()
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect();
+                assert!(!expected_ids.is_empty());
+                let frozen_source = state.undelete_source_drive.clone();
+                let frozen_destination = PathBuf::from(&state.undelete_dest_dir);
+                let mut host = synthetic_host(state, cmd_tx, evt_rx);
+                host.handle_action(if save {
+                    UiAction::RunUndeleteRecover
+                } else {
+                    UiAction::RunUndeleteQuick
+                });
+                match cmd_rx.try_recv().expect("existing Recovery enqueue") {
+                    WorkerCmd::UndeleteQuick(source) if !save => {
+                        assert_eq!(source, frozen_source);
+                    }
+                    WorkerCmd::UndeleteRecover { entries, dest_dir } if save => {
+                        assert_eq!(
+                            entries
+                                .iter()
+                                .map(|entry| entry.id.clone())
+                                .collect::<Vec<_>>(),
+                            expected_ids
+                        );
+                        assert_eq!(dest_dir, frozen_destination);
+                    }
+                    _ => panic!("unexpected inert Recovery request"),
+                }
+                assert_eq!(host.state.selected_undelete_ids, selected_recovery);
+                assert!(host.state.pending_recovery_request());
+                if switch_source {
+                    host.handle_action(UiAction::SelectUndeleteSource("Z".into()));
+                    assert!(host.state.undelete_report.is_none());
+                    assert!(host.state.pending_recovery_request());
+                }
+                host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner));
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+                host.state.cleaner_subtab = CleanerSubTab::Safe;
+                host.state.cleaner_drive = "G".into();
+                host.state.completed_clean_scan = Some(73);
+                let safe = PathBuf::from(r"G:\Fixture\safe-review");
+                host.state.analyzed_items[0].path = safe.clone();
+                host.state.selected_safe_paths.clear();
+                host.state.selected_safe_paths.insert(safe);
+                host.state.can_undo = true;
+                let smart = SmartFinding {
+                    id: "eligible-review".into(),
+                    path: PathBuf::from(r"G:\Fixture\eligible-review"),
+                    name: "eligible-review".into(),
+                    size_bytes: 2 * 1024 * 1024,
+                    file_count: 1,
+                    age_days: 1,
+                    category: SmartFileCategory::OldInstaller,
+                    reason_ar: "مراجعة".into(),
+                    is_dir: false,
+                    review_origin: fadda_core::SmartReviewOrigin::Unavailable,
+                    selected: false,
+                };
+                assert!(smart.offers_manual_quarantine());
+                host.state.selected_smart_ids.insert(smart.id.clone());
+                host.state.inventory = Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    total_files: 1,
+                    total_dirs: 1,
+                    total_bytes: 4 * 1024 * 1024,
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![smart],
+                    ..Default::default()
+                });
+                let tree = PathBuf::from("fixture-cleaner-tree-review");
+                assert!(fadda_core::tree_path_offers_manual_quarantine(&tree));
+                host.state.tree_nodes = vec![TreeNodeSummary {
+                    frn: 10,
+                    parent_frn: 5,
+                    name: "fixture-folder".into(),
+                    full_path: tree.clone(),
+                    size_bytes: 8192,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir: true,
+                    mtime_secs: 0,
+                }];
+
+                assert!(host.state.pending_clean.is_none());
+                host.handle_action(UiAction::RequestConfirmClean);
+                assert!(host.state.pending_clean.is_none());
+                // Fabricate a stale previously presented confirmation using
+                // the existing state helper, not a new native request.
+                host.state.begin_safe_preview();
+                let pending = host
+                    .state
+                    .pending_clean
+                    .clone()
+                    .expect("stale confirmation fixture");
+                let selected_safe = host.state.selected_safe_paths.clone();
+                let selected_smart = host.state.selected_smart_ids.clone();
+                let selected_undelete = host.state.selected_undelete_ids.clone();
+                let activity = host.state.undelete_activity.clone();
+                let status = host.state.undelete_status.clone();
+                for route in [ActiveTab::Cleaner, ActiveTab::Settings] {
+                    host.state.tab = route; // Additional stale direct-action route fixture.
+                    for action in [
+                        UiAction::RequestConfirmClean,
+                        UiAction::ConfirmClean,
+                        UiAction::RunUndo,
+                        UiAction::QuarantineSelectedSmart,
+                        UiAction::QuarantineTreePath(tree.clone()),
+                    ] {
+                        host.handle_action(action);
+                        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                        assert_eq!(host.state.pending_clean.as_ref(), Some(&pending));
+                        assert_eq!(host.state.selected_safe_paths, selected_safe);
+                        assert_eq!(host.state.selected_smart_ids, selected_smart);
+                        assert_eq!(host.state.selected_undelete_ids, selected_undelete);
+                        assert_eq!(host.state.undelete_activity, activity);
+                        assert_eq!(host.state.undelete_status, status);
+                        assert!(!host.state.cleaner_busy);
+                    }
+                }
+
+                // Local Cancel and selection retain their existing behavior.
+                host.state.tab = ActiveTab::Cleaner;
+                host.handle_action(UiAction::CancelConfirmClean);
+                assert!(host.state.pending_clean.is_none());
+                host.handle_action(UiAction::ToggleSafeItem(0));
+                assert!(host.state.selected_safe_paths.is_empty());
+                host.handle_action(UiAction::ToggleSafeItem(0));
+                assert_eq!(host.state.selected_safe_paths, selected_safe);
+                assert!(host.state.pending_recovery_request());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+                // Consume only the corresponding existing synthetic terminal
+                // event. Existing Save/Scan settlement owns the transition.
+                let event = if save {
+                    WorkerEvent::UndeleteRecovered {
+                        ok_cnt: 0,
+                        uncertain_cnt: 0,
+                        fail_cnt: 1,
+                        first_error: Some("synthetic save failure".into()),
+                        single_saved_name: None,
+                    }
+                } else {
+                    WorkerEvent::UndeleteScanned(Err("synthetic scan failure".into()))
+                };
+                evt_tx
+                    .send(DesktopWorkerMessage::Event {
+                        event: Box::new(event),
+                        archive_written_prefix: None,
+                        archive_stop_evidence: None,
+                        analyze_ready_at: None,
+                    })
+                    .unwrap();
+                host.poll_worker();
+                assert!(!host.state.pending_recovery_request());
+                assert!(!host.state.undelete_busy());
+                if save {
+                    let receipt = host
+                        .state
+                        .visible_recovery_save_details()
+                        .expect("bound error receipt");
+                    assert_eq!(receipt.destination.as_ref(), Some(&frozen_destination));
+                    assert_eq!(host.state.selected_undelete_ids, selected_undelete);
+                    assert_eq!(host.state.undelete_report.is_some(), !switch_source);
+                }
+                // An idle command remains subject to its original guard, even
+                // if a held report survives. It is only sent to the inert inbox.
+                host.handle_action(UiAction::RunUndo);
+                assert!(matches!(cmd_rx.try_recv(), Ok(WorkerCmd::Undo)));
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
         }
     }
 
@@ -11598,7 +11819,7 @@ mod tests {
     fn native_cleaner_recovery_fixed_warning_fits_directwrite_at_all_scrolls() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
-        const ACTIVE: &str = "طلب استرجاع • أجّل التنظيف";
+        const ACTIVE: &str = "طلبات الحجر والتراجع الجديدة متوقفة";
         const HELD: &str = "تقرير استرجاع • أجّل التنظيف";
         const RISK: &str = "الكتابة قد تقلل فرص الاسترجاع";
         const EPS: f32 = 0.75;
