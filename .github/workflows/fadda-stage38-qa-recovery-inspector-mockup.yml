@@ -1,0 +1,154 @@
+name: QA-only static Recovery inspector native mockup
+on:
+  push:
+    branches: [dot/fadda-stage38-qa-recovery-inspector-mockup-20261226]
+permissions:
+  contents: read
+jobs:
+  static-recovery-inspector-mockup-qa:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify exact hosted base and test-only visual source pins
+        run: |
+          $base = 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '51e1da9441936e16d9d449047e924ed425b87d43') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage38 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '4c9bd0cfb51f222d4ad05139b7e620ac6e26426b') { throw 'Native test source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'd93637b09665fbf5035659e84d9c8b1c3393c060') { throw 'Test-only layout module mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout/recovery_inspector_mockup.rs').Trim() -cne 'e75c37f93485295a859bc9aef95866c17a0a3394') { throw 'Static mockup source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'e5d9adddd0a35fb409c0a3e3c13b55d6b283d762') { throw 'State source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aca65724aab2c39531cac938855993b60c18435a') { throw 'Library source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'e3e74ebb3c102c30f2d27255123a332041266199') { throw 'Recovery recorded text source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Shared opaque range engine changed' }
+          $expected = @('.github/workflows/fadda-stage38-qa-recovery-inspector-mockup.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/layout/recovery_inspector_mockup.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected source changes' }
+          $layoutStat = (git diff --numstat $base HEAD -- crates/fadda-ui/src/layout.rs) -join "`n"
+          $hostStat = (git diff --numstat $base HEAD -- crates/fadda-ui/src/win_d2d.rs) -join "`n"
+          if ($layoutStat -notmatch '^\d+\s+0\s+.*layout\.rs$' -or $hostStat -notmatch '^\d+\s+0\s+.*win_d2d\.rs$') { throw 'Expected only test additions, no runtime source removals' }
+      - name: Use pinned Stage38 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Strict native fit and offscreen WIC mockup frames only
+        id: tests
+        continue-on-error: true
+        env:
+          FADDA_QA_RECOVERY_INSPECTOR_MOCKUP: '1'
+        run: |
+          $name = 'win_d2d::tests::static_recovery_inspector_mockup_native_fit_and_optional_wic_artifact'
+          Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+          $out = & cargo test --locked -p fadda-ui --lib $name -- --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $result = $out -join "`n"
+          $metrics = @($out | Where-Object { "$_" -match '^STATIC_INSPECTOR_MOCKUP_FIT ' })
+          if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored" -or $metrics.Count -ne 12) { throw 'Static mockup native fit incomplete or failed' }
+          foreach ($theme in @('light','dark')) {
+            foreach ($size in @('640x460','820x560')) {
+              $w, $h = $size -split 'x'
+              foreach ($mode in @('normal','loading','empty')) {
+                $row = @($metrics | Where-Object { "$_" -match "^STATIC_INSPECTOR_MOCKUP_FIT theme=$theme width=$w height=$h mode=$mode text_runs=\d+ ordinary_hits=0$" })
+                if ($row.Count -ne 1) { throw "Missing exact mockup fit for $theme / $size / $mode" }
+              }
+            }
+          }
+          Write-Output 'STATIC_INSPECTOR_MOCKUP_FIT_CASES=12; NO_APP_LAUNCH_DEVICE_OR_ACTIONS'
+      - name: Verify labeled PNG manifest and dimensions
+        id: manifest
+        if: steps.tests.outcome == 'success'
+        continue-on-error: true
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'fadda-recovery-inspector-static-mockup'
+          $expected = @()
+          foreach ($theme in @('light','dark')) {
+            foreach ($size in @('640x460','820x560')) {
+              foreach ($mode in @('normal','loading','empty')) {
+                $expected += "recovery-inspector-static-mockup-$mode-$size-$theme.png"
+              }
+            }
+          }
+          $pngs = @(Get-ChildItem -LiteralPath $out -File -Filter '*.png')
+          $missing = @($expected | Where-Object { $_ -cnotin $pngs.Name })
+          $extra = @($pngs.Name | Where-Object { $_ -cnotin $expected })
+          if ($missing.Count -or $extra.Count -or $pngs.Count -ne 12) { throw 'Static mockup PNG manifest mismatch' }
+          $rows = [Collections.Generic.List[object]]::new()
+          foreach ($file in $pngs) {
+            # Existing repository PNG signature/IHDR checks; no decoder or download.
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
+            try { $header = $reader.ReadBytes(24) } finally { $reader.Dispose() }
+            if ($file.Length -lt 45 -or $header.Length -ne 24 -or
+                [BitConverter]::ToString($header, 0, 16) -cne '89-50-4E-47-0D-0A-1A-0A-00-00-00-0D-49-48-44-52') {
+              throw "Invalid mockup PNG header: $($file.Name)"
+            }
+            $w = [Convert]::ToUInt32(([BitConverter]::ToString($header, 16, 4) -replace '-', ''), 16)
+            $h = [Convert]::ToUInt32(([BitConverter]::ToString($header, 20, 4) -replace '-', ''), 16)
+            if ($file.Name -cmatch '-640x460-') {
+              if ($w -ne 640 -or $h -ne 460) { throw "Unexpected mockup size: $($file.Name)" }
+            } else {
+              if ($w -ne 820 -or $h -ne 560) { throw "Unexpected mockup size: $($file.Name)" }
+            }
+            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+            Write-Output "$($file.Name) $w x $h, $($file.Length) bytes, SHA256 $sha"
+            $rows.Add([ordered]@{ file=$file.Name; width=$w; height=$h; bytes=$file.Length; sha256=$sha })
+          }
+          [ordered]@{
+            schema_version=1
+            evidence='static QA mockup, not installed UI'
+            capture_mode='offscreen Direct2D/DirectWrite/WIC fabricated scene'
+            repository=$env:GITHUB_REPOSITORY
+            head_sha=$env:GITHUB_SHA
+            run_id=$env:GITHUB_RUN_ID
+            app_launch='not_attempted'
+            device_or_backend='not_accessed'
+            ordinary_hits=0
+            previews=$rows.ToArray()
+          } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'mockup-evidence.json') -Encoding utf8NoBOM
+          Write-Output 'STATIC_INSPECTOR_MOCKUP_MANIFEST=12'
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success' -or '${{ steps.manifest.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
+      - name: Upload labeled static mockup PNG evidence (no executable)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fadda-recovery-inspector-static-mockup-not-installed
+          path: ${{ runner.temp }}/fadda-recovery-inspector-static-mockup/
+          if-no-files-found: error
+          retention-days: 7
