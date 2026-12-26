@@ -26,7 +26,11 @@ fn fabricated_records() -> [MockRecord; 50] {
                 "Invoice_2026.pdf",
                 Some(r"C:\Docs\Invoice_2026.pdf"),
                 "24 KB",
-                if index % 6 == 0 { "محتمل" } else { "غير مؤكد" },
+                if index % 6 == 0 {
+                    "محتمل"
+                } else {
+                    "غير مؤكد"
+                },
             ),
             2 => (
                 "صورة-العائلة.jpg",
@@ -289,7 +293,12 @@ pub(crate) fn build_recovery_inspector_mockup(
                 );
             }
             // Decorative mock scrollbar only. No scroll geometry or hit.
-            let track = Rect::new(body.x + 4.0, body.y + HEADER_H + 4.0, 4.0, body.h - HEADER_H - 8.0);
+            let track = Rect::new(
+                body.x + 4.0,
+                body.y + HEADER_H + 4.0,
+                4.0,
+                body.h - HEADER_H - 8.0,
+            );
             b.fill_rounded(track, 2.0, p.track);
             let thumb_h = (track.h * visible as f32 / records.len() as f32).max(24.0);
             b.fill_rounded(
@@ -298,7 +307,8 @@ pub(crate) fn build_recovery_inspector_mockup(
                 p.scrollbar,
             );
 
-            for (index, label) in ["آخر", "التالي", "السابق", "أول"].into_iter().enumerate() {
+            for (index, label) in ["آخر", "التالي", "السابق", "أول"].into_iter().enumerate()
+            {
                 mock_control(
                     &mut b,
                     Rect::new(x + index as f32 * 77.0, footer_y, 71.0, 32.0),
