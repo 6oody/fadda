@@ -1543,6 +1543,11 @@ pub struct AppState {
     pub(crate) undelete_picker_notice: Option<&'static str>,
     pub(crate) undelete_activity: Option<UndeleteActivity>,
     pub undelete_report: Option<UndeleteScanReport>,
+    // Private prerequisite for a future native held-report view. This is
+    // not source/device identity or worker-attempt correlation. The public
+    // report field remains source-compatible; arbitrary external mutation
+    // is not tracked by this native replacement path.
+    recovery_report_view_epoch: Option<u64>,
     pub selected_undelete_ids: HashSet<String>,
     pub undelete_status: Option<StatusBanner>,
     recovery_save_details: Option<RecoverySaveDetails>,
@@ -1645,6 +1650,7 @@ impl AppState {
             undelete_picker_notice: None,
             undelete_activity: None,
             undelete_report: None,
+            recovery_report_view_epoch: Some(0),
             selected_undelete_ids: HashSet::new(),
             undelete_status: None,
             recovery_save_details: None,
@@ -3141,7 +3147,7 @@ impl AppState {
                                 rep.elapsed_ms, rep.recoverable_count, rep.partial_count
                             ),
                         });
-                        self.undelete_report = Some(rep);
+                        self.replace_held_undelete_report(Some(rep));
                     }
                     Ok(_) => {
                         self.undelete_status = Some(StatusBanner {
@@ -3562,9 +3568,18 @@ impl AppState {
         })
     }
 
+    fn replace_held_undelete_report(&mut self, report: Option<UndeleteScanReport>) {
+        self.undelete_report = report;
+        // Exhaustion disables this future local view token permanently,
+        // never wrapping or preventing ordinary report replacement.
+        self.recovery_report_view_epoch = self
+            .recovery_report_view_epoch
+            .and_then(|epoch| epoch.checked_add(1));
+    }
+
     fn clear_undelete_results(&mut self) {
         self.recovery_save_details = None;
-        self.undelete_report = None;
+        self.replace_held_undelete_report(None);
         self.selected_undelete_ids.clear();
         self.clear_undelete_preview();
     }
@@ -4109,7 +4124,7 @@ impl AppState {
             },
         ];
         s.selected_undelete_ids.insert("mft-1042".into());
-        s.undelete_report = Some(UndeleteScanReport {
+        s.replace_held_undelete_report(Some(UndeleteScanReport {
             drive_letter: "C".into(),
             scan_source: ScanSource::QuickMft,
             elapsed_ms: 615,
@@ -4119,7 +4134,7 @@ impl AppState {
             unrecoverable_count: 4,
             files: demo_files,
             scope_note_ar: "نتائج تجريبية للعرض؛ لم يُفحص أي قرص.".into(),
-        });
+        }));
         s
     }
 }
@@ -6758,6 +6773,180 @@ mod tests {
             assert!(matches!(row.payload, PayloadLocation::Missing));
             assert_eq!(row.note_ar, "بيانات تجريبية للعرض؛ لم يُقرأ محتوى الملف.");
         }
+    }
+
+    #[test]
+    fn recovery_report_view_epoch_tracks_only_native_held_report_replacements() {
+        let fresh = AppState::new("synthetic".into(), false, false, false);
+        assert!(fresh.undelete_report.is_none());
+        assert_eq!(fresh.recovery_report_view_epoch, Some(0));
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        let report = state.undelete_report.as_ref().unwrap().clone();
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+
+        // An unbound response remains ignored. Accepted enqueue retains the
+        // old held report; only its later replacement advances this token.
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        assert!(state.undelete_busy());
+        assert!(state.undelete_report.is_some());
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        // Existing settlement clears then installs; even identical recorded
+        // IDs/paths do not retain the prior held-view epoch.
+        assert_eq!(state.recovery_report_view_epoch, Some(3));
+        let current = state.undelete_report.as_ref().unwrap();
+        assert_eq!(current.files[0].id, report.files[0].id);
+        assert_eq!(current.files[0].original_path, report.files[0].original_path);
+        assert!(state.selected_undelete_ids.is_empty());
+
+        // These existing presentation changes do not replace the report.
+        state.set_undelete_source_drive("c".into());
+        state.set_undelete_filter(UndeleteCategoryFilter::Images);
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::BackupRestore);
+        state.set_navigation_view(ActiveTab::Undelete, TransferSubTab::BackupRestore);
+        let drives = state.drives.clone();
+        state.apply_drives(drives, false);
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            false,
+        );
+        assert!(state.scoped_undelete_report().is_some());
+        assert_eq!(state.recovery_report_view_epoch, Some(3));
+
+        // A typed Scan settling for a no-longer-current source already
+        // invalidates the old report; the epoch follows that existing clear.
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "Z".into(),
+            },
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+        assert!(state.undelete_report.is_none());
+        assert_eq!(state.recovery_report_view_epoch, Some(4));
+
+        let mut mismatched = report.clone();
+        mismatched.drive_letter = "Z".into();
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(mismatched)));
+        assert!(state.undelete_report.is_none());
+        assert_eq!(state.recovery_report_view_epoch, Some(5));
+
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteScanned(Err("synthetic failure".into())));
+        assert!(state.undelete_report.is_none());
+        assert_eq!(state.recovery_report_view_epoch, Some(6));
+
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteScanned(Ok(report)));
+        assert!(state.scoped_undelete_report().is_some());
+        assert_eq!(state.recovery_report_view_epoch, Some(8));
+    }
+
+    #[test]
+    fn recovery_report_view_epoch_unchanged_by_save_and_retires_on_source_loss() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        let report = state.undelete_report.as_ref().unwrap().clone();
+
+        // Synthetic receipt state only, no actual worker or save invocation.
+        state.note_undelete_enqueue(
+            UndeleteActivity::Save {
+                destination: PathBuf::from(r"G:\Synthetic"),
+            },
+            true,
+        );
+        assert!(state.undelete_busy());
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 0,
+            uncertain_cnt: 0,
+            fail_cnt: 1,
+            first_error: Some("synthetic failure".into()),
+            single_saved_name: None,
+        });
+        assert!(state.visible_recovery_save_details().is_some());
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+        assert_eq!(
+            state.undelete_report.as_ref().unwrap().files[0].id,
+            report.files[0].id
+        );
+
+        // A later unbound receipt cannot introduce a new report token.
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            uncertain_cnt: 0,
+            fail_cnt: 0,
+            first_error: None,
+            single_saved_name: Some("not-current".into()),
+        });
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+        state.set_undelete_source_drive("Z".into());
+        assert!(state.undelete_report.is_none());
+        assert_eq!(state.recovery_report_view_epoch, Some(2));
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        let drives = state.drives.clone();
+        state.apply_drives(drives, false);
+        assert!(state.scoped_undelete_report().is_some());
+        assert_eq!(state.recovery_report_view_epoch, Some(1));
+        state.apply_drives(Vec::new(), false);
+        assert!(state.undelete_report.is_none());
+        assert_eq!(state.recovery_report_view_epoch, Some(2));
+    }
+
+    #[test]
+    fn recovery_report_view_epoch_exhaustion_never_wraps_or_blocks_replacement() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        let report = state.undelete_report.as_ref().unwrap().clone();
+        let selected = state.selected_undelete_ids.clone();
+        state.recovery_report_view_epoch = Some(u64::MAX - 1);
+
+        state.replace_held_undelete_report(Some(report.clone()));
+        assert_eq!(state.recovery_report_view_epoch, Some(u64::MAX));
+        assert!(state.undelete_report.is_some());
+        state.replace_held_undelete_report(None);
+        assert_eq!(state.recovery_report_view_epoch, None);
+        assert!(state.undelete_report.is_none());
+        state.replace_held_undelete_report(Some(report));
+        assert_eq!(state.recovery_report_view_epoch, None);
+        assert!(state.undelete_report.is_some());
+        // The narrow setter retains ordinary assignment semantics; only the
+        // existing clear operation retires the selection and preview.
+        assert_eq!(state.selected_undelete_ids, selected);
+        state.clear_undelete_results();
+        assert_eq!(state.recovery_report_view_epoch, None);
+        assert!(state.undelete_report.is_none());
+        assert!(state.selected_undelete_ids.is_empty());
     }
 
     #[test]
