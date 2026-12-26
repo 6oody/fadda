@@ -21373,11 +21373,7 @@ mod tests {
                             }
                             Some(held)
                         };
-                        let rows = if scope == "current" {
-                            expected_rows
-                        } else {
-                            0
-                        };
+                        let rows = if scope == "current" { expected_rows } else { 0 };
                         for activity in [
                             None,
                             Some(UndeleteActivity::Scan {
@@ -21455,19 +21451,19 @@ mod tests {
         state.undelete_filter = UndeleteCategoryFilter::Images;
         state.set_current_scroll(250.0);
         let seed = state.undelete_report.as_ref().unwrap().files[0].clone();
-        for (shape, expected_rows) in [("dense", UNDELETE_VISIBLE_CAP), ("sparse", 3), ("none", 0)] {
+        for (shape, expected_rows) in [("dense", UNDELETE_VISIBLE_CAP), ("sparse", 3), ("none", 0)]
+        {
             let report = state.undelete_report.as_mut().unwrap();
             report.files = (0..REPORT_ROWS)
                 .map(|i| {
                     let mut entry = seed.clone();
                     entry.id = format!("synthetic-{i:06}");
-                    entry.category = if shape == "dense"
-                        || (shape == "sparse" && i >= REPORT_ROWS - 3)
-                    {
-                        "Images".into()
-                    } else {
-                        "Documents".into()
-                    };
+                    entry.category =
+                        if shape == "dense" || (shape == "sparse" && i >= REPORT_ROWS - 3) {
+                            "Images".into()
+                        } else {
+                            "Documents".into()
+                        };
                     entry
                 })
                 .collect();
