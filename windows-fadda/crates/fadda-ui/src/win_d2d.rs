@@ -1329,6 +1329,7 @@ impl WindowHost {
                 ev,
                 archive_written_prefix,
                 archive_stop_evidence,
+                archive_preleaf_stop_evidence,
                 archive_list_observation,
                 analyze_ready_at,
             ) = match self.evt_rx.try_recv() {
@@ -1347,6 +1348,7 @@ impl WindowHost {
                     archive_written_prefix,
                     archive_stop_evidence,
                     None,
+                    None,
                     analyze_ready_at,
                 ),
                 Ok(DesktopWorkerMessage::ArchiveListEvent {
@@ -1358,6 +1360,21 @@ impl WindowHost {
                     *event,
                     archive_written_prefix,
                     archive_stop_evidence,
+                    None,
+                    Some(observation),
+                    None,
+                ),
+                Ok(DesktopWorkerMessage::ArchivePreLeafListEvent {
+                    event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    evidence,
+                    observation,
+                }) => (
+                    *event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    Some(evidence),
                     Some(observation),
                     None,
                 ),
@@ -1399,10 +1416,11 @@ impl WindowHost {
             {
                 self.keyboard_focus = None;
             }
-            self.state.apply_event_with_archive_list_observation(
+            self.state.apply_event_with_archive_preleaf_observation(
                 ev,
                 archive_written_prefix,
                 archive_stop_evidence,
+                archive_preleaf_stop_evidence,
                 archive_list_observation,
             );
             if let Some((id, eligible)) = timing_event {
@@ -8922,6 +8940,71 @@ mod tests {
                 &[(receipt, true)],
                 true,
             );
+        }
+    }
+
+    #[test]
+    fn compact_archive_preleaf_stop_counts_and_limits_fit_native_text() {
+        use fadda_mover::{ArchiveRestorePreLeafStopPhase, ArchiveRestoreWritePrefix};
+
+        let mut state = AppState::new("synthetic-root".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        for (phase, expected) in [
+            (
+                ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf,
+                "تجهيز الملف التالي من النسخة ما اكتملش.\nما حاولناش نكتب بياناته.",
+            ),
+            (
+                ArchiveRestorePreLeafStopPhase::ParentPreparationFailed,
+                "تجهيز مجلدات الملف التالي وقف.\nقد تكون مجلدات اتعملت.\nما حاولناش نكتب بيانات الملف.",
+            ),
+            (
+                ArchiveRestorePreLeafStopPhase::LeafOpenFailed,
+                "فتح ملف الاستخراج الجديد ما نجحش.\nما بدأناش كتابة بياناته.\nوجود الملف مش متحقق.",
+            ),
+        ] {
+            for (files_written, logical_bytes) in [(0, 0), (2, 19)] {
+                state.apply_fabricated_archive_preleaf_failure_for_test(
+                    phase,
+                    ArchiveRestoreWritePrefix { files_written, logical_bytes },
+                );
+                assert!(state.displayed_archive_restore().is_none());
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    state.theme = theme;
+                    for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                        state.set_current_scroll(0.0);
+                        let top = build_scene(&state, w, h, None, None);
+                        let rect = top.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                            _ => None,
+                        }).unwrap();
+                        state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                        let shown = build_scene(&state, w, h, None, None);
+                        assert_ordered_text_fits(&shown, "handled Archive pre-leaf stop", &[(expected, true)], true);
+
+                        let count = files_written.to_string();
+                        let bytes = format!("{logical_bytes} B");
+                        let note = "الناتج ما اتقراش؛ مش مؤكّد إنه ثبت على القرص.";
+                        let runs = [
+                            ("ملفات اكتمل طلب كتابتها", true),
+                            (count.as_str(), false),
+                            ("حجمها المنطقي فقط", true),
+                            (bytes.as_str(), false),
+                        ];
+                        assert_ordered_text_fits(&shown, "prior write label", &[runs[0]], false);
+                        assert_ordered_text_fits(&shown, "prior logical bytes label", &[runs[2]], false);
+                        assert!(shown.cmds.iter().any(|cmd| matches!(
+                            cmd,
+                            DrawCmd::Text { text, .. } if text == &count
+                        )));
+                        assert!(shown.cmds.iter().any(|cmd| matches!(
+                            cmd,
+                            DrawCmd::Text { text, .. } if text == &bytes
+                        )));
+                        assert_eq!(shown.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == note)), files_written > 0);
+                    }
+                }
+            }
         }
     }
 

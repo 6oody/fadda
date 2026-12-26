@@ -161,12 +161,40 @@ impl ArchiveRestoreStopEvidence {
     }
 }
 
+/// A handled failure before the current member's write_all call. This is
+/// independent of the existing checksum/post-open phases and does not prove
+/// absence of a leaf, absence of created directories, or durability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveRestorePreLeafStopPhase {
+    MemberInputRejectedBeforeLeaf,
+    ParentPreparationFailed,
+    LeafOpenFailed,
+}
+
+/// Prior write calls that completed before a handled pre-leaf failure.
+/// Minted only by the restore implementation; not a destination authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveRestorePreLeafStopEvidence {
+    phase: ArchiveRestorePreLeafStopPhase,
+    completed: ArchiveRestoreWritePrefix,
+}
+
+impl ArchiveRestorePreLeafStopEvidence {
+    pub fn phase(self) -> ArchiveRestorePreLeafStopPhase {
+        self.phase
+    }
+    pub fn completed_prefix(self) -> ArchiveRestoreWritePrefix {
+        self.completed
+    }
+}
+
 /// Additive detail for a native restore receipt. A legacy error has no counted evidence.
 #[derive(Debug)]
 pub struct ArchiveRestoreWriteFailure {
     error: ArchiveRestoreError,
     written_before_stop: Option<ArchiveRestoreWritePrefix>,
     stop_evidence: Option<ArchiveRestoreStopEvidence>,
+    preleaf_stop_evidence: Option<ArchiveRestorePreLeafStopEvidence>,
 }
 
 impl ArchiveRestoreWriteFailure {
@@ -179,7 +207,39 @@ impl ArchiveRestoreWriteFailure {
             error: ArchiveRestoreError::Other(message),
             written_before_stop: None,
             stop_evidence: Some(ArchiveRestoreStopEvidence { phase, completed }),
+            preleaf_stop_evidence: None,
         }
+    }
+
+    fn other_with_preleaf_stop_evidence(
+        message: String,
+        phase: ArchiveRestorePreLeafStopPhase,
+        completed: ArchiveRestoreWritePrefix,
+    ) -> Self {
+        Self {
+            error: ArchiveRestoreError::Other(message),
+            written_before_stop: None,
+            stop_evidence: None,
+            preleaf_stop_evidence: Some(ArchiveRestorePreLeafStopEvidence { phase, completed }),
+        }
+    }
+
+    /// Additive receiver for the handled pre-leaf prefix. The older receiver
+    /// retains its exact three-part shape and its original meaning.
+    pub fn into_native_parts_with_preleaf(
+        self,
+    ) -> (
+        ArchiveRestoreError,
+        Option<ArchiveRestoreWritePrefix>,
+        Option<ArchiveRestoreStopEvidence>,
+        Option<ArchiveRestorePreLeafStopEvidence>,
+    ) {
+        (
+            self.error,
+            self.written_before_stop,
+            self.stop_evidence,
+            self.preleaf_stop_evidence,
+        )
     }
 
     pub fn into_native_parts(
@@ -207,6 +267,7 @@ impl From<ArchiveRestoreError> for ArchiveRestoreWriteFailure {
             error,
             written_before_stop: None,
             stop_evidence: None,
+            preleaf_stop_evidence: None,
         }
     }
 }
@@ -905,57 +966,22 @@ pub fn restore_backup_archive_with_write_prefix(
             files_written,
             logical_bytes: total_bytes,
         };
-        let rel_len = read_u32(&mut r)? as usize;
-        if rel_len == 0 || rel_len > 4096 {
-            return Err("مسار غير صالح داخل النسخة".into());
-        }
-        let mut rel_b = vec![0u8; rel_len];
-        r.read_exact(&mut rel_b)
-            .map_err(|_| "نهاية غير متوقعة للملف".to_string())?;
-        let rel = String::from_utf8_lossy(&rel_b).into_owned();
-        let safe_rel = sanitize_relative_path(&rel)?;
-
-        let file_len = read_u64(&mut r)?;
-        let mut hash_b = [0u8; 64];
-        r.read_exact(&mut hash_b)
-            .map_err(|_| "تعذّر قراءة بصمة SHA-256".to_string())?;
-        let expected_hash = String::from_utf8_lossy(&hash_b).into_owned();
-
-        let mut data = vec![0u8; file_len as usize];
-        r.read_exact(&mut data)
-            .map_err(|_| format!("بيانات ناقصة للملف {rel}"))?;
-
-        let actual_hash = sha256_hex(&data);
-        if actual_hash != expected_hash {
-            return Err(ArchiveRestoreWriteFailure::other_with_stop_evidence(
-                format!("فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)"),
-                ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
-                completed,
-            ));
-        }
+        let RestoreArchiveMember {
+            rel,
+            safe_rel,
+            file_len,
+            data,
+        } = read_restore_archive_member(&mut r, completed)?;
 
         let target = dest_dir.join(&safe_rel);
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد فرعي: {e}"))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| archive_restore_parent_setup_failure(e, completed))?;
         }
         // The kernel must decide whether the leaf is new; do not check existence
         // and then open it in a mode that can truncate an existing file.
-        let mut output = File::create_new(&target).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                // Every earlier iteration reached the successful write_all below.
-                // The refused leaf and later entries have not been written in this attempt.
-                ArchiveRestoreWriteFailure {
-                    error: ArchiveRestoreError::DestinationOccupied(format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي.")),
-                    written_before_stop: Some(ArchiveRestoreWritePrefix {
-                        files_written,
-                        logical_bytes: total_bytes,
-                    }),
-                    stop_evidence: None,
-                }
-            } else {
-                ArchiveRestoreWriteFailure::from(format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"))
-            }
-        })?;
+        let mut output = File::create_new(&target)
+            .map_err(|e| archive_restore_leaf_open_failure(&rel, e, completed))?;
         output.write_all(&data).map_err(|e| {
             ArchiveRestoreWriteFailure::other_with_stop_evidence(
                 format!("تعذّرت كتابة الملف المستخرج {rel}: {e}"),
@@ -972,6 +998,101 @@ pub fn restore_backup_archive_with_write_prefix(
         total_bytes,
         message_ar: format_restore_receipt(entry_count, dest_dir),
     })
+}
+
+struct RestoreArchiveMember {
+    rel: String,
+    safe_rel: PathBuf,
+    file_len: u64,
+    data: Vec<u8>,
+}
+
+/// Existing current-member reads and validations with counted prior writes.
+/// No filesystem operation here. Keep checksum failure's established phase,
+/// exact messages, and read order; a handled error cannot enter leaf creation.
+fn read_restore_archive_member(
+    r: &mut impl Read,
+    completed: ArchiveRestoreWritePrefix,
+) -> Result<RestoreArchiveMember, ArchiveRestoreWriteFailure> {
+    let failed = |message| {
+        ArchiveRestoreWriteFailure::other_with_preleaf_stop_evidence(
+            message,
+            ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf,
+            completed,
+        )
+    };
+    let rel_len = read_u32(r).map_err(failed)? as usize;
+    if rel_len == 0 || rel_len > 4096 {
+        return Err(failed("مسار غير صالح داخل النسخة".into()));
+    }
+    let mut rel_b = vec![0u8; rel_len];
+    r.read_exact(&mut rel_b)
+        .map_err(|_| failed("نهاية غير متوقعة للملف".into()))?;
+    let rel = String::from_utf8_lossy(&rel_b).into_owned();
+    let safe_rel = sanitize_relative_path(&rel).map_err(failed)?;
+
+    let file_len = read_u64(r).map_err(failed)?;
+    let mut hash_b = [0u8; 64];
+    r.read_exact(&mut hash_b)
+        .map_err(|_| failed("تعذّر قراءة بصمة SHA-256".into()))?;
+    let expected_hash = String::from_utf8_lossy(&hash_b).into_owned();
+
+    let mut data = vec![0u8; file_len as usize];
+    r.read_exact(&mut data)
+        .map_err(|_| failed(format!("بيانات ناقصة للملف {rel}")))?;
+
+    let actual_hash = sha256_hex(&data);
+    if actual_hash != expected_hash {
+        return Err(ArchiveRestoreWriteFailure::other_with_stop_evidence(
+            format!("فشل التحقق من سلامة الملف {rel} (SHA-256 غير مطابق)"),
+            ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf,
+            completed,
+        ));
+    }
+    Ok(RestoreArchiveMember {
+        rel,
+        safe_rel,
+        file_len,
+        data,
+    })
+}
+
+/// Directory creation may already have created ancestors before failing.
+/// Preserve the backend error and count only prior completed write calls.
+fn archive_restore_parent_setup_failure(
+    e: io::Error,
+    completed: ArchiveRestoreWritePrefix,
+) -> ArchiveRestoreWriteFailure {
+    ArchiveRestoreWriteFailure::other_with_preleaf_stop_evidence(
+        format!("تعذّر إنشاء مجلد فرعي: {e}"),
+        ArchiveRestorePreLeafStopPhase::ParentPreparationFailed,
+        completed,
+    )
+}
+
+/// Pure mapping of the existing create-new error; no existence check/retry.
+/// Collision leaves and other open failures retain their original wording.
+fn archive_restore_leaf_open_failure(
+    rel: &str,
+    e: io::Error,
+    completed: ArchiveRestoreWritePrefix,
+) -> ArchiveRestoreWriteFailure {
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        // Earlier iterations reached write_all(Ok). The refused leaf and
+        // later entries have not been written in this attempt.
+        ArchiveRestoreWriteFailure {
+            error: ArchiveRestoreError::DestinationOccupied(format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي.")),
+            written_before_stop: Some(completed),
+            stop_evidence: None,
+            preleaf_stop_evidence: None,
+        }
+    } else {
+        ArchiveRestoreWriteFailure::other_with_preleaf_stop_evidence(
+            format!("تعذّر إنشاء ملف لاستخراج {rel}: {e}"),
+            ArchiveRestorePreLeafStopPhase::LeafOpenFailed,
+            completed,
+        )
+    }
 }
 
 fn zero_entry_restore_outcome(
@@ -1197,6 +1318,167 @@ mod tests {
             assert!(failed.agrees_with_row_count(0));
             assert!(!failed.agrees_with_row_count(1));
         }
+    }
+
+    #[test]
+    fn archive_restore_member_preleaf_errors_keep_count_and_legacy_text() {
+        let rel = b"Selected/file.bin";
+        let mut name = (rel.len() as u32).to_le_bytes().to_vec();
+        name.extend(rel);
+        let mut metadata = name.clone();
+        metadata.extend(3u64.to_le_bytes());
+        let mut complete_header = metadata.clone();
+        complete_header.extend(sha256_hex(b"abc").as_bytes());
+        let mut truncated_payload = complete_header.clone();
+        truncated_payload.extend(b"a");
+
+        let invalid_name = [1u32.to_le_bytes().as_slice(), b"."].concat();
+        let short_name = [3u32.to_le_bytes().as_slice(), b"x"].concat();
+        let short_header = [metadata.as_slice(), b"short"].concat();
+        let read_u32_error = read_u32(&mut io::Cursor::new(&[] as &[u8])).unwrap_err();
+        let read_u64_error = read_u64(&mut io::Cursor::new(&[] as &[u8])).unwrap_err();
+        let cases = [
+            (vec![], read_u32_error),
+            (0u32.to_le_bytes().to_vec(), "مسار غير صالح داخل النسخة".into()),
+            (4097u32.to_le_bytes().to_vec(), "مسار غير صالح داخل النسخة".into()),
+            (short_name, "نهاية غير متوقعة للملف".into()),
+            (invalid_name, sanitize_relative_path(".").unwrap_err()),
+            (name, read_u64_error),
+            (short_header, "تعذّر قراءة بصمة SHA-256".into()),
+            (truncated_payload, "بيانات ناقصة للملف Selected/file.bin".into()),
+        ];
+        for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
+            let completed = ArchiveRestoreWritePrefix {
+                files_written,
+                logical_bytes,
+            };
+            for (bytes, expected) in &cases {
+                let fail = || {
+                    read_restore_archive_member(&mut io::Cursor::new(bytes), completed)
+                        .err()
+                        .expect("fabricated handled current member error")
+                };
+                let (error, old_prefix, old_stop, new_stop) =
+                    fail().into_native_parts_with_preleaf();
+                assert!(matches!(
+                    error,
+                    ArchiveRestoreError::Other(message) if message == *expected
+                ));
+                assert_eq!(old_prefix, None);
+                assert_eq!(old_stop, None);
+                let evidence = new_stop.unwrap();
+                assert_eq!(evidence.phase(), ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf);
+                assert_eq!(evidence.completed_prefix(), completed);
+
+                // Existing library consumption remains rows/receipt-compatible:
+                // these previously generic errors still have no old evidence.
+                let (legacy_error, prefix, stop) = fail().into_native_parts();
+                assert_eq!(legacy_error.into_message_ar(), *expected);
+                assert_eq!((prefix, stop), (None, None));
+                let (legacy_error, prefix) = fail().into_parts();
+                assert_eq!(legacy_error.into_message_ar(), *expected);
+                assert_eq!(prefix, None);
+                assert_eq!(fail().into_error().into_message_ar(), *expected);
+            }
+        }
+
+        let completed = ArchiveRestoreWritePrefix {
+            files_written: 1,
+            logical_bytes: 7,
+        };
+        let mut good = complete_header.clone();
+        good.extend(b"abc");
+        let member_boundary = good.len() as u64;
+        good.extend(b"next synthetic member");
+        let mut reader = io::Cursor::new(good);
+        let member = read_restore_archive_member(&mut reader, completed).unwrap();
+        assert_eq!(reader.position(), member_boundary);
+        assert_eq!(member.data, b"abc");
+        assert_eq!(member.file_len, 3);
+        assert_eq!(member.rel, "Selected/file.bin");
+
+        let mut wrong = complete_header;
+        wrong.extend(b"xyz");
+        let (error, prefix, old, extra) =
+            read_restore_archive_member(&mut io::Cursor::new(wrong), completed)
+                .err()
+                .unwrap()
+                .into_native_parts_with_preleaf();
+        assert_eq!(
+            error.into_message_ar(),
+            "فشل التحقق من سلامة الملف Selected/file.bin (SHA-256 غير مطابق)"
+        );
+        assert_eq!(prefix, None);
+        assert_eq!(extra, None);
+        let old = old.unwrap();
+        assert_eq!(old.phase(), ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf);
+        assert_eq!(old.completed_prefix(), completed);
+    }
+
+    #[test]
+    fn archive_restore_preleaf_destination_errors_preserve_collision_and_old_projections() {
+        let rel = "Selected/file.bin";
+        let prefix = ArchiveRestoreWritePrefix {
+            files_written: 1,
+            logical_bytes: 7,
+        };
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+            let expected_parent = format!("تعذّر إنشاء مجلد فرعي: {}", io::Error::from(kind));
+            let expected_open = format!("تعذّر إنشاء ملف لاستخراج {rel}: {}", io::Error::from(kind));
+            for (failure, phase, expected) in [
+                (
+                    archive_restore_parent_setup_failure(io::Error::from(kind), prefix),
+                    ArchiveRestorePreLeafStopPhase::ParentPreparationFailed,
+                    expected_parent,
+                ),
+                (
+                    archive_restore_leaf_open_failure(rel, io::Error::from(kind), prefix),
+                    ArchiveRestorePreLeafStopPhase::LeafOpenFailed,
+                    expected_open,
+                ),
+            ] {
+                let (error, old_prefix, old_stop, new_stop) =
+                    failure.into_native_parts_with_preleaf();
+                assert!(matches!(error, ArchiveRestoreError::Other(message) if message == expected));
+                assert_eq!((old_prefix, old_stop), (None, None));
+                assert_eq!(new_stop.unwrap().phase(), phase);
+                assert_eq!(new_stop.unwrap().completed_prefix(), prefix);
+            }
+        }
+
+        let already = archive_restore_leaf_open_failure(
+            rel,
+            io::Error::from(io::ErrorKind::AlreadyExists),
+            prefix,
+        );
+        let (error, completed, old_stop, preleaf) = already.into_native_parts_with_preleaf();
+        assert!(matches!(
+            error,
+            ArchiveRestoreError::DestinationOccupied(message)
+                if message == format!("توقفت الاستعادة: المسار {rel} موجود بالفعل ولم يُستبدل. قد تكون ملفات حُفظت قبله. راجع مجلد الاستعادة الحالي.")
+        ));
+        assert_eq!(completed, Some(prefix));
+        assert_eq!((old_stop, preleaf), (None, None));
+
+        // Existing post-open evidence still uses only its old phase slot
+        // even when consumed through the additive native accessor.
+        let (error, completed, old_stop, preleaf) =
+            ArchiveRestoreWriteFailure::other_with_stop_evidence(
+                "synthetic post-open error".into(),
+                ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened,
+                prefix,
+            )
+            .into_native_parts_with_preleaf();
+        assert_eq!(error.into_message_ar(), "synthetic post-open error");
+        assert_eq!((completed, preleaf), (None, None));
+        let old_stop = old_stop.unwrap();
+        assert_eq!(old_stop.phase(), ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened);
+        assert_eq!(old_stop.completed_prefix(), prefix);
+
+        let (error, completed, old_stop, preleaf) = ArchiveRestoreWriteFailure::from("legacy")
+            .into_native_parts_with_preleaf();
+        assert_eq!(error.into_message_ar(), "legacy");
+        assert_eq!((completed, old_stop, preleaf), (None, None, None));
     }
 
     #[test]
