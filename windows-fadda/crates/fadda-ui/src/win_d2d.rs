@@ -7412,12 +7412,7 @@ mod tests {
             ],
         });
         let row = ArchivePathRow::Documents;
-        assert!(state.archive_path_reader_action(
-            request_id,
-            row,
-            None,
-            ArchivePathCommand::Open
-        ));
+        assert!(state.archive_path_reader_action(request_id, row, None, ArchivePathCommand::Open));
         let count = state.archive_path_viewer().unwrap().reader.page_count();
         assert!(count >= 3);
         let mut saw_combined_base = false;
