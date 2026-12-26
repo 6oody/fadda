@@ -1,0 +1,39 @@
+name: QA Stage34 unread report clone allocation
+on:
+  push:
+    branches: [ 'qa/stage34-unread-report-clone-allocation-20261226' ]
+permissions:
+  contents: read
+jobs:
+  inert-report-handoff:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact parent and QA-only changes
+        run: |
+          if ((git rev-parse HEAD^) -ne 'a99736633d3371a71196e83827e2121a3061322f') { throw 'Unexpected Stage34 base' }
+          git diff --stat HEAD^ HEAD
+          git diff --exit-code HEAD^ HEAD -- crates/fadda-cli/src
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before measurement
+        run: cargo fmt --all -- --check
+      - name: Native default check
+        run: cargo check --locked -p fadda --all-targets
+      - name: Native conditional-feature check
+        run: cargo check --locked -p fadda --all-targets --features ci-walk-profile
+      - name: Strict isolated fixture Clippy
+        run: cargo clippy --locked -p fadda --test post_report_handoff_alloc_fixture -- -D warnings
+      - name: In-memory allocation and exact report parity
+        run: cargo test --locked -p fadda --release --test post_report_handoff_alloc_fixture -- --nocapture --test-threads=1
