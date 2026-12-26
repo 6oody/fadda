@@ -226,7 +226,7 @@ fn fabricated_rows(count: usize, dense: bool, seed: usize) -> Vec<AnalyzedItem> 
                 },
                 ai,
                 netref: NetRefVerdict {
-                    label: NetRefLabel::from_u8((n % 4) as u8).unwrap(),
+                    label: NetRefLabel::from_u8((n % 4) as u8),
                     source: if !dense && n % 6 == 0 {
                         String::new()
                     } else {

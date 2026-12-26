@@ -19,10 +19,11 @@ jobs:
           persist-credentials: false
       - name: Verify exact parent and QA-only changes
         run: |
-          if ((git rev-parse HEAD^) -ne 'a110aa0bb82bebc726fdd52e5c079b4c8bd327c5') { throw 'Unexpected QA parent' }
-          if ((git rev-parse HEAD^^) -ne 'a99736633d3371a71196e83827e2121a3061322f') { throw 'Unexpected Stage34 base' }
-          git diff --stat HEAD^^ HEAD
-          git diff --exit-code HEAD^^ HEAD -- crates/fadda-cli/src
+          if ((git rev-parse HEAD^) -ne '839ed2b962a84e34b177bb98da714c3e9b14f2d4') { throw 'Unexpected QA parent' }
+          if ((git rev-parse HEAD^^) -ne 'a110aa0bb82bebc726fdd52e5c079b4c8bd327c5') { throw 'Unexpected original QA parent' }
+          if ((git rev-parse HEAD^^^) -ne 'a99736633d3371a71196e83827e2121a3061322f') { throw 'Unexpected Stage34 base' }
+          git diff --stat HEAD^^^ HEAD
+          git diff --exit-code HEAD^^^ HEAD -- crates/fadda-cli/src
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
