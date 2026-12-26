@@ -11,10 +11,12 @@ use crate::archive_source_review::{ArchivePathViewer, ARCHIVE_SOURCE_LABELS};
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
+use crate::recovery_recorded_text::RecoveryTextBinding;
 use crate::state::{
-    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
-    StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
-    UndeleteSubTab, LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
+    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal,
+    RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode, TransferSubTab,
+    UndeleteActivity, UndeleteCategoryFilter, UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
+    UNDELETE_VISIBLE_CAP,
 };
 #[cfg(test)]
 use fadda_core::SmartFileCategory;
@@ -383,6 +385,7 @@ pub enum UiAction {
     SetUndeleteSubTab(UndeleteSubTab),
     SetUndeleteFilter(UndeleteCategoryFilter),
     ToggleUndeletePreview(String),
+    RecoveryRecordedText(RecoveryTextAction),
     RefreshDiskHealth,
     RunVaultSnapshot,
     RunByteBackup,
@@ -624,8 +627,8 @@ impl Scene {
         if row.intersect(self.content_viewport) != Some(row) {
             return None;
         }
-        // The existing origin captions occupy y+2..18 and y+44..60.
-        // Keep the 2-DIP stroke in the existing 62-DIP row's perimeter.
+        // Origin captions occupy y+2..18 and y+44..60; compact text ends at y+120.
+        // Keep the 2-DIP stroke in either the 62- or 124-DIP row's perimeter.
         Some(DrawCmd::StrokeRoundedRect {
             rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
             radius: 6.0,
@@ -809,6 +812,9 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
             | UiAction::RunUndeleteDeep
             | UiAction::PickUndeleteFolder,
         ) => state.undelete_subtab == UndeleteSubTab::Recovery && !state.undelete_busy(),
+        (ActiveTab::Undelete, UiAction::RecoveryRecordedText(action)) => {
+            state.can_recovery_text_action(action)
+        }
         (
             ActiveTab::Transfer,
             UiAction::SetTransferSubTab(
@@ -877,6 +883,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::RunUndeleteQuick
             | UiAction::RunUndeleteDeep
             | UiAction::PickUndeleteFolder
+            | UiAction::RecoveryRecordedText(_)
             | UiAction::SetTransferSubTab(
                 TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
             )
@@ -3688,8 +3695,9 @@ fn build_cleaner_smart_panel(
         .count();
 
     // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
+    let compact = w < 500.0;
     let files_notice_h = if unknown_files {
-        if w < 400.0 {
+        if compact {
             40.0
         } else {
             24.0
@@ -3697,7 +3705,40 @@ fn build_cleaner_smart_panel(
     } else {
         0.0
     };
-    let bar = Rect::new(x, y, w, 82.0 + files_notice_h);
+    let action_y = if compact { 56.0 } else { 14.0 };
+    // Keep the original dynamic selected count and logical total visible.
+    // The compact action can use the otherwise empty width of the stacked band.
+    let quarantine_w = if compact {
+        (w - 112.0).min(240.0)
+    } else {
+        174.0
+    };
+    let select_all_x = if compact {
+        14.0 + quarantine_w + 8.0
+    } else {
+        196.0
+    };
+    let coverage_y = if compact && selectable_count > 0 {
+        94.0
+    } else {
+        56.0
+    };
+    let coverage_h = if compact { 64.0 } else { 20.0 };
+    let files_notice_y = if compact {
+        coverage_y + coverage_h + 4.0
+    } else {
+        78.0
+    };
+    let bar_h = if compact {
+        if unknown_files {
+            files_notice_y + files_notice_h + 8.0
+        } else {
+            coverage_y + coverage_h + 8.0
+        }
+    } else {
+        82.0 + files_notice_h
+    };
+    let bar = Rect::new(x, y, w, bar_h);
     b.card(bar);
     let observation_count = findings.len() - selectable_count;
     let (heading, guidance) = if state.inventory.is_none() {
@@ -3730,8 +3771,16 @@ fn build_cleaner_smart_panel(
             "اختار العناصر اللي عايز تنقلها للحجر.",
         )
     };
-    let text_offset = if selectable_count > 0 { 280.0 } else { 14.0 };
-    let text_width = (bar.w - text_offset - 16.0).max(120.0);
+    let text_offset = if selectable_count > 0 && !compact {
+        280.0
+    } else {
+        14.0
+    };
+    let text_width = if compact {
+        bar.w - 28.0
+    } else {
+        (bar.w - text_offset - 16.0).max(120.0)
+    };
     b.text(
         heading,
         Rect::new(bar.x + text_offset, bar.y + 8.0, text_width, 22.0),
@@ -3756,7 +3805,7 @@ fn build_cleaner_smart_panel(
     );
     if selectable_count > 0 {
         b.button(
-            Rect::new(bar.x + 14.0, bar.y + 14.0, 174.0, 34.0),
+            Rect::new(bar.x + 14.0, bar.y + action_y, quarantine_w, 34.0),
             &if sel_cnt > 0 {
                 format!(
                     "حجر المختار ({sel_cnt} • {})",
@@ -3773,7 +3822,7 @@ fn build_cleaner_smart_panel(
             UiAction::QuarantineSelectedSmart,
         );
         b.button(
-            Rect::new(bar.x + 196.0, bar.y + 14.0, 76.0, 34.0),
+            Rect::new(bar.x + select_all_x, bar.y + action_y, 76.0, 34.0),
             if sel_cnt == selectable_count {
                 "إلغاء"
             } else {
@@ -3789,19 +3838,24 @@ fn build_cleaner_smart_panel(
     }
     b.text(
         coverage_notice,
-        Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 20.0),
+        Rect::new(bar.x + 14.0, bar.y + coverage_y, bar.w - 28.0, coverage_h),
         11.0,
         TextWeight::Regular,
         p.muted,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        compact,
     );
     if unknown_files {
         b.text(
             "ترشيحات الملفات تحتاج فحص كامل؛ نتائج المجلدات فقط معروضة.",
-            Rect::new(bar.x + 14.0, bar.y + 78.0, bar.w - 28.0, files_notice_h),
+            Rect::new(
+                bar.x + 14.0,
+                bar.y + files_notice_y,
+                bar.w - 28.0,
+                files_notice_h,
+            ),
             11.0,
             TextWeight::SemiBold,
             p.muted,
@@ -3811,14 +3865,14 @@ fn build_cleaner_smart_panel(
             true,
         );
     }
-    y += 94.0 + files_notice_h;
+    y += bar.h + 12.0;
 
     let count = findings.len().min(150);
     if count == 0 {
         return y;
     }
     // The source is still size-descending with its existing cap, never a
-    // priority for deletion. Keep the original rows and controls untouched.
+    // priority for deletion. The compact row only reflows its existing text.
     let basis_h = if w < 540.0 { 48.0 } else { 36.0 };
     b.text(
         SMART_REVIEW_ORDER_AR,
@@ -3832,7 +3886,7 @@ fn build_cleaner_smart_panel(
         true,
     );
     y += basis_h + 4.0;
-    let row_h = 62.0;
+    let row_h = if compact { 124.0 } else { 62.0 };
     let card = Rect::new(x, y, w, count as f32 * row_h);
     b.card(card);
 
@@ -3943,11 +3997,24 @@ fn build_cleaner_smart_panel(
             }
         }
 
-        let tx = row_rect.x + 230.0;
-        let tw = (cb.x - 10.0 - tx).max(100.0);
+        // A separate full-width band prevents the compact name and reason
+        // from entering the checkbox's metadata band. Wide geometry is unchanged.
+        let (name_rect, reason_rect) = if compact {
+            (
+                Rect::new(row_rect.x + 14.0, ry + 64.0, row_rect.w - 28.0, 22.0),
+                Rect::new(row_rect.x + 14.0, ry + 90.0, row_rect.w - 28.0, 30.0),
+            )
+        } else {
+            let tx = row_rect.x + 230.0;
+            let tw = (cb.x - 10.0 - tx).max(100.0);
+            (
+                Rect::new(tx, ry + 8.0, tw, 22.0),
+                Rect::new(tx, ry + 32.0, tw, 20.0),
+            )
+        };
         b.text(
             &f.name,
-            Rect::new(tx, ry + 8.0, tw, 22.0),
+            name_rect,
             13.0,
             TextWeight::SemiBold,
             p.ink,
@@ -3958,14 +4025,14 @@ fn build_cleaner_smart_panel(
         );
         b.text(
             &f.reason_ar,
-            Rect::new(tx, ry + 32.0, tw, 20.0),
+            reason_rect,
             11.0,
             TextWeight::Regular,
             p.muted,
             true,
             TextAlign::Right,
             VAlign::Center,
-            false,
+            compact,
         );
 
         if can_quarantine && !state.cleaner_busy {
@@ -7697,12 +7764,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let pcard = Rect::new(x, y, w, 254.0);
             b.recovery_preview_card = Some(pcard);
             b.card(pcard);
+            let recorded_text = state.recovery_recorded_text_for_entry(entry);
+            let reading = recorded_text.is_some_and(|binding| binding.current_page().is_some());
+            let title_left = if recorded_text.is_some() { 194.0 } else { 96.0 };
             b.text(
-                "معاينة دليل الفحص",
+                if reading {
+                    "المسار المسجّل"
+                } else {
+                    "معاينة دليل الفحص"
+                },
                 Rect::new(
-                    pcard.x + 96.0,
+                    pcard.x + title_left,
                     pcard.y + 8.0,
-                    (pcard.w - 112.0).max(120.0),
+                    (pcard.w - title_left - 16.0).max(120.0),
                     22.0,
                 ),
                 12.5,
@@ -7723,6 +7797,28 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
                 UiAction::ToggleUndeletePreview(entry.id.clone()),
             );
+            if let Some(binding) = recorded_text {
+                let command = if reading {
+                    RecoveryTextCommand::Back
+                } else {
+                    RecoveryTextCommand::Open
+                };
+                let action = binding.action(command);
+                b.button(
+                    Rect::new(pcard.x + 94.0, pcard.y + 6.0, 90.0, 26.0),
+                    if reading {
+                        "رجوع"
+                    } else {
+                        "عرض المسار"
+                    },
+                    p.ghost_bg,
+                    p.ghost_hover,
+                    p.ink,
+                    Some(p.border),
+                    binding.can_action(&action),
+                    UiAction::RecoveryRecordedText(action),
+                );
+            }
             b.text(
                 &entry.name,
                 Rect::new(pcard.x + 14.0, pcard.y + 34.0, pcard.w - 28.0, 20.0),
@@ -7734,57 +7830,88 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
-            let recorded_path = entry
-                .original_path
-                .as_deref()
-                .filter(|path| !path.trim().is_empty());
-            b.text(
-                if recorded_path.is_some() {
-                    "المسار المسجّل"
-                } else {
-                    "المسار الأصلي غير معروف"
-                },
-                Rect::new(pcard.x + 14.0, pcard.y + 55.0, pcard.w - 28.0, 16.0),
-                11.5,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            if let Some(path) = recorded_path {
+            if let Some(binding) = recorded_text.filter(|binding| binding.current_page().is_some())
+            {
+                build_recovery_recorded_text_page(b, binding, pcard);
+            } else {
+                let recorded_path = entry
+                    .original_path
+                    .as_deref()
+                    .filter(|path| !path.trim().is_empty());
                 b.text(
-                    path_display(path),
-                    Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                    if recorded_path.is_some() {
+                        "المسار المسجّل"
+                    } else {
+                        "المسار الأصلي غير معروف"
+                    },
+                    Rect::new(pcard.x + 14.0, pcard.y + 55.0, pcard.w - 28.0, 16.0),
                     11.5,
                     TextWeight::Regular,
-                    p.ink,
-                    false,
-                    TextAlign::Left,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
                     VAlign::Center,
                     false,
                 );
-            }
-            // Identify this existing visible row without touching its selection or payload.
-            // The ordinal describes the capped projection, never the full scan.
-            let identity = Rect::new(pcard.x + 10.0, pcard.y + 92.0, pcard.w - 20.0, 58.0);
-            b.fill_rounded(identity, 7.0, p.card_alt);
-            let value_w = (identity.w - 26.0) / 2.0;
-            let value_x = identity.x + 8.0;
-            let label_x = value_x + value_w + 10.0;
-            for (offset, label, value) in [
-                (
-                    0.0,
-                    "الموضع ضمن المعروض",
-                    format!("{}/{}", index + 1, files_count),
-                ),
-                (18.0, "الحجم المسجّل (بايت)", entry.size_bytes.to_string()),
-            ] {
-                let iy = identity.y + 2.0 + offset;
+                if let Some(path) = recorded_path {
+                    b.text(
+                        path_display(path),
+                        Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                        11.5,
+                        TextWeight::Regular,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                }
+                // Identify this existing visible row without touching its selection or payload.
+                // The ordinal describes the capped projection, never the full scan.
+                let identity = Rect::new(pcard.x + 10.0, pcard.y + 92.0, pcard.w - 20.0, 58.0);
+                b.fill_rounded(identity, 7.0, p.card_alt);
+                let value_w = (identity.w - 26.0) / 2.0;
+                let value_x = identity.x + 8.0;
+                let label_x = value_x + value_w + 10.0;
+                for (offset, label, value) in [
+                    (
+                        0.0,
+                        "الموضع ضمن المعروض",
+                        format!("{}/{}", index + 1, files_count),
+                    ),
+                    (18.0, "الحجم المسجّل (بايت)", entry.size_bytes.to_string()),
+                ] {
+                    let iy = identity.y + 2.0 + offset;
+                    b.text(
+                        label,
+                        Rect::new(label_x, iy, value_w, 18.0),
+                        11.5,
+                        TextWeight::Regular,
+                        p.ink,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        value,
+                        Rect::new(value_x, iy, value_w, 18.0),
+                        11.5,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                }
                 b.text(
-                    label,
-                    Rect::new(label_x, iy, value_w, 18.0),
+                    if state.selected_undelete_ids.contains(&entry.id) {
+                        "ضمن الاختيار الحالي"
+                    } else {
+                        "مش ضمن الاختيار الحالي"
+                    },
+                    Rect::new(value_x, identity.y + 38.0, identity.w - 16.0, 18.0),
                     11.5,
                     TextWeight::Regular,
                     p.ink,
@@ -7793,73 +7920,47 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
+                let mut body = Rect::new(pcard.x + 14.0, pcard.y + 154.0, pcard.w - 28.0, 92.0);
+                let (preview_text, rtl) = match &entry.payload {
+                    fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
+                        ("مفيش عيّنة بايتات للعرض.".into(), true)
+                    }
+                    fadda_undelete::PayloadLocation::Resident(bytes) => {
+                        let caption = Rect::new(body.x, body.y, body.w, 24.0);
+                        b.text(
+                            "عيّنة بايتات بس، من غير مقارنة بالأصل.",
+                            caption,
+                            11.5,
+                            TextWeight::Regular,
+                            p.muted,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            true,
+                        );
+                        body.y += caption.h;
+                        body.h -= caption.h;
+                        // Same byte limit as the pre-existing summary.
+                        (fadda_undelete::format_hex_preview(bytes, 160), false)
+                    }
+                    _ => (fadda_undelete::preview_entry_summary(entry), false),
+                };
                 b.text(
-                    value,
-                    Rect::new(value_x, iy, value_w, 18.0),
-                    11.5,
-                    TextWeight::SemiBold,
+                    preview_text,
+                    body,
+                    10.5,
+                    TextWeight::Regular,
                     p.ink,
-                    false,
-                    TextAlign::Left,
-                    VAlign::Center,
-                    false,
+                    rtl,
+                    if rtl {
+                        TextAlign::Right
+                    } else {
+                        TextAlign::Left
+                    },
+                    VAlign::Top,
+                    true,
                 );
             }
-            b.text(
-                if state.selected_undelete_ids.contains(&entry.id) {
-                    "ضمن الاختيار الحالي"
-                } else {
-                    "مش ضمن الاختيار الحالي"
-                },
-                Rect::new(value_x, identity.y + 38.0, identity.w - 16.0, 18.0),
-                11.5,
-                TextWeight::Regular,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 154.0, pcard.w - 28.0, 92.0);
-            let (preview_text, rtl) = match &entry.payload {
-                fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
-                    ("مفيش عيّنة بايتات للعرض.".into(), true)
-                }
-                fadda_undelete::PayloadLocation::Resident(bytes) => {
-                    let caption = Rect::new(body.x, body.y, body.w, 24.0);
-                    b.text(
-                        "عيّنة بايتات بس، من غير مقارنة بالأصل.",
-                        caption,
-                        11.5,
-                        TextWeight::Regular,
-                        p.muted,
-                        true,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        true,
-                    );
-                    body.y += caption.h;
-                    body.h -= caption.h;
-                    // Same byte limit as the pre-existing summary.
-                    (fadda_undelete::format_hex_preview(bytes, 160), false)
-                }
-                _ => (fadda_undelete::preview_entry_summary(entry), false),
-            };
-            b.text(
-                preview_text,
-                body,
-                10.5,
-                TextWeight::Regular,
-                p.ink,
-                rtl,
-                if rtl {
-                    TextAlign::Right
-                } else {
-                    TextAlign::Left
-                },
-                VAlign::Top,
-                true,
-            );
             y += pcard.h + 12.0;
         }
     }
@@ -8268,6 +8369,126 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     next_y
 }
 
+// A local alternate view inside the existing preview card, never a taller
+// stacked reader. The original preview return anchor remains unchanged.
+fn build_recovery_recorded_text_page(
+    b: &mut Builder<'_>,
+    binding: &RecoveryTextBinding,
+    card: Rect,
+) {
+    let p = b.p;
+    let x = card.x + 14.0;
+    let w = card.w - 28.0;
+    b.text(
+        "نص مسجّل من التقرير، مش متحقق منه.",
+        Rect::new(x, card.y + 55.0, w, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "بعض العلامات ظاهرة بصيغة",
+        Rect::new(x + 80.0, card.y + 73.0, w - 80.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        r"\u{...}",
+        Rect::new(x, card.y + 73.0, 72.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    let body = Rect::new(x, card.y + 113.0, w, 97.0);
+    if let Some((page, count, text)) = binding.displayed_page() {
+        b.text(
+            "جزء من النص المسجّل",
+            Rect::new(x + w / 2.0, card.y + 93.0, w / 2.0, 18.0),
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{page}/{count}"),
+            Rect::new(x, card.y + 93.0, w / 2.0, 18.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            text,
+            body,
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Top,
+            true,
+        );
+        let button_w = (w - 12.0) / 4.0;
+        for (index, (label, command)) in [
+            ("أول", RecoveryTextCommand::First),
+            ("السابق", RecoveryTextCommand::Previous),
+            ("التالي", RecoveryTextCommand::Next),
+            ("آخر", RecoveryTextCommand::Last),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let action = binding.action(command);
+            b.button(
+                Rect::new(
+                    card.right() - 14.0 - button_w * (index as f32 + 1.0) - 4.0 * index as f32,
+                    card.y + 216.0,
+                    button_w,
+                    32.0,
+                ),
+                label,
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                binding.can_action(&action),
+                UiAction::RecoveryRecordedText(action),
+            );
+        }
+    } else {
+        b.text(
+            "النص مش متاح للعرض.",
+            body,
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+    }
+}
+
 fn build_recovery_receipt_detail(
     b: &mut Builder<'_>,
     x: f32,
@@ -8595,35 +8816,48 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     y += 166.0;
 
     // Card 2b: Quarantine retention duration selector (persisted in settings.json outside C:)
-    let cq = Rect::new(x, y, w, 74.0);
+    // On compact panes show the existing expiry explanation before its controls.
+    let compact_retention = w < 600.0;
+    let cq = Rect::new(x, y, w, if compact_retention { 126.0 } else { 74.0 });
     b.card(cq);
+    let title_rect = if compact_retention {
+        Rect::new(cq.x + 18.0, cq.y + 6.0, cq.w - 36.0, 34.0)
+    } else {
+        Rect::new(cq.x + 280.0, cq.y + 12.0, (cq.w - 300.0).max(120.0), 24.0)
+    };
+    let note_rect = if compact_retention {
+        Rect::new(cq.x + 18.0, cq.y + 42.0, cq.w - 36.0, 28.0)
+    } else {
+        Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0)
+    };
     b.text(
         "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي",
-        Rect::new(cq.x + 280.0, cq.y + 12.0, (cq.w - 300.0).max(120.0), 24.0),
+        title_rect,
         13.5,
         TextWeight::SemiBold,
         p.ink,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        compact_retention,
     );
     b.text(
         "يُحفظ تلقائياً في settings.json على القرص غير C:",
-        Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0),
+        note_rect,
         11.5,
         TextWeight::Regular,
         p.muted,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        compact_retention,
     );
+    let button_y = cq.y + if compact_retention { 78.0 } else { 21.0 };
     let mut qx = cq.x + 18.0;
     for days in [7u32, 14, 30, 60] {
         let active = state.quarantine_days == days;
         b.button(
-            Rect::new(qx, cq.y + 21.0, 58.0, 32.0),
+            Rect::new(qx, button_y, 58.0, 32.0),
             &format!("{days} يوم"),
             if active { p.accent } else { p.ghost_bg },
             if active {
@@ -8638,7 +8872,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         qx += 64.0;
     }
-    y += 88.0;
+    y += cq.h + 14.0;
 
     // Card 3: System & Storage info
     let c3 = Rect::new(x, y, w, 212.0);
@@ -9026,6 +9260,101 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn settings_retention_compact_warning_keeps_exact_day_actions_and_style() {
+        const TITLE: &str = "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي";
+        const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
+        for width in [352.0, 599.0, 600.0, 740.0] {
+            let compact = width < 600.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for selected in [7u32, 14, 30, 60] {
+                    let mut state = AppState::new("synthetic".into(), false, false, false);
+                    state.theme = theme;
+                    state.quarantine_days = selected;
+                    let palette = Palette::for_theme(theme);
+                    let mut b = Builder::new(palette, None, None);
+                    build_settings_tab(&mut b, &state, 0.0, 0.0, width);
+                    let text_rect = |value: &str, expected_wrap: bool| {
+                        b.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                rtl: true,
+                                wrap,
+                                ..
+                            } if text == value && *wrap == expected_wrap => Some(*rect),
+                            _ => None,
+                        })
+                    };
+                    let title = text_rect(TITLE, compact).expect("expiry warning");
+                    let note = text_rect(NOTE, compact).expect("persistence note");
+                    let top = title.y - if compact { 6.0 } else { 12.0 };
+                    let card = Rect::new(0.0, top, width, if compact { 126.0 } else { 74.0 });
+                    let expected_title = if compact {
+                        Rect::new(18.0, top + 6.0, width - 36.0, 34.0)
+                    } else {
+                        Rect::new(280.0, top + 12.0, width - 300.0, 24.0)
+                    };
+                    let expected_note = if compact {
+                        Rect::new(18.0, top + 42.0, width - 36.0, 28.0)
+                    } else {
+                        Rect::new(280.0, top + 38.0, width - 300.0, 20.0)
+                    };
+                    assert_eq!(title, expected_title);
+                    assert_eq!(note, expected_note);
+                    assert_eq!(card.intersect(title), Some(title));
+                    assert_eq!(card.intersect(note), Some(note));
+                    assert!(title.intersect(note).is_none());
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == card && *radius == 12.0
+                    )));
+
+                    let actions: Vec<_> = b
+                        .hits
+                        .iter()
+                        .filter_map(|hit| match hit.action {
+                            UiAction::SetQuarantineDays(days) => Some((days, hit.rect)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(actions.len(), 4);
+                    for (idx, days) in [7u32, 14, 30, 60].into_iter().enumerate() {
+                        let rect = Rect::new(
+                            18.0 + idx as f32 * 64.0,
+                            top + if compact { 78.0 } else { 21.0 },
+                            58.0,
+                            32.0,
+                        );
+                        assert_eq!(actions[idx], (days, rect));
+                        assert_eq!(card.intersect(rect), Some(rect));
+                        assert!(rect.intersect(title).is_none());
+                        assert!(rect.intersect(note).is_none());
+                        let label = format!("{days} يوم");
+                        assert_eq!(
+                            text_rect(&label, false),
+                            Some(Rect::new(rect.x + 8.0, rect.y, 42.0, rect.h))
+                        );
+                        let fill = if days == selected {
+                            palette.accent
+                        } else {
+                            palette.ghost_bg
+                        };
+                        assert!(b.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
+                                if *actual == rect && *color == fill
+                        )));
+                        assert!(!b
+                            .keyboard_targets
+                            .iter()
+                            .any(|hit| hit.action == UiAction::SetQuarantineDays(days)));
+                    }
+                    assert_eq!(state.quarantine_days, selected);
+                }
+            }
+        }
     }
 
     #[test]
@@ -17135,6 +17464,78 @@ mod tests {
                 let pending = build(&state);
                 assert!(pending.recovery_preview_card.is_none());
                 state.undelete_activity = None;
+            }
+        }
+    }
+
+    #[test]
+    fn recorded_reader_keeps_compact_preview_geometry_and_distinguishes_opaque_tails() {
+        use RecoveryTextCommand::*;
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_subtab = UndeleteSubTab::Recovery;
+        let report = st.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].id = "reader-a".into();
+        report.files[0].name = "same-name.txt".into();
+        report.files[0].original_path = Some(format!("relative\\{}TAIL-A", "x".repeat(260)));
+        let mut b = report.files[0].clone();
+        b.id = "reader-b".into();
+        b.original_path = Some(format!("relative\\{}TAIL-B", "x".repeat(260)));
+        report.files.push(b);
+        st.selected_undelete_ids.clear();
+        st.selected_undelete_ids.insert("reader-a".into());
+        let selected = st.selected_undelete_ids.clone();
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            st.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                let build = |state: &AppState| build_scene(state, w, h, None, None);
+                for (id, tail, other) in [
+                    ("reader-a", "TAIL-A", "TAIL-B"),
+                    ("reader-b", "TAIL-B", "TAIL-A"),
+                ] {
+                    st.clear_undelete_preview();
+                    st.set_current_scroll(0.0);
+                    assert!(st.toggle_undelete_preview(id.into()));
+                    let before = build(&st);
+                    st.set_current_scroll(before.reveal_recovery_preview_card().unwrap());
+                    let normal = build(&st);
+                    let card = normal.recovery_preview_card.unwrap();
+                    assert_eq!(card.h, 254.0);
+                    assert_eq!(normal.content_viewport.intersect(card), Some(card));
+                    let open = st.recovery_text_action(Open).unwrap();
+                    let target = normal
+                        .keyboard_target(&UiAction::RecoveryRecordedText(open.clone()))
+                        .unwrap()
+                        .rect;
+                    assert_eq!(card.intersect(target), Some(target));
+                    assert!(st.apply_recovery_text_action(&open));
+                    let last = st.recovery_text_action(Last).unwrap();
+                    assert!(st.apply_recovery_text_action(&last));
+                    assert!(!st.apply_recovery_text_action(&last));
+                    let reader = build(&st);
+                    assert_eq!(reader.recovery_preview_card, Some(card));
+                    let body = Rect::new(card.x + 14.0, card.y + 113.0, card.w - 28.0, 97.0);
+                    assert_eq!(reader.content_viewport.intersect(body), Some(body));
+                    assert!(reader.cmds.iter().any(|cmd| matches!(cmd,
+                        DrawCmd::Text { text, rect, rtl: false, wrap: true, .. }
+                            if *rect == body && text.ends_with(tail) && !text.contains(other)
+                    )));
+                    assert!(reader.hit_test(body.x + 1.0, body.y + 1.0).is_none());
+                    let back = st.recovery_text_action(Back).unwrap();
+                    let back_key = UiAction::RecoveryRecordedText(back.clone());
+                    assert!(reader.keyboard_target(&back_key).is_some());
+                    assert!(reader
+                        .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
+                        .is_none());
+                    assert!(reader
+                        .keyboard_target(&UiAction::RunUndeleteRecover)
+                        .is_none());
+                    assert!(st.apply_recovery_text_action(&back));
+                    assert_eq!(build(&st).recovery_preview_card, Some(card));
+                    assert_eq!(st.selected_undelete_ids, selected);
+                }
             }
         }
     }

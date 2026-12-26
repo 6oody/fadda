@@ -161,6 +161,90 @@ fn display_ranges(raw: &str, max_units: usize, mut emit: impl FnMut(usize, usize
     }
 }
 
+/// Opaque recorded text uses the same local display engine, with its own
+/// fixed visible UTF-16 budget. This is not PathReader admission.
+pub(crate) const RECORDED_TEXT_DISPLAY_UNITS: usize = 80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OpaqueDisplayRange {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) display_units: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RecordedRangeVisit {
+    /// Exclusive byte end of the last delivered range, or zero if empty.
+    pub(crate) delivered_end: usize,
+    pub(crate) complete: bool,
+}
+
+/// Visit original UTF-8 byte ranges of already-held opaque recorded text.
+/// The range contains no path authority or normalized/copyable path value.
+/// Return false from the visitor to stop *after* the delivered range. A
+/// stop on the final range is still complete; empty input is complete with
+/// no callbacks. For dense runs (>2 consecutive recognized common Arabic
+/// marks), make the run a separate span so its leading marks appear as
+/// visible escape tokens. This is not general Unicode grapheme handling.
+/// Use display_fragment on each original slice for display.
+pub(crate) fn visit_recorded_text_ranges(
+    raw: &str,
+    mut emit: impl FnMut(OpaqueDisplayRange) -> bool,
+) -> RecordedRangeVisit {
+    let mut delivered_end = 0;
+    {
+        let mut visit_span = |from: usize, to: usize| {
+            let mut keep_going = true;
+            display_ranges(
+                &raw[from..to],
+                RECORDED_TEXT_DISPLAY_UNITS,
+                |start, end, display_units| {
+                    delivered_end = from + end;
+                    keep_going = emit(OpaqueDisplayRange {
+                        start: from + start,
+                        end: from + end,
+                        display_units,
+                    });
+                    keep_going
+                },
+            );
+            keep_going
+        };
+        let mut chars = raw.char_indices().peekable();
+        let mut span_start = 0;
+        let mut keep_going = true;
+        while let Some((start, c)) = chars.next() {
+            if !common_arabic_mark(c) {
+                continue;
+            }
+            let mut end = start + c.len_utf8();
+            let mut marks = 1;
+            while chars
+                .peek()
+                .is_some_and(|(_, next)| common_arabic_mark(*next))
+            {
+                let (index, mark) = chars.next().expect("peeked mark");
+                end = index + mark.len_utf8();
+                marks += 1;
+            }
+            if marks > 2 {
+                if !visit_span(span_start, start) || !visit_span(start, end) {
+                    keep_going = false;
+                    break;
+                }
+                span_start = end;
+            }
+        }
+        if keep_going {
+            visit_span(span_start, raw.len());
+        }
+    }
+    RecordedRangeVisit {
+        delivered_end,
+        complete: delivered_end == raw.len(),
+    }
+}
+
 fn has_drive_root(raw: &str) -> bool {
     let b = raw.as_bytes();
     b.len() >= 4 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
@@ -319,6 +403,157 @@ impl PathReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_recorded_ranges_preserve_original_order_visible_budget_and_marks() {
+        let inputs = [
+            String::new(),
+            "  relative?;\0\n\u{061c}\u{200e}\u{200f}🙂  ".into(),
+            r"\\server\share\..\literal\u{651}\".into(),
+            r"D:relative\..\not-a-validation-request".into(),
+            format!("{}ع\u{0651}tail", "x".repeat(78)),
+            format!("{}ع\u{0651}tail", "x".repeat(79)),
+            format!("\\{}\u{200e}{}", "\u{064e}".repeat(300), "🙂".repeat(50)),
+            format!("ع{}", "\u{0651}".repeat(32_766)),
+            "\u{064f}".repeat(32_767),
+            "\0".repeat(32_767),
+        ];
+        for raw in inputs {
+            let mut cursor = 0;
+            let mut reconstructed = String::new();
+            let result = visit_recorded_text_ranges(&raw, |range| {
+                assert_eq!(range.start, cursor);
+                assert!(range.start < range.end && range.end <= raw.len());
+                assert!(raw.is_char_boundary(range.start) && raw.is_char_boundary(range.end));
+                let original = &raw[range.start..range.end];
+                let visible = display_fragment(original);
+                assert_eq!(visible.encode_utf16().count(), range.display_units);
+                assert!((1..=RECORDED_TEXT_DISPLAY_UNITS).contains(&range.display_units));
+                if original.chars().next().is_some_and(common_arabic_mark) {
+                    assert!(visible.starts_with(r"\u{"));
+                }
+                reconstructed.push_str(original);
+                cursor = range.end;
+                true
+            });
+            assert_eq!(cursor, raw.len());
+            assert_eq!(
+                result,
+                RecordedRangeVisit {
+                    delivered_end: raw.len(),
+                    complete: true,
+                }
+            );
+            assert_eq!(reconstructed, raw);
+        }
+
+        for prefix in [78, 79] {
+            let raw = format!("{}ع\u{0651}tail", "x".repeat(prefix));
+            let mut segments = Vec::new();
+            visit_recorded_text_ranges(&raw, |range| {
+                segments.push(&raw[range.start..range.end]);
+                true
+            });
+            assert_eq!(segments.len(), 2);
+            assert!(segments.iter().any(|part| part.contains("ع\u{0651}")));
+            assert_eq!(segments[0].ends_with("ع\u{0651}"), prefix == 78);
+        }
+    }
+
+    #[test]
+    fn opaque_recorded_range_visit_reports_only_delivered_prefix() {
+        let raw = format!("{}ع\u{0651}{}🙂", "x".repeat(79), "\u{064e}".repeat(300));
+        let mut full = Vec::new();
+        let completed = visit_recorded_text_ranges(&raw, |range| {
+            full.push(range);
+            true
+        });
+        assert!(full.len() > 5);
+        assert_eq!(completed.delivered_end, raw.len());
+        assert!(completed.complete);
+        for count in [1, 2, 5, full.len()] {
+            let mut delivered = Vec::new();
+            let status = visit_recorded_text_ranges(&raw, |range| {
+                delivered.push(range);
+                delivered.len() < count
+            });
+            assert_eq!(delivered.as_slice(), &full[..count]);
+            assert_eq!(status.delivered_end, full[count - 1].end);
+            assert_eq!(status.complete, count == full.len());
+        }
+        let once = visit_recorded_text_ranges("ع\u{0651}", |_| false);
+        assert_eq!(once.delivered_end, "ع\u{0651}".len());
+        assert!(once.complete);
+
+        let empty = visit_recorded_text_ranges("", |_| panic!("empty text emits no range"));
+        assert_eq!(
+            empty,
+            RecordedRangeVisit {
+                delivered_end: 0,
+                complete: true,
+            }
+        );
+    }
+
+    #[test]
+    fn opaque_recorded_dense_mark_runs_use_visible_tokens_without_losing_raw_offsets() {
+        let head = "headع";
+        let dense = "\u{064e}".repeat(79);
+        let raw = format!("{head}{dense}tail");
+        let run_start = head.len();
+        let run_end = run_start + dense.len();
+        let mut ranges = Vec::new();
+        let result = visit_recorded_text_ranges(&raw, |range| {
+            ranges.push(range);
+            true
+        });
+        assert!(result.complete);
+        assert_eq!(result.delivered_end, raw.len());
+        let mut cursor = 0;
+        let mut reconstructed = String::new();
+        let mut dense_count = 0;
+        for range in &ranges {
+            assert_eq!(range.start, cursor);
+            let original = &raw[range.start..range.end];
+            let escaped = display_fragment(original);
+            assert_eq!(escaped.encode_utf16().count(), range.display_units);
+            assert!(range.display_units <= RECORDED_TEXT_DISPLAY_UNITS);
+            if range.start < run_end && range.end > run_start {
+                assert!(range.start >= run_start && range.end <= run_end);
+                let marks = original.chars().count();
+                assert_eq!(escaped, r"\u{64e}".repeat(marks));
+                dense_count += marks;
+            }
+            reconstructed.push_str(original);
+            cursor = range.end;
+        }
+        assert_eq!(dense_count, 79);
+        assert_eq!(reconstructed, raw);
+        assert_eq!(cursor, raw.len());
+        for stop in [1, 2, ranges.len() - 1, ranges.len()] {
+            let mut delivered = Vec::new();
+            let result = visit_recorded_text_ranges(&raw, |range| {
+                delivered.push(range);
+                delivered.len() < stop
+            });
+            assert_eq!(delivered.as_slice(), &ranges[..stop]);
+            assert_eq!(result.delivered_end, ranges[stop - 1].end);
+            assert_eq!(result.complete, stop == ranges.len());
+        }
+        for ordinary in ["ع\u{0651}", "ع\u{0651}\u{064e}"] {
+            let mut ranges = Vec::new();
+            visit_recorded_text_ranges(ordinary, |range| {
+                ranges.push(range);
+                true
+            });
+            assert_eq!(ranges.len(), 1);
+            let range = ranges[0];
+            assert_eq!(
+                display_fragment(&ordinary[range.start..range.end]),
+                ordinary
+            );
+        }
+    }
 
     #[test]
     fn archive_path_reader_keeps_bounded_common_arabic_marks_with_base() {

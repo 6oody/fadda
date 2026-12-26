@@ -19,6 +19,8 @@ use crate::inventory_progress::{
 use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryJob, AdvisoryReport, AdvisoryState,
 };
+use crate::recovery_recorded_text::RecoveryTextBinding;
+pub use crate::recovery_recorded_text::{RecoveryTextAction, RecoveryTextCommand};
 use crate::UiSummary;
 use fadda_core::{
     drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
@@ -1401,6 +1403,8 @@ pub struct AppState {
     pub undelete_filter: UndeleteCategoryFilter,
     pub undelete_preview_id: Option<String>,
     pub(crate) undelete_preview_return: Option<(String, f32)>,
+    recovery_text_revision: u64,
+    recovery_text_binding: Option<RecoveryTextBinding>,
     pub disk_health: Vec<DiskHealthInfo>,
     pub disk_health_loaded: bool,
     pub(crate) disk_health_status: Option<StatusBanner>,
@@ -1500,6 +1504,8 @@ impl AppState {
             undelete_filter: UndeleteCategoryFilter::All,
             undelete_preview_id: None,
             undelete_preview_return: None,
+            recovery_text_revision: 0,
+            recovery_text_binding: None,
             disk_health: Vec::new(),
             disk_health_loaded: false,
             disk_health_status: None,
@@ -3213,6 +3219,84 @@ impl AppState {
     pub(crate) fn clear_undelete_preview(&mut self) {
         self.undelete_preview_id = None;
         self.undelete_preview_return = None;
+        self.recovery_text_binding = None;
+    }
+
+    pub(crate) fn recovery_recorded_text_for_entry(
+        &self,
+        entry: &DeletedFileEntry,
+    ) -> Option<&RecoveryTextBinding> {
+        if self.tab != ActiveTab::Undelete
+            || self.undelete_subtab != UndeleteSubTab::Recovery
+            || self.undelete_busy()
+            || self.undelete_preview_id.as_deref() != Some(entry.id.as_str())
+        {
+            return None;
+        }
+        let raw = entry.original_path.as_deref()?;
+        self.recovery_text_binding
+            .as_ref()
+            .filter(|binding| binding.matches(&entry.id, raw))
+    }
+
+    fn current_recovery_recorded_text(&self) -> Option<&RecoveryTextBinding> {
+        self.recovery_text_binding.as_ref()?;
+        if self.tab != ActiveTab::Undelete
+            || self.undelete_subtab != UndeleteSubTab::Recovery
+            || self.undelete_busy()
+        {
+            return None;
+        }
+        let id = self.undelete_preview_id.as_ref()?;
+        let entry = self
+            .visible_undelete_entries()
+            .find(|entry| &entry.id == id)?;
+        self.recovery_recorded_text_for_entry(entry)
+    }
+
+    pub(crate) fn can_recovery_text_action(&self, action: &RecoveryTextAction) -> bool {
+        self.current_recovery_recorded_text()
+            .is_some_and(|binding| binding.can_action(action))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn recovery_text_action(
+        &self,
+        command: RecoveryTextCommand,
+    ) -> Option<RecoveryTextAction> {
+        let binding = self.current_recovery_recorded_text()?;
+        let action = binding.action(command);
+        binding.can_action(&action).then_some(action)
+    }
+
+    /// Retire an observed mismatch permanently, not just for one paint.
+    #[cfg(any(windows, test))]
+    pub(crate) fn retire_stale_recovery_text(&mut self) -> bool {
+        if self.recovery_text_binding.is_some() && self.current_recovery_recorded_text().is_none() {
+            self.recovery_text_binding = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn apply_recovery_text_action(&mut self, action: &RecoveryTextAction) -> bool {
+        self.retire_stale_recovery_text();
+        if !self.can_recovery_text_action(action) {
+            return false;
+        }
+        let Some(revision) = self.recovery_text_revision.checked_add(1) else {
+            return false;
+        };
+        let Some(binding) = self.recovery_text_binding.as_mut() else {
+            return false;
+        };
+        if !binding.apply(action, revision) {
+            return false;
+        }
+        self.recovery_text_revision = revision;
+        true
     }
 
     fn replace_undelete_source(&mut self, drive: String) {
@@ -3301,14 +3385,29 @@ impl AppState {
 
     #[cfg(any(windows, test))]
     pub(crate) fn toggle_undelete_preview(&mut self, id: String) -> bool {
-        if !self.can_select_undelete() || !self.visible_undelete_entries().any(|file| file.id == id)
-        {
+        if !self.can_select_undelete() {
             return false;
         }
+        let Some(entry) = self.visible_undelete_entries().find(|file| file.id == id) else {
+            return false;
+        };
         let closing = self.undelete_preview_id.as_deref() == Some(id.as_str());
+        let raw = if closing {
+            None
+        } else {
+            entry
+                .original_path
+                .as_deref()
+                .filter(|raw| RecoveryTextBinding::can_bind(raw))
+                .map(str::to_owned)
+        };
         self.clear_undelete_preview();
         if !closing {
-            self.undelete_preview_id = Some(id);
+            self.undelete_preview_id = Some(id.clone());
+            if let (Some(raw), Some(revision)) = (raw, self.recovery_text_revision.checked_add(1)) {
+                self.recovery_text_revision = revision;
+                self.recovery_text_binding = Some(RecoveryTextBinding::new(id, raw, revision));
+            }
         }
         true
     }
@@ -5904,6 +6003,60 @@ mod tests {
             .iter()
             .any(|hit| hit.action == UiAction::RunUndeleteRecover));
         assert!(st.undelete_entries_to_recover().is_empty());
+    }
+
+    #[test]
+    fn recovery_recorded_text_observed_same_id_change_retires_local_binding() {
+        use RecoveryTextCommand::*;
+
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_subtab = UndeleteSubTab::Recovery;
+        let report = st.undelete_report.as_mut().unwrap();
+        let id = report.files[0].id.clone();
+        let raw = format!("relative\\{}ع\u{0651}tail", "x".repeat(260));
+        let changed = raw.replace("tail", "TAIL");
+        report.files[0].original_path = Some(raw.clone());
+        let selected = st.selected_undelete_ids.clone();
+        assert!(st.toggle_undelete_preview(id.clone()));
+        let open = st.recovery_text_action(Open).unwrap();
+        assert!(st.apply_recovery_text_action(&open));
+        let next = st.recovery_text_action(Next).unwrap();
+        assert!(st.apply_recovery_text_action(&next));
+        assert!(!st.apply_recovery_text_action(&next));
+        let first = st.recovery_text_action(First).unwrap();
+        assert!(st.apply_recovery_text_action(&first));
+        assert!(!st.apply_recovery_text_action(&next));
+        let back = st.recovery_text_action(Back).unwrap();
+        assert!(st.apply_recovery_text_action(&back));
+        assert!(!st.apply_recovery_text_action(&open));
+        let reopen = st.recovery_text_action(Open).unwrap();
+        assert!(st.apply_recovery_text_action(&reopen));
+        let stale = st.recovery_text_action(Next).unwrap();
+        assert_eq!(st.selected_undelete_ids, selected);
+
+        // Same ID, byte length and page count. Equality is of exact raw text.
+        st.undelete_report.as_mut().unwrap().files[0].original_path = Some(changed);
+        assert!(!st.can_recovery_text_action(&stale));
+        st.retire_stale_recovery_text();
+        st.undelete_report.as_mut().unwrap().files[0].original_path = Some(raw);
+        assert!(!st.apply_recovery_text_action(&stale));
+        assert!(st.recovery_text_action(Open).is_none());
+        assert_eq!(st.undelete_preview_id.as_deref(), Some(id.as_str()));
+        assert_eq!(st.selected_undelete_ids, selected);
+
+        assert!(st.toggle_undelete_preview(id.clone()));
+        assert!(st.toggle_undelete_preview(id.clone()));
+        let fresh = st.recovery_text_action(Open).unwrap();
+        assert_ne!(fresh.revision, reopen.revision);
+        assert!(st.apply_recovery_text_action(&fresh));
+        assert!(!st.apply_recovery_text_action(&stale));
+
+        let current = st.recovery_text_action(Next).unwrap();
+        st.set_navigation_view(ActiveTab::Settings, st.transfer_subtab);
+        assert!(!st.apply_recovery_text_action(&current));
+        assert!(st.undelete_preview_id.is_none());
+        assert_eq!(st.selected_undelete_ids, selected);
     }
 
     #[test]
