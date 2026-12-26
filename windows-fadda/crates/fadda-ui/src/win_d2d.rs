@@ -2772,12 +2772,12 @@ impl WindowHost {
     }
 
     fn step_appmove_evidence_focus(&mut self, backward: bool) -> bool {
-        let Some(current) = self.appmove_evidence_focus.clone() else {
+        let Some(current) = self.appmove_evidence_focus.as_ref() else {
             return false;
         };
         let scene = self.cleaner_keyboard_scene();
-        if let Some(next) = scene.step_appmove_evidence(&current, backward) {
-            if next != &current {
+        if let Some(next) = scene.step_appmove_evidence(current, backward) {
+            if next != current {
                 self.focus_appmove_evidence(&scene, next);
             }
         } else {
