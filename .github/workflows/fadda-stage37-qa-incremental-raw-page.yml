@@ -1,0 +1,98 @@
+name: QA-only incremental bounded Recovery raw-page model
+on:
+  push:
+    branches: [dot/fadda-stage37-qa-incremental-raw-page-20261226]
+permissions:
+  contents: read
+jobs:
+  incremental-raw-page-prototype-qa:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify exact hosted base and private test-only module pins
+        run: |
+          $base = '734e95c264c007a2557eb4bb6f52c8809beb7d01'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '891b41003ecee84712fc9fcebb4dd1ee6dce525e') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage37 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '8ba36763e35926293ae3f018d9c82e4ae6c199c7') { throw 'Native source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '97f5e634bc1b107d6bfe3136c4f7cc97504e0726') { throw 'Layout source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'e5d9adddd0a35fb409c0a3e3c13b55d6b283d762') { throw 'State source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'e3e74ebb3c102c30f2d27255123a332041266199') { throw 'Recovery recorded text source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Shared opaque range engine changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '88bd30f9a6b51e5b51eff3351bf58d0545c66d7a') { throw 'Test-only module declaration mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_raw_page_prototype.rs').Trim() -cne 'd0fc2a55418f28504a0667e1dd81e1a74175ec7e') { throw 'Raw-page prototype source mismatch' }
+          $expected = @('.github/workflows/fadda-stage37-qa-incremental-raw-page.yml', 'windows-fadda/crates/fadda-ui/src/lib.rs', 'windows-fadda/crates/fadda-ui/src/recovery_raw_page_prototype.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected source changes' }
+          $libStat = (git diff --numstat $base HEAD -- crates/fadda-ui/src/lib.rs) -join "`n"
+          if ($libStat -notmatch '^2\s+0\s+.*lib\.rs$') { throw 'Expected only the cfg(test) module declaration' }
+      - name: Use pinned Stage37 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Run exact synchronous and incremental raw-page model fixtures
+        id: tests
+        continue-on-error: true
+        run: |
+          $tests = @(
+            'recovery_raw_page_prototype::tests::raw_page_dense_boundaries_walk_exactly_without_aggregate_rows',
+            'recovery_raw_page_prototype::tests::raw_page_keeps_duplicate_ordinals_and_held_unavailable_metadata',
+            'recovery_raw_page_prototype::tests::raw_page_sparse_scope_and_categories_do_not_skip_late_raw_records',
+            'recovery_raw_page_prototype::tests::raw_page_rejects_invalid_scope_positions_and_boundary_requests',
+            'recovery_raw_page_prototype::tests::raw_page_uses_only_the_current_supplied_report_not_prior_identity',
+            'recovery_raw_page_prototype::tests::raw_page_last_is_an_end_cursor_not_an_invented_page_number',
+            'recovery_raw_page_prototype::tests::incremental_raw_page_matches_synchronous_dense_sparse_and_duplicate_walks',
+            'recovery_raw_page_prototype::tests::incremental_raw_page_roundtrip_and_atomic_lookahead_completion',
+            'recovery_raw_page_prototype::tests::incremental_raw_page_cancel_and_stale_request_preserve_only_committed_page',
+            'recovery_raw_page_prototype::tests::incremental_raw_page_actual_scope_retirement_drops_pending_and_prior',
+            'recovery_raw_page_prototype::tests::incremental_raw_page_boundary_and_invalid_anchor_do_not_replace_prior'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { $failed += $name }
+          }
+          if ($failed.Count -gt 0) { throw "Exact UI selectors failed: $($failed -join ', ')" }
+          Write-Output 'INCREMENTAL_RAW_PAGE_PROTOTYPE_NAMED_CASES=11; HOST_STATE_UIACTION=unchanged; NO_TIMERS_DEVICE_IO_OR_RELEASE'
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
