@@ -1248,6 +1248,15 @@ fn counted_archive_other_stop(
     }
 }
 
+/// One bounded copy of a displayed list row. The token and value comparison
+/// protect presentation freshness only; they never identify a file on disk.
+#[derive(Clone, Debug)]
+struct ListedArchiveDetail {
+    generation: u64,
+    ordinal: usize,
+    snapshot: BackupArchiveSummary,
+}
+
 /// Presentation-only state of a hub-list request; never grants write authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -1331,6 +1340,8 @@ pub struct AppState {
     // A list-bearing reply was received. An empty vector does not prove folder readability.
     archive_list_received: bool,
     archive_list_request: ArchiveListRequest,
+    archive_list_detail_epoch: Option<u64>,
+    archive_list_detail: Option<ListedArchiveDetail>,
     transfer_archive_outcome: Option<ArchiveOutcome>,
     transfer_archive_logical_bytes: Option<u64>,
     transfer_lan_status: Option<StatusBanner>,
@@ -1429,6 +1440,8 @@ impl AppState {
             archive_refresh_notice: None,
             archive_list_received: false,
             archive_list_request: ArchiveListRequest::Idle,
+            archive_list_detail_epoch: Some(0),
+            archive_list_detail: None,
             transfer_archive_outcome: None,
             transfer_archive_logical_bytes: None,
             transfer_lan_status: None,
@@ -1489,6 +1502,7 @@ impl AppState {
             && (tab, transfer_subtab) != archive_view
         {
             self.archive_source_path_review.retire();
+            self.retire_archive_list_detail();
         }
         let keys_view = (ActiveTab::Transfer, TransferSubTab::ProductKeys);
         if (self.tab, self.transfer_subtab) == keys_view && (tab, transfer_subtab) != keys_view {
@@ -1724,6 +1738,7 @@ impl AppState {
 
     #[cfg(any(windows, test))]
     pub(crate) fn note_transfer_hub_send(&mut self, accepted: bool) {
+        self.retire_archive_list_detail();
         self.archive_list_request = if accepted {
             ArchiveListRequest::Pending
         } else {
@@ -1737,6 +1752,7 @@ impl AppState {
             return false;
         }
         self.archive_list_request = ArchiveListRequest::ReplyLost;
+        self.retire_archive_list_detail();
         true
     }
 
@@ -1807,8 +1823,97 @@ impl AppState {
         })
     }
 
+    fn retire_archive_list_detail(&mut self) {
+        self.archive_list_detail = None;
+        self.archive_list_detail_epoch = self
+            .archive_list_detail_epoch
+            .and_then(|generation| generation.checked_add(1));
+    }
+
+    pub(crate) fn archive_list_detail_generation(&self, ordinal: usize) -> Option<u64> {
+        // A demo row, in-memory list without a reply, or partial refresh does
+        // not make a current list-detail token available.
+        if !self.archive_list_received || self.displayed_archive_list_visibility_caveat().is_none()
+        {
+            return None;
+        }
+        let row = self.backups.get(ordinal)?;
+        // Bound the one snapshot even for a fabricated oversized backend row.
+        // This is an allocation limit, not Windows path or format validation.
+        if row.archive_path.as_os_str().len() > 4 * 32_767 || row.label.len() > 4096 {
+            return None;
+        }
+        self.archive_list_detail_epoch
+    }
+
+    pub(crate) fn displayed_archive_list_detail(
+        &self,
+    ) -> Option<(u64, usize, &BackupArchiveSummary)> {
+        let review = self.archive_list_detail.as_ref()?;
+        if self.archive_list_detail_generation(review.ordinal) != Some(review.generation) {
+            return None;
+        }
+        let current = self.backups.get(review.ordinal)?;
+        let snapshot = &review.snapshot;
+        // Compare only the displayed record, not file identity, readability,
+        // or contents. Public preview fixtures can replace rows in place.
+        if current.archive_path != snapshot.archive_path
+            || current.label != snapshot.label
+            || current.created_unix != snapshot.created_unix
+            || current.entry_count != snapshot.entry_count
+            || current.archive_bytes != snapshot.archive_bytes
+        {
+            return None;
+        }
+        Some((review.generation, review.ordinal, current))
+    }
+
+    pub(crate) fn can_archive_list_detail_action(
+        &self,
+        generation: u64,
+        ordinal: usize,
+        open: bool,
+    ) -> bool {
+        if self.archive_list_detail_generation(ordinal) != Some(generation) {
+            return false;
+        }
+        if self
+            .archive_list_detail
+            .as_ref()
+            .is_some_and(|review| (review.generation, review.ordinal) == (generation, ordinal))
+        {
+            // Even an in-place replacement of the selected record cannot
+            // make an old action operate on the replacement.
+            return !open && self.displayed_archive_list_detail().is_some();
+        }
+        open
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn archive_list_detail_action(
+        &mut self,
+        generation: u64,
+        ordinal: usize,
+        open: bool,
+    ) -> bool {
+        if !self.can_archive_list_detail_action(generation, ordinal, open) {
+            return false;
+        }
+        self.archive_list_detail = if open {
+            Some(ListedArchiveDetail {
+                generation,
+                ordinal,
+                snapshot: self.backups[ordinal].clone(),
+            })
+        } else {
+            None
+        };
+        true
+    }
+
     #[cfg(any(windows, test))]
     fn fail_archive_refresh(&mut self) {
+        self.retire_archive_list_detail();
         if std::mem::take(&mut self.archive_refresh_in_flight) {
             self.drives_busy = false;
             self.transfer_busy = false;
@@ -1948,6 +2053,7 @@ impl AppState {
             ),
         };
         if tx.send(command).is_ok() {
+            self.retire_archive_list_detail();
             self.transfer_busy = true;
         } else {
             self.transfer_archive_logical_bytes = None;
@@ -2565,10 +2671,13 @@ impl AppState {
                 first_error,
                 single_saved_name,
             } => {
-                let destination = match self.undelete_activity.take() {
-                    Some(UndeleteActivity::Save { destination }) => Some(destination),
-                    _ => None,
+                // A save outcome cannot retire a different activity or invent a receipt
+                // without an active Recovery save. Match before consuming the activity.
+                let Some(UndeleteActivity::Save { destination }) = &self.undelete_activity else {
+                    return;
                 };
+                let destination = destination.clone();
+                self.undelete_activity = None;
                 let mut summary = Vec::with_capacity(4);
                 if fail_cnt > 0 || ok_cnt == 0 {
                     summary.push(format!("تعذّر حفظ {fail_cnt} ملف."));
@@ -2595,12 +2704,8 @@ impl AppState {
                 }
                 self.recovery_save_details = Some(RecoverySaveDetails {
                     status: status.clone(),
-                    single_saved_name: if ok_cnt == 1 && destination.is_some() {
-                        single_saved_name
-                    } else {
-                        None
-                    },
-                    destination,
+                    single_saved_name: if ok_cnt == 1 { single_saved_name } else { None },
+                    destination: Some(destination),
                     first_error: if ok_cnt == 0 {
                         Some(
                             first_error
@@ -2617,6 +2722,7 @@ impl AppState {
                 self.archive_refresh_in_flight = false;
                 self.transfer_loaded = true;
                 self.archive_list_received = true;
+                self.retire_archive_list_detail();
                 self.archive_list_request = ArchiveListRequest::Idle;
                 self.backups = backups;
                 self.product_keys = keys;
@@ -2627,6 +2733,7 @@ impl AppState {
             WorkerEvent::BackupDone { result, backups } => {
                 self.transfer_busy = false;
                 self.archive_list_received = true;
+                self.retire_archive_list_detail();
                 // Only a matching hub reply retires an outstanding hub-list request.
                 if self.archive_list_request != ArchiveListRequest::Pending {
                     self.archive_list_request = ArchiveListRequest::Idle;
@@ -2651,6 +2758,7 @@ impl AppState {
             WorkerEvent::BackupRestored { outcome, backups } => {
                 self.transfer_busy = false;
                 self.archive_list_received = true;
+                self.retire_archive_list_detail();
                 // Only a matching hub reply retires an outstanding hub-list request.
                 if self.archive_list_request != ArchiveListRequest::Pending {
                     self.archive_list_request = ArchiveListRequest::Idle;
@@ -2667,6 +2775,7 @@ impl AppState {
             WorkerEvent::BackupRestoreFailed { error, backups } => {
                 self.transfer_busy = false;
                 self.archive_list_received = true;
+                self.retire_archive_list_detail();
                 // Only a matching hub reply retires an outstanding hub-list request.
                 if self.archive_list_request != ArchiveListRequest::Pending {
                     self.archive_list_request = ArchiveListRequest::Idle;
@@ -3776,6 +3885,126 @@ mod tests {
         st.transfer_loaded = false;
         assert_eq!(st.backups.len(), 1);
         assert!(st.displayed_archive_list_visibility_caveat().is_none());
+    }
+
+    #[test]
+    fn archive_list_detail_requires_current_receipt_and_retires_all_old_tokens() {
+        let make_row = |n: u64| BackupArchiveSummary {
+            archive_path: PathBuf::from(format!(r"G:\Receiver\backups\{n}.faddabak")),
+            label: "اسم متكرر".into(),
+            created_unix: n,
+            entry_count: n + 1,
+            archive_bytes: n + 100,
+        };
+        let mut state = AppState::new(r"G:\Receiver".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_loaded = true;
+        state.backups = vec![make_row(1)];
+        assert!(state.archive_list_detail_generation(0).is_none());
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![make_row(1)],
+            keys: vec![],
+        });
+        assert!(state.archive_list_detail_generation(1).is_none());
+        let first = state.archive_list_detail_generation(0).unwrap();
+        assert!(state.archive_list_detail_action(first, 0, true));
+        assert_eq!(
+            state
+                .displayed_archive_list_detail()
+                .unwrap()
+                .2
+                .archive_bytes,
+            101
+        );
+        assert!(state.archive_reviewed_target().is_none());
+        assert!(state.displayed_archive_logical_bytes().is_none());
+        assert!(!state.archive_list_detail_action(first, 0, true));
+        assert!(state.archive_list_detail_action(first, 0, false));
+        assert!(state.displayed_archive_list_detail().is_none());
+        assert!(state.archive_list_detail_action(first, 0, true));
+
+        // Public synthetic fixtures can replace a row in place. The snapshot
+        // check never lets that old visible detail follow new metadata.
+        state.backups[0].archive_bytes += 1;
+        assert!(state.displayed_archive_list_detail().is_none());
+        assert!(!state.archive_list_detail_action(first, 0, true));
+        assert!(!state.archive_list_detail_action(first, 0, false));
+
+        let outcome = || BackupOutcome {
+            archive_path: PathBuf::from(r"H:\Synthetic\receipt.faddabak"),
+            files_processed: 1,
+            total_bytes: 5,
+            message_ar: "إيصال صناعي".into(),
+        };
+        let events = [
+            WorkerEvent::TransferHubLoaded {
+                backups: vec![make_row(2)],
+                keys: vec![],
+            },
+            WorkerEvent::BackupDone {
+                result: Ok(outcome()),
+                backups: vec![make_row(3)],
+            },
+            WorkerEvent::BackupRestored {
+                outcome: outcome(),
+                backups: vec![make_row(4)],
+            },
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other("رفض صناعي".into()),
+                backups: vec![make_row(5)],
+            },
+        ];
+        let mut old = first;
+        for (i, event) in events.into_iter().enumerate() {
+            state.apply_event(event);
+            assert!(state.displayed_archive_list_detail().is_none());
+            assert!(!state.archive_list_detail_action(old, 0, true));
+            assert!(!state.archive_list_detail_action(old, 0, false));
+            let fresh = state.archive_list_detail_generation(0).unwrap();
+            assert_ne!(fresh, old);
+            let prior_bytes = state.displayed_archive_logical_bytes();
+            assert!(state.archive_list_detail_action(fresh, 0, true));
+            assert_eq!(
+                state
+                    .displayed_archive_list_detail()
+                    .unwrap()
+                    .2
+                    .archive_bytes,
+                i as u64 + 102
+            );
+            assert_eq!(state.displayed_archive_logical_bytes(), prior_bytes);
+            assert!(state.archive_reviewed_target().is_none());
+            old = fresh;
+        }
+        state.set_navigation_view(ActiveTab::Cleaner, TransferSubTab::BackupRestore);
+        assert!(state.displayed_archive_list_detail().is_none());
+        assert!(!state.archive_list_detail_action(old, 0, true));
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::BackupRestore);
+        assert!(!state.archive_list_detail_action(old, 0, true));
+        let fresh = state.archive_list_detail_generation(0).unwrap();
+        assert_ne!(fresh, old);
+        assert!(state.archive_list_detail_action(fresh, 0, true));
+        state.note_transfer_hub_send(true);
+        assert!(state.displayed_archive_list_detail().is_none());
+        assert!(state.archive_list_detail_generation(0).is_none());
+        assert!(state.note_transfer_hub_disconnect());
+        assert!(state.archive_list_detail_generation(0).is_none());
+        state.note_transfer_hub_send(false);
+        assert!(state.archive_list_detail_generation(0).is_none());
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![make_row(6)],
+            keys: vec![],
+        });
+        assert!(!state.archive_list_detail_action(fresh, 0, true));
+        state.fail_archive_refresh();
+        assert!(state.archive_list_detail_generation(0).is_none());
+        state.archive_list_detail_epoch = Some(u64::MAX);
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![make_row(7)],
+            keys: vec![],
+        });
+        assert!(state.archive_list_detail_epoch.is_none());
+        assert!(state.archive_list_detail_generation(0).is_none());
     }
 
     #[test]
@@ -5297,6 +5526,9 @@ mod tests {
     #[test]
     fn undelete_mixed_save_does_not_imply_an_original_match() {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 1,
             uncertain_cnt: 0,
@@ -5334,6 +5566,9 @@ mod tests {
         assert!(!status.text.contains(r"G:\Submitted"));
         assert!(!status.text.contains("تعذّر حفظ"));
 
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
         st.apply_event(summarize_undelete_saves([
             Ok(uncertain),
             Err("synthetic write failure".into()),
@@ -5412,14 +5647,124 @@ mod tests {
         assert!(!rendered(&st, "notes_1.txt"));
         assert!(!rendered(&st, "other.txt"));
 
-        // An outcome with no active Save must not reuse a previous name or show one.
+        // An outcome with no active Save must not replace even the prior summary.
+        let prior_status = st.undelete_status.clone();
         st.apply_event(summarize_undelete_saves([Ok(renamed)]));
+        assert_eq!(st.undelete_status, prior_status);
         assert!(!rendered(&st, "اسم النسخة المحفوظة"));
+    }
+
+    #[test]
+    fn undelete_save_reply_cannot_replace_an_unbound_or_other_typed_activity() {
+        use crate::layout::{build_scene, DrawCmd};
+
+        let unrelated = [
+            None,
+            Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            }),
+            Some(UndeleteActivity::DiskHealth),
+            Some(UndeleteActivity::VaultSnapshot),
+            Some(UndeleteActivity::ByteBackup {
+                source_drive: "C".into(),
+            }),
+        ];
+        for activity in unrelated {
+            let mut st = AppState::demo_preview("synthetic".into(), true);
+            st.tab = ActiveTab::Undelete;
+            st.undelete_subtab = UndeleteSubTab::Recovery;
+            st.undelete_activity = activity.clone();
+            let status = Some(StatusBanner {
+                tone: StatusTone::Info,
+                text: "synthetic current status".into(),
+            });
+            st.undelete_status = status.clone();
+            let selected = st.selected_undelete_ids.clone();
+            assert!(!selected.is_empty());
+            let initial = st.undelete_report.as_ref().unwrap().files.len();
+            for (ok_cnt, uncertain_cnt, fail_cnt) in [(2, 0, 0), (1, 1, 1), (0, 0, 2)] {
+                st.apply_event(WorkerEvent::UndeleteRecovered {
+                    ok_cnt,
+                    uncertain_cnt,
+                    fail_cnt,
+                    first_error: Some("unbound synthetic error".into()),
+                    single_saved_name: Some("unbound-synthetic.txt".into()),
+                });
+                assert_eq!(st.undelete_activity, activity);
+                assert_eq!(st.undelete_status, status);
+                assert_eq!(st.selected_undelete_ids, selected);
+                assert_eq!(st.undelete_report.as_ref().unwrap().files.len(), initial);
+                assert!(st.recovery_save_details.is_none());
+                let scene = build_scene(&st, 640.0, 460.0, None, None);
+                assert!(!scene.cmds.iter().any(|cmd| matches!(cmd,
+                    DrawCmd::Text { text, .. }
+                        if text.contains("اتحفظت ") || text.contains("تعذّر حفظ ")
+                            || text.contains("unbound-synthetic.txt")
+                            || text.contains("unbound synthetic error")
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn undelete_unbound_save_reply_preserves_a_prior_bound_receipt() {
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        st.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            uncertain_cnt: 1,
+            fail_cnt: 1,
+            first_error: Some("prior synthetic error".into()),
+            single_saved_name: Some("prior-synthetic.txt".into()),
+        });
+        let saved_status = st.undelete_status.clone();
+        let saved_details = st.recovery_save_details.clone().unwrap();
+        let selected = st.selected_undelete_ids.clone();
+        assert!(!selected.is_empty());
+        assert_eq!(
+            saved_details.destination.as_deref(),
+            Some(Path::new(r"G:\Submitted"))
+        );
+        assert_eq!(
+            saved_details.single_saved_name.as_deref(),
+            Some("prior-synthetic.txt")
+        );
+        st.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+        st.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 3,
+            uncertain_cnt: 0,
+            fail_cnt: 0,
+            first_error: None,
+            single_saved_name: None,
+        });
+        assert_eq!(
+            st.undelete_activity,
+            Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            })
+        );
+        assert_eq!(st.undelete_status, saved_status);
+        assert_eq!(st.selected_undelete_ids, selected);
+        let after = st.recovery_save_details.as_ref().unwrap();
+        assert_eq!(after.status, saved_details.status);
+        assert_eq!(after.destination, saved_details.destination);
+        assert_eq!(after.single_saved_name, saved_details.single_saved_name);
+        assert_eq!(after.first_error, saved_details.first_error);
+        assert!(st.visible_recovery_save_details().is_none());
     }
 
     #[test]
     fn undelete_recovery_surfaces_exact_error_detail() {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        st.selected_undelete_ids
+            .insert("synthetic-selection".into());
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 0,
             uncertain_cnt: 0,
@@ -5430,12 +5775,17 @@ mod tests {
         let banner = st.undelete_status.as_ref().expect("banner set");
         assert_eq!(banner.tone, StatusTone::Error);
         assert!(!banner.text.contains("Access denied"));
-        assert!(st
-            .visible_recovery_save_details()
-            .unwrap()
+        let details = st.visible_recovery_save_details().unwrap();
+        assert!(details
             .first_error
             .as_deref()
             .unwrap()
             .contains("Access denied"));
+        assert_eq!(
+            details.destination.as_deref(),
+            Some(Path::new(r"G:\Submitted"))
+        );
+        assert!(st.selected_undelete_ids.contains("synthetic-selection"));
+        assert!(!st.undelete_busy());
     }
 }

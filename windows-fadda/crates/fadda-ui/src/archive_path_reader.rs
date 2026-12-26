@@ -45,8 +45,23 @@ fn escaped(c: char) -> bool {
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn token_units(c: char) -> usize {
-    if escaped(c) {
+// A small, explicit set of common Arabic diacritics, not general Unicode
+// grapheme segmentation. At a fragment/component start, render these marks
+// visibly rather than presenting them attached to an unrelated glyph.
+fn common_arabic_mark(c: char) -> bool {
+    matches!(c, '\u{064b}'..='\u{065f}' | '\u{0670}')
+}
+
+fn fragment_escapes(c: char, leading: bool) -> bool {
+    escaped(c) || (leading && common_arabic_mark(c))
+}
+
+fn next_leading(c: char, leading: bool) -> bool {
+    c == '\\' || (leading && common_arabic_mark(c))
+}
+
+fn token_units(c: char, leading: bool) -> usize {
+    if fragment_escapes(c, leading) {
         format!("\\u{{{:x}}}", u32::from(c)).len()
     } else {
         c.len_utf16()
@@ -54,9 +69,12 @@ fn token_units(c: char) -> usize {
 }
 
 pub(crate) fn display_fragment(raw: &str) -> String {
+    let mut leading = true;
     raw.chars()
         .map(|c| {
-            if escaped(c) {
+            let show_escape = fragment_escapes(c, leading);
+            leading = next_leading(c, leading);
+            if show_escape {
                 format!("\\u{{{:x}}}", u32::from(c))
             } else {
                 c.to_string()
@@ -65,15 +83,82 @@ pub(crate) fn display_fragment(raw: &str) -> String {
         .collect()
 }
 
+fn fragment_units(raw: &str) -> usize {
+    let mut leading = true;
+    raw.chars()
+        .map(|c| {
+            let units = token_units(c, leading);
+            leading = next_leading(c, leading);
+            units
+        })
+        .sum()
+}
+
 pub(crate) fn is_long(raw: &str) -> bool {
     let mut units = 0;
+    let mut leading = true;
     for c in raw.chars() {
-        units += token_units(c);
+        units += token_units(c, leading);
         if units > SHORT_DISPLAY_UNITS {
             return true;
         }
+        leading = next_leading(c, leading);
     }
     false
+}
+
+// Emit contiguous component byte ranges with their exact visible UTF-16 cost.
+// Keep a base scalar and following recognized Arabic marks together when the
+// group fits. An oversized group is split only on scalar/token boundaries;
+// recognized marks starting a continuation are explicitly escaped. The
+// callback can stop after the first range for bounded summary text.
+fn display_ranges(raw: &str, max_units: usize, mut emit: impl FnMut(usize, usize, usize) -> bool) {
+    debug_assert!(max_units >= 10);
+    let mut chars = raw.char_indices().peekable();
+    let mut piece_start = 0;
+    let mut units = 0;
+    let mut leading = true;
+    while let Some((group_start, c)) = chars.next() {
+        let mut group_end = group_start + c.len_utf8();
+        while chars
+            .peek()
+            .is_some_and(|(_, following)| common_arabic_mark(*following))
+        {
+            let (index, mark) = chars.next().expect("peeked mark");
+            group_end = index + mark.len_utf8();
+        }
+        let group = &raw[group_start..group_end];
+        let group_units = fragment_units(group);
+        if units > 0 && units + group_units > max_units {
+            if !emit(piece_start, group_start, units) {
+                return;
+            }
+            piece_start = group_start;
+            units = 0;
+            leading = true;
+        }
+        if group_units <= max_units {
+            units += group_units;
+            leading &= group.chars().all(common_arabic_mark);
+        } else {
+            for (relative, scalar) in group.char_indices() {
+                let offset = group_start + relative;
+                if units + token_units(scalar, leading) > max_units {
+                    if !emit(piece_start, offset, units) {
+                        return;
+                    }
+                    piece_start = offset;
+                    units = 0;
+                    leading = true;
+                }
+                units += token_units(scalar, leading);
+                leading = next_leading(scalar, leading);
+            }
+        }
+    }
+    if units > 0 {
+        emit(piece_start, raw.len(), units);
+    }
 }
 
 fn has_drive_root(raw: &str) -> bool {
@@ -82,14 +167,12 @@ fn has_drive_root(raw: &str) -> bool {
 }
 
 fn bounded_prefix(raw: &str, max_units: usize) -> (&str, bool) {
-    let mut units = 0;
-    for (index, c) in raw.char_indices() {
-        units += token_units(c);
-        if units > max_units {
-            return (&raw[..index], true);
-        }
-    }
-    (raw, false)
+    let mut end = raw.len();
+    display_ranges(raw, max_units, |_, range_end, _| {
+        end = range_end;
+        false
+    });
+    (&raw[..end], end < raw.len())
 }
 
 pub(crate) struct CompactPathSummary {
@@ -179,18 +262,10 @@ impl PathReader {
             let end = start + component.len();
             let separator_after = end < raw.len();
             let mut ranges = Vec::new();
-            let mut piece_start = start;
-            let mut units = 0;
-            for (relative, c) in component.char_indices() {
-                let size = token_units(c);
-                if units + size > PAGE_DISPLAY_UNITS {
-                    ranges.push((piece_start, start + relative, units));
-                    piece_start = start + relative;
-                    units = 0;
-                }
-                units += size;
-            }
-            ranges.push((piece_start, end, units));
+            display_ranges(component, PAGE_DISPLAY_UNITS, |first, last, units| {
+                ranges.push((start + first, start + last, units));
+                true
+            });
             let part_count = ranges.len();
             for (part, (start, end, display_units)) in ranges.into_iter().enumerate() {
                 add(PathPiece {
@@ -244,6 +319,71 @@ impl PathReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_path_reader_keeps_bounded_common_arabic_marks_with_base() {
+        for mark in ['\u{064b}', '\u{0651}', '\u{065f}', '\u{0670}'] {
+            for boundary in [190, 191] {
+                let raw = format!(r"D:\{}ع{mark}tail", "x".repeat(boundary));
+                let reader = PathReader::new(&raw).unwrap();
+                let pieces: Vec<_> = reader
+                    .pages
+                    .iter()
+                    .flat_map(|page| &page.pieces)
+                    .filter(|piece| piece.component == 1)
+                    .collect();
+                assert_eq!(pieces.len(), 2);
+                let expected = format!("ع{mark}");
+                let base_at = raw.find('ع').unwrap();
+                let containing = pieces
+                    .iter()
+                    .find(|piece| piece.start <= base_at && base_at < piece.end)
+                    .unwrap();
+                assert!(containing.end >= base_at + expected.len());
+                assert!(raw[containing.start..containing.end].contains(expected.as_str()));
+                assert_eq!(pieces[0].end == base_at, boundary == 191);
+            }
+            let fitting = format!(r"D:\{}\{}ع{mark}tail", "long".repeat(30), "x".repeat(38));
+            let summary = compact_summary(&fitting).unwrap();
+            assert_eq!(summary.last_name, format!("{}ع{mark}", "x".repeat(38)));
+            assert!(summary.name_shortened);
+            let crossing = format!(r"D:\{}\{}ع{mark}tail", "long".repeat(30), "x".repeat(39));
+            let summary = compact_summary(&crossing).unwrap();
+            assert_eq!(summary.last_name, "x".repeat(39));
+            assert!(summary.name_shortened);
+        }
+
+        assert_eq!(
+            display_fragment("D:\\\u{0651}\u{064e}ع\u{0651}"),
+            r"D:\\u{651}\u{64e}عّ"
+        );
+        for component in [
+            format!("ع{}", "\u{0651}".repeat(254)),
+            format!("{}ع", "\u{064e}".repeat(254)),
+            format!("{}\u{0670}end", "x".repeat(191)),
+            format!("{}ع{}", "x".repeat(10), "\u{064f}".repeat(254)),
+        ] {
+            for limit in [SUMMARY_NAME_UNITS, PAGE_DISPLAY_UNITS] {
+                let mut cursor = 0;
+                let mut count = 0;
+                display_ranges(&component, limit, |start, end, units| {
+                    assert_eq!(start, cursor);
+                    assert!(start < end && end <= component.len());
+                    let part = &component[start..end];
+                    assert_eq!(display_fragment(part).encode_utf16().count(), units);
+                    assert!(units <= limit);
+                    if part.chars().next().is_some_and(common_arabic_mark) {
+                        assert!(display_fragment(part).starts_with(r"\u{"));
+                    }
+                    cursor = end;
+                    count += 1;
+                    true
+                });
+                assert_eq!(cursor, component.len());
+                assert!(count > 1);
+            }
+        }
+    }
 
     #[test]
     fn archive_path_reader_escapes_direction_marks_locally() {
