@@ -1432,6 +1432,30 @@ impl WindowHost {
                 ),
                 Err(err) => break err,
             };
+            // Reject ancillary terminal variants that do not belong to the
+            // current native typed activity before any ordinary side effect.
+            // This does not correlate separate attempts of the same type;
+            // public AppState event handling remains unchanged.
+            let ancillary_allowed = match &ev {
+                WorkerEvent::DiskHealthLoaded(_) => {
+                    matches!(
+                        self.state.undelete_activity,
+                        Some(UndeleteActivity::DiskHealth)
+                    )
+                }
+                WorkerEvent::VaultSnapshotDone(_) => matches!(
+                    self.state.undelete_activity,
+                    Some(UndeleteActivity::VaultSnapshot)
+                ),
+                WorkerEvent::ByteBackupDone(_) => matches!(
+                    self.state.undelete_activity,
+                    Some(UndeleteActivity::ByteBackup { .. })
+                ),
+                _ => true,
+            };
+            if !ancillary_allowed {
+                continue;
+            }
             let timing_event = if self.review_timing.is_some() {
                 match &ev {
                     WorkerEvent::Analyzed { drive, scan_id, .. } => Some((
@@ -4115,6 +4139,249 @@ mod tests {
             cursor_arrow: HCURSOR::default(),
             cursor_hand: HCURSOR::default(),
         }
+    }
+
+    #[test]
+    fn native_ancillary_terminal_gate_preserves_other_pending_recovery_contexts() {
+        use crate::state::ProtectionNoticeDetail;
+        use fadda_undelete::{
+            ByteBackupOutcome, DiskHealthInfo, DiskHealthStatus, VaultSnapshotSummary,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        fn health(index: u32, status: DiskHealthStatus) -> DiskHealthInfo {
+            DiskHealthInfo {
+                index,
+                status,
+                device_path: format!("synthetic-{index}"),
+                model: "Synthetic disk".into(),
+                size_bytes: 1,
+            }
+        }
+
+        fn event(kind: usize) -> WorkerEvent {
+            match kind {
+                0 => WorkerEvent::DiskHealthLoaded(vec![health(1, DiskHealthStatus::Warning)]),
+                1 => WorkerEvent::VaultSnapshotDone(Ok(VaultSnapshotSummary {
+                    copied_files: 1,
+                    copied_bytes: 8,
+                    same_length_unverified_entries: 0,
+                    vault_dir: PathBuf::from("synthetic-vault"),
+                    message_ar: "synthetic vault receipt".into(),
+                })),
+                2 => WorkerEvent::ByteBackupDone(Ok(ByteBackupOutcome {
+                    output_path: PathBuf::from("synthetic-image"),
+                    bytes_imaged: 37,
+                    sha256: String::new(),
+                    message_ar: "synthetic image receipt".into(),
+                })),
+                _ => unreachable!(),
+            }
+        }
+
+        fn fixture(activity: Option<UndeleteActivity>) -> AppState {
+            let mut state = AppState::demo_preview("synthetic".into(), false);
+            state.tab = ActiveTab::Cleaner;
+            state.undelete_activity = None;
+            // The public event interface intentionally still supports the
+            // legacy direct health display receipt. Seed historical data only.
+            state.apply_event(WorkerEvent::DiskHealthLoaded(vec![health(
+                0,
+                DiskHealthStatus::NoWarning,
+            )]));
+            state.note_undelete_enqueue(UndeleteActivity::VaultSnapshot, true);
+            state.apply_event(WorkerEvent::VaultSnapshotDone(Err(
+                "prior vault error".into()
+            )));
+            state.note_undelete_enqueue(
+                UndeleteActivity::Save {
+                    destination: PathBuf::from("prior-synthetic-destination"),
+                },
+                true,
+            );
+            state.apply_event(WorkerEvent::UndeleteRecovered {
+                ok_cnt: 0,
+                uncertain_cnt: 0,
+                fail_cnt: 1,
+                first_error: Some("prior synthetic save error".into()),
+                single_saved_name: None,
+            });
+            let image_pending = matches!(&activity, Some(UndeleteActivity::ByteBackup { .. }));
+            if let Some(activity) = activity {
+                state.note_undelete_enqueue(activity, true);
+            }
+            if image_pending {
+                // Original accepted image source remains frozen by the existing
+                // typed activity, even though the displayed source changed.
+                state.set_undelete_source_drive("H".into());
+            }
+            state.can_undo = true;
+            state.completed_clean_scan = Some(73);
+            state
+                .selected_safe_paths
+                .insert(state.analyzed_items[0].path.clone());
+            state.set_current_scroll(15.0);
+            state
+        }
+
+        let snapshot = |state: &AppState| {
+            (
+                state.undelete_activity.clone(),
+                state.undelete_status.clone(),
+                (
+                    state.disk_health_loaded,
+                    state.disk_health_status.clone(),
+                    state
+                        .disk_health
+                        .iter()
+                        .map(|row| {
+                            (
+                                row.index,
+                                row.status,
+                                row.device_path.clone(),
+                                row.model.clone(),
+                                row.size_bytes,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                state.protection_notice.as_ref().map(|notice| {
+                    (
+                        notice.status.clone(),
+                        notice.detail.as_ref().map(|detail| match detail {
+                            ProtectionNoticeDetail::ImageOutput(path) => (Some(path.clone()), None),
+                            ProtectionNoticeDetail::ImageError(error) => {
+                                (None, Some(error.clone()))
+                            }
+                        }),
+                    )
+                }),
+                state.visible_recovery_save_details().map(|details| {
+                    (
+                        details.destination.clone(),
+                        details.single_saved_name.clone(),
+                        details.first_error.clone(),
+                    )
+                }),
+                state.undelete_report.as_ref().map(|report| {
+                    (
+                        report.drive_letter.clone(),
+                        report
+                            .files
+                            .iter()
+                            .map(|entry| {
+                                (
+                                    entry.id.clone(),
+                                    entry.original_path.clone(),
+                                    entry.source_drive.clone(),
+                                    entry.size_bytes,
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                }),
+                (
+                    state.selected_undelete_ids.clone(),
+                    state.selected_safe_paths.clone(),
+                    state.selected_smart_ids.clone(),
+                    state.pending_clean.clone(),
+                    state.cleaner_busy,
+                ),
+            )
+        };
+
+        let _com = init_com();
+        let contexts = [
+            None,
+            Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            }),
+            Some(UndeleteActivity::Save {
+                destination: PathBuf::from("current-synthetic-destination"),
+            }),
+            Some(UndeleteActivity::DiskHealth),
+            Some(UndeleteActivity::VaultSnapshot),
+            Some(UndeleteActivity::ByteBackup {
+                source_drive: "E".into(),
+            }),
+        ];
+        let mut admitted = 0;
+        let mut rejected = 0;
+        for (index, context) in contexts.into_iter().enumerate() {
+            for kind in 0..3 {
+                // Open inert inbox only. No command is processed or worker started.
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (evt_tx, evt_rx) = mpsc::channel();
+                let state = fixture(context.clone());
+                let mut expected = fixture(context.clone());
+                let matches = matches!((index, kind), (3, 0) | (4, 1) | (5, 2));
+                if matches {
+                    expected.apply_event(event(kind));
+                    admitted += 1;
+                } else {
+                    rejected += 1;
+                }
+                let mut host = synthetic_host(state, cmd_tx, evt_rx);
+                host.last_scene = Some(build_scene(
+                    &host.state,
+                    host.width_dip,
+                    host.height_dip,
+                    None,
+                    None,
+                ));
+                let prior_cmds = host.last_scene.as_ref().unwrap().cmds.clone();
+                host.keyboard_focus = Some(UiAction::RunAnalyze);
+                host.pressed = Some(UiAction::RunUndo);
+                host.hovered = Some(UiAction::ToggleTheme);
+                host.scroll_continuation =
+                    Some(PointerScrollContinuation::Wheel { max_scroll: 50.0 });
+                let prior_scroll = host.state.current_scroll();
+                let invalidations = host.invalidation_requests.get();
+
+                evt_tx
+                    .send(DesktopWorkerMessage::Event {
+                        event: Box::new(event(kind)),
+                        archive_written_prefix: None,
+                        archive_stop_evidence: None,
+                        analyze_ready_at: None,
+                    })
+                    .unwrap();
+                host.poll_worker();
+                assert_eq!(
+                    snapshot(&host.state),
+                    snapshot(&expected),
+                    "context {index}, terminal {kind}"
+                );
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                if matches {
+                    assert!(!host.state.undelete_busy());
+                    assert!(host.last_scene.is_none());
+                } else {
+                    assert_eq!(host.last_scene.as_ref().unwrap().cmds, prior_cmds);
+                    assert_eq!(host.keyboard_focus, Some(UiAction::RunAnalyze));
+                    assert_eq!(host.pressed, Some(UiAction::RunUndo));
+                    assert_eq!(host.hovered, Some(UiAction::ToggleTheme));
+                    assert!(host.scroll_continuation.is_some());
+                    assert_eq!(host.state.current_scroll(), prior_scroll);
+                    assert_eq!(host.invalidation_requests.get(), invalidations);
+                    if matches!(index, 1 | 2) {
+                        assert!(host.state.pending_recovery_request());
+                        for action in [
+                            UiAction::RequestConfirmClean,
+                            UiAction::ConfirmClean,
+                            UiAction::RunUndo,
+                            UiAction::QuarantineSelectedSmart,
+                            UiAction::QuarantineTreePath(PathBuf::from("synthetic")),
+                        ] {
+                            host.handle_action(action);
+                            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                        }
+                        assert_eq!(snapshot(&host.state), snapshot(&expected));
+                    }
+                }
+            }
+        }
+        assert_eq!((admitted, rejected), (3, 15));
     }
 
     #[test]
@@ -10441,7 +10708,7 @@ mod tests {
                     assert_cleanup_copy_run_fits(&scene, &value, width < 968.0);
                     assert_cleanup_copy_run_fits(
                         &scene,
-                        "مدة الاحتفاظ بالحجر قبل الحذف التلقائي",
+                        "مدة الاحتفاظ المحددة للحجر",
                         width < 888.0,
                     );
                     assert_eq!(state.quarantine_days, days);
@@ -10830,8 +11097,8 @@ mod tests {
 
     #[test]
     fn compact_settings_retention_warning_and_day_buttons_fit() {
-        const TITLE: &str = "مدة الاحتفاظ بالحجر قبل الحذف التلقائي";
-        const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
+        const TITLE: &str = "مدة الاحتفاظ المحددة للحجر";
+        const NOTE: &str = "إعداد محفوظ خارج C: • انتهاء المدة لا يحذف تلقائياً";
         const EDGE_EPS: f32 = 0.001;
 
         for width in [640.0, 887.0, 888.0] {

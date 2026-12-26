@@ -16,6 +16,12 @@ This section describes the earlier workspace layout, not current capabilities or
 - `fadda-ui`: Native Win32 Arabic-first RTL GUI (`WS_EX_LAYOUTRTL`) with two big buttons («حلّل» & «امسح»).
 - `fadda-cli`: Main binary (`fadda.exe`) with GUI, `--analyze`, `--delete`, `--dry`, `--bench`, and `--selftest`.
 
+## Current cleanup compatibility
+
+The historical direct cleanup CLI mode described above is intentionally refused with exit status 2 before engine initialization. The refusal does not scan, move, purge, or delete files and does not launch another mode. Automation that previously relied on that mode must treat this nonzero result as a failure, not successful cleanup. Use the modern graphical rule-candidate review to review and select items before quarantine.
+
+Analysis, dry-run, and existing Undo remain separate. Dry-run may read or persist analysis and audit information; it is not a zero-I/O promise. The configured quarantine retention duration is still stored, but the current bundled routes do not execute expiry-based automatic deletion. Undo depends on retained data. The historical public executor APIs remain separate from the current bundled quarantine-only reviewed cleanup paths.
+
 ## Build on Windows (x64 MSVC)
 
 From `windows-fadda` on a Windows x64 MSVC toolchain:
