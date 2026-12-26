@@ -13696,7 +13696,12 @@ mod tests {
                             .expect("current bounded detail field");
                         state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
                         let scene = build_scene(&state, w, h, None, None);
-                        assert_ordered_text_fits(&scene, "archive list detail", &[(text, rtl)], true);
+                        assert_ordered_text_fits(
+                            &scene,
+                            "archive list detail",
+                            &[(text, rtl)],
+                            true,
+                        );
                     }
                 }
             }
