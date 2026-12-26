@@ -2662,7 +2662,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             false,
         );
         b.text(
-            "اضغط «فحص الآن» لاكتشاف الكاش والملفات المؤقتة الآمنة فقط — مع إمكانية الاسترجاع لمدة 30 يوماً",
+            format!("مدة الاحتفاظ المحددة للحجر: {} يوم", state.quarantine_days),
             Rect::new(inner_x, hy + 38.0, inner_w, 22.0),
             12.5,
             TextWeight::Regular,
@@ -9391,6 +9391,64 @@ mod tests {
                         .any(|hit| hit.action == UiAction::ToggleRefpack));
                     assert_eq!(state.live_query_opt_in, live_query_opt_in);
                     assert_eq!(state.refpack_enabled, refpack_enabled);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_initial_retention_label_matches_configured_days_without_new_actions() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_drive = "G".into();
+        state.drives = vec![crate::state::archive_test_drive("G")];
+        state.drives_loaded = true;
+        state.drives_busy = false;
+        assert!(state.summary.is_none());
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 620.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                state.quarantine_days = 30;
+                let baseline = build_scene(&state, width, height, None, None);
+                let baseline_label = "مدة الاحتفاظ المحددة للحجر: 30 يوم";
+                for days in [7u32, 14, 30, 60] {
+                    state.quarantine_days = days;
+                    let scene = build_scene(&state, width, height, None, None);
+                    let expected = format!("مدة الاحتفاظ المحددة للحجر: {days} يوم");
+                    let mut normalized = scene.cmds.clone();
+                    let mut found = 0;
+                    for cmd in &mut normalized {
+                        if let DrawCmd::Text {
+                            text, rtl, wrap, ..
+                        } = cmd
+                        {
+                            assert!(!text.contains("إمكانية الاسترجاع لمدة"));
+                            if text.starts_with("مدة الاحتفاظ المحددة للحجر:") {
+                                assert_eq!(text.as_str(), expected.as_str());
+                                assert!(*rtl && !*wrap);
+                                *text = baseline_label.into();
+                                found += 1;
+                            }
+                        }
+                    }
+                    assert_eq!(found, 1);
+                    // Changing the synthetic configured value changes only
+                    // the displayed duration, never a geometry/action/state gate.
+                    assert_eq!(normalized, baseline.cmds);
+                    let geometry = |hits: &[HitRegion]| {
+                        hits.iter()
+                            .map(|hit| (hit.action.clone(), hit.rect))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(geometry(&scene.hits), geometry(&baseline.hits));
+                    assert_eq!(
+                        geometry(&scene.keyboard_targets),
+                        geometry(&baseline.keyboard_targets)
+                    );
+                    assert!(scene.keyboard_target(&UiAction::RunAnalyze).is_some());
+                    assert!(scene.hits.iter().any(|hit| hit.action == UiAction::RunAnalyze));
+                    assert_eq!(state.quarantine_days, days);
+                    assert!(state.summary.is_none());
                 }
             }
         }
