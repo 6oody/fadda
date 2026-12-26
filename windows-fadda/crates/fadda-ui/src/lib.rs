@@ -11,6 +11,8 @@ pub mod fast_overview;
 mod inventory_progress;
 pub mod layout;
 pub mod profile_advisory;
+#[cfg(test)]
+mod recovery_raw_page_prototype;
 mod recovery_recorded_text;
 mod smart_review_display;
 #[cfg(any(windows, test))]
