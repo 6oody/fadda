@@ -11998,7 +11998,10 @@ mod tests {
                 }),
                 backups: vec![],
             });
-            assert_eq!(state.displayed_created_archive_path(), Some(Path::new(SAVED)));
+            assert_eq!(
+                state.displayed_created_archive_path(),
+                Some(Path::new(SAVED))
+            );
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 state.theme = theme;
                 for (w, height) in [(640.0, 460.0), (820.0, 560.0)] {

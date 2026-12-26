@@ -786,9 +786,18 @@ fn archive_creation_receipt_with_omissions(
 ) -> String {
     let mut message = archive_creation_receipt(files, retained_alias);
     for (label, count) in [
-        ("مصادر لم تسجّل ملفات عادية", observation.roots_without_members),
-        ("روابط رمزية مرصودة لم تُضمّ", observation.skipped_symlink_entries),
-        ("عناصر أخرى مرصودة غير عادية لم تُضمّ", observation.skipped_other_entries),
+        (
+            "مصادر لم تسجّل ملفات عادية",
+            observation.roots_without_members,
+        ),
+        (
+            "روابط رمزية مرصودة لم تُضمّ",
+            observation.skipped_symlink_entries,
+        ),
+        (
+            "عناصر أخرى مرصودة غير عادية لم تُضمّ",
+            observation.skipped_other_entries,
+        ),
     ] {
         if count > 0 {
             message.push('\n');
@@ -985,10 +994,12 @@ pub fn create_backup_archive(
 
     // Complete the ordinary-file observation of every supplied root before
     // creating a directory or temporary archive. Never publish a partial plan.
-    let (files, omissions) =
-        collect_archive_source_plan_with_omissions(sources, |(root_tag, src), files, observation| {
+    let (files, omissions) = collect_archive_source_plan_with_omissions(
+        sources,
+        |(root_tag, src), files, observation| {
             collect_files_recursive(src, src, root_tag, files, observation)
-        })
+        },
+    )
     .map_err(|failure| match failure {
         ArchiveSourcePreflightFailure::Observation {
             source_index,
@@ -2641,9 +2652,8 @@ mod tests {
             kind: io::ErrorKind::PermissionDenied,
         };
         let mut visited = Vec::new();
-        let result = collect_archive_source_plan_with_omissions(
-            &[0, 1, 2],
-            |root, files, observation| {
+        let result =
+            collect_archive_source_plan_with_omissions(&[0, 1, 2], |root, files, observation| {
                 visited.push(*root);
                 observation.note_skipped_symlink();
                 files.push(1u64);
@@ -2652,8 +2662,7 @@ mod tests {
                 } else {
                     Ok(())
                 }
-            },
-        );
+            });
         assert_eq!(
             result,
             Err(ArchiveSourcePreflightFailure::Observation {
@@ -2663,13 +2672,11 @@ mod tests {
         );
         assert_eq!(visited, vec![0, 1]);
 
-        let empty: Result<(Vec<u64>, _), _> = collect_archive_source_plan_with_omissions(
-            &[0, 1],
-            |_, _, observation| {
+        let empty: Result<(Vec<u64>, _), _> =
+            collect_archive_source_plan_with_omissions(&[0, 1], |_, _, observation| {
                 observation.note_skipped_other();
                 Ok(())
-            },
-        );
+            });
         assert_eq!(empty, Err(ArchiveSourcePreflightFailure::NoEligibleFiles));
     }
 
