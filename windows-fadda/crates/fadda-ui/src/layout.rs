@@ -2167,7 +2167,10 @@ impl OverviewBannerFixture {
         if counts.is_empty() {
             return message.into();
         }
-        format!("{message}\n{}", counts.join(if compact { "\n" } else { " • " }))
+        format!(
+            "{message}\n{}",
+            counts.join(if compact { "\n" } else { " • " })
+        )
     }
 
     pub(crate) fn height(self, compact: bool) -> f32 {
