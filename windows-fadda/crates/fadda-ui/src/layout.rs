@@ -5271,6 +5271,30 @@ fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f
         .iter()
         .find(|d| d.letter.eq_ignore_ascii_case(&state.appmove_target_drive))
     {
+        // The selected volume and the G-only move policy are distinct.
+        // Use the same recorded letter as the value below, not the policy letter.
+        b.text(
+            format!("{}:", d.letter),
+            Rect::new(x + 16.0, y + 6.0, 26.0, 16.0),
+            10.5,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Center,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            "فراغ القرص",
+            Rect::new(x + 46.0, y + 6.0, 82.0, 16.0),
+            10.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
         if d.total_bytes == 0 {
             b.text(
                 "المساحة مش معروفة",
@@ -5286,17 +5310,6 @@ fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f
         } else {
             // NativeDriveInfo retains volume-wide free space, not the
             // caller's available space (which may be quota-limited).
-            b.text(
-                "فراغ القرص",
-                Rect::new(x + 16.0, y + 6.0, 112.0, 16.0),
-                10.5,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Left,
-                VAlign::Center,
-                false,
-            );
             b.text(
                 format_bytes_human(d.free_bytes),
                 Rect::new(x + 16.0, y + 23.0, 102.0, 19.0),
@@ -12386,8 +12399,14 @@ mod tests {
                         scene.hit_test(target.x + 2.0, target.y + 2.0),
                         Some(&target_action)
                     );
+                    let label = find(LABEL, true).expect("volume-wide free label");
+                    let marker_rect = Rect::new(label.x - 30.0, label.y, 26.0, 16.0);
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                            if text == "G:" && *rect == marker_rect
+                    )));
+                    assert_eq!(scene.hit_test(marker_rect.x + 2.0, marker_rect.y + 2.0), None);
                     if let Some(expected) = expected {
-                        let label = find(LABEL, true).expect("volume-wide free label");
                         let note = find(NOTE, true).expect("caller headroom not measured");
                         let value = scene
                             .cmds
@@ -12398,7 +12417,7 @@ mod tests {
                                     rect,
                                     rtl: false,
                                     ..
-                                } if text == expected && rect.x == label.x && rect.y > label.y => {
+                                } if text == expected && rect.x == marker_rect.x && rect.y > label.y => {
                                     Some(*rect)
                                 }
                                 _ => None,
@@ -12412,13 +12431,14 @@ mod tests {
                         assert!(find(UNKNOWN, true).is_none());
                         assert!(!scene.cmds.iter().any(|cmd| matches!(
                             cmd, DrawCmd::Text { text, rect, rtl: false, .. }
-                                if text == "7.00 GB" && rect.x == label.x
+                                if text == "7.00 GB" && rect.x == marker_rect.x
                                     && rect.y >= label.y && rect.bottom() <= note.bottom()
                         )));
                     } else {
                         let unknown = find(UNKNOWN, true).expect("unavailable capacity label");
                         assert_eq!(scene.content_viewport.intersect(unknown), Some(unknown));
-                        assert!(find(LABEL, true).is_none() && find(NOTE, true).is_none());
+                        assert!(find(NOTE, true).is_none());
+                        assert!(label.bottom() <= unknown.y);
                         assert!(!scene.cmds.iter().any(|cmd| matches!(
                             cmd, DrawCmd::Text { text, rect, rtl: false, .. }
                                 if (text == "30.00 GB" || text == "0 B")
@@ -12431,6 +12451,138 @@ mod tests {
         println!(
             "APPMOVE_VOLUME_FREE_BADGE quota_7_60_30=true unknown_not_zero=true actions_geometry_unchanged=true three_subtabs_three_widths=true no_worker=true"
         );
+    }
+
+    #[test]
+    fn appmove_selected_free_volume_letter_is_distinct_from_the_g_policy() {
+        use crate::state::archive_test_drive;
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        for width in [640.0, 820.0, 1060.0] {
+            for subtab in [
+                AppSubTab::Move,
+                AppSubTab::PersonalFolders,
+                AppSubTab::UnusedAndManage,
+            ] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::AppMove;
+                state.app_subtab = subtab;
+                for (recorded, selected, include_g, known) in [
+                    ("H", "G", true, true),
+                    ("H", "H", true, true),
+                    ("h", "H", true, true),
+                    ("h", "H", false, true),
+                    ("h", "H", true, false),
+                    ("H", "Z", true, true),
+                ] {
+                    state.drives = vec![archive_test_drive(recorded)];
+                    state.drives[0].total_bytes = if known { 60 * GIB } else { 0 };
+                    state.drives[0].free_bytes = 7 * GIB;
+                    if include_g {
+                        let mut g = archive_test_drive("G");
+                        g.total_bytes = 60 * GIB;
+                        g.free_bytes = 30 * GIB;
+                        state.drives.push(g);
+                    }
+                    state.appmove_target_drive = selected.into();
+                    let scene = build_scene(&state, width, 720.0, None, None);
+                    let caption = if subtab == AppSubTab::UnusedAndManage {
+                        "وجهة نقل البرامج والمجلدات"
+                    } else {
+                        "١. اختار وجهة النقل"
+                    };
+                    let find = |word: &str, rtl_expected: bool| {
+                        scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text, rect, rtl, ..
+                            } if text == word && *rtl == rtl_expected => Some(*rect),
+                            _ => None,
+                        })
+                    };
+                    let heading = find(caption, true).expect("unchanged target heading");
+                    let x = heading.x - 16.0;
+                    let y = heading.y - 8.0;
+                    let w = heading.w + 32.0;
+                    let gate_w = (w - 146.0).min(220.0);
+                    let gate_x = x + w - 16.0 - gate_w;
+                    let policy_rect = Rect::new(gate_x, y + 36.0, 34.0, 19.0);
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                            if text == "G:" && *rect == policy_rect
+                    )));
+                    let policy = if !include_g {
+                        "قرص النقل المسموح مش ظاهر"
+                    } else if selected != "G" {
+                        "اختار القرص المسموح"
+                    } else {
+                        "النقل مسموح إلى"
+                    };
+                    assert_eq!(
+                        find(policy, true),
+                        Some(Rect::new(gate_x + 36.0, y + 36.0, gate_w - 36.0, 19.0))
+                    );
+
+                    let marker = Rect::new(x + 16.0, y + 6.0, 26.0, 16.0);
+                    let label = Rect::new(x + 46.0, y + 6.0, 82.0, 16.0);
+                    let value = Rect::new(x + 16.0, y + 23.0, 102.0, 19.0);
+                    let unknown = Rect::new(x + 16.0, y + 36.0, 102.0, 19.0);
+                    let selected_record = state
+                        .drives
+                        .iter()
+                        .find(|d| d.letter.eq_ignore_ascii_case(selected));
+                    let at_rect = |rect: Rect| {
+                        scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect: r, rtl, .. } if *r == rect => {
+                                Some((text.as_str(), *rtl))
+                            }
+                            _ => None,
+                        })
+                    };
+                    if let Some(d) = selected_record {
+                        let exact = format!("{}:", d.letter);
+                        assert_eq!(at_rect(marker), Some((exact.as_str(), false)));
+                        assert_eq!(at_rect(label), Some(("فراغ القرص", true)));
+                        assert_eq!(scene.hit_test(marker.x + 2.0, marker.y + 2.0), None);
+                        assert_eq!(scene.hit_test(label.x + 2.0, label.y + 2.0), None);
+                        assert!(marker.intersect(label).is_none());
+                        assert!(label.right() < policy_rect.x);
+                        if d.total_bytes == 0 {
+                            assert_eq!(at_rect(unknown), Some(("المساحة مش معروفة", true)));
+                            assert_eq!(at_rect(value), None);
+                            assert!(find("المتاح لك غير مقاس", true).is_none());
+                        } else {
+                            let expected = if selected == "G" { "30.00 GB" } else { "7.00 GB" };
+                            assert_eq!(at_rect(value), Some((expected, false)));
+                            assert!(find("المتاح لك غير مقاس", true).is_some());
+                        }
+                    } else {
+                        assert_eq!(at_rect(marker), None);
+                        assert_eq!(at_rect(label), None);
+                        assert_eq!(at_rect(value), None);
+                        assert_eq!(at_rect(unknown), None);
+                    }
+
+                    let cols = (((w - 32.0 + 6.0) / 52.0).floor() as usize).max(1);
+                    for (i, d) in state.drives.iter().enumerate() {
+                        let action = UiAction::SelectAppMoveTarget(d.letter.clone());
+                        let expected = Rect::new(
+                            x + w - 16.0 - 46.0 - (i % cols) as f32 * 52.0,
+                            y + 60.0 + (i / cols) as f32 * 38.0,
+                            46.0,
+                            32.0,
+                        );
+                        let hit = scene.hits.iter().find(|hit| hit.action == action).unwrap();
+                        assert_eq!(hit.rect, expected);
+                        assert_eq!(scene.hit_test(expected.x + 2.0, expected.y + 2.0), Some(&action));
+                    }
+                    assert_eq!(state.appmove_target_drive, selected);
+                    assert_eq!(
+                        scene.hits.iter().filter(|hit| matches!(hit.action, UiAction::SelectAppMoveTarget(_))).count(),
+                        state.drives.len()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
