@@ -10966,7 +10966,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn native_settings_storage_snapshot_card_fits_at_scroll_end_without_hits() {
         const TITLE: &str = "المساحة الحرة للقرص المذكور في مسار التخزين";
@@ -11010,16 +11009,15 @@ mod tests {
                             _ => None,
                         })
                         .expect("visible storage snapshot title");
-                    let card = Rect::new(
-                        heading.x - 18.0,
-                        heading.y - 6.0,
-                        heading.w + 36.0,
-                        160.0,
-                    );
+                    let card =
+                        Rect::new(heading.x - 18.0, heading.y - 6.0, heading.w + 36.0, 160.0);
                     assert!(card.x >= vp.x - EDGE_EPS && card.y >= vp.y - EDGE_EPS);
                     assert!(card.right() <= vp.right() + EDGE_EPS);
                     assert!(card.bottom() <= vp.bottom() + EDGE_EPS);
-                    assert!(scene.hits.iter().all(|hit| card.intersect(hit.rect).is_none()));
+                    assert!(scene
+                        .hits
+                        .iter()
+                        .all(|hit| card.intersect(hit.rect).is_none()));
                     assert_eq!(
                         scene.hit_test(card.x + card.w / 2.0, card.y + card.h / 2.0),
                         None
@@ -11048,7 +11046,12 @@ mod tests {
                         rect.x = 0.0;
                         rect.y = 0.0;
                         one.content_viewport = *rect;
-                        assert_ordered_text_fits(&one, "storage snapshot", &[(expected, rtl)], wrap);
+                        assert_ordered_text_fits(
+                            &one,
+                            "storage snapshot",
+                            &[(expected, rtl)],
+                            wrap,
+                        );
                     }
                 }
             }
