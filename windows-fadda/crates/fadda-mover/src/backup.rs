@@ -1088,7 +1088,10 @@ fn read_restore_archive_member(
     let mut rel_b = vec![0u8; rel_len];
     r.read_exact(&mut rel_b)
         .map_err(|_| failed("نهاية غير متوقعة للملف".into()))?;
-    let rel = String::from_utf8_lossy(&rel_b).into_owned();
+    // The v1 member name is UTF-8, not a lossy filename suggestion.
+    // Refuse invalid bytes before interpreting a destination name.
+    let rel = String::from_utf8(rel_b)
+        .map_err(|_| failed("ترميز مسار الملف غير صالح داخل النسخة".into()))?;
     let safe_rel = sanitize_relative_path(&rel).map_err(failed)?;
 
     let file_len = read_u64(r).map_err(failed)?;
@@ -1502,6 +1505,86 @@ mod tests {
             ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf
         );
         assert_eq!(old.completed_prefix(), completed);
+    }
+
+    #[test]
+    fn archive_restore_rejects_malformed_utf8_member_before_payload_with_counted_prefix() {
+        let names: [&[u8]; 4] = [
+            b"Selected/\xff.bin",
+            b"Selected/\xc0\xaf.bin",
+            b"Selected/\xed\xa0\x80.bin",
+            b"Selected/\xe2\x82",
+        ];
+        let expected = "ترميز مسار الملف غير صالح داخل النسخة";
+        for name in names {
+            let mut bytes = (name.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(name);
+            let name_boundary = bytes.len() as u64;
+            // Complete valid payload hash and bytes are deliberately present.
+            // Refusal must not depend on a later checksum or read failure.
+            bytes.extend(3u64.to_le_bytes());
+            bytes.extend(sha256_hex(b"abc").as_bytes());
+            bytes.extend(b"abc");
+            for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
+                let completed = ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                };
+                let fail = || {
+                    let mut reader = io::Cursor::new(bytes.as_slice());
+                    let failure = read_restore_archive_member(&mut reader, completed)
+                        .err()
+                        .expect("malformed synthetic member name must be refused");
+                    assert_eq!(reader.position(), name_boundary);
+                    failure
+                };
+                let (error, old_prefix, old_stop, new_stop) =
+                    fail().into_native_parts_with_preleaf();
+                assert!(
+                    matches!(error, ArchiveRestoreError::Other(message) if message == expected)
+                );
+                assert_eq!((old_prefix, old_stop), (None, None));
+                let evidence = new_stop.unwrap();
+                assert_eq!(
+                    evidence.phase(),
+                    ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf
+                );
+                assert_eq!(evidence.completed_prefix(), completed);
+
+                let (legacy_error, prefix, stop) = fail().into_native_parts();
+                assert_eq!(legacy_error.into_message_ar(), expected);
+                assert_eq!((prefix, stop), (None, None));
+                let (legacy_error, prefix) = fail().into_parts();
+                assert_eq!(legacy_error.into_message_ar(), expected);
+                assert_eq!(prefix, None);
+                assert_eq!(fail().into_error().into_message_ar(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn archive_restore_keeps_valid_unicode_member_exact_and_stops_at_boundary() {
+        let completed = ArchiveRestoreWritePrefix {
+            files_written: 1,
+            logical_bytes: 0,
+        };
+        for leaf in ["عربي.txt", "ملف😀.txt", "literal�.txt", "اسم�😀.txt"] {
+            let rel = format!("Selected/{leaf}");
+            let mut bytes = (rel.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(rel.as_bytes());
+            bytes.extend(3u64.to_le_bytes());
+            bytes.extend(sha256_hex(b"abc").as_bytes());
+            bytes.extend(b"abc");
+            let member_boundary = bytes.len() as u64;
+            bytes.extend(b"unread next synthetic member");
+            let mut reader = io::Cursor::new(bytes);
+            let member = read_restore_archive_member(&mut reader, completed).unwrap();
+            assert_eq!(reader.position(), member_boundary);
+            assert_eq!(member.rel, rel);
+            assert_eq!(member.safe_rel, Path::new("Selected").join(leaf));
+            assert_eq!(member.file_len, 3);
+            assert_eq!(member.data, b"abc");
+        }
     }
 
     #[test]

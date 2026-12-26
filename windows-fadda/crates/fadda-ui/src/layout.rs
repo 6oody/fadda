@@ -2538,7 +2538,16 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         0.0
     };
     let notices_h = extra_notices.len() as f32 * 38.0;
-    let hero_h = 152.0 + confirm_h + notices_h;
+    let show_review = !analyze_pending
+        && !state.analyzed_items.is_empty()
+        && state.pending_clean.is_none()
+        && state.cleaner_subtab == CleanerSubTab::Safe;
+    // Scan 132 + Review 186 + Undo 156 + two 10-DIP gaps.
+    // Keep the existing order and authority; move Undo down only when all
+    // three controls cannot fit the padded action area.
+    let wrap_undo = show_review && state.can_undo && w - 40.0 < 494.0;
+    let action_extra_h = if wrap_undo { 48.0 } else { 0.0 };
+    let hero_h = 152.0 + action_extra_h + confirm_h + notices_h;
     let hero_rect = Rect::new(x, y, w, hero_h);
     b.card(hero_rect);
 
@@ -2696,13 +2705,13 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         UiAction::RunAnalyze,
     );
 
-    if !analyze_pending
-        && !state.analyzed_items.is_empty()
-        && state.pending_clean.is_none()
-        && state.cleaner_subtab == CleanerSubTab::Safe
-    {
+    if show_review {
         let clean_lbl = format!("مراجعة المختار ({})", state.selected_safe_paths.len());
-        let clean_w = 186.0;
+        let clean_w = if wrap_undo {
+            (inner_w - scan_w - 10.0).min(186.0)
+        } else {
+            186.0
+        };
         bx -= 10.0 + clean_w;
         b.button(
             Rect::new(bx, hy, clean_w, 38.0),
@@ -2720,9 +2729,13 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
 
     if state.can_undo {
         let undo_w = 156.0;
-        bx -= 10.0 + undo_w;
+        let (undo_x, undo_y) = if wrap_undo {
+            (hero_rect.right() - pad - undo_w, hy + action_extra_h)
+        } else {
+            (bx - 10.0 - undo_w, hy)
+        };
         b.button(
-            Rect::new(bx, hy, undo_w, 38.0),
+            Rect::new(undo_x, undo_y, undo_w, 38.0),
             "استرجاع آخر تنظيف",
             p.ghost_bg,
             p.ghost_hover,
@@ -2733,7 +2746,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         );
     }
 
-    hy += 50.0;
+    hy += 50.0 + action_extra_h;
 
     // Reserve the width above the controls for the selected scope and its caveat.
     if let Some(ref selection) = state.pending_clean {
@@ -9213,6 +9226,169 @@ mod tests {
         build_cleaner_smart_panel(&mut b, &state, 0.0, 0.0, 352.0);
         assert!(has(&b, "ترشيحات الملفات غير متاحة"));
         assert!(!has(&b, "مفيش ملاحظات في الفحص الحالي"));
+    }
+
+    #[test]
+    fn cleaner_hero_wraps_existing_undo_without_changing_action_scope() {
+        use crate::state::CleanupSelection;
+        use fadda_core::{AnalyzedItem, VerdictTier};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.cleaner_drive = "G".into();
+        state.drives = vec![crate::state::archive_test_drive("G")];
+        state.drives_loaded = true;
+        state.drives_busy = false;
+        let item = AnalyzedItem {
+            path: PathBuf::from("synthetic-review-item"),
+            size_bytes: 8192,
+            file_count: 1,
+            tier: VerdictTier::Safe,
+            rule_id: None,
+            owner_app: None,
+            reason_ar: "synthetic review".into(),
+            reason_en: "synthetic review".into(),
+            ai: None,
+            netref: Default::default(),
+            selected: false,
+        };
+        state.selected_safe_paths.insert(item.path.clone());
+        state.analyzed_items.push(item);
+        state.completed_clean_scan = Some(1);
+        state.summary = Some(crate::UiSummary::from_items(
+            &state.analyzed_items,
+            11,
+            true,
+            Some("ملاحظة فحص تجريبية".into()),
+            Some("synthetic low disk".into()),
+            Some("حدود فحص تجريبية".into()),
+        ));
+        let selected = state.selected_safe_paths.clone();
+        let scan = UiAction::RunAnalyze;
+        let review = UiAction::RequestConfirmClean;
+        let undo = UiAction::RunUndo;
+        let hit_rect = |scene: &Scene, action: &UiAction| {
+            scene
+                .hits
+                .iter()
+                .find(|hit| hit.action == *action)
+                .map(|hit| hit.rect)
+        };
+        let text_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+
+        for (width, height) in [
+            (640.0, 460.0),
+            (821.0, 560.0),
+            (822.0, 560.0),
+            (1060.0, 620.0),
+        ] {
+            let wrapped = width < 822.0;
+            let extra = if wrapped { 48.0 } else { 0.0 };
+            let col_w = width - 288.0;
+            let inner_w = col_w - 40.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                state.can_undo = false;
+                let prior = build_scene(&state, width, height, None, None);
+                state.can_undo = true;
+                let scene = build_scene(&state, width, height, None, None);
+                let scan_rect = hit_rect(&scene, &scan).unwrap();
+                let review_rect = hit_rect(&scene, &review).unwrap();
+                let undo_rect = hit_rect(&scene, &undo).unwrap();
+                let expected_review_w = if wrapped {
+                    (inner_w - 142.0).min(186.0)
+                } else {
+                    186.0
+                };
+                assert_eq!(hit_rect(&prior, &scan), Some(scan_rect));
+                assert_eq!(review_rect.w, expected_review_w);
+                assert_eq!(review_rect.right() + 10.0, scan_rect.x);
+                assert_eq!(review_rect.y, scan_rect.y);
+                assert_eq!(
+                    undo_rect,
+                    if wrapped {
+                        Rect::new(scan_rect.right() - 156.0, scan_rect.y + 48.0, 156.0, 38.0)
+                    } else {
+                        Rect::new(review_rect.x - 166.0, scan_rect.y, 156.0, 38.0)
+                    }
+                );
+                let hero = Rect::new(28.0, scan_rect.y - 94.0, col_w, 152.0 + extra + 114.0);
+                for rect in [scan_rect, review_rect, undo_rect] {
+                    assert_eq!(hero.intersect(rect), Some(rect));
+                    assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                }
+                assert!(review_rect.intersect(undo_rect).is_none());
+                assert!(scan_rect.intersect(undo_rect).is_none());
+                assert_eq!(scene.content_height, prior.content_height + extra);
+                for label in [
+                    "المساحة منخفضة. العناصر المختارة هتتنقل للحجر فقط، من غير مسح نهائي.",
+                    "ملاحظة فحص تجريبية",
+                    "حدود فحص تجريبية",
+                ] {
+                    let before = text_rect(&prior, label).unwrap();
+                    let after = text_rect(&scene, label).unwrap();
+                    assert_eq!(
+                        after,
+                        Rect::new(before.x, before.y + extra, before.w, before.h)
+                    );
+                }
+                for (action, rect) in [
+                    (&scan, scan_rect),
+                    (&review, review_rect),
+                    (&undo, undo_rect),
+                ] {
+                    assert_eq!(
+                        scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                        Some(action)
+                    );
+                }
+                assert_eq!(scene.keyboard_target(&scan).unwrap().rect, scan_rect);
+                assert_eq!(scene.keyboard_target(&review).unwrap().rect, review_rect);
+                assert!(scene.keyboard_target(&undo).is_none());
+                assert_eq!(state.selected_safe_paths, selected);
+
+                let mut pending = state.clone();
+                pending.pending_clean = Some(CleanupSelection {
+                    scan_id: 1,
+                    drive: "G".into(),
+                    paths: selected.iter().cloned().collect(),
+                    estimated_bytes: 8192,
+                });
+                pending.can_undo = false;
+                let without_undo = build_scene(&pending, width, height, None, None);
+                pending.can_undo = true;
+                let with_undo = build_scene(&pending, width, height, None, None);
+                assert!(with_undo.keyboard_target(&review).is_none());
+                assert_eq!(without_undo.content_height, with_undo.content_height);
+                for confirm in [UiAction::ConfirmClean, UiAction::CancelConfirmClean] {
+                    assert_eq!(
+                        without_undo
+                            .keyboard_target(&confirm)
+                            .map(|target| target.rect),
+                        with_undo
+                            .keyboard_target(&confirm)
+                            .map(|target| target.rect)
+                    );
+                }
+                assert_eq!(
+                    hit_rect(&with_undo, &undo).unwrap().y,
+                    hit_rect(&with_undo, &scan).unwrap().y
+                );
+                let mut busy = state.clone();
+                busy.cleaner_busy = true;
+                let busy_scene = build_scene(&busy, width, height, None, None);
+                for action in [&scan, &review, &undo] {
+                    assert!(hit_rect(&busy_scene, action).is_none());
+                    assert!(busy_scene.keyboard_target(action).is_none());
+                }
+            }
+        }
     }
 
     #[test]
