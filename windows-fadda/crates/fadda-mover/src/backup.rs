@@ -886,6 +886,11 @@ pub fn create_backup_archive(
     )
     .map_err(ArchiveSerializationLengthFailure::into_message_ar)?;
 
+    // Apply the same ordinary-Windows member text contract as Restore.
+    // The completed plan and its strings are already in memory.
+    validate_archive_member_lexical_plan(files.iter().map(|(rel_path, _, _)| rel_path.as_str()))
+        .map_err(ArchiveMemberLexicalPlanFailure::into_message_ar)?;
+
     if let Some(parent) = dest_archive_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد النسخ: {e}"))?;
     }
@@ -1179,12 +1184,102 @@ fn format_restore_receipt(entry_count: u64, dest_dir: &Path) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveMemberLexicalFailure {
+    ExistingSyntax,
+    UnsupportedWindowsComponent,
+}
+
+const ARCHIVE_UNSUPPORTED_MEMBER_COMPONENT_AR: &str =
+    "مسار الملف يحتوي اسم ملف أو مجلد غير مدعوم في ويندوز داخل النسخة";
+
+/// Check documented ordinary Windows filename restrictions without trimming,
+/// replacing, or claiming that other names are valid on a particular volume.
+/// This is only a lexical v1 member contract, not path identity.
+fn archive_windows_component_supported(seg: &str) -> bool {
+    if seg.starts_with(' ')
+        || seg.ends_with(' ')
+        || seg.ends_with('.')
+        || seg
+            .chars()
+            .any(|c| c <= '\u{1f}' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+        "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+    ];
+    let stem = seg.split('.').next().unwrap_or_default();
+    !RESERVED
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
+
+fn validate_archive_member_lexical(rel: &str) -> Result<(), ArchiveMemberLexicalFailure> {
+    // Preserve the existing syntax check and its error precedence even when a
+    // different component in the same member is newly unsupported.
+    if rel
+        .split(['/', '\\'])
+        .any(|seg| seg.is_empty() || seg == "." || seg == ".." || seg.contains(':'))
+    {
+        return Err(ArchiveMemberLexicalFailure::ExistingSyntax);
+    }
+    if rel
+        .split(['/', '\\'])
+        .any(|seg| !archive_windows_component_supported(seg))
+    {
+        return Err(ArchiveMemberLexicalFailure::UnsupportedWindowsComponent);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArchiveMemberLexicalPlanFailure {
+    ordinal: usize,
+    reason: ArchiveMemberLexicalFailure,
+}
+
+impl ArchiveMemberLexicalPlanFailure {
+    fn into_message_ar(self) -> String {
+        let ordinal = self.ordinal;
+        match self.reason {
+            ArchiveMemberLexicalFailure::ExistingSyntax => format!(
+                "مسار الملف رقم {ordinal} غير صالح داخل النسخة.\nإنشاء النسخة ما بدأش."
+            ),
+            ArchiveMemberLexicalFailure::UnsupportedWindowsComponent => format!(
+                "مسار الملف رقم {ordinal} يحتوي اسم ملف أو مجلد غير مدعوم في ويندوز.\nإنشاء النسخة ما بدأش."
+            ),
+        }
+    }
+}
+
+/// Check only the completed plan's already serialized strings.
+fn validate_archive_member_lexical_plan<'a>(
+    rel_paths: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ArchiveMemberLexicalPlanFailure> {
+    for (index, rel) in rel_paths.into_iter().enumerate() {
+        validate_archive_member_lexical(rel).map_err(|reason| ArchiveMemberLexicalPlanFailure {
+            ordinal: index + 1,
+            reason,
+        })?;
+    }
+    Ok(())
+}
+
 fn sanitize_relative_path(rel: &str) -> Result<PathBuf, String> {
-    let mut out = PathBuf::new();
-    for seg in rel.split(['/', '\\']) {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+    match validate_archive_member_lexical(rel) {
+        Ok(()) => {}
+        Err(ArchiveMemberLexicalFailure::ExistingSyntax) => {
             return Err(format!("مسار غير آمن داخل النسخة: {rel}"));
         }
+        Err(ArchiveMemberLexicalFailure::UnsupportedWindowsComponent) => {
+            return Err(ARCHIVE_UNSUPPORTED_MEMBER_COMPONENT_AR.into());
+        }
+    }
+    let mut out = PathBuf::new();
+    for seg in rel.split(['/', '\\']) {
         out.push(seg);
     }
     if out.as_os_str().is_empty() {
@@ -1584,6 +1679,180 @@ mod tests {
             assert_eq!(member.safe_rel, Path::new("Selected").join(leaf));
             assert_eq!(member.file_len, 3);
             assert_eq!(member.data, b"abc");
+        }
+    }
+
+    #[test]
+    fn archive_member_lexical_contract_preserves_ordinary_and_existing_syntax_precedence() {
+        let ordinary = [
+            "Selected/file.txt",
+            "Selected/.temp",
+            "Selected/a..b",
+            "Selected/my file.txt",
+            "Selected/عربي.txt",
+            "Selected/ملف😀.txt",
+            "Selected/literal�.txt",
+            "Selected/sub folder/اسم.ملف",
+            "Selected/COM10.txt",
+            "Selected/LPT10",
+            "Selected/COM0",
+            "Selected/xCON.txt",
+            "Selected/name .txt",
+            "Selected/space ",
+            "Selected/اسم　",
+            "Selected/a'b.txt",
+            "Selected/(a)[b].txt",
+            "Selected/Name.with.ext",
+            "Selected\\file.txt",
+        ];
+        for rel in ordinary {
+            assert_eq!(validate_archive_member_lexical(rel), Ok(()));
+            let parsed = sanitize_relative_path(rel).unwrap();
+            let actual: Vec<_> = parsed
+                .components()
+                .map(|component| component.as_os_str().to_str().unwrap())
+                .collect();
+            let expected: Vec<_> = rel.split(['/', '\\']).collect();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(validate_archive_member_lexical_plan(ordinary), Ok(()));
+
+        let old_invalid = [
+            "",
+            ".",
+            "..",
+            "Selected//file.txt",
+            "/Selected/file.txt",
+            "Selected/file.txt/",
+            "Selected/./file.txt",
+            "Selected/../file.txt",
+            "Selected/a:b.txt",
+            "Selected/<bad/..",
+            "Selected/con/",
+            "Selected/leading /x:y",
+            "Selected\\..\\file.txt",
+        ];
+        for rel in old_invalid {
+            assert_eq!(
+                validate_archive_member_lexical(rel),
+                Err(ArchiveMemberLexicalFailure::ExistingSyntax)
+            );
+            assert_eq!(
+                sanitize_relative_path(rel),
+                Err(format!("مسار غير آمن داخل النسخة: {rel}"))
+            );
+        }
+    }
+
+    #[test]
+    fn archive_member_lexical_contract_refuses_documented_windows_components_without_renaming() {
+        let unsupported = [
+            "Selected/a\u{0}b",
+            "Selected/a\u{1}b",
+            "Selected/a\u{1f}b",
+            "Selected/a<b",
+            "Selected/a>b",
+            "Selected/a\"b",
+            "Selected/a|b",
+            "Selected/a?b",
+            "Selected/a*b",
+            "Selected/ lead.txt",
+            "Selected/tail.txt ",
+            "Selected/tail.txt.",
+            "Selected/ ",
+            "Selected/ lead/leaf",
+            "Selected/ends./leaf",
+            "Selected/CON",
+            "Selected/prn",
+            "Selected/AuX",
+            "Selected/nul",
+            "Selected/CON.txt",
+            "Selected/NUL.tar.gz",
+            "Selected/COM1",
+            "Selected/com9.txt",
+            "Selected/LPT1.txt",
+            "Selected/LPT9.txt",
+            "Selected/COM¹.txt",
+            "Selected/COM²",
+            "Selected/COM³",
+            "Selected/LPT¹",
+            "Selected/LPT²",
+            "Selected/LPT³",
+            "Selected/con/leaf",
+        ];
+        for rel in unsupported {
+            assert_eq!(
+                validate_archive_member_lexical(rel),
+                Err(ArchiveMemberLexicalFailure::UnsupportedWindowsComponent)
+            );
+            assert_eq!(
+                sanitize_relative_path(rel),
+                Err(ARCHIVE_UNSUPPORTED_MEMBER_COMPONENT_AR.into())
+            );
+            let mut bytes = (rel.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(rel.as_bytes());
+            let name_boundary = bytes.len() as u64;
+            bytes.extend(3u64.to_le_bytes());
+            bytes.extend(sha256_hex(b"abc").as_bytes());
+            bytes.extend(b"abc");
+            for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
+                let completed = ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                };
+                let mut reader = io::Cursor::new(bytes.as_slice());
+                let failure = read_restore_archive_member(&mut reader, completed)
+                    .err()
+                    .expect("unsupported synthetic member must be refused");
+                assert_eq!(reader.position(), name_boundary);
+                let (error, old_prefix, old_stop, new_stop) =
+                    failure.into_native_parts_with_preleaf();
+                assert!(matches!(
+                    error,
+                    ArchiveRestoreError::Other(message)
+                        if message == ARCHIVE_UNSUPPORTED_MEMBER_COMPONENT_AR
+                ));
+                assert_eq!((old_prefix, old_stop), (None, None));
+                let evidence = new_stop.unwrap();
+                assert_eq!(
+                    evidence.phase(),
+                    ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf
+                );
+                assert_eq!(evidence.completed_prefix(), completed);
+            }
+        }
+    }
+
+    #[test]
+    fn archive_member_lexical_plan_refuses_later_member_before_creation() {
+        for (rel, reason, expected) in [
+            (
+                "Selected/con/",
+                ArchiveMemberLexicalFailure::ExistingSyntax,
+                "مسار الملف رقم 2 غير صالح داخل النسخة.\nإنشاء النسخة ما بدأش.",
+            ),
+            (
+                "Selected/CON",
+                ArchiveMemberLexicalFailure::UnsupportedWindowsComponent,
+                "مسار الملف رقم 2 يحتوي اسم ملف أو مجلد غير مدعوم في ويندوز.\nإنشاء النسخة ما بدأش.",
+            ),
+        ] {
+            let mut visited = Vec::new();
+            let mut reached_next_step = false;
+            let result = validate_archive_member_lexical_plan(
+                ["Selected/file.txt", rel, "Selected/a..b"]
+                    .into_iter()
+                    .inspect(|name| visited.push(*name)),
+            )
+            .inspect(|_| reached_next_step = true);
+            let failure = result.unwrap_err();
+            assert_eq!(
+                failure,
+                ArchiveMemberLexicalPlanFailure { ordinal: 2, reason }
+            );
+            assert_eq!(failure.into_message_ar(), expected);
+            assert_eq!(visited, vec!["Selected/file.txt", rel]);
+            assert!(!reached_next_step);
         }
     }
 
