@@ -1,0 +1,32 @@
+name: QA Stage32 post-report WIC baseline
+on:
+  push:
+    branches: [ 'qa/stage32-post-report-wic-baseline-20261226' ]
+permissions:
+  contents: read
+jobs:
+  inert-wic-baseline:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact QA parent
+        run: |
+          if ((git rev-parse HEAD^) -ne 'e9684a81482c24fe882a6dabde25afe5c19516fc') { throw 'Unexpected parent' }
+          git diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Actual existing renderer baseline
+        run: cargo test --locked -p fadda-ui --release --lib native_post_report_clip_text_layout_baseline -- --nocapture --test-threads=1
+      - name: Formatting
+        run: cargo fmt --all -- --check

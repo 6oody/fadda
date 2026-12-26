@@ -15447,4 +15447,282 @@ mod tests {
         assert_eq!(cases, 40);
         println!("LARGE_REVIEW_NATIVE_GATE cases=40 exact_other_draws=true hits_unchanged=true no_authority_change=true");
     }
+
+    // QA-only: repeat actual production WIC drawing from already-built
+    // fabricated reports. No worker, device, backend, real path or PNG output.
+    struct PostReportWicTarget {
+        bitmap: IWICBitmap,
+        rt: ID2D1RenderTarget,
+        brush: ID2D1SolidColorBrush,
+        width: u32,
+        height: u32,
+    }
+
+    impl PostReportWicTarget {
+        fn new(
+            d2d: &D2dResources,
+            wic: &IWICImagingFactory,
+            width: u32,
+            height: u32,
+            dpi: f32,
+        ) -> Self {
+            unsafe {
+                let bitmap = wic
+                    .CreateBitmap(
+                        width,
+                        height,
+                        &GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapCacheOnDemand,
+                    )
+                    .expect("in-memory WIC bitmap");
+                let props = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: dpi,
+                    dpiY: dpi,
+                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+                };
+                let rt = d2d
+                    .d2d_factory
+                    .CreateWicBitmapRenderTarget(&bitmap, &props)
+                    .expect("WIC render target");
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                let brush = rt
+                    .CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
+                    .expect("WIC brush");
+                Self {
+                    bitmap,
+                    rt,
+                    brush,
+                    width,
+                    height,
+                }
+            }
+        }
+
+        fn frame(&self, d2d: &mut D2dResources, scene: &Scene) -> f64 {
+            let start = std::time::Instant::now();
+            unsafe {
+                self.rt.BeginDraw();
+                d2d.render_scene(&self.rt, &self.brush, scene);
+                self.rt.EndDraw(None, None).expect("WIC frame");
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        }
+
+        fn pixels(&self) -> Vec<u8> {
+            let mut pixels = vec![0; (self.width * self.height * 4) as usize];
+            unsafe {
+                self.bitmap
+                    .CopyPixels(core::ptr::null(), self.width * 4, &mut pixels)
+                    .expect("read in-memory BGRA");
+            }
+            pixels
+        }
+    }
+
+    fn post_report_wic_state(
+        subtab: CleanerSubTab,
+        rows: usize,
+        theme: ThemeMode,
+    ) -> AppState {
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin, TreeNodeSummary,
+        };
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = subtab;
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|d| d.letter == "G");
+        state.theme = theme;
+        let names = [
+            "مراجعة ملفات تجريبية قديمة",
+            "Test installer alpha 2024",
+            "ملف طويل — mixed 🗂️ 😀 2025",
+            "مجلد عرض تجريبي مع اسم متعدد الكلمات",
+            "résumé cafe\u{0301} - اختبار",
+        ];
+        let mut report = DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: rows },
+            ..Default::default()
+        };
+        if subtab == CleanerSubTab::Smart {
+            report.smart_findings = (0..rows)
+                .map(|i| SmartFinding {
+                    id: format!("synthetic-{i}"),
+                    path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                    name: format!("{} {i}", names[i % names.len()]),
+                    size_bytes: 1_048_576 * (rows - i) as u64,
+                    file_count: 1 + (i % 500) as u32,
+                    age_days: 30 + (i % 300) as u32,
+                    category: match i % 3 {
+                        0 => SmartFileCategory::OldInstaller,
+                        1 => SmartFileCategory::ObservationOnly,
+                        _ => SmartFileCategory::LogOrDump,
+                    },
+                    reason_ar: format!("دليل مصطنع للمراجعة — {}", names[(i + 2) % names.len()]),
+                    review_origin: SmartReviewOrigin::Unavailable,
+                    is_dir: i % 2 == 0,
+                    selected: false,
+                })
+                .collect();
+        } else {
+            report.top_dirs = (0..rows)
+                .map(|i| TreeNodeSummary {
+                    frn: 10 + i as u64,
+                    parent_frn: 5,
+                    name: format!("{} {i}", names[i % names.len()]),
+                    full_path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                    size_bytes: 1_048_576 * (rows - i) as u64,
+                    pct_of_drive: Some(100.0 * (rows - i) as f32 / rows.max(1) as f32),
+                    file_count: 1 + (i % 500) as u32,
+                    is_dir: i % 2 == 0,
+                    mtime_secs: 0,
+                })
+                .collect();
+            report.top_dirs_tracked_count = Some(rows);
+        }
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive: "G".into(),
+            scan_id,
+            summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+            items: Vec::new(),
+            inventory: Some(report),
+            has_quarantine: false,
+        });
+        assert_eq!(state.completed_clean_scan, Some(scan_id));
+        if subtab == CleanerSubTab::Tree {
+            state.show_root_tree();
+        }
+        state
+    }
+
+    fn post_report_wic_count(scene: &Scene) -> (usize, usize, usize, usize) {
+        // Structural accounting, not an instrumented allocation counter.
+        let mut active = false;
+        let mut clips = 0;
+        let mut all = 0;
+        let mut units = 0;
+        let mut isolated = 0;
+        let mut isolated_units = 0;
+        for cmd in &scene.cmds {
+            match cmd {
+                DrawCmd::PushClip(rect) => {
+                    assert!(!active);
+                    assert_eq!(*rect, scene.content_viewport);
+                    active = true;
+                    clips += 1;
+                }
+                DrawCmd::PopClip => {
+                    assert!(active);
+                    active = false;
+                }
+                DrawCmd::Text { text, rect, .. }
+                    if !text.is_empty() && rect.w > 1.0 && rect.h > 1.0 =>
+                {
+                    all += 1;
+                    let n = text.encode_utf16().count();
+                    units += n;
+                    if active
+                        && (rect.bottom() < scene.content_viewport.y - 4.0
+                            || rect.y > scene.content_viewport.bottom() + 4.0)
+                    {
+                        isolated += 1;
+                        isolated_units += n;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(!active && clips > 0);
+        (all, units, isolated, isolated_units)
+    }
+
+    fn post_report_wic_scenes() -> Vec<(String, u32, u32, Scene)> {
+        let mut cases = Vec::new();
+        for (subtab, cap) in [(CleanerSubTab::Smart, 150), (CleanerSubTab::Tree, 120)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for (width, height) in [(640, 460), (820, 560), (1060, 780)] {
+                    let mut state = post_report_wic_state(subtab, cap, theme);
+                    let first = build_scene(&state, width as f32, height as f32, None, None);
+                    assert!(first.max_scroll > height as f32);
+                    for (label, ratio) in [("top", 0.0), ("mid", 0.5), ("bottom", 1.0)] {
+                        state.set_current_scroll(first.max_scroll * ratio);
+                        let scene =
+                            build_scene(&state, width as f32, height as f32, None, None);
+                        cases.push((
+                            format!("{subtab:?}-{theme:?}-{width}x{height}-{cap}-{label}"),
+                            width,
+                            height,
+                            scene,
+                        ));
+                    }
+                }
+                for count in [0, 4] {
+                    let state = post_report_wic_state(subtab, count, theme);
+                    let scene = build_scene(&state, 1060.0, 900.0, None, None);
+                    cases.push((
+                        format!("{subtab:?}-{theme:?}-1060x900-{count}-top"),
+                        1060,
+                        900,
+                        scene,
+                    ));
+                }
+            }
+        }
+        cases
+    }
+
+    fn post_report_wic_p50_p95(mut values: Vec<f64>) -> (f64, f64) {
+        values.sort_by(f64::total_cmp);
+        assert_eq!(values.len(), 31);
+        (values[15], values[29])
+    }
+
+    #[test]
+    fn native_post_report_clip_text_layout_baseline() {
+        let _com = init_com();
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .expect("headless WIC")
+        };
+        let mut d2d = D2dResources::new().expect("D2D");
+        let cases = post_report_wic_scenes();
+        assert_eq!(cases.len(), 44);
+        let mut large = 0;
+        let mut small = 0;
+        for (label, width, height, scene) in cases {
+            let (all, units, isolated, isolated_units) = post_report_wic_count(&scene);
+            if label.contains("-150-") || label.contains("-120-") {
+                assert!(isolated >= 100 && isolated < all, "{label}");
+                large += 1;
+            } else {
+                small += 1;
+            }
+            let target = PostReportWicTarget::new(&d2d, &wic, width, height, 96.0);
+            for _ in 0..4 {
+                target.frame(&mut d2d, &scene);
+            }
+            let first = target.pixels();
+            assert_eq!(first[3], 255, "{label}");
+            let samples = (0..31).map(|_| target.frame(&mut d2d, &scene)).collect();
+            let (p50, p95) = post_report_wic_p50_p95(samples);
+            assert!(first == target.pixels(), "repeat BGRA mismatch {label}");
+            println!(
+                "POST_REPORT_BASELINE {label} cmds={} eligible_text={all} utf16_units={units} \
+                 isolated_text={isolated} isolated_units={isolated_units} p50_ms={p50:.4} p95_ms={p95:.4}",
+                scene.cmds.len()
+            );
+        }
+        assert_eq!((large, small), (36, 8));
+        println!("POST_REPORT_BASELINE exact repeat BGRA 44/44; samples=31 per case; WIC 96DPI grayscale; post-report draw only");
+    }
 }
