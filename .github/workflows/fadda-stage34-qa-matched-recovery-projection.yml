@@ -1,0 +1,127 @@
+name: QA-only matched runtime-filter Recovery projection study
+on:
+  push:
+    branches: [dot/fadda-stage34-qa-matched-recovery-projection-20261226]
+permissions:
+  contents: read
+jobs:
+  matched-recovery-projection-study:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify hosted checkout, exact base and test-only additions
+        run: |
+          $base = 'a99736633d3371a71196e83827e2121a3061322f'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '87c2a8eac3e1887e08f8f75e0daaa2d8ee7a7164') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage34 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '02f82ed2adfa647036e31f9b3906dd9e7ff3456c') { throw 'Native source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '2266338be46c315748806ffe1d1a4f242145f909') { throw 'Layout source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '68d0817428a30e0b5dc0ac69315b97c6c6d1d03b') { throw 'State source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'e3e74ebb3c102c30f2d27255123a332041266199') { throw 'Recovery recorded text source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Shared opaque range engine changed' }
+          $expected = @('.github/workflows/fadda-stage34-qa-matched-recovery-projection.yml', 'windows-fadda/crates/fadda-ui/src/state.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected source changes' }
+          $stateStat = (git diff --numstat $base HEAD -- crates/fadda-ui/src/state.rs) -join "`n"
+          if ($stateStat -notmatch '^\d+\s+0\s+.*state\.rs$') { throw 'Expected test-only additions without removing original state source' }
+      - name: Use pinned Stage34 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Run existing exact Recovery consumer guards
+        id: tests
+        continue-on-error: true
+        run: |
+          $tests = @(
+            'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report',
+            'state::tests::recovery_recorded_text_observed_same_id_change_retires_local_binding',
+            'layout::tests::recovery_pending_skips_projection_without_changing_any_scene_or_control',
+            'win_d2d::tests::recovery_preview_roving_group_uses_current_local_hits_and_retires_scope'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { $failed += $name }
+          }
+          if ($failed.Count -gt 0) { throw "Exact UI selectors failed: $($failed -join ', ')" }
+          Write-Output 'MATCHED_RECOVERY_PROJECTION_EXISTING_GUARDS=4'
+      - name: Release matched study of actual owned, fused and split test iterators
+        id: bench
+        continue-on-error: true
+        run: |
+          $name = 'state::tests::qa_undelete_matched_projection_study'
+          Write-Output "NAMED_TEST_BEGIN fadda-ui release $name"
+          $out = & cargo test --locked --release -p fadda-ui --lib $name -- --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $result = $out -join "`n"
+          $metrics = @($out | Where-Object { "$_" -match '^MATCHED_PROJECTION_METRIC ' })
+          $summary = @($out | Where-Object { "$_" -match '^MATCHED_PROJECTION_SUMMARY cases=40 fused_material_regressions=\d+ split_material_regressions=\d+$' })
+          if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored" -or $metrics.Count -ne 40 -or $summary.Count -ne 1) { throw 'Matched projection study incomplete' }
+          $expected = @(
+            'family=prior filter=Images shape=small report_rows=3 projected=3 legacy_clone_attempts=3',
+            'family=prior filter=Images shape=dense report_rows=100000 projected=250 legacy_clone_attempts=250',
+            'family=prior filter=Images shape=sparse report_rows=100000 projected=3 legacy_clone_attempts=3',
+            'family=prior filter=Images shape=none report_rows=100000 projected=0 legacy_clone_attempts=0',
+            'family=prior filter=Images shape=duplicates report_rows=100000 projected=12 legacy_clone_attempts=100000'
+          )
+          foreach ($filter in @('All','Images','Documents','Video','Audio','Archives')) {
+            $expected += @(
+              "family=fresh filter=$filter shape=dense report_rows=25000 projected=250 legacy_clone_attempts=250",
+              "family=fresh filter=$filter shape=late report_rows=25000 projected=3 legacy_clone_attempts=3",
+              "family=fresh filter=$filter shape=none-drive report_rows=25000 projected=0 legacy_clone_attempts=0",
+              "family=fresh filter=$filter shape=none-unavailable report_rows=25000 projected=0 legacy_clone_attempts=0",
+              "family=fresh filter=$filter shape=mixed-duplicates report_rows=25000 projected=12 legacy_clone_attempts=12500"
+            )
+            if ($filter -ne 'All') {
+              $expected += "family=fresh filter=$filter shape=none-category report_rows=25000 projected=0 legacy_clone_attempts=0"
+            }
+          }
+          foreach ($prefix in $expected) {
+            $match = @($metrics | Where-Object { "$_" -match "$prefix warmups=12 triplets=66 owned_median_ns=\d+ fused_median_ns=\d+ split_median_ns=\d+ fused_wins=\d+ fused_losses=\d+ split_wins=\d+ split_losses=\d+ fused_material_regression=(true|false) split_material_regression=(true|false)" })
+            if ($match.Count -ne 1) { throw "Missing exact study measurement for $prefix" }
+          }
+          Write-Output 'MATCHED_RECOVERY_PROJECTION_CASES=40'
+          # Reporting only, not adoption: every material regression flag stays visible.
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success' -or '${{ steps.bench.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
