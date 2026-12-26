@@ -1,0 +1,110 @@
+{
+  "status": "Held prospective versioned pure compatibility v3; not a fresh semantic holdout. Exact prior literals and historical results immutable.",
+  "stage39": "117e7391218e3e7095a4881cf8640dc17625c275",
+  "correctedCandidate": "53c5cefd440d367b4411f38d4ab61e6f8ed1aef6",
+  "proofBlob": "bb87064bd9e513ec97edf1ee5a71d8c9f6f6214f",
+  "fresh": {
+    "manifest": "afdcf66340fabfd5c8d21e6c6157e84eb5949ccc",
+    "fixture": "853dee65521a1881ecd641ffdd58d9afd69346b2",
+    "baselineRun": 52021996107,
+    "correctedSemanticRun": 52022662139,
+    "formatterOnlyRun": 52023004558
+  },
+  "prior": {
+    "legacyBlob": "a0f92df0a571b9ad4251bad4148694ed866c3e42",
+    "epicBlob": "70433df4436261830fb17baad6a0d794735f214b",
+    "historicLegacyRun": 52020639995,
+    "historicLegacyFmtRun": 52021032428,
+    "stage39Run": 52021357026
+  },
+  "versionedFiles": [
+    {
+      "path": "windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v3.rs",
+      "blob": "dcd1edce71ba72f9f47cf39101e5c74e71de6877",
+      "selectors": [
+        "v3_legacy_control_rows_keep_exact_unrelated_outcomes",
+        "v3_legacy_browser_rule_control_only_withholds_chrome",
+        "v3_prior_calibration_keeps_frozen_truth_and_pip_metadata_delta"
+      ]
+    },
+    {
+      "path": "windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v3.rs",
+      "blob": "d14aabe9e444bb58f9e08fa8380b99865021718e",
+      "selectors": [
+        "v3_epic_legacy_signatures_only_restricted_deltas"
+      ]
+    }
+  ],
+  "directControls": {
+    "fixedRows": 95,
+    "priorIntentional": 15,
+    "extraPipMetadataDeltas": 7,
+    "expectedChanged": 22,
+    "expectedUnchanged": 73,
+    "groupsWithOneNewPipDelta": [
+      "cargo_cache",
+      "cloud_storage",
+      "firefox",
+      "gpucache",
+      "grshader",
+      "http_cache_data",
+      "rdp_bitmap"
+    ],
+    "meaning": "Prior canonical pip Review tier remains Review; return rule None. All nine original arrays/metadata and old ID-derived AI unchanged. Three GPU overlaps and browser four unchanged."
+  },
+  "calibration": {
+    "fixedRows": 37,
+    "tierMatrix": [
+      [
+        0,
+        0,
+        0,
+        15
+      ],
+      [
+        1,
+        4,
+        0,
+        3
+      ],
+      [
+        0,
+        4,
+        3,
+        7
+      ]
+    ],
+    "delta": "disposable-pip-cache explicitly Review,None; existing Chrome Unknown assertion and prior truth/inputs unchanged."
+  },
+  "epic": {
+    "fixedRows": 288,
+    "priorHistoricalRawUnchanged": true,
+    "priorIntentional": 18,
+    "extraD06DeltaVariants": 6,
+    "expectedChanged": 24,
+    "expectedUnchanged": 264,
+    "safeByGroup": [
+      0,
+      0,
+      0,
+      6
+    ],
+    "oldD06Rows": [
+      "EPIC_FRESH_ROW D06 D Neutral Some(\"pip_cache\") Review Some(\"pip_cache\")",
+      "EPIC_FRESH_ROW D06 D KnownCache Some(\"pip_cache\") Review Some(\"pip_cache\")",
+      "EPIC_FRESH_ROW D06 D StrongCache Some(\"pip_cache\") Review Some(\"pip_cache\")",
+      "EPIC_FRESH_ROW D06 D AiVeto Some(\"pip_cache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D06 D NetVeto Some(\"pip_cache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D06 D AbstainedKnownCache Some(\"pip_cache\") Review Some(\"pip_cache\")"
+    ],
+    "expectedD06Rows": [
+      "EPIC_FRESH_ROW D06 D Neutral None Review None",
+      "EPIC_FRESH_ROW D06 D KnownCache None Review None",
+      "EPIC_FRESH_ROW D06 D StrongCache None Review None",
+      "EPIC_FRESH_ROW D06 D AiVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D06 D NetVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D06 D AbstainedKnownCache None Review None"
+    ]
+  },
+  "exclusion": "No historical fixture modified. No new Safe, evaluator, Guard probe, token, source acquisition, actual AI/model, device or cleanup. Full legacy default suite not claimed; current regression is pure prospective compatibility, not independent semantic evidence."
+}
