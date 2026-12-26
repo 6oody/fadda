@@ -13911,7 +13911,10 @@ mod tests {
             );
         }
         assert!(!has_text(&one_empty_file, EMPTY));
-        assert!(!has_text(&one_empty_file, ARCHIVE_RESTORE_LATER_MEMBER_NOTE));
+        assert!(!has_text(
+            &one_empty_file,
+            ARCHIVE_RESTORE_LATER_MEMBER_NOTE
+        ));
         assert!(one_empty_file.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, color, .. }
                 if text == "اتحفظ 1 ملف." && *color == palette.success_fg

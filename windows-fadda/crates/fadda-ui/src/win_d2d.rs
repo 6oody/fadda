@@ -12828,7 +12828,9 @@ mod tests {
         for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
             state.apply_event_with_archive_prefix(
                 WorkerEvent::BackupRestoreFailed {
-                    error: ArchiveRestoreError::DestinationOccupied("synthetic occupied leaf".into()),
+                    error: ArchiveRestoreError::DestinationOccupied(
+                        "synthetic occupied leaf".into(),
+                    ),
                     backups: vec![],
                 },
                 Some(ArchiveRestoreWritePrefix {
