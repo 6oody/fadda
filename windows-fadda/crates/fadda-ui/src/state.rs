@@ -31,8 +31,8 @@ use fadda_mover::{
     ArchiveRestorePreLeafStopPhase, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
     ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary,
     BackupHeaderLabelObservation, BackupListObservation, BackupListReport, BackupOutcome,
-    DetectedApp, DiscoveredProductKey,
-    LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
+    DetectedApp, DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry,
+    PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -1191,8 +1191,9 @@ where
                     None
                 }
                 WorkerCmd::LoadTransferHub => {
-                    let (backups, observation, labels) =
-                        backend.list_backups_observed().into_parts_with_label_observation();
+                    let (backups, observation, labels) = backend
+                        .list_backups_observed()
+                        .into_parts_with_label_observation();
                     archive_list_observation = Some(observation);
                     archive_label_observation = labels;
                     let keys = backend.discover_product_keys();
@@ -1207,8 +1208,9 @@ where
                 }
                 WorkerCmd::CreatePersonalBackup(target_drive) => {
                     let result = backend.create_personal_backup(&target_drive);
-                    let (backups, observation, labels) =
-                        backend.list_backups_observed().into_parts_with_label_observation();
+                    let (backups, observation, labels) = backend
+                        .list_backups_observed()
+                        .into_parts_with_label_observation();
                     archive_list_observation = Some(observation);
                     archive_label_observation = labels;
                     Some(WorkerEvent::BackupDone { result, backups })
@@ -1224,8 +1226,9 @@ where
                             .restore_backup_reported(&archive_path, &target_drive)
                             .map_err(ArchiveRestoreWriteFailure::from)
                     };
-                    let (backups, observation, labels) =
-                        backend.list_backups_observed().into_parts_with_label_observation();
+                    let (backups, observation, labels) = backend
+                        .list_backups_observed()
+                        .into_parts_with_label_observation();
                     archive_list_observation = Some(observation);
                     archive_label_observation = labels;
                     Some(match result {
@@ -4564,7 +4567,10 @@ mod tests {
             Some(observation.clone()),
             Some((1, 1)),
         );
-        assert_eq!(state.displayed_archive_label_warning().as_deref(), Some(expected));
+        assert_eq!(
+            state.displayed_archive_label_warning().as_deref(),
+            Some(expected)
+        );
 
         state.transfer_busy = true;
         assert!(state.displayed_archive_label_warning().is_none());
@@ -4575,7 +4581,10 @@ mod tests {
         state.archive_list_request = ArchiveListRequest::Pending;
         assert!(state.displayed_archive_label_warning().is_none());
         state.archive_list_request = ArchiveListRequest::Idle;
-        assert_eq!(state.displayed_archive_label_warning().as_deref(), Some(expected));
+        assert_eq!(
+            state.displayed_archive_label_warning().as_deref(),
+            Some(expected)
+        );
         state.backups.push(row.clone());
         assert!(state.displayed_archive_label_warning().is_none());
 
@@ -4627,7 +4636,10 @@ mod tests {
             Some(observation),
             Some((1, 1)),
         );
-        assert_eq!(state.displayed_archive_label_warning().as_deref(), Some(expected));
+        assert_eq!(
+            state.displayed_archive_label_warning().as_deref(),
+            Some(expected)
+        );
         state.apply_event(reply());
         assert!(state.displayed_archive_label_warning().is_none());
     }
