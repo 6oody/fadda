@@ -19,8 +19,8 @@ use crate::profile_advisory::{
 use crate::startup_placement::{fit_startup_window, StartupWorkArea};
 use crate::state::{
     spawn_desktop_worker, ActiveTab, AppState, ArchivePathCommand, ArchivePathRow, CleanerSubTab,
-    DesktopGuiBackend, DesktopWorkerMessage, StatusBanner, StatusTone, ThemeMode, UndeleteActivity,
-    WorkerCmd, WorkerEvent,
+    DesktopGuiBackend, DesktopWorkerMessage, RecoveryTextAction, RecoveryTextCommand, StatusBanner,
+    StatusTone, ThemeMode, UndeleteActivity, WorkerCmd, WorkerEvent,
 };
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
@@ -1179,6 +1179,7 @@ impl WindowHost {
     // A synthetic test can exercise the exact scene preparation without
     // opening a window or calling BeginDraw/EndDraw.
     fn prepare_paint_scene(&mut self) -> Scene {
+        self.retire_stale_recovery_text_focus();
         let mut scene = build_scene(
             &self.state,
             self.width_dip,
@@ -1471,6 +1472,7 @@ impl WindowHost {
             // A same-ID replacement report may contain different evidence.
             self.smart_evidence_focus = None;
             self.retire_stale_archive_reader_focus();
+            self.retire_stale_recovery_text_focus();
             self.retire_pointer_scene();
             self.sync_busy_timer();
             self.invalidate();
@@ -1484,6 +1486,17 @@ impl WindowHost {
     }
 
     fn handle_action(&mut self, action: UiAction) {
+        if let UiAction::RecoveryRecordedText(reader_action) = &action {
+            let retired = self.retire_stale_recovery_text_focus();
+            if !self.state.can_recovery_text_action(reader_action)
+                || !self.cleaner_keyboard_scene().hits.iter().any(|hit| hit.action == action)
+            {
+                if retired {
+                    self.invalidate();
+                }
+                return;
+            }
+        }
         self.smart_evidence_focus = None;
         self.retire_pointer_scene();
         match action {
@@ -2064,6 +2077,7 @@ impl WindowHost {
             }
             UiAction::SetUndeleteFilter(f) => self.state.set_undelete_filter(f),
             UiAction::ToggleUndeletePreview(id) => self.toggle_recovery_preview(id),
+            UiAction::RecoveryRecordedText(action) => self.handle_recovery_recorded_text(action),
             UiAction::RefreshDiskHealth => {
                 if !self.state.undelete_busy() {
                     self.queue_undelete(UndeleteActivity::DiskHealth, WorkerCmd::RefreshDiskHealth);
@@ -2158,6 +2172,7 @@ impl WindowHost {
         }
         // Modal actions can pump paint messages before returning their result.
         self.retire_stale_archive_reader_focus();
+        self.retire_stale_recovery_text_focus();
         self.retire_pointer_scene();
         self.sync_busy_timer();
         self.invalidate();
@@ -2173,6 +2188,60 @@ impl WindowHost {
                 self.keyboard_focus = None;
             }
         }
+    }
+
+    fn retire_stale_recovery_text_focus(&mut self) -> bool {
+        let retired = self.state.retire_stale_recovery_text();
+        let stale_focus = matches!(
+            self.keyboard_focus.as_ref(),
+            Some(UiAction::RecoveryRecordedText(action)) if !self.state.can_recovery_text_action(action)
+        );
+        if stale_focus {
+            self.keyboard_focus = None;
+        }
+        if retired || stale_focus {
+            self.retire_pointer_scene();
+        }
+        retired || stale_focus
+    }
+
+    fn handle_recovery_recorded_text(&mut self, action: RecoveryTextAction) {
+        let keyboard_origin = matches!(
+            self.keyboard_focus.as_ref(),
+            Some(UiAction::RecoveryRecordedText(focus)) if self.state.can_recovery_text_action(focus)
+        );
+        if !self.state.apply_recovery_text_action(&action) {
+            return;
+        }
+        let scene = self.cleaner_keyboard_scene();
+        if let Some(scroll) = scene.reveal_recovery_preview_card() {
+            self.state.set_current_scroll(scroll);
+        }
+        if keyboard_origin {
+            let scene = self.cleaner_keyboard_scene();
+            let preferred = match action.command {
+                RecoveryTextCommand::Open => RecoveryTextCommand::Back,
+                RecoveryTextCommand::Back => RecoveryTextCommand::Open,
+                other => other,
+            };
+            let target = self.state.recovery_text_action(preferred)
+                .or_else(|| self.state.recovery_text_action(RecoveryTextCommand::Back))
+                .map(UiAction::RecoveryRecordedText);
+            if let Some(target) = target.filter(|target| scene.keyboard_target(target).is_some()) {
+                self.focus_cleaner_target(&scene, &target);
+            } else {
+                self.keyboard_focus = None;
+            }
+        }
+    }
+
+    fn recovery_text_escape_action(&self) -> Option<RecoveryTextAction> {
+        let Some(UiAction::RecoveryRecordedText(focus)) = self.keyboard_focus.as_ref() else {
+            return None;
+        };
+        self.state.can_recovery_text_action(focus)
+            .then(|| self.state.recovery_text_action(RecoveryTextCommand::Back))
+            .flatten()
     }
 
     fn handle_archive_path_reader(
@@ -2775,6 +2844,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             } else if vk == VK_ESCAPE.0 {
+                if let Some(back) = host.recovery_text_escape_action() {
+                    host.handle_action(UiAction::RecoveryRecordedText(back));
+                    return LRESULT(0);
+                }
                 if host.state.tab == ActiveTab::Overview {
                     if host.state.profile_advisory.busy() {
                         host.handle_action(UiAction::CancelProfileAdvisory);
@@ -8225,6 +8298,155 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn compact_recorded_text_pages_fit_actual_preview_body_in_directwrite() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use RecoveryTextCommand::*;
+        const NAME: &str = "recorded-reader-fixture.txt";
+
+        let samples = [
+            format!("{}TAIL", "W".repeat(80)),
+            format!("{}TAIL", "界".repeat(80)),
+            format!("{}TAIL", "🙂".repeat(40)),
+            format!("relative\\{}ع\u{0651}TAIL", "x".repeat(79)),
+            format!("ع{}\u{061c}\u{200e}\0TAIL", "\u{064e}".repeat(100)),
+        ];
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].name = NAME.into();
+        let id = report.files[0].id.clone();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                for raw in &samples {
+                    state.clear_undelete_preview();
+                    state.set_current_scroll(0.0);
+                    state.undelete_report.as_mut().unwrap().files[0].original_path =
+                        Some(raw.clone());
+                    assert!(state.toggle_undelete_preview(id.clone()));
+                    let open = state.recovery_text_action(Open).unwrap();
+                    assert!(state.apply_recovery_text_action(&open));
+                    let initial = build_scene(&state, w, h, None, None);
+                    state.set_current_scroll(initial.reveal_recovery_preview_card().unwrap());
+                    loop {
+                        let expected = state
+                            .visible_undelete_entries()
+                            .find(|entry| entry.id == id)
+                            .and_then(|entry| state.recovery_recorded_text_for_entry(entry))
+                            .unwrap()
+                            .displayed_page()
+                            .unwrap()
+                            .2;
+                        let mut scene = build_scene(&state, w, h, None, None);
+                        let title = scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == "المسار المسجّل" => Some(*rect),
+                            _ => None,
+                        }).unwrap();
+                        let name = scene.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. }
+                                if text == NAME && rect.y >= title.bottom() && rect.y <= title.bottom() + 32.0 => Some(*rect),
+                            _ => None,
+                        }).unwrap();
+                        let body = Rect::new(name.x, name.y + 79.0, name.w, 97.0);
+                        // Measure only the actual body run, not a sidebar/row collision.
+                        scene.cmds.retain(|cmd| matches!(cmd,
+                            DrawCmd::Text { text, rect, rtl: false, wrap: true, .. }
+                                if text == &expected && (rect.x - body.x).abs() < 0.01
+                                    && (rect.y - body.y).abs() < 0.01 && (rect.w - body.w).abs() < 0.01
+                                    && (rect.h - body.h).abs() < 0.01
+                        ));
+                        assert_eq!(scene.cmds.len(), 1);
+                        assert_ordered_text_fits(
+                            &scene,
+                            "Recovery recorded text bounded page body",
+                            &[(&expected, false)],
+                            true,
+                        );
+                        let Some(next) = state.recovery_text_action(Next) else {
+                            break;
+                        };
+                        assert!(state.apply_recovery_text_action(&next));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_recorded_reader_local_keyboard_exit_preserves_original_preview_return() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+        use RecoveryTextCommand::*;
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        report.files = (0..40)
+            .map(|i| {
+                let mut row = seed.clone();
+                row.id = format!("reader-{i}");
+                row.name = "same-name.txt".into();
+                row.original_path = Some(format!("relative\\{}TAIL-{i}", "x".repeat(260)));
+                row
+            })
+            .collect();
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert("reader-1".into());
+        let selected = state.selected_undelete_ids.clone();
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        let (_window, ptr) = attach_synthetic_focus_window(&mut host);
+        for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+            host.width_dip = w;
+            host.height_dip = h;
+            let id = "reader-35";
+            let initial = host.cleaner_keyboard_scene();
+            host.state.set_current_scroll(initial.restore_recovery_preview_row(id, 120.0).unwrap());
+            let preview = UiAction::ToggleUndeletePreview(id.into());
+            let original = host.cleaner_keyboard_scene().hits.iter()
+                .find(|hit| hit.action == preview).unwrap().rect;
+            host.handle_action(preview.clone());
+            let anchor = host.state.undelete_preview_return.clone();
+            let open = UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
+            let scene = host.cleaner_keyboard_scene();
+            host.focus_cleaner_target(&scene, &open);
+            host.activate_cleaner_keyboard_focus(false);
+            assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back));
+            let next = UiAction::RecoveryRecordedText(host.state.recovery_text_action(Next).unwrap());
+            let scene = host.cleaner_keyboard_scene();
+            host.focus_cleaner_target(&scene, &next);
+            host.activate_cleaner_keyboard_focus(false);
+            assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Next));
+            let focus = host.keyboard_focus.clone();
+            host.handle_action(next); // same page action can no longer activate
+            assert_eq!(host.keyboard_focus, focus);
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            assert_eq!(host.state.selected_undelete_ids, selected);
+            unsafe {
+                wnd_proc((*ptr).hwnd, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0));
+            }
+            assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Open));
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            host.handle_action(preview.clone());
+            let returned = host.cleaner_keyboard_scene().hits.iter()
+                .find(|hit| hit.action == preview).unwrap().rect;
+            assert!((returned.y - original.y).abs() < 0.5);
+            assert!(host.state.undelete_preview_id.is_none());
+            assert!(host.keyboard_focus.is_none());
+            assert_eq!(host.state.selected_undelete_ids, selected);
+        }
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]
