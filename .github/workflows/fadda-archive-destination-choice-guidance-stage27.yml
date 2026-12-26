@@ -21,7 +21,7 @@ jobs:
       - name: Verify exact snapshot and narrow source delta
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'cfd4a74e97cf4a89b208520429ff90f46fe677df') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8926913794b82d736c0b6dbaf5c723f9c58d8c58') { throw 'Unexpected snapshot' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '44c2d9f07e33d635c9146a07fc78fd4807111b85') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/backup.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected source blob windows-fadda/Cargo.lock' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'Unexpected source blob windows-fadda/crates/fadda-cli/src/main.rs' }
@@ -29,7 +29,7 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'c9fe3d0e5f040af65c8e02ecdb85cf99a8b5dbc3') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '36159fe8090d9f2c7d953c0a97c919ae8c64e054') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/layout.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '310cd823e1190873a5940ce5b81aca6b088295be') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/state.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'eb8faec083158ad812bf3a86550e8795735ae09f') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'a0934bafb2b94960594d13ecd13eb9d8ebd2bc60') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
           $actual = @(git diff --name-only dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7 HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-archive-destination-choice-guidance-stage27.yml', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
           if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed path set' }
