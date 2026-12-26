@@ -6909,7 +6909,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += bar.h + 12.0;
 
             let count = state.offline_profiles.len();
-            let row_h = 62.0;
+            let compact = w < 500.0;
+            let row_h = if compact { 116.0 } else { 62.0 };
             let preview_h = 54.0;
             let previews: Vec<_> = state
                 .offline_profiles
@@ -6973,7 +6974,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                             format_bytes_human(entry.size_bytes),
                             entry.file_count
                         ),
-                        Rect::new(card.x + 140.0, ry, 140.0, row_h),
+                        Rect::new(
+                            card.x + 140.0,
+                            ry,
+                            140.0,
+                            if compact { 54.0 } else { row_h },
+                        ),
                         12.0,
                         TextWeight::SemiBold,
                         p.ink,
@@ -6982,11 +6988,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         VAlign::Center,
                         false,
                     );
-                    let nx = card.x + 288.0;
-                    let nw = (card.right() - 16.0 - nx).max(100.0);
+                    let (name_rect, source_rect) = if compact {
+                        (
+                            Rect::new(card.x + 14.0, ry + 56.0, card.w - 28.0, 22.0),
+                            Rect::new(card.x + 14.0, ry + 80.0, card.w - 28.0, 32.0),
+                        )
+                    } else {
+                        let nx = card.x + 288.0;
+                        let nw = (card.right() - 16.0 - nx).max(100.0);
+                        (
+                            Rect::new(nx, ry + 10.0, nw, 22.0),
+                            Rect::new(nx, ry + 34.0, nw, 18.0),
+                        )
+                    };
                     b.text(
                         &entry.folder_label_ar,
-                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        name_rect,
                         13.0,
                         TextWeight::SemiBold,
                         p.ink,
@@ -6997,14 +7014,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     );
                     b.text(
                         entry.source_path.to_string_lossy().as_ref(),
-                        Rect::new(nx, ry + 34.0, nw, 18.0),
+                        source_rect,
                         11.0,
                         TextWeight::Regular,
                         p.muted,
                         false,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        false,
+                        if compact {
+                            TextAlign::Left
+                        } else {
+                            TextAlign::Right
+                        },
+                        if compact {
+                            VAlign::Top
+                        } else {
+                            VAlign::Center
+                        },
+                        compact,
                     );
                     if let Some(target) = &previews[i] {
                         b.text(
