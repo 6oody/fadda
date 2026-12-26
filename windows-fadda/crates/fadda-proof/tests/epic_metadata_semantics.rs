@@ -337,9 +337,7 @@ fn conceptual_review(observation: Observation) -> Concept {
     if drive.len() != 2 || !drive[0].is_ascii_lowercase() || drive[1] != b':' {
         return Concept::NoOwnerSpecificObservation;
     }
-    if components.next() != Some("users")
-        || !components.next().is_some_and(|s| !s.is_empty())
-    {
+    if components.next() != Some("users") || !components.next().is_some_and(|s| !s.is_empty()) {
         return Concept::NoOwnerSpecificObservation;
     }
     for expected in ["appdata", "local", "epicgameslauncher", "saved"] {
