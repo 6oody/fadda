@@ -619,6 +619,7 @@ fn evaluate(after: bool) {
 }
 
 #[test]
+#[ignore = "pre-change baseline only; executed on pinned prior branch"]
 fn epic_fresh_before_exact_baseline() {
     evaluate(false);
 }
