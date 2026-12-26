@@ -8247,7 +8247,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     // Category filter bar. The current selection is scoped to the same
     // capped projection as the rows and save controls, never the report total.
     if scoped_report.is_some() {
-        let scope_h = if report_disclosures_current { 40.0 } else { 20.0 };
+        let scope_h = if report_disclosures_current {
+            40.0
+        } else {
+            20.0
+        };
         let fbar = Rect::new(x, y, w, 44.0 + scope_h);
         b.card(fbar);
         if report_disclosures_current {
@@ -8286,7 +8290,12 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             "تغيير التصنيف يلغي التحديد والمعاينة.",
             Rect::new(
                 fbar.x + 12.0,
-                fbar.y + if report_disclosures_current { 23.0 } else { 3.0 },
+                fbar.y
+                    + if report_disclosures_current {
+                        23.0
+                    } else {
+                        3.0
+                    },
                 fbar.w - 24.0,
                 18.0,
             ),
@@ -17670,11 +17679,13 @@ mod tests {
         const WARNING: &str = "تغيير التصنيف يلغي التحديد والمعاينة.";
         let rect_for = |scene: &Scene, expected: &str, expected_rtl: bool| {
             scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, rtl, wrap: false, .. }
-                    if text == expected && *rtl == expected_rtl =>
-                {
-                    Some(*rect)
-                }
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl,
+                    wrap: false,
+                    ..
+                } if text == expected && *rtl == expected_rtl => Some(*rect),
                 _ => None,
             })
         };
@@ -17695,7 +17706,10 @@ mod tests {
                 return;
             }
             assert_eq!(
-                filters.iter().map(|(filter, _)| *filter).collect::<Vec<_>>(),
+                filters
+                    .iter()
+                    .map(|(filter, _)| *filter)
+                    .collect::<Vec<_>>(),
                 UndeleteCategoryFilter::ALL
             );
             let warning = rect_for(&scene, WARNING, true).unwrap();
@@ -17718,12 +17732,13 @@ mod tests {
                     .is_none());
             }
             for rect in evidence {
-                assert!(scene.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
-                assert!(
-                    scene
-                        .hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
-                        .is_none()
-                );
+                assert!(scene
+                    .hits
+                    .iter()
+                    .all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(scene
+                    .hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+                    .is_none());
             }
         };
 
@@ -17739,7 +17754,7 @@ mod tests {
             let mut entry = seed.clone();
             entry.id = format!("selection-scope-{i:03}");
             entry.source_drive = "C".into();
-            entry.category = if i % 2 == 0 { "Images" } else { "Documents" }.into();
+            entry.category = if i.is_multiple_of(2) { "Images" } else { "Documents" }.into();
             entry.recoverability = Recoverability::Recoverable;
             entry
         };
@@ -17755,9 +17770,14 @@ mod tests {
         state.selected_undelete_ids.clear();
         state.toggle_visible_undelete_entries();
         // An out-of-projection checked identifier is not part of the ratio.
-        state.selected_undelete_ids.insert("synthetic-hidden-check".into());
+        state
+            .selected_undelete_ids
+            .insert("synthetic-hidden-check".into());
         let selected = state.selected_undelete_ids.clone();
-        assert_eq!(state.undelete_entries_to_recover().len(), UNDELETE_VISIBLE_CAP);
+        assert_eq!(
+            state.undelete_entries_to_recover().len(),
+            UNDELETE_VISIBLE_CAP
+        );
         let id = "selection-scope-000";
         assert!(state.toggle_undelete_preview(id.into()));
         check(&state, Some("250/250"), true);
@@ -17790,7 +17810,9 @@ mod tests {
 
         // Inert activities and typed receipt only; no worker, scan or save.
         state.note_undelete_enqueue(
-            UndeleteActivity::Save { destination: PathBuf::from(r"G:\Synthetic") },
+            UndeleteActivity::Save {
+                destination: PathBuf::from(r"G:\Synthetic"),
+            },
             true,
         );
         check(&state, None, true);
@@ -17806,13 +17828,17 @@ mod tests {
         check(&state, Some("1/126"), true);
 
         state.note_undelete_enqueue(
-            UndeleteActivity::Scan { source_drive: "C".into() },
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
             false,
         );
         assert!(state.visible_recovery_save_details().is_none());
         check(&state, None, true);
         state.note_undelete_enqueue(
-            UndeleteActivity::Scan { source_drive: "C".into() },
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
             true,
         );
         check(&state, None, true);
