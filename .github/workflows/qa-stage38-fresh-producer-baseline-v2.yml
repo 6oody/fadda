@@ -1,0 +1,58 @@
+name: Fresh frozen synthetic producer holdout v2 (baseline, classifier QA only)
+on:
+  push:
+    branches: [qa/stage38-fresh-producer-baseline-v2-20261226]
+permissions:
+  contents: read
+jobs:
+  isolated-pure-classifier:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact frozen source and identical fresh manifest
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '7e592b023f2d848eafd335060ae2ebb4788f77af' -or (git rev-parse HEAD^^).Trim() -cne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected frozen ancestry' }
+          $expectedFrozen = @('docs/wayfinder/holdouts/producer-cleanup-fresh-v2.json', 'windows-fadda/crates/fadda-proof/tests/producer_cleanup_fresh_holdout.rs')
+          $actualFrozen = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expectedFrozen -DifferenceObject $actualFrozen)) { throw 'Freeze changed unexpected paths' }
+          $actual = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 1 -or $actual[0] -cne '.github/workflows/qa-stage38-fresh-producer-baseline-v2.yml') { throw 'Execution must not alter frozen source or labels' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf') { throw 'Frozen source mismatch: windows-fadda/crates/fadda-proof/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Frozen source mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/lib.rs').Trim() -cne 'f54a0c1ff77b4dd361c660779d03516068b9e4f8') { throw 'Frozen source mismatch: windows-fadda/crates/fadda-core/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-guard/src/lib.rs').Trim() -cne 'd1c4f72275b66d98fd2547eec5c0585efc06eeb7') { throw 'Frozen source mismatch: windows-fadda/crates/fadda-guard/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Frozen source mismatch: windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/Cargo.toml').Trim() -cne '2c0587910f0af4256b458f6d7952c43a655d71c4') { throw 'Frozen source mismatch: windows-fadda/crates/fadda-proof/Cargo.toml' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/producer_cleanup_fresh_holdout.rs').Trim() -cne 'c625d7f6f339383b9616e6206851c7b35adc9862') { throw 'Frozen source mismatch: windows-fadda/crates/fadda-proof/tests/producer_cleanup_fresh_holdout.rs' }
+          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/producer-cleanup-fresh-v2.json').Trim() -cne '78c4dc881b14d376658a0a497c47bc99d80af707') { throw 'Frozen source mismatch: docs/wayfinder/holdouts/producer-cleanup-fresh-v2.json' }
+          Write-Output 'FRESH_FROZEN_BASE=ced0e0e2a95f8541491c8e72bc3e4910e3c37208; FROZEN_PARENT=7e592b023f2d848eafd335060ae2ebb4788f77af; MANIFEST=78c4dc881b14d376658a0a497c47bc99d80af707; TEST=c625d7f6f339383b9616e6206851c7b35adc9862; RUN_KIND=baseline'
+      - name: Pinned native Rust compiler
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Exactly one frozen pure fresh observation; keep both cohort receipts
+        run: |
+          $out = & cargo test --locked -p fadda-proof --test producer_cleanup_fresh_holdout --target x86_64-pc-windows-msvc fresh_producer_semantic_holdout_exact -- --exact --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $n = @($out | Where-Object { "$_" -match 'FRESH_PRODUCER_ROW cohort=narrow id=' })
+          $b = @($out | Where-Object { "$_" -match 'FRESH_PRODUCER_ROW cohort=broader id=' })
+          $ns = @($out | Where-Object { "$_" -match 'FRESH_PRODUCER_NARROW seen=108' })
+          $bs = @($out | Where-Object { "$_" -match 'FRESH_PRODUCER_BROADER seen=88' })
+          if ($n.Count -ne 108 -or $b.Count -ne 88 -or $ns.Count -ne 1 -or $bs.Count -ne 1) { throw 'Incomplete observation; no acceptance fact from partial output' }
+          Write-Output "FRESH_OBSERVATION_COMPLETE narrow=$($n.Count) broader=$($b.Count) summaries=2 test_exit=$code; CLASSIFIER_ONLY=true; MINT=not_attempted; ACTION=not_attempted; ACQUISITION=not_attempted"
+          if ($code -ne 0 -or "$($ns[0])" -notmatch 'gate=true' -or "$($bs[0])" -notmatch 'gate=true') { throw 'Frozen fresh gate rejected; both cohorts preserved, no relabel or promotion' }
+          if (($out -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Exact test result missing' }
