@@ -1,0 +1,56 @@
+name: Frozen pip semantic v3 baseline (pure classifier QA)
+on:
+  push:
+    branches: [qa/stage39-pip-fresh-baseline-v3-20261226]
+permissions:
+  contents: read
+jobs:
+  isolated-frozen-pip-baseline:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact Stage39 and unchanged frozen inputs
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '7bd896bb91c194ab3139557ea6c530ebc2db27dc' -or (git rev-parse HEAD^^).Trim() -cne '117e7391218e3e7095a4881cf8640dc17625c275') { throw 'Unexpected frozen ancestry' }
+          $expectedFrozen = @('docs/wayfinder/holdouts/pip-path-only-fresh-v3.json', 'windows-fadda/crates/fadda-proof/tests/pip_path_only_fresh_v3.rs')
+          $actualFrozen = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expectedFrozen -DifferenceObject $actualFrozen)) { throw 'Freeze changed unexpected paths' }
+          $actual = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $actual.Count -ne 1 -or $actual[0] -cne '.github/workflows/qa-stage39-pip-fresh-baseline-v3.yml') { throw 'Observation cannot change source or frozen labels' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'a51ee2602ad132216e8f384529474bb623336951') { throw 'Unexpected Stage39 proof source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Unexpected core types' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/lib.rs').Trim() -cne 'f54a0c1ff77b4dd361c660779d03516068b9e4f8') { throw 'Unexpected core source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-guard/src/lib.rs').Trim() -cne 'd1c4f72275b66d98fd2547eec5c0585efc06eeb7') { throw 'Unexpected pure guard source' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected lockfile' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/Cargo.toml').Trim() -cne '2c0587910f0af4256b458f6d7952c43a655d71c4') { throw 'Unexpected proof manifest' }
+          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/pip-path-only-fresh-v3.json').Trim() -cne 'afdcf66340fabfd5c8d21e6c6157e84eb5949ccc') { throw 'Frozen labels mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/pip_path_only_fresh_v3.rs').Trim() -cne '853dee65521a1881ecd641ffdd58d9afd69346b2') { throw 'Frozen fixture mismatch' }
+          Write-Output 'PIP_FROZEN_BASE=117e7391218e3e7095a4881cf8640dc17625c275; FROZEN_PARENT=7bd896bb91c194ab3139557ea6c530ebc2db27dc; MANIFEST=afdcf66340fabfd5c8d21e6c6157e84eb5949ccc; FIXTURE=853dee65521a1881ecd641ffdd58d9afd69346b2; RUN_KIND=baseline'
+      - name: Official pinned native Rust compiler
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Exactly one pure semantic baseline; preserve full receipt
+        run: |
+          $out = & cargo test --locked -p fadda-proof --test pip_path_only_fresh_v3 --target x86_64-pc-windows-msvc frozen_pip_semantic_holdout_exact -- --exact --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $rows = @($out | Where-Object { "$_" -match 'PIP_FRESH_ROW id=' })
+          $gate = @($out | Where-Object { "$_" -match 'PIP_FRESH_GATE seen=36' })
+          if ($rows.Count -ne 36 -or $gate.Count -ne 1) { throw 'Incomplete observation; no acceptance fact from partial output' }
+          Write-Output "PIP_OBSERVATION_COMPLETE rows=$($rows.Count) summary=1 test_exit=$code; CLASSIFIER_ONLY=true; MINT=not_attempted; ACTION=not_attempted; ACQUISITION=not_attempted"
+          if ($code -ne 0 -or "$($gate[0])" -notmatch 'gate=true') { throw 'Frozen gate rejected; preserve full baseline and labels' }
+          if (($out -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Exact test result missing' }
