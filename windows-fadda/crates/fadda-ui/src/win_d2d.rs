@@ -2031,9 +2031,17 @@ impl WindowHost {
             }
             UiAction::RequestMoveApp(idx) => {
                 self.state.pending_move_idx = Some(idx);
+                if let Some(offset) = self
+                    .cleaner_keyboard_scene()
+                    .reveal_appmove_confirmation(idx)
+                {
+                    self.state.set_current_scroll(offset);
+                }
             }
             UiAction::CancelMoveApp => {
-                self.state.pending_move_idx = None;
+                if self.state.pending_move_idx.take().is_some() {
+                    self.clamp_appmove_review_scroll_after_close();
+                }
             }
             UiAction::ConfirmMoveApp(idx) => {
                 if !self.state.apps_busy {
@@ -2576,6 +2584,17 @@ impl WindowHost {
             {
                 self.keyboard_focus = Some(picker);
                 self.state.set_current_scroll(scroll);
+            }
+        }
+    }
+
+    fn clamp_appmove_review_scroll_after_close(&mut self) {
+        if self.state.tab == ActiveTab::AppMove
+            && self.state.app_subtab == crate::state::AppSubTab::Move
+        {
+            let max_scroll = self.cleaner_keyboard_scene().max_scroll;
+            if self.state.current_scroll() > max_scroll {
+                self.state.set_current_scroll(max_scroll);
             }
         }
     }
@@ -3161,6 +3180,7 @@ unsafe extern "system" fn wnd_proc(
                     host.handle_action(UiAction::CancelConfirmClean);
                 }
                 if host.state.pending_move_idx.take().is_some() {
+                    host.clamp_appmove_review_scroll_after_close();
                     host.retire_pointer_scene();
                 }
                 host.invalidate();
@@ -5122,6 +5142,232 @@ mod tests {
         assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
         assert!(host.last_scene.is_some());
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_appmove_review_only_reveals_index_and_clamps_cancel_without_work() {
+        use crate::state::{archive_test_drive, AppSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        const SCOPE: &str = "نقل مجلد البرنامج على نفس الجهاز فقط.";
+        const LIMIT: &str = "تشغيله وتفعيله بعد النقل مش مضمونين.";
+        fn position_review(host: &mut WindowHost, idx: usize, button_top: f32) {
+            assert!(host.state.pending_move_idx.is_none());
+            host.state.set_current_scroll(0.0);
+            let scene = host.cleaner_keyboard_scene();
+            let raw_name = &host.state.apps[idx].name;
+            let name = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, size, .. }
+                        if text == raw_name && *size == 13.5 => Some(*rect),
+                    _ => None,
+                })
+                .expect("actual raw indexed row text");
+            let scroll = (name.y + 5.0 - button_top).clamp(0.0, scene.max_scroll);
+            host.state.set_current_scroll(scroll);
+        }
+
+        fn open_review(host: &mut WindowHost, idx: usize) -> (f32, f32) {
+            let action = UiAction::RequestMoveApp(idx);
+            let (x, y) = stale_pointer_fixture_hit(host, &action);
+            host.pressed = Some(action.clone());
+            let pressed = host.pressed.take();
+            let fresh = host.matching_pointer_release(pressed, x, y).unwrap();
+            assert_eq!(fresh, action);
+            // The existing request action is review-only; never activate Confirm.
+            host.handle_action(fresh);
+            assert_eq!(host.state.pending_move_idx, Some(idx));
+            assert!(host.last_scene.is_none() && host.pressed.is_none());
+            assert_eq!(
+                host.matching_pointer_release(Some(action), x, y),
+                None
+            );
+            (x, y)
+        }
+
+        fn verify_revealed(host: &WindowHost, idx: usize) {
+            let scene = host.cleaner_keyboard_scene();
+            let visible = |rect: Rect| {
+                const EDGE_EPS: f32 = 0.001;
+                let vp = scene.content_viewport;
+                rect.x >= vp.x - EDGE_EPS
+                    && rect.y >= vp.y - EDGE_EPS
+                    && rect.right() <= vp.right() + EDGE_EPS
+                    && rect.bottom() <= vp.bottom() + EDGE_EPS
+            };
+            assert_eq!(
+                scene.reveal_appmove_confirmation(idx),
+                Some(host.state.current_scroll())
+            );
+            assert_eq!(scene.reveal_appmove_confirmation(idx + 1), None);
+            let heading = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. }
+                        if text == "٣. اتأكد من البرنامج والوجهة" => Some(*rect),
+                    _ => None,
+                })
+                .unwrap();
+            let card = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::FillRoundedRect { rect, .. }
+                        if rect.x == heading.x - 14.0
+                            && rect.y == heading.y - 8.0
+                            && rect.w == heading.w + 28.0 => Some(*rect),
+                    _ => None,
+                })
+                .expect("actual inline confirmation card");
+            assert_eq!(card.h, 196.0);
+            assert!(visible(card));
+            assert!(card.y >= 8.0 - 0.001);
+            assert!(card.bottom() <= scene.content_viewport.bottom() - 8.0 + 0.001);
+            for expected in [SCOPE, LIMIT] {
+                let rect = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                        _ => None,
+                    })
+                    .expect("existing confirmation scope");
+                assert!(visible(rect));
+                assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+            }
+            for action in [UiAction::ConfirmMoveApp(idx), UiAction::CancelMoveApp] {
+                let rect = scene
+                    .hits
+                    .iter()
+                    .find(|hit| hit.action == action)
+                    .expect("existing review pointer action")
+                    .rect;
+                assert!(visible(rect));
+                assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), Some(&action));
+                assert!(scene.keyboard_target(&action).is_none());
+            }
+        }
+
+        let _com = init_com();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::AppMove;
+                state.app_subtab = AppSubTab::Move;
+                state.appmove_target_drive = "G".into();
+                state.theme = theme;
+                state.drives = ["C", "G"].into_iter().map(archive_test_drive).collect();
+                let template = state.apps[0].clone();
+                state.apps = (0..40)
+                    .map(|idx| fadda_mover::DetectedApp {
+                        id: format!("synthetic-app-{idx}"),
+                        name: format!("Fixture-{idx}"),
+                        drive_letter: "C".into(),
+                        install_path: PathBuf::from(format!(r"C:\Fixture\Tool{idx}")),
+                        is_moved: false,
+                        ..template.clone()
+                    })
+                    .collect();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                host.width_dip = width;
+                host.height_dip = height;
+                let (window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+                // A last-row pointer near the bottom used to leave the 196-DIP
+                // review mostly offscreen. Opening now reveals its actual card.
+                let late = 39;
+                position_review(&mut host, late, height - 40.0);
+                let old_scroll = host.state.current_scroll();
+                let closed_max = host.cleaner_keyboard_scene().max_scroll;
+                let (_, click_y) = open_review(&mut host, late);
+                assert!(click_y > height - 50.0);
+                assert!(host.state.current_scroll() > old_scroll);
+                assert!(host.state.current_scroll() > closed_max);
+                verify_revealed(&host, late);
+
+                // Cancel is an existing review-only action. The old offset
+                // exceeded the shorter list; clamp as part of closing.
+                let open_scroll = host.state.current_scroll();
+                let (cx, cy) = stale_pointer_fixture_hit(&mut host, &UiAction::CancelMoveApp);
+                let cancel = host
+                    .matching_pointer_release(Some(UiAction::CancelMoveApp), cx, cy)
+                    .unwrap();
+                host.handle_action(cancel);
+                assert!(host.state.pending_move_idx.is_none());
+                assert_eq!(host.state.current_scroll(), open_scroll.min(closed_max));
+                let closed = host.cleaner_keyboard_scene();
+                assert_eq!(closed.max_scroll, closed_max);
+                assert_eq!(closed.reveal_appmove_confirmation(late), None);
+                assert!(closed.hits.iter().any(|hit| hit.action == UiAction::RequestMoveApp(late)));
+                assert_eq!(
+                    host.matching_pointer_release(Some(UiAction::CancelMoveApp), cx, cy),
+                    None
+                );
+
+                // An entirely visible review does not jump the user's scroll.
+                position_review(&mut host, 10, 125.0);
+                let same = host.state.current_scroll();
+                open_review(&mut host, 10);
+                assert_eq!(host.state.current_scroll(), same);
+                verify_revealed(&host, 10);
+
+                // Existing frame invalidation still protects a pressed Confirm
+                // through resize; do not dispatch even a fabricated confirmation.
+                let confirm = UiAction::ConfirmMoveApp(10);
+                let (x, y) = stale_pointer_fixture_hit(&mut host, &confirm);
+                host.pressed = Some(confirm.clone());
+                let resized = if width == 640.0 { (820, 560) } else { (640, 460) };
+                host.on_resize(resized.0, resized.1);
+                assert!(host.last_scene.is_none() && host.pressed.is_none());
+                assert_eq!(host.state.pending_move_idx, Some(10));
+                assert_eq!(host.matching_pointer_release(Some(confirm), x, y), None);
+                let fresh = host.prepare_paint_scene();
+                assert!(host.state.current_scroll() <= fresh.max_scroll);
+                assert!(fresh.reveal_appmove_confirmation(10).is_some());
+                host.handle_action(UiAction::CancelMoveApp);
+
+                // Fresh review after resize uses the current viewport. Escape
+                // also closes and clamps the late-row scroll immediately.
+                let resized_height = host.height_dip;
+                position_review(&mut host, late, resized_height - 40.0);
+                let resized_closed_max = host.cleaner_keyboard_scene().max_scroll;
+                open_review(&mut host, late);
+                verify_revealed(&host, late);
+                assert!(host.state.current_scroll() > resized_closed_max);
+                assert_eq!(
+                    unsafe {
+                        wnd_proc(
+                            window.0,
+                            WM_KEYDOWN,
+                            WPARAM(VK_ESCAPE.0 as usize),
+                            LPARAM(0),
+                        )
+                    }
+                    .0,
+                    0
+                );
+                assert!(host.state.pending_move_idx.is_none());
+                assert_eq!(host.state.current_scroll(), resized_closed_max);
+                assert!(host.last_scene.is_none());
+
+                // The old invalid-index behavior remains non-operating;
+                // without a rendered card the reveal helper returns nothing.
+                let offset = host.state.current_scroll();
+                host.handle_action(UiAction::RequestMoveApp(usize::MAX));
+                assert_eq!(host.state.current_scroll(), offset);
+                let invalid = host.cleaner_keyboard_scene();
+                assert_eq!(invalid.reveal_appmove_confirmation(usize::MAX), None);
+                assert!(!invalid.hits.iter().any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+                host.handle_action(UiAction::CancelMoveApp);
+                assert!(host.state.pending_move_idx.is_none());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
+        }
     }
 
     #[test]
