@@ -2707,13 +2707,27 @@ impl WindowHost {
         true
     }
 
-    // Up/down moves only this local reading position, never checkbox selection.
+    // Up/down and page movement keep this local reading position, never
+    // checkbox selection or preview activation.
     fn step_recovery_preview_focus(&mut self, backward: bool) -> bool {
+        self.move_recovery_preview_focus(backward, false)
+    }
+
+    fn page_recovery_preview_focus(&mut self, backward: bool) -> bool {
+        self.move_recovery_preview_focus(backward, true)
+    }
+
+    fn move_recovery_preview_focus(&mut self, backward: bool, page: bool) -> bool {
         let Some(current @ UiAction::ToggleUndeletePreview(_)) = self.keyboard_focus.clone() else {
             return false;
         };
         let scene = self.cleaner_keyboard_scene();
-        if let Some(next) = scene.step_recovery_preview_target(&current, backward) {
+        let next = if page {
+            scene.page_recovery_preview_target(&current, backward)
+        } else {
+            scene.step_recovery_preview_target(&current, backward)
+        };
+        if let Some(next) = next {
             if next.action != current
                 || scene.reveal_keyboard_target(&current) != Some(self.state.current_scroll())
             {
@@ -3181,9 +3195,13 @@ unsafe extern "system" fn wnd_proc(
                     host.scroll_by(-48.0);
                 }
             } else if vk == VK_NEXT.0 {
-                host.scroll_by(240.0);
+                if !host.page_recovery_preview_focus(false) {
+                    host.scroll_by(240.0);
+                }
             } else if vk == VK_PRIOR.0 {
-                host.scroll_by(-240.0);
+                if !host.page_recovery_preview_focus(true) {
+                    host.scroll_by(-240.0);
+                }
             }
             LRESULT(0)
         }
@@ -11325,6 +11343,148 @@ mod tests {
             assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
             assert_eq!(host.state.selected_undelete_ids, selected);
             assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn recovery_preview_page_keys_move_current_roving_focus_without_activation() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
+        use fadda_undelete::Recoverability;
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let action = |i: usize| UiAction::ToggleUndeletePreview(format!("page-focus-{i:03}"));
+        let first = action(0);
+        let last = action(UNDELETE_VISIBLE_CAP - 1);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height, step) in [(640.0, 460.0, 5usize), (820.0, 560.0, 9usize)] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.undelete_filter = UndeleteCategoryFilter::All;
+                state.theme = theme;
+                let report = state.undelete_report.as_mut().unwrap();
+                let seed = report.files[0].clone();
+                report.files = (0..=UNDELETE_VISIBLE_CAP)
+                    .map(|i| {
+                        let mut entry = seed.clone();
+                        entry.id = format!("page-focus-{i:03}");
+                        entry.name = "same-name.txt".into();
+                        entry.recoverability = Recoverability::Recoverable;
+                        entry.source_drive = "C".into();
+                        entry
+                    })
+                    .collect();
+                state.selected_undelete_ids.clear();
+                state.selected_undelete_ids.insert("page-focus-000".into());
+                let selected = state.selected_undelete_ids.clone();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                let (_window, ptr) = attach_synthetic_focus_window(&mut host);
+                host.width_dip = width;
+                host.height_dip = height;
+                let key = |vk: u16| unsafe {
+                    wnd_proc((*ptr).hwnd, WM_KEYDOWN, WPARAM(vk as usize), LPARAM(0));
+                };
+
+                let scene = host.cleaner_keyboard_scene();
+                assert!(scene.keyboard_target(&action(UNDELETE_VISIBLE_CAP)).is_none());
+                host.focus_cleaner_target(&scene, &first);
+                key(VK_PRIOR.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&first));
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step)));
+                let shown = host.cleaner_keyboard_scene();
+                assert_eq!(
+                    shown.keyboard_activation(&action(step), false),
+                    Some(action(step))
+                );
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step * 2)));
+                key(VK_PRIOR.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step)));
+                key(VK_DOWN.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step + 1)));
+                assert!(host.state.undelete_preview_id.is_none());
+                assert_eq!(host.state.selected_undelete_ids, selected);
+
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &action(UNDELETE_VISIBLE_CAP - 2));
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&last));
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&last));
+                key(VK_PRIOR.0);
+                assert_eq!(
+                    host.keyboard_focus.as_ref(),
+                    Some(&action(UNDELETE_VISIBLE_CAP - 1 - step))
+                );
+                assert!(host.state.undelete_preview_id.is_none());
+
+                // Explicit local Enter opens one card. Page navigation moves
+                // focus only, leaving that preview bound to its original row.
+                let scene = host.cleaner_keyboard_scene();
+                let opened = action(120);
+                host.focus_cleaner_target(&scene, &opened);
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&opened));
+                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("page-focus-120"));
+                let anchor = host.state.undelete_preview_return.clone();
+                let card = host.cleaner_keyboard_scene();
+                assert_eq!(card.keyboard_target(&opened).unwrap().rect.w, 74.0);
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(120 + step)));
+                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("page-focus-120"));
+                assert_eq!(host.state.undelete_preview_return, anchor);
+                key(VK_PRIOR.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&opened));
+                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("page-focus-120"));
+                host.activate_cleaner_keyboard_focus(false); // explicit local Close
+                assert!(host.state.undelete_preview_id.is_none());
+                assert_eq!(host.state.selected_undelete_ids, selected);
+
+                // Stale pending/route positions consume the key and retire,
+                // without jumping the inactive viewport or dispatching work.
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &first);
+                host.state.note_undelete_enqueue(
+                    UndeleteActivity::Scan { source_drive: "C".into() },
+                    true,
+                );
+                let scroll = host.state.current_scroll();
+                key(VK_NEXT.0);
+                assert!(host.keyboard_focus.is_none());
+                assert_eq!(host.state.current_scroll(), scroll);
+                assert_eq!(host.state.selected_undelete_ids, selected);
+                host.state.undelete_activity = None;
+                host.keyboard_focus = Some(first.clone());
+                host.state.undelete_subtab = UndeleteSubTab::Protection;
+                let scroll = host.state.current_scroll();
+                key(VK_PRIOR.0);
+                assert!(host.keyboard_focus.is_none());
+                assert_eq!(host.state.current_scroll(), scroll);
+                host.state.undelete_subtab = UndeleteSubTab::Recovery;
+
+                // Outside the Preview group, the original 240-DIP scroll
+                // gesture and ordinary focus behavior are still in force.
+                let ordinary = UiAction::RunUndeleteQuick;
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &ordinary);
+                host.state.set_current_scroll(0.0);
+                let drawn = host.prepare_paint_scene();
+                let max = drawn.max_scroll;
+                host.publish_pointer_scene(Some(drawn));
+                key(VK_NEXT.0);
+                assert_eq!(host.state.current_scroll(), 240.0f32.min(max));
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
+                key(VK_PRIOR.0);
+                assert_eq!(host.state.current_scroll(), 0.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
+                assert_eq!(host.state.selected_undelete_ids, selected);
+                assert!(host.state.undelete_preview_id.is_none());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
         }
     }
 
