@@ -1,0 +1,71 @@
+name: Stage24 retired Epic proof negative-only metadata regression (isolated)
+on:
+  push:
+    branches: [dot/fadda-stage24-epic-proof-retirement-20261226]
+permissions:
+  contents: read
+jobs:
+  retirement:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact parent, isolated proof and QA paths
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'b12d9e9b0c477da1c7652f46a21d5f89f1cce99c') { throw 'Unexpected exact parent' }
+          $expected = @('.github/workflows/fadda-stage24-epic-proof-retirement.yml', 'windows-fadda/crates/fadda-proof/src/lib.rs', 'windows-fadda/crates/fadda-proof/src/epic_retired_proof_regression.rs', 'windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs', 'windows-fadda/crates/fadda-proof/tests/epic_metadata_semantics.rs')
+          $actual = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '710dfa75e76bc6150d251e50c6fc22311a4537e6') { throw 'Unexpected production baseline' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs').Trim() -cne '80d94c0ebcdbd78642875416860ecacce3fe1573') { throw 'Fresh frozen fixture changed from exact before baseline' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-guard/src/lib.rs').Trim() -cne 'd1c4f72275b66d98fd2547eec5c0585efc06eeb7') { throw 'Production guard changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Production types changed' }
+      - name: Select pinned hosted Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Fresh synthetic holdout and exact before-after nonretired signature parity
+        run: |
+          $out = & cargo test --locked -p fadda-proof --test epic_retirement_holdout --target x86_64-pc-windows-msvc epic_fresh_after_retirement -- --exact --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output "$_" }
+          if ($code -ne 0) { throw 'Fresh holdout failed' }
+          $rows = @($out | ForEach-Object { $s = "$_"; $i = $s.IndexOf('EPIC_FRESH_ROW '); if ($i -ge 0) { $s.Substring($i).Trim() } })
+          $unchanged = @($rows | Where-Object { $_ -cmatch '^EPIC_FRESH_ROW [ABD][0-9]{2} [ABD] ' })
+          $retired = @($rows | Where-Object { $_ -cmatch '^EPIC_FRESH_ROW C[0-9]{2} C ' })
+          if ($rows.Count -ne 288 -or $unchanged.Count -ne 216 -or $retired.Count -ne 72) { throw 'Unexpected signature count' }
+          $sha = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes(($unchanged -join [char]10)))).ToLowerInvariant()
+          if ($sha -cne 'd2680dc80ede2d699fe745d4d1d07f8e1fb175b02d4c910de2fed473162fcc84') { throw 'Exact Stage24 baseline nonretired signature drift (run51998331896)' }
+          Write-Output "EPIC_UNCHANGED_SIGNATURES count=216 sha256=$sha baseline_run=51998331896"
+      - name: Prior frozen 48 metadata corpus regression
+        run: |
+          cargo test --locked -p fadda-proof --test epic_metadata_semantics --target x86_64-pc-windows-msvc epic_frozen_48_metadata_semantics -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Prior corpus regression failed' }
+      - name: Private inert stale-evidence predicates only
+        run: |
+          cargo test --locked -p fadda-proof --lib --target x86_64-pc-windows-msvc epic_retired_proof_regression::epic_retired_evidence_refuses_stale_id_and_no_fallback -- --exact
+          if ($LASTEXITCODE -ne 0) { throw 'Stale evidence refusal failed' }
+          cargo test --locked -p fadda-proof --lib --target x86_64-pc-windows-msvc epic_retired_proof_regression::epic_retired_first_match_preserves_prior_and_refuses_wrong_prematch -- --exact
+          if ($LASTEXITCODE -ne 0) { throw 'First match or stale prematch refusal failed' }
+      - name: Format and native consumers compile only
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting failed' }
+          cargo check --locked -p fadda-proof -p fadda -p fadda-server --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed' }
+      - name: Strict proof target Clippy
+        run: |
+          cargo clippy --locked -p fadda-proof --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Proof Clippy failed' }

@@ -32,6 +32,8 @@ mod electron_cacheddata_review_regression;
 mod gpucache_review_regression;
 #[cfg(test)]
 mod rdp_bitmap_review_regression;
+#[cfg(test)]
+mod epic_retired_proof_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -561,11 +563,13 @@ pub const RULES: &[RebuildRule] = &[
         min_age_days: 1,
     },
     RebuildRule {
+        // Retained privately only as a first-match retirement sentinel. It
+        // never leaves the public matcher as an admissible rule.
         id: "epic_cef_webcache",
         owner: "Epic Games Launcher",
         path_contains: "\\epicgameslauncher\\saved\\webcache",
-        reason_ar: "كاش متصفح Epic Games المدمج، بيتبني تاني تلقائي",
-        reason_en: "Epic Games Launcher CEF webcache, rebuilt automatically",
+        reason_ar: "قاعدة كاش Epic القديمة متوقفة؛ لا إثبات للتنظيف",
+        reason_en: "Retired Epic cache rule, not cleanup evidence",
         min_age_days: 0,
     },
     RebuildRule {
@@ -776,8 +780,15 @@ fn review_only_cleanup_scope(norm: &str) -> bool {
                 .is_some_and(|rule| rule.id == "electron_cacheddata"))
 }
 
+fn is_retired_epic_rule(rule: &RebuildRule) -> bool {
+    rule.id == "epic_cef_webcache"
+}
+
 fn rule_requires_review(rule: &RebuildRule) -> bool {
-    rule.min_age_days > 0
+    // Also reject stale evidence with the retired ID, irrespective of its
+    // older reason or minimum age. Classifiers refuse it before any Review.
+    is_retired_epic_rule(rule)
+        || rule.min_age_days > 0
         || matches!(
             rule.id,
             "win_temp"
@@ -801,6 +812,12 @@ impl RebuildProof {
     /// Fast zero-allocation rule match against an already-normalized lowercase backslash path.
     /// Uses a root-category pre-filter so non-candidate directories return `None` in nanoseconds.
     pub fn match_rule_norm(norm: &str) -> Option<&'static RebuildRule> {
+        // Preserve the historical first-match order: a retired first match
+        // means no current rule, never substituting a later rule.
+        Self::match_rule_norm_with_retired(norm).filter(|rule| !is_retired_epic_rule(rule))
+    }
+
+    fn match_rule_norm_with_retired(norm: &str) -> Option<&'static RebuildRule> {
         let in_appdata_local_roaming =
             norm.contains("\\appdata\\local\\") || norm.contains("\\appdata\\roaming\\");
         let in_locallow = norm.contains("\\appdata\\locallow\\");
@@ -884,6 +901,16 @@ impl RebuildProof {
         None
     }
 
+    // Negative-only shared refusal. Cheap old terminal/scope prefilter avoids
+    // repeating the ordered matcher for unrelated candidates. An earlier
+    // unrelated match is still authoritative for its original classification.
+    fn retired_epic_candidate(norm: &str, prematched: Option<&RebuildRule>) -> bool {
+        prematched.is_some_and(is_retired_epic_rule)
+            || (norm.ends_with("\\cache")
+                && norm.contains("\\epicgameslauncher\\saved\\webcache")
+                && Self::match_rule_norm_with_retired(norm).is_some_and(is_retired_epic_rule))
+    }
+
     pub fn match_rule(path: &Path) -> Option<&'static RebuildRule> {
         let norm = normalize_path_lower(path);
         Self::match_rule_norm(&norm)
@@ -928,6 +955,9 @@ impl RebuildProof {
             }
         }
 
+        if Self::retired_epic_candidate(norm_lower, prematched_rule) {
+            return (VerdictTier::ProtectedOrUnknown, None);
+        }
         let rule = prematched_rule;
         // A tag can describe intent, not verified current contents or
         // regeneration availability. Do not promote tag-only candidates.
@@ -1012,6 +1042,9 @@ impl RebuildProof {
             }
         }
 
+        if Self::retired_epic_candidate(norm_lower, prematched_rule) {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
         let rule = prematched_rule;
         // Keep tag observations separate from any proof. There is no
         // tag-only mint path; no tag read is needed to withhold authority.
