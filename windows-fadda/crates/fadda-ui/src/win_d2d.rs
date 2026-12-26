@@ -8575,10 +8575,12 @@ mod tests {
                         let runs: Vec<_> = scene
                             .cmds
                             .iter()
-                            .filter(|cmd| matches!(
-                                cmd, DrawCmd::Text { text, size, rtl: false, wrap: false, .. }
-                                    if text == visible && *size == size_expected
-                            ))
+                            .filter(|cmd| {
+                                matches!(
+                                    cmd, DrawCmd::Text { text, size, rtl: false, wrap: false, .. }
+                                        if text == visible && *size == size_expected
+                                )
+                            })
                             .collect();
                         assert_eq!(runs.len(), 1, "exact recorded name display role");
                         if raw != visible {
