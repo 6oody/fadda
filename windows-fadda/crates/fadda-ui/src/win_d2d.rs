@@ -16295,8 +16295,8 @@ mod tests {
         let count = commands - 3;
         for i in 0..count {
             let isolated = match mode {
-                0 => i % 5 != 0, // high offscreen density
-                1 => false,      // all visible
+                0 => i % 5 != 0,     // high offscreen density
+                1 => false,          // all visible
                 _ => i + 2 >= count, // only two offscreen text runs
             };
             let y = if isolated {
@@ -16332,8 +16332,9 @@ mod tests {
             (CleanerSubTab::Tree, [17, 83, 117]),
         ] {
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
-                for (index, (width, height)) in
-                    [(688, 508), (948, 692), (1280, 960)].into_iter().enumerate()
+                for (index, (width, height)) in [(688, 508), (948, 692), (1280, 960)]
+                    .into_iter()
+                    .enumerate()
                 {
                     for (n, count) in counts.into_iter().enumerate() {
                         let mut state = post_report_fresh_state(subtab, count, theme);
@@ -16490,7 +16491,10 @@ mod tests {
                 pixels += 1;
             }
         }
-        assert_eq!((expected_gain_count, expected_no_regression_count), (26, 19));
+        assert_eq!(
+            (expected_gain_count, expected_no_regression_count),
+            (26, 19)
+        );
         assert_eq!(direct_small_count, 15);
 
         // Repeat the original exact fractional-edge/invalid-clip and
