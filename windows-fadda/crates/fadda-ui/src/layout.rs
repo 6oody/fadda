@@ -17495,10 +17495,14 @@ mod tests {
                             hits(&busy.keyboard_targets, false),
                             hits(&idle.keyboard_targets, true)
                         );
-                        assert!(busy.hits.iter().all(|hit| {
-                            !cleaner_pending_recovery_fixture_action(&hit.action)
-                        }));
-                        assert!(busy.hits.iter().any(|hit| hit.action == UiAction::RunAnalyze));
+                        assert!(busy
+                            .hits
+                            .iter()
+                            .all(|hit| { !cleaner_pending_recovery_fixture_action(&hit.action) }));
+                        assert!(busy
+                            .hits
+                            .iter()
+                            .any(|hit| hit.action == UiAction::RunAnalyze));
                         if pending.is_some() {
                             assert!(busy
                                 .hits
@@ -17594,15 +17598,20 @@ mod tests {
                                     .iter()
                                     .filter_map(|cmd| match cmd {
                                         DrawCmd::FillRoundedRect { rect, .. }
-                                            if baseline.cmds.iter().any(|label| matches!(
-                                                label,
-                                                DrawCmd::Text { text, rect: text_rect, .. }
-                                                    if blocked_label(text)
-                                                        && *text_rect == Rect::new(
-                                                            rect.x + 8.0, rect.y,
-                                                            (rect.w - 16.0).max(8.0), rect.h
-                                                        )
-                                            )) => Some(*rect),
+                                            if baseline.cmds.iter().any(|label| {
+                                                matches!(
+                                                    label,
+                                                    DrawCmd::Text { text, rect: text_rect, .. }
+                                                        if blocked_label(text)
+                                                            && *text_rect == Rect::new(
+                                                                rect.x + 8.0, rect.y,
+                                                                (rect.w - 16.0).max(8.0), rect.h
+                                                            )
+                                                )
+                                            }) =>
+                                        {
+                                            Some(*rect)
+                                        }
                                         _ => None,
                                     })
                                     .collect();
@@ -17618,16 +17627,18 @@ mod tests {
                                         {
                                             *color = feature.border;
                                         }
-                                        DrawCmd::Text { text, rect, color, .. }
-                                            if blocked_label(text)
-                                                && button_rects.iter().any(|button| {
-                                                    *rect == Rect::new(
+                                        DrawCmd::Text {
+                                            text, rect, color, ..
+                                        } if blocked_label(text)
+                                            && button_rects.iter().any(|button| {
+                                                *rect
+                                                    == Rect::new(
                                                         button.x + 8.0,
                                                         button.y,
                                                         (button.w - 16.0).max(8.0),
                                                         button.h,
                                                     )
-                                                }) =>
+                                            }) =>
                                         {
                                             *color = feature.muted;
                                         }
