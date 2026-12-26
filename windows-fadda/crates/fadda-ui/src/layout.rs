@@ -5995,6 +5995,11 @@ fn build_app_size(b: &mut Builder<'_>, rect: Rect, app: &DetectedApp) {
     );
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static QA_FORCE_LEGACY_BUSY_USAGE_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn build_unused_apps_panel(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -6044,23 +6049,33 @@ fn build_unused_apps_panel(
     );
     y += 70.0;
 
-    // Sort indices: UnusedRecommendRemove first, then RarelyUsed, then Unknown, then Active; by size desc.
-    let mut order: Vec<usize> = (0..state.all_apps.len()).collect();
-    order.sort_by(|&ia, &ib| {
-        let a = &state.all_apps[ia];
-        let b_app = &state.all_apps[ib];
-        let rank = |s: AppUsageStatus| match s {
-            AppUsageStatus::UnusedRecommendRemove => 0u8,
-            AppUsageStatus::RarelyUsed => 1,
-            AppUsageStatus::Unknown => 2,
-            AppUsageStatus::Active => 3,
-        };
-        rank(a.usage_status)
-            .cmp(&rank(b_app.usage_status))
-            .then_with(|| b_app.size_bytes.cmp(&a.size_bytes))
-    });
+    // A busy/empty panel emits no ranked rows; keep the ordinary sort at
+    // exactly its existing point for every nonempty, nonbusy catalog.
+    let skip_order = state.apps_busy || state.all_apps.is_empty();
+    #[cfg(test)]
+    let skip_order = skip_order && !QA_FORCE_LEGACY_BUSY_USAGE_ORDER.with(std::cell::Cell::get);
+    let order = if skip_order {
+        Vec::new()
+    } else {
+        // Stable rank/size ordering, retaining original position on ties.
+        let mut order: Vec<usize> = (0..state.all_apps.len()).collect();
+        order.sort_by(|&ia, &ib| {
+            let a = &state.all_apps[ia];
+            let b_app = &state.all_apps[ib];
+            let rank = |s: AppUsageStatus| match s {
+                AppUsageStatus::UnusedRecommendRemove => 0u8,
+                AppUsageStatus::RarelyUsed => 1,
+                AppUsageStatus::Unknown => 2,
+                AppUsageStatus::Active => 3,
+            };
+            rank(a.usage_status)
+                .cmp(&rank(b_app.usage_status))
+                .then_with(|| b_app.size_bytes.cmp(&a.size_bytes))
+        });
+        order
+    };
 
-    let count = order.len().min(150);
+    let count = state.all_apps.len().min(150);
     let narrow = w < 500.0;
     let row_h = if narrow { 92.0 } else { 66.0 };
     let body_h = if state.apps_busy || count == 0 {
@@ -13497,6 +13512,297 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn native_appmove_busy_only_skip_exact_scene_and_predeclared_pair_gates() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const SAMPLES: usize = 31;
+        struct ResetSkip;
+        impl Drop for ResetSkip {
+            fn drop(&mut self) {
+                QA_FORCE_LEGACY_BUSY_USAGE_ORDER.with(|flag| flag.set(false));
+            }
+        }
+        let _reset = ResetSkip;
+
+        fn actual_scene(state: &AppState, w: f32, h: f32, skip: bool) -> Scene {
+            QA_FORCE_LEGACY_BUSY_USAGE_ORDER.with(|flag| flag.set(!skip));
+            build_scene(state, w, h, None, None)
+        }
+
+        // Scene Debug includes every DrawCmd field, exact pointer/keyboard
+        // regions, viewport, scroll/extent, and every other scene projection.
+        fn fingerprint(scene: &Scene) -> String {
+            format!("{scene:?}")
+        }
+
+        fn time_scene(
+            state: &AppState,
+            w: f32,
+            h: f32,
+            skip: bool,
+            reps: usize,
+            expected: &str,
+        ) -> u128 {
+            QA_FORCE_LEGACY_BUSY_USAGE_ORDER.with(|flag| flag.set(!skip));
+            let start = Instant::now();
+            let mut last = None;
+            for _ in 0..reps {
+                last = Some(black_box(build_scene(black_box(state), w, h, None, None)));
+            }
+            let ns = start.elapsed().as_nanos() / reps as u128;
+            assert_eq!(fingerprint(&last.expect("timed scene")), expected);
+            ns
+        }
+
+        fn median_p95(samples: &[u128]) -> (u128, u128) {
+            let mut ordered = samples.to_vec();
+            ordered.sort_unstable();
+            (
+                ordered[ordered.len() / 2],
+                ordered[(ordered.len() * 95).div_ceil(100) - 1],
+            )
+        }
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::UnusedAndManage;
+        state.appmove_target_drive = "G".into();
+        state.appmove_status = Some(StatusBanner {
+            tone: StatusTone::Error,
+            text: "حالة خطأ صناعية".into(),
+        });
+        let template = state.all_apps[0].clone();
+        let statuses = [
+            AppUsageStatus::UnusedRecommendRemove,
+            AppUsageStatus::RarelyUsed,
+            AppUsageStatus::Unknown,
+            AppUsageStatus::Active,
+        ];
+        // Original controls plus independent fixed-seed holdouts. Kind:
+        // 0 = size descending mixed rank, 1 = unsorted, 2 = size ties mixed
+        // rank, 3 = already rank-clustered and size descending (adverse control).
+        let cases = [
+            ("empty", 0, 0, 0x8db1_7127u32),
+            ("small-64", 64, 0, 0x8db1_7127),
+            ("cap-150", 150, 0, 0x8db1_7127),
+            ("10k-size-desc", 10_000, 0, 0x8db1_7127),
+            ("10k-unsorted", 10_000, 1, 0x8db1_7127),
+            ("50k-size-desc", 50_000, 0, 0x8db1_7127),
+            ("50k-unsorted", 50_000, 1, 0x8db1_7127),
+            ("fresh-small-96", 96, 0, 0x62fa_8c13),
+            ("fresh-cap-151", 151, 2, 0x62fa_8c13),
+            ("fresh-12k-ties", 12_000, 2, 0x62fa_8c13),
+            ("fresh-48k-unsorted", 48_000, 1, 0x62fa_8c13),
+            ("fresh-12k-rank-clustered", 12_000, 3, 0x62fa_8c13),
+        ];
+        // Predeclared gates: each large mixed/tied/unsorted busy case improves
+        // p95 by >=50% and wins >=28/31. Empty/small and the clustered adverse
+        // busy control allow max(2us,10%) overhead. Every nonbusy case allows
+        // max(5us,5%) median and max(30us,15%) p95 overhead. No averaging away
+        // a failure; emit all raw paired receipts before the final assertion.
+        println!(
+            "APPMOVE_BUSY_NARROW_PREDECLARED large_p95_gain_min_pct=50 large_paired_wins_min=28 busy_control_abs_ns=2000 busy_control_rel_pct=10 nonbusy_median_abs_ns=5000 nonbusy_median_rel_pct=5 nonbusy_p95_abs_ns=30000 nonbusy_p95_rel_pct=15"
+        );
+        let mut timing_failures = Vec::new();
+        for (label, n, kind, seed) in cases {
+            let mut rng = seed;
+            state.all_apps = (0..n)
+                .map(|idx| {
+                    rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    DetectedApp {
+                        id: format!("synthetic-usage-{idx}"),
+                        name: format!("usage-fixture-{idx}"),
+                        version: String::new(),
+                        size_bytes: match kind {
+                            1 => u64::from(rng) % 4_000_000,
+                            2 => ((n - idx) / 16) as u64 * 4096,
+                            _ => (n - idx) as u64 * 4096,
+                        },
+                        usage_status: statuses[if kind == 3 {
+                            (idx / n.div_ceil(4).max(1)).min(3)
+                        } else {
+                            ((rng >> 16) & 3) as usize
+                        }],
+                        ..template.clone()
+                    }
+                })
+                .collect();
+            let unused_count = state
+                .all_apps
+                .iter()
+                .filter(|a| a.usage_status.is_unused_candidate())
+                .count();
+            let unused_bytes = state
+                .all_apps
+                .iter()
+                .filter(|a| a.usage_status.is_unused_candidate())
+                .map(|a| a.size_bytes)
+                .sum();
+            let summary = format!(
+                "برامج محتاجة مراجعة الاستخدام: {unused_count} · الحجم الظاهر {}",
+                format_bytes_human(unused_bytes)
+            );
+            for (theme, theme_name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+                state.theme = theme;
+                for (w, h) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+                    state.apps_busy = true;
+                    state.set_current_scroll(0.0);
+                    let current = actual_scene(&state, w, h, false);
+                    let expected = fingerprint(&current);
+                    assert_eq!(fingerprint(&actual_scene(&state, w, h, true)), expected);
+                    for expected_text in [
+                        summary.as_str(),
+                        "جارٍ تحليل سجل البرامج وتواريخ آخر تشغيل...",
+                        "حالة خطأ صناعية",
+                    ] {
+                        assert!(current.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. } if text == expected_text
+                        )));
+                    }
+                    assert!(!current.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text.starts_with("usage-fixture-")
+                    )));
+                    assert!(!current.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        UiAction::UninstallApp(_) | UiAction::RepairApp(_)
+                    )));
+                    // Same actual scroll extent/controls away from the initial top.
+                    state.set_current_scroll(current.max_scroll);
+                    assert_eq!(
+                        fingerprint(&actual_scene(&state, w, h, true)),
+                        fingerprint(&actual_scene(&state, w, h, false))
+                    );
+                    state.set_current_scroll(0.0);
+
+                    for _ in 0..3 {
+                        assert_eq!(fingerprint(&actual_scene(&state, w, h, false)), expected);
+                        assert_eq!(fingerprint(&actual_scene(&state, w, h, true)), expected);
+                    }
+                    let reps = if n <= 150 { 16 } else { 1 };
+                    let mut old = Vec::with_capacity(SAMPLES);
+                    let mut skip = Vec::with_capacity(SAMPLES);
+                    for i in 0..SAMPLES {
+                        if i % 2 == 0 {
+                            old.push(time_scene(&state, w, h, false, reps, &expected));
+                            skip.push(time_scene(&state, w, h, true, reps, &expected));
+                        } else {
+                            skip.push(time_scene(&state, w, h, true, reps, &expected));
+                            old.push(time_scene(&state, w, h, false, reps, &expected));
+                        }
+                    }
+                    let (old_med, old_p95) = median_p95(&old);
+                    let (skip_med, skip_p95) = median_p95(&skip);
+                    let wins = old.iter().zip(&skip).filter(|(a, b)| b < a).count();
+                    let gain_expected = n >= 10_000 && kind != 3;
+                    let busy_gate = if gain_expected {
+                        skip_p95 <= old_p95 / 2 && wins >= 28
+                    } else {
+                        skip_p95 <= old_p95 + (old_p95 / 10).max(2000)
+                    };
+                    if !busy_gate {
+                        timing_failures.push(format!("busy {label} {theme_name} {w}/{h}"));
+                    }
+                    println!(
+                        "APPMOVE_BUSY_NARROW_BENCH case={label} n={n} theme={theme_name} width={w} height={h} samples={SAMPLES} reps={reps} old_median_ns={old_med} old_p95_ns={old_p95} skip_median_ns={skip_med} skip_p95_ns={skip_p95} paired_wins={wins} cmds={} hits={} exact_scene=true timing_gate={busy_gate} gain_expected={gain_expected}",
+                        current.cmds.len(), current.hits.len()
+                    );
+                    println!(
+                        "APPMOVE_BUSY_NARROW_PAIRED case={label} theme={theme_name} width={w} old_ns={old:?} skip_ns={skip:?}"
+                    );
+
+                    // Negative control: this QA switch changes nothing in the
+                    // nonbusy view, including ordinary recorded row order.
+                    state.apps_busy = false;
+                    let nonbusy = actual_scene(&state, w, h, false);
+                    assert_eq!(
+                        fingerprint(&actual_scene(&state, w, h, true)),
+                        fingerprint(&nonbusy)
+                    );
+                    let presented = nonbusy.cmds.iter().filter(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text.starts_with("usage-fixture-")
+                    )).count();
+                    assert_eq!(presented, n.min(150));
+                    let nonbusy_expected = fingerprint(&nonbusy);
+                    let mut nonbusy_old = Vec::with_capacity(SAMPLES);
+                    let mut nonbusy_new = Vec::with_capacity(SAMPLES);
+                    let control_reps = if n == 0 { 16 } else { 1 };
+                    for _ in 0..2 {
+                        assert_eq!(
+                            fingerprint(&actual_scene(&state, w, h, true)),
+                            nonbusy_expected
+                        );
+                        assert_eq!(
+                            fingerprint(&actual_scene(&state, w, h, false)),
+                            nonbusy_expected
+                        );
+                    }
+                    for sample in 0..SAMPLES {
+                        if sample % 2 == 0 {
+                            nonbusy_old.push(time_scene(
+                                &state,
+                                w,
+                                h,
+                                false,
+                                control_reps,
+                                &nonbusy_expected,
+                            ));
+                            nonbusy_new.push(time_scene(
+                                &state,
+                                w,
+                                h,
+                                true,
+                                control_reps,
+                                &nonbusy_expected,
+                            ));
+                        } else {
+                            nonbusy_new.push(time_scene(
+                                &state,
+                                w,
+                                h,
+                                true,
+                                control_reps,
+                                &nonbusy_expected,
+                            ));
+                            nonbusy_old.push(time_scene(
+                                &state,
+                                w,
+                                h,
+                                false,
+                                control_reps,
+                                &nonbusy_expected,
+                            ));
+                        }
+                    }
+                    let (old_med, old_p95) = median_p95(&nonbusy_old);
+                    let (new_med, new_p95) = median_p95(&nonbusy_new);
+                    let wins = nonbusy_old
+                        .iter()
+                        .zip(&nonbusy_new)
+                        .filter(|(a, b)| b < a)
+                        .count();
+                    println!(
+                        "APPMOVE_BUSY_NARROW_CONTROL case={label} theme={theme_name} width={w} nonbusy_rows={presented} nonbusy_exact=true busy_summary_count={unused_count} busy_summary_bytes={unused_bytes}"
+                    );
+                    let nonbusy_gate = new_med <= old_med + (old_med / 20).max(5000)
+                        && new_p95 <= old_p95 + (old_p95 * 15 / 100).max(30_000);
+                    if !nonbusy_gate {
+                        timing_failures.push(format!("nonbusy {label} {theme_name} {w}/{h}"));
+                    }
+                    println!(
+                        "APPMOVE_BUSY_NARROW_NONBUSY case={label} n={n} theme={theme_name} width={w} height={h} samples={SAMPLES} reps={control_reps} old_median_ns={old_med} old_p95_ns={old_p95} new_median_ns={new_med} new_p95_ns={new_p95} paired_wins={wins} exact_scene=true timing_gate={nonbusy_gate}"
+                    );
+                    println!(
+                        "APPMOVE_BUSY_NARROW_NONBUSY_PAIRED case={label} theme={theme_name} width={w} old_ns={nonbusy_old:?} new_ns={nonbusy_new:?}"
+                    );
+                }
+            }
+        }
+        println!("APPMOVE_BUSY_NARROW_TIMING_FAILURES={timing_failures:?}");
+        assert!(timing_failures.is_empty(), "predeclared timing gates failed");
     }
 
     #[test]
