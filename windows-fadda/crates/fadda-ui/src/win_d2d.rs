@@ -11099,6 +11099,69 @@ mod tests {
     }
 
     #[test]
+    fn native_compact_overview_scope_banner_all_count_lines_fit() {
+        use crate::layout::{overview_banner_fixture, OverviewBannerFixture};
+        use OverviewBannerFixture::*;
+
+        const EDGE_EPS: f32 = 0.001;
+        for case in [
+            BusyMixed,
+            CancelledMixed,
+            IncompleteMixed,
+            Complete,
+            UnclassifiedOnly,
+            NoCounts,
+        ] {
+            for width in [640.0, 887.0, 888.0] {
+                let compact = width < 888.0;
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    let mut state = overview_banner_fixture(case);
+                    state.theme = theme;
+                    let counts = state.fast_overview.progress_summary();
+                    let end = state.fast_overview.end();
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let expected = case.expected(compact);
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| {
+                            matches!(
+                                cmd,
+                                DrawCmd::Text { text, rtl: true, wrap: true, .. }
+                                    if text == &expected
+                            )
+                        })
+                        .expect("exact Overview progress text");
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched Overview banner");
+                    };
+                    let vp = scene.content_viewport;
+                    assert!(
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    );
+                    assert_eq!(rect.h, case.height(compact) - 8.0);
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "Overview scope and count banner",
+                        &[(expected.as_str(), true)],
+                        true,
+                    );
+                    assert_eq!(state.fast_overview.progress_summary(), counts);
+                    assert_eq!(state.fast_overview.end(), end);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn synthetic_small_overview_renders_offscreen_without_any_native_scan() {
         let _com = init_com();
         unsafe {
