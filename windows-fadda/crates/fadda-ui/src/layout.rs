@@ -5413,7 +5413,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             let name_x = x + 238.0;
             let name_w = w - 254.0;
             b.text(
-                &app.name,
+                display_fragment(&app.name),
                 Rect::new(name_x, ry + 10.0, name_w, 22.0),
                 13.5,
                 TextWeight::SemiBold,
@@ -5680,7 +5680,7 @@ fn build_appmove_confirmation(
         false,
     );
     b.text(
-        &app.name,
+        display_fragment(&app.name),
         Rect::new(x + 14.0, y + 32.0, w - 28.0, 22.0),
         14.0,
         TextWeight::SemiBold,
@@ -7042,6 +7042,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let list_dir = storage.join("backups");
             let candidate = state.archive_suggested_target();
             let reviewed = state.archive_reviewed_target();
+            let unavailable_copy = state
+                .archive_destination_issue()
+                .map(|issue| issue.caption_and_hint());
             let preview_dirs = candidate.map(|target| {
                 if cfg!(windows) {
                     (
@@ -7173,12 +7176,15 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
             };
             b.text(
-                match (preview_started, candidate.is_some() && reviewed.is_none()) {
-                    (false, true) => "مكان مقترح للنسخة",
-                    (false, false) => "مكان حفظ النسخة الجاية",
-                    (true, true) => "مكان مقترح للنسخة التلقائية",
-                    (true, false) => "مكان حفظ النسخة التلقائية",
-                },
+                unavailable_copy.map_or(
+                    match (preview_started, candidate.is_some() && reviewed.is_none()) {
+                        (false, true) => "مكان مقترح للنسخة",
+                        (false, false) => "مكان حفظ النسخة الجاية",
+                        (true, true) => "مكان مقترح للنسخة التلقائية",
+                        (true, false) => "مكان حفظ النسخة التلقائية",
+                    },
+                    |(caption, _)| caption,
+                ),
                 destination_label_rect,
                 12.0,
                 TextWeight::SemiBold,
@@ -7190,7 +7196,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             b.text(
                 preview_dirs.as_ref().map_or_else(
-                    || "مفيش وجهة محددة".into(),
+                    || {
+                        unavailable_copy
+                            .map_or("مفيش وجهة محددة", |(_, hint)| hint)
+                            .into()
+                    },
                     |(save_dir, _)| save_dir.to_string_lossy(),
                 ),
                 destination_path_rect,
@@ -14584,7 +14594,7 @@ mod tests {
         const FAIL_PREVIOUS: &str = "التحديث ما اكتملش. دي آخر بيانات وصلتنا؛ حدّث الأقراص.";
         const REJECTED: &str = "طلب تحميل قائمة النسخ ما اتبعتش.";
         const LOST: &str = "تحميل القائمة ما اكتملش؛ الرد ما وصلش.";
-        const NO_TARGET: &str = "مفيش وجهة قابلة للاعتماد دلوقتي. حدّث الأقراص.";
+        const NO_TARGET: &str = "مفيش حرف قرص ظاهر للاعتماد من القائمة. حدّث الأقراص.";
         const APPROVE: &str = "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل.";
         const CHOOSE: &str = "اختار نسخة من القائمة. لو ملف موجود في الوجهة، مش هيتستبدل.";
         let labels = [
@@ -14601,7 +14611,10 @@ mod tests {
             NO_TARGET,
             APPROVE,
             CHOOSE,
-            "مفيش وجهة قابلة للاعتماد دلوقتي.",
+            "مفيش حرف قرص ظاهر للاعتماد من القائمة.",
+            "بيانات الأقراص مش جاهزة. استنى القراءة أو حدّث الأقراص.",
+            "تحديث الأقراص ما اكتملش. حدّث الأقراص.",
+            "اختيارك الحالي مش صالح. في حرف تاني ظاهر؛ غيّره في البرامج والمجلدات.",
             "التحديث ما اكتملش. دي آخر بيانات وصلتنا.",
             "القائمة لسه ما وصلتش.",
         ];
