@@ -11464,6 +11464,173 @@ mod tests {
     }
 
     #[test]
+    fn static_recovery_inspector_mockup_native_fit_and_optional_wic_artifact() {
+        use crate::layout::{build_recovery_inspector_mockup, InspectorMockState};
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        // Optional capture only on the authorized hosted QA runner. The
+        // mockup has no backend, window launch or user/device input.
+        let capture =
+            std::env::var("FADDA_QA_RECOVERY_INSPECTOR_MOCKUP").ok().as_deref() == Some("1");
+        let artifact = if capture {
+            assert_eq!(
+                std::env::var("RUNNER_ENVIRONMENT").ok().as_deref(),
+                Some("github-hosted")
+            );
+            assert_eq!(std::env::var("RUNNER_OS").ok().as_deref(), Some("Windows"));
+            let dir = PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("hosted runner temp"))
+                .join("fadda-recovery-inspector-static-mockup");
+            std::fs::create_dir(&dir).expect("fresh hosted mockup artifact directory");
+            let wic: IWICImagingFactory =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                    .expect("offscreen WIC resources");
+            Some((dir, wic))
+        } else {
+            None
+        };
+
+        for (theme, theme_name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            for (width, height) in [(640u32, 460u32), (820u32, 560u32)] {
+                for (mode, mode_name) in [
+                    (InspectorMockState::Normal, "normal"),
+                    (InspectorMockState::Loading, "loading"),
+                    (InspectorMockState::Empty, "empty"),
+                ] {
+                    let scene =
+                        build_recovery_inspector_mockup(width as f32, height as f32, theme, mode);
+                    assert!(scene.hits.is_empty() && scene.scrollbar.is_none());
+                    assert_eq!(scene.max_scroll, 0.0);
+                    assert_eq!(scene.width, width as f32);
+                    assert_eq!(scene.height, height as f32);
+                    let has = |expected: &str| {
+                        scene.cmds.iter().any(
+                            |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == expected),
+                        )
+                    };
+                    assert!(has("نموذج بصري تجريبي"));
+                    assert!(has("استعراض التقرير") && has("قراءة فقط من التقرير الحالي"));
+                    assert!(has("رجوع للمراجعة"));
+                    assert!(!has("حفظ") && !has("بحث") && !has("تحديد الكل"));
+                    match mode {
+                        InspectorMockState::Normal => {
+                            assert!(has("50 تسجيلًا في هذه النافذة"));
+                            assert!(has("251") && has("268"));
+                            assert_eq!(
+                                scene
+                                    .cmds
+                                    .iter()
+                                    .filter(|cmd| matches!(
+                                        cmd,
+                                        DrawCmd::Text { text, .. } if text == "Invoice_2026.pdf"
+                                    ))
+                                    .count(),
+                                2
+                            );
+                            assert!(has("السابق") && has("التالي"));
+                            assert!(!has("إلغاء التحضير"));
+                        }
+                        InspectorMockState::Loading => {
+                            assert!(has("جارٍ تجهيز الصفحة من التقرير الموجود"));
+                            assert!(has("إلغاء التحضير"));
+                            assert!(!has("التالي") && !has("50 تسجيلًا في هذه النافذة"));
+                        }
+                        InspectorMockState::Empty => {
+                            assert!(has("مفيش تسجيلات مطابقة في التقرير الحالي"));
+                            assert!(!has("التالي") && !has("50 تسجيلًا في هذه النافذة"));
+                        }
+                    }
+                    let mut text_rects: Vec<Rect> = Vec::new();
+                    for cmd in &scene.cmds {
+                        let DrawCmd::Text {
+                            text,
+                            rect,
+                            size,
+                            weight,
+                            rtl,
+                            align,
+                            valign,
+                            wrap,
+                            ..
+                        } = cmd
+                        else {
+                            continue;
+                        };
+                        assert!(!text.is_empty());
+                        assert!(!*wrap, "mockup uses finite single-line runs");
+                        assert_eq!(scene.content_viewport.intersect(*rect), Some(*rect));
+                        assert!(
+                            text_rects.iter().all(|other| other.intersect(*rect).is_none()),
+                            "mockup text geometry overlaps: {text}"
+                        );
+                        text_rects.push(*rect);
+                        let key = TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: *wrap,
+                        };
+                        let format = d2d.text_format(key).expect("mockup native text format");
+                        unsafe {
+                            let utf16 = to_utf16(text);
+                            let layout = d2d
+                                .dwrite_factory
+                                .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                                .expect("mockup native text layout");
+                            let mut metrics = DWRITE_TEXT_METRICS::default();
+                            layout.GetMetrics(&mut metrics).expect("mockup metrics");
+                            assert_eq!(metrics.lineCount, 1, "mockup line count: {text}");
+                            let mut lines =
+                                vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+                            let mut actual_line_count = 0;
+                            layout
+                                .GetLineMetrics(Some(&mut lines), &mut actual_line_count)
+                                .expect("mockup line metrics");
+                            assert_eq!(actual_line_count, metrics.lineCount);
+                            assert_eq!(
+                                lines.iter().map(|line| line.length as usize).sum::<usize>(),
+                                utf16.len()
+                            );
+                            let ink = layout.GetOverhangMetrics().expect("mockup ink metrics");
+                            assert!(
+                                lines.iter().all(|line| !line.isTrimmed.as_bool())
+                                    && metrics.top >= -EPS
+                                    && metrics.top + metrics.height <= rect.h + EPS
+                                    && metrics.left >= -EPS
+                                    && metrics.left + metrics.width <= rect.w + EPS
+                                    && [ink.left, ink.top, ink.right, ink.bottom]
+                                        .iter()
+                                        .all(|edge| *edge <= EPS),
+                                "mockup {theme_name} {width}x{height} {mode_name} text overflows {}x{} DIP: {text}: {metrics:?} {ink:?} {lines:?}",
+                                rect.w,
+                                rect.h,
+                            );
+                        }
+                    }
+                    assert!(text_rects.len() >= 7);
+                    if let Some((dir, wic)) = &artifact {
+                        let path = dir.join(format!(
+                            "recovery-inspector-static-mockup-{mode_name}-{width}x{height}-{theme_name}.png"
+                        ));
+                        unsafe {
+                            render_scene_to_png(&mut d2d, wic, &scene, width, height, &path)
+                                .expect("offscreen mockup PNG");
+                        }
+                    }
+                    println!(
+                        "STATIC_INSPECTOR_MOCKUP_FIT theme={theme_name} width={width} height={height} mode={mode_name} text_runs={} ordinary_hits=0",
+                        text_rects.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_recovery_filter_scope_count_and_warning_fit_in_directwrite() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
         use fadda_undelete::Recoverability;
