@@ -19,17 +19,18 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage43 base and test-only hook
         run: |
-          if ((git rev-parse HEAD^) -ne '7c0792d4b150e0a988fdc69c1ed798308db5ca51') { throw 'Unexpected Stage43 base' }
-          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ((git rev-parse HEAD^^) -ne '7c0792d4b150e0a988fdc69c1ed798308db5ca51') { throw 'Unexpected Stage43 base' }
+          if ((git rev-parse HEAD^) -ne 'a2bb10d3246f2742b531cd89e5672c8565852fcd') { throw 'Unexpected formatter parent' }
+          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
           if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage43-analyzed-empty-retention.yml') { throw 'Unexpected changed paths' }
-          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-ui/src/state.rs") -ne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'Unexpected previous state source' }
+          if ((git -C .. rev-parse "HEAD^^:windows-fadda/crates/fadda-ui/src/state.rs") -ne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'Unexpected previous state source' }
           if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state.rs") -ne '4b638489eb51182eb7c94511bd39909df57ae0ee') { throw 'Unexpected test hook' }
-          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_qa.rs") -ne '0deda20bbc2e3e94db57cebdbf81fe5db3912e2c') { throw 'Unexpected pure QA source' }
-          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-ui/src/state.rs')
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_qa.rs") -ne '91d9e1a236e7c93b11d73a0d66cccdf55dc8d5ae') { throw 'Unexpected pure QA source' }
+          $delta = @(git -C .. diff --unified=0 HEAD^^ HEAD -- 'windows-fadda/crates/fadda-ui/src/state.rs')
           $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
           $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
           if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "state_analyzed_empty_retention_qa.rs"]' -or $added -cnotcontains '+mod state_analyzed_empty_retention_qa;') { throw 'Unexpected non-test source change' }
-          git -C .. diff --stat HEAD^ HEAD
+          git -C .. diff --stat HEAD^^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy

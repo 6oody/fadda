@@ -94,7 +94,10 @@ const FLOOR: usize = 1_048_576;
 // otherwise-unused allocation. There is no allocation or worker operation.
 fn release_empty_backing(rows: &mut Vec<AnalyzedItem>) -> bool {
     if !rows.is_empty()
-        || rows.capacity().saturating_mul(std::mem::size_of::<AnalyzedItem>()) < FLOOR
+        || rows
+            .capacity()
+            .saturating_mul(std::mem::size_of::<AnalyzedItem>())
+            < FLOOR
     {
         return false;
     }
@@ -212,7 +215,12 @@ fn analyzed_row(i: usize) -> AnalyzedItem {
 
 fn make_state(case: Case) -> AppState {
     let mut state = AppState::new("fabricated-storage".into(), false, false, false);
-    state.cleaner_drive = if case.route == Route::Present { "g" } else { "G" }.into();
+    state.cleaner_drive = if case.route == Route::Present {
+        "g"
+    } else {
+        "G"
+    }
+    .into();
     state.undelete_source_drive = "C".into();
     state.appmove_target_drive = "D".into();
     state.drives = vec![drive("C"), drive("G"), drive("D")];
@@ -251,7 +259,9 @@ fn make_state(case: Case) -> AppState {
     });
     state.tree_loading = true;
     state.tree_tracked_count = Some(1);
-    state.selected_safe_paths.insert(PathBuf::from("fabricated-selection"));
+    state
+        .selected_safe_paths
+        .insert(PathBuf::from("fabricated-selection"));
     state.selected_smart_ids.insert("inert-id".into());
     state.completed_clean_scan = Some(3);
     state.expanded_item_idx = Some(0);
@@ -344,9 +354,18 @@ fn local_drive_retirement_empty_analyzed_backing_witness_exact() {
             assert_eq!(state.safe_page, 4);
             assert_eq!(state.expanded_item_idx, Some(0));
             assert_eq!(state.completed_clean_scan, Some(3));
-            assert_eq!(format!("{:?}", state.analyzed_items), live_metadata.as_ref().unwrap().as_str());
-            assert_eq!(&owners(&state.analyzed_items), live_owners.as_ref().unwrap());
-            assert_eq!(format!("{:?}", state.summary), live_summary.as_ref().unwrap().as_str());
+            assert_eq!(
+                format!("{:?}", state.analyzed_items),
+                live_metadata.as_ref().unwrap().as_str()
+            );
+            assert_eq!(
+                &owners(&state.analyzed_items),
+                live_owners.as_ref().unwrap()
+            );
+            assert_eq!(
+                format!("{:?}", state.summary),
+                live_summary.as_ref().unwrap().as_str()
+            );
             assert_eq!(&state.selected_safe_paths, live_safe.as_ref().unwrap());
             assert_eq!(&state.tree_nodes, live_tree.as_ref().unwrap());
         } else {
@@ -372,7 +391,11 @@ fn local_drive_retirement_empty_analyzed_backing_witness_exact() {
         let after_clear_cap = state.analyzed_items.capacity();
         let after_clear_ptr = state.analyzed_items.as_ptr();
         let eligible = state.analyzed_items.is_empty() && after_clear_cap * row_bytes >= FLOOR;
-        assert_eq!(eligible, case.expect_release, "actual empty slack gate: {}", case.label);
+        assert_eq!(
+            eligible, case.expect_release,
+            "actual empty slack gate: {}",
+            case.label
+        );
         // All state fields except allocation backing must remain identical.
         // Full debug of retired state contains no user rows; for the live
         // control use full item metadata/owners snapshot separately.
@@ -406,7 +429,10 @@ fn local_drive_retirement_empty_analyzed_backing_witness_exact() {
         if let Some(snapshot) = state_before {
             assert_eq!(format!("{state:?}"), snapshot);
         } else {
-            assert_eq!(format!("{:?}", state.analyzed_items), live_metadata.unwrap());
+            assert_eq!(
+                format!("{:?}", state.analyzed_items),
+                live_metadata.unwrap()
+            );
             assert_eq!(owners(&state.analyzed_items), live_owners.unwrap());
             assert_eq!(format!("{:?}", state.summary), live_summary.unwrap());
             assert_eq!(state.selected_safe_paths, live_safe.unwrap());
