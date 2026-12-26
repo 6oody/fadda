@@ -17754,7 +17754,12 @@ mod tests {
             let mut entry = seed.clone();
             entry.id = format!("selection-scope-{i:03}");
             entry.source_drive = "C".into();
-            entry.category = if i.is_multiple_of(2) { "Images" } else { "Documents" }.into();
+            entry.category = if i.is_multiple_of(2) {
+                "Images"
+            } else {
+                "Documents"
+            }
+            .into();
             entry.recoverability = Recoverability::Recoverable;
             entry
         };
