@@ -10098,6 +10098,137 @@ mod tests {
         }
     }
 
+    fn assert_cleanup_copy_run_fits(scene: &Scene, expected: &str, wrap: bool) {
+        let draw = scene
+            .cmds
+            .iter()
+            .find(|cmd| {
+                matches!(
+                    cmd, DrawCmd::Text { text, rtl: true, wrap: actual, .. }
+                        if text == expected && *actual == wrap
+                )
+            })
+            .expect("actual production cleanup copy");
+        let mut one = scene.clone();
+        one.cmds = vec![draw.clone()];
+        let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+            unreachable!("matched cleanup text");
+        };
+        rect.x = 0.0;
+        rect.y = 0.0;
+        one.content_viewport = *rect;
+        assert_ordered_text_fits(&one, "cleanup copy", &[(expected, true)], wrap);
+    }
+
+    #[test]
+    fn native_cleanup_rule_candidate_copy_fits_existing_geometry() {
+        use fadda_core::{AnalyzedItem, VerdictTier};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Safe;
+        state.cleaner_drive = "G".into();
+        state.drives = vec![crate::state::archive_test_drive("G")];
+        state.drives_loaded = true;
+        state.drives_busy = false;
+        state.completed_clean_scan = Some(1);
+        let action = UiAction::SetCleanerSubTab(CleanerSubTab::Safe);
+        for count in [0usize, 9, 10, 9999, 10000] {
+            state.analyzed_items = (0..count)
+                .map(|index| AnalyzedItem {
+                    path: PathBuf::from(format!("synthetic-candidate-{index}")),
+                    size_bytes: 8192,
+                    file_count: 1,
+                    tier: VerdictTier::Safe,
+                    rule_id: None,
+                    owner_app: None,
+                    reason_ar: "synthetic review".into(),
+                    reason_en: "synthetic review".into(),
+                    ai: None,
+                    netref: Default::default(),
+                    selected: false,
+                })
+                .collect();
+            state.summary = Some(crate::UiSummary::from_items(
+                &state.analyzed_items,
+                11,
+                true,
+                None,
+                None,
+                None,
+            ));
+            let hero = if count == 0 {
+                "ما ظهرش مرشحات للحجر في النتائج دي.".to_owned()
+            } else {
+                format!(
+                    "{count} مرشح للحجر • الحجم المنطقي: {}",
+                    crate::state::format_bytes_human(count as u64 * 8192)
+                )
+            };
+            let list = format!("مرشحات القواعد ({count})");
+            let tab = format!("مرشحات الحجر ({count})");
+            for width in [640.0, 819.0, 820.0, 1060.0] {
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    state.theme = theme;
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, width, 460.0, None, None);
+                    assert_cleanup_copy_run_fits(&initial, &hero, false);
+                    assert_cleanup_copy_run_fits(&initial, &list, false);
+                    state.set_current_scroll(initial.reveal_keyboard_target(&action).unwrap());
+                    let visible = build_scene(&state, width, 460.0, None, None);
+                    assert_cleanup_copy_run_fits(&visible, &tab, false);
+                    let target = visible.keyboard_target(&action).unwrap().rect;
+                    assert_eq!(visible.content_viewport.intersect(target), Some(target));
+                    assert_eq!(
+                        visible.hit_test(target.x + target.w / 2.0, target.y + target.h / 2.0),
+                        Some(&action)
+                    );
+                    assert_eq!(target.h, 34.0);
+                    assert!(state.selected_safe_paths.is_empty());
+                }
+            }
+        }
+        state.cleaner_busy = true;
+        for width in [640.0, 1060.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                state.set_current_scroll(0.0);
+                let scene = build_scene(&state, width, 460.0, None, None);
+                assert_cleanup_copy_run_fits(&scene, "جارٍ فحص القرص G:", false);
+                assert_cleanup_copy_run_fits(
+                    &scene,
+                    "فحص قواعد الترشيح وفهرسة الملفات في الخلفية",
+                    false,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_cleanup_retention_policy_copy_fits_all_configured_days() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Settings;
+        for width in [640.0, 887.0, 888.0, 967.0, 968.0, 1060.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for days in [7u32, 14, 30, 60] {
+                    state.quarantine_days = days;
+                    state.set_current_scroll(0.0);
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let value =
+                        format!("مدة الاحتفاظ المحددة: {days} يوم خارج C: • الاسترجاع مش مضمون");
+                    assert_cleanup_copy_run_fits(&scene, &value, width < 968.0);
+                    assert_cleanup_copy_run_fits(
+                        &scene,
+                        "مدة الاحتفاظ بالحجر قبل الحذف التلقائي",
+                        width < 888.0,
+                    );
+                    assert_eq!(state.quarantine_days, days);
+                }
+            }
+        }
+    }
+
     #[test]
     fn native_cleaner_initial_configured_retention_label_fits() {
         const EDGE_EPS: f32 = 0.001;
@@ -10368,7 +10499,7 @@ mod tests {
                     state.quarantine_days = 14;
                     let values = [
                         ROOT,
-                        "احتفاظ آمن لمدة 14 يوماً خارج C: مع استرجاع بضغطة واحدة",
+                        "مدة الاحتفاظ المحددة: 14 يوم خارج C: • الاسترجاع مش مضمون",
                         if elevated {
                             "مسؤول النظام (Administrator)"
                         } else {
@@ -10478,7 +10609,7 @@ mod tests {
 
     #[test]
     fn compact_settings_retention_warning_and_day_buttons_fit() {
-        const TITLE: &str = "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي";
+        const TITLE: &str = "مدة الاحتفاظ بالحجر قبل الحذف التلقائي";
         const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
         const EDGE_EPS: f32 = 0.001;
 

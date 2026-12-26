@@ -3213,8 +3213,8 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             )
         } else {
             (
-                format!("جارٍ فحص القرص {}: بأمان...", state.cleaner_drive),
-                "يتم التحقق من القواعد الآمنة وفهرس الملفات في الخلفية بدون تجميد الواجهة",
+                format!("جارٍ فحص القرص {}:", state.cleaner_drive),
+                "فحص قواعد الترشيح وفهرسة الملفات في الخلفية",
             )
         };
         b.text(
@@ -3283,10 +3283,10 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         let sub_text = if !analyze_pending && state.file_candidates_require_full_analysis() {
             "ترشيحات الملفات مش متاحة".into()
         } else if state.analyzed_items.is_empty() {
-            "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
+            "ما ظهرش مرشحات للحجر في النتائج دي.".into()
         } else {
             format!(
-                "{} عنصر آمن للحجر • الحجم المنطقي: {}",
+                "{} مرشح للحجر • الحجم المنطقي: {}",
                 state.analyzed_items.len(),
                 format_bytes_human(sum.safe_bytes)
             )
@@ -3601,7 +3601,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
         let title = if let Some(ref selection) = state.pending_clean {
             format!("المختار للحجر ({})", selection.paths.len())
         } else {
-            format!("كل العناصر الآمنة ({})", state.analyzed_items.len())
+            format!("مرشحات القواعد ({})", state.analyzed_items.len())
         };
         b.text(
             title,
@@ -10139,7 +10139,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0)
     };
     b.text(
-        "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي",
+        "مدة الاحتفاظ بالحجر قبل الحذف التلقائي",
         title_rect,
         13.5,
         TextWeight::SemiBold,
@@ -10208,7 +10208,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         (
             "سياسة الحجر المؤقت",
             format!(
-                "احتفاظ آمن لمدة {} يوماً خارج C: مع استرجاع بضغطة واحدة",
+                "مدة الاحتفاظ المحددة: {} يوم خارج C: • الاسترجاع مش مضمون",
                 state.quarantine_days
             ),
             true,
@@ -10686,11 +10686,11 @@ mod tests {
             let safe_tab = format!("{} ({safe_count})", CleanerSubTab::Safe.label_ar());
             let original_status = if populated {
                 format!(
-                    "{safe_count} عنصر آمن للحجر • الحجم المنطقي: {}",
+                    "{safe_count} مرشح للحجر • الحجم المنطقي: {}",
                     format_bytes_human(8192)
                 )
             } else {
-                "ما ظهرش عناصر آمنة للحجر في النتائج دي.".into()
+                "ما ظهرش مرشحات للحجر في النتائج دي.".into()
             };
             for width in [640.0, 820.0] {
                 for &tab in &CleanerSubTab::ALL {
@@ -10748,7 +10748,7 @@ mod tests {
                                 .map(|hit| (&hit.action, hit.rect))
                                 .collect::<Vec<_>>(),
                         );
-                        let title = format!("العناصر الآمنة ({safe_count})");
+                        let title = format!("مرشحات القواعد ({safe_count})");
                         assert!(unknown.cmds.iter().any(|cmd| matches!(
                             cmd, DrawCmd::Text { text, .. } if text.contains(&title)
                         )));
@@ -10823,7 +10823,7 @@ mod tests {
                     build_settings_tab(&mut b, &state, 0.0, 0.0, width);
                     let values = [
                         root,
-                        "احتفاظ آمن لمدة 14 يوماً خارج C: مع استرجاع بضغطة واحدة",
+                        "مدة الاحتفاظ المحددة: 14 يوم خارج C: • الاسترجاع مش مضمون",
                         if elevated {
                             "مسؤول النظام (Administrator)"
                         } else {
@@ -10939,7 +10939,7 @@ mod tests {
 
     #[test]
     fn settings_retention_compact_warning_keeps_exact_day_actions_and_style() {
-        const TITLE: &str = "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي";
+        const TITLE: &str = "مدة الاحتفاظ بالحجر قبل الحذف التلقائي";
         const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
         for width in [352.0, 599.0, 600.0, 740.0] {
             let compact = width < 600.0;
@@ -11444,7 +11444,7 @@ mod tests {
         assert!(state.open_home_goal(HomeGoal::Clean));
         let starting = build(&state);
         assert!(!has_text(&starting, "قرص الفحص:"));
-        assert!(!has_text(&starting, "آمن للتنظيف (0)"));
+        assert!(!has_text(&starting, "مرشحات الحجر (0)"));
         assert!(starting.keyboard_target(&UiAction::RunAnalyze).is_none());
         state.apply_event(WorkerEvent::Initialized {
             drives: vec![NativeDriveInfo {
@@ -11463,7 +11463,7 @@ mod tests {
         let discovered = build(&state);
         assert!(discovered.keyboard_target(&UiAction::RunAnalyze).is_some());
         assert!(!has_text(&discovered, "قرص الفحص:"));
-        assert!(!has_text(&discovered, "آمن للتنظيف (0)"));
+        assert!(!has_text(&discovered, "مرشحات الحجر (0)"));
         no_unproved_claims(&discovered);
 
         let report = ScanCompletenessReport {
@@ -11507,7 +11507,7 @@ mod tests {
             let result = build(&state);
             assert!(!has_text(&result, "في انتظار نتيجة فحص القرص"));
             assert!(has_text(&result, "قرص الفحص:"));
-            assert!(has_text(&result, "ما ظهرش عناصر آمنة للحجر في النتائج دي."));
+            assert!(has_text(&result, "ما ظهرش مرشحات للحجر في النتائج دي."));
             assert!(has_text(&result, "لا توجد عناصر معروضة للحجر"));
             assert!(has_text(
                 &result,
@@ -15734,7 +15734,7 @@ mod tests {
             state.pending_clean = None;
             let all = build_scene(&state, width, 720.0, None, None);
             assert!(has(&all, "ترشيحات الملفات مش متاحة"));
-            check_cell(&all, "كل العناصر الآمنة (3)", format_bytes_human(24_576));
+            check_cell(&all, "مرشحات القواعد (3)", format_bytes_human(24_576));
             assert!(!has(&all, "المختار للحجر (1)"));
             assert_eq!(state.selected_safe_paths.len(), 1);
             assert_eq!(state.analyzed_items.len(), 3);
@@ -15742,7 +15742,7 @@ mod tests {
             state.pending_clean = Some(selection.clone());
             let selected = build_scene(&state, width, 720.0, None, None);
             check_cell(&selected, "المختار للحجر (1)", format_bytes_human(8192));
-            assert!(!has(&selected, "كل العناصر الآمنة (3)"));
+            assert!(!has(&selected, "مرشحات القواعد (3)"));
             assert!(has(&selected, "يشمل محتويات المجلد. مش مساحة مضمونة."));
             assert_eq!(state.pending_clean.as_ref(), Some(&selection));
             assert!(state.selected_safe_paths.contains(&chosen));

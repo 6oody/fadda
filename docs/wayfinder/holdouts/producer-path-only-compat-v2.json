@@ -1,0 +1,177 @@
+{
+  "status": "versioned current pure compatibility plan frozen before observation",
+  "historicalStage38": "ced0e0e2a95f8541491c8e72bc3e4910e3c37208",
+  "historicalProof": "04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf",
+  "corrected": "469819e6db88e8e5129da6bea52ca18669590b4e",
+  "correctedProof": "a51ee2602ad132216e8f384529474bb623336951",
+  "newTests": [
+    {
+      "path": "windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs",
+      "blob": "a952556cdeb56b1530cfcd3b66d00df9707d18fa",
+      "selectors": [
+        "versioned_legacy_control_rows_keep_exact_unrelated_outcomes",
+        "versioned_legacy_browser_rule_control_only_withholds_chrome",
+        "versioned_prior_calibration_keeps_frozen_truth_and_explicit_chrome_delta"
+      ]
+    },
+    {
+      "path": "windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs",
+      "blob": "9c9ea0d87bb743d9122c6c3c7aff4eaf8ec6ad03",
+      "oldCorrectiveTestBlob": "484675634e97544f1b6840291be1d40e4c45e7e0",
+      "selector": "producer_path_only_proof_regression::versioned_legacy_same_rule_reverification_refuses_retired_competitor",
+      "note": "append-only after exact existing correction fixture; no actual Guard/evaluator/ProvenSafeToken"
+    },
+    {
+      "path": "windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs",
+      "blob": "a35b8f725904605a948b5a5b578497275d06fb61",
+      "selector": "versioned_epic_legacy_signatures_only_restricted_deltas"
+    }
+  ],
+  "directControls": {
+    "rows": 95,
+    "unchanged": 80,
+    "deliberateDeltas": 15,
+    "signal": "exact old legacy rule presence determines strong synthetic AI vs absent; old now, tag=false/NetRef source synthetic label Unknown unchanged",
+    "groups": [
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/cargo_cache_review_regression.rs",
+        "selector": "cargo_download_unrelated_controls_and_earlier_rule_win_unchanged",
+        "rows": 12,
+        "now": "1_706_000_000",
+        "oldSourceBlob": "45d7d7fc7eed315d518e253767fd6e0b1369fb08"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/cloud_storage_review_regression.rs",
+        "selector": "cache_storage_other_rules_and_existing_overlap_remain_legacy_not_proven_safe",
+        "rows": 9,
+        "now": "1_703_000_000",
+        "oldSourceBlob": "ed4ec51652cbc5805671a3ae0c24dafa6a03e94f"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/component_crx_review_regression.rs",
+        "selector": "component_crx_unrelated_controls_and_earlier_rule_win_unchanged",
+        "rows": 12,
+        "now": "1_706_000_000",
+        "oldSourceBlob": "a43b8581a719d2981ba81ba28735a5aa2d3f20b5"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/electron_cacheddata_review_regression.rs",
+        "selector": "electron_cacheddata_unrelated_controls_and_earlier_rule_win_unchanged",
+        "rows": 12,
+        "now": "1_706_000_000",
+        "oldSourceBlob": "ccd6d4a6be98197e0d19388458616b8329aa7701"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/firefox_review_regression.rs",
+        "selector": "ordinary_other_rule_controls_remain_exact_legacy_tiers",
+        "rows": 8,
+        "now": "1_702_000_000",
+        "oldSourceBlob": "97f171822a556bb80ad104e77503d8c14e866a2b"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/gpucache_review_regression.rs",
+        "selector": "gpucache_unrelated_rule_controls_and_prior_review_fences_remain",
+        "rows": 10,
+        "now": "1_706_000_000",
+        "oldSourceBlob": "888734995d342a2225ea3d1d570188a11e6d6dd6"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/grshader_review_regression.rs",
+        "selector": "grshader_other_renderers_and_prior_review_fences_remain_legacy_results",
+        "rows": 9,
+        "now": "1_705_000_000",
+        "oldSourceBlob": "7d01eeda677ab42e78ac0001f46aafdf46da9aec"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/http_cache_data_review_regression.rs",
+        "selector": "cache_data_other_rules_keep_legacy_results_and_cloud_fence_remains",
+        "rows": 8,
+        "now": "1_704_000_000",
+        "oldSourceBlob": "b021c79c5b25899be22714c4f55720216d9f4919"
+      },
+      {
+        "source": "windows-fadda/crates/fadda-proof/src/rdp_bitmap_review_regression.rs",
+        "selector": "rdp_bitmap_unrelated_controls_and_earlier_rule_win_unchanged",
+        "rows": 12,
+        "now": "1_706_000_000",
+        "oldSourceBlob": "e89b5f5d4b8a7706cabfd94e74e11ed58c03be6e"
+      }
+    ],
+    "delta": "Yarn, Chrome, SW targets Unknown/no rule. NuGet and JavaCPP conventional roots Review/no rule. Three original earlier GPU overlap checks unchanged with AI absent."
+  },
+  "browser": "exact four prior C: literal folder inputs/None AI/default NetRef; Chrome direct Unknown/None instead of Safe/chrome_cache; other three exact rule/tier unchanged",
+  "reverification": "old private evidence-only same D3D original, raw historical Chrome competitor ID now withdrawn, aged CrashDumps; same comparison assertions, no actual guard/tag callback/mint",
+  "calibration": {
+    "source": "legacy pure37 case selector synthetic_cleanup_ground_truth_has_no_unsafe_safe_recommendations, old cases/labels/signals unchanged",
+    "priorRemoveMatrix": [
+      2,
+      4,
+      0,
+      2
+    ],
+    "expectedCurrentRemoveMatrix": [
+      1,
+      4,
+      0,
+      3
+    ],
+    "deliberateDelta": "disposable-chrome-http hypothetical Remove is now withheld, truth label unchanged",
+    "limitation": "matrix regression, not per-row historical result claim or new independent holdout"
+  },
+  "epic": {
+    "legacyRun": 51999247847,
+    "legacyJob": 160775322629,
+    "total": 288,
+    "unchangedCount": 270,
+    "unchangedBlob": "1e6b8079ec36546cfacb275ac084073bd0af447b",
+    "legacyAffectedRows": [
+      "EPIC_FRESH_ROW C09 C Neutral Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C KnownCache Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C StrongCache Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C AiVeto Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C NetVeto Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C AbstainedKnownCache Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D Neutral Some(\"nvidia_dxcache\") Safe Some(\"nvidia_dxcache\")",
+      "EPIC_FRESH_ROW D07 D KnownCache Some(\"nvidia_dxcache\") Safe Some(\"nvidia_dxcache\")",
+      "EPIC_FRESH_ROW D07 D StrongCache Some(\"nvidia_dxcache\") Safe Some(\"nvidia_dxcache\")",
+      "EPIC_FRESH_ROW D07 D AiVeto Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D NetVeto Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D AbstainedKnownCache Some(\"nvidia_dxcache\") Review Some(\"nvidia_dxcache\")",
+      "EPIC_FRESH_ROW D12 D Neutral Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D KnownCache Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D StrongCache Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D AiVeto Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D NetVeto Some(\"nvidia_dxcache\") ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D AbstainedKnownCache Some(\"nvidia_dxcache\") ProtectedOrUnknown None"
+    ],
+    "expectedThreeIdRows": [
+      "EPIC_FRESH_ROW C09 C Neutral None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C KnownCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C StrongCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C AiVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C NetVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW C09 C AbstainedKnownCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D Neutral None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D KnownCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D StrongCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D AiVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D NetVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D07 D AbstainedKnownCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D Neutral None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D KnownCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D StrongCache None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D AiVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D NetVeto None ProtectedOrUnknown None",
+      "EPIC_FRESH_ROW D12 D AbstainedKnownCache None ProtectedOrUnknown None"
+    ],
+    "expectedAffectedBlob": "5d16f78f42db38985afa18ab26c06947933ce52d"
+  },
+  "exclusion": "Old default tests and historical fingerprints remain unedited. No mixed evaluator/mint/Guard/filesystem tests; no full legacy suite claim, not historical holdout repromotion. All current test acceptance is narrowly versioned and prospective.",
+  "freshEvidence": {
+    "baselineRun": 52019644821,
+    "correctedRun": 52019894306,
+    "manifest": "78c4dc881b14d376658a0a497c47bc99d80af707",
+    "fixture": "c625d7f6f339383b9616e6206851c7b35adc9862",
+    "oldFrozenV1RedRun": 52017059402
+  }
+}

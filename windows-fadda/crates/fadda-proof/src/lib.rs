@@ -33,6 +33,8 @@ mod epic_retired_proof_regression;
 #[cfg(test)]
 mod gpucache_review_regression;
 #[cfg(test)]
+mod producer_path_only_proof_regression;
+#[cfg(test)]
 mod rdp_bitmap_review_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
@@ -62,6 +64,7 @@ impl RebuildEvidence {
         !withheld_cleanup_scope(norm)
             && !review_only_cleanup_scope(norm)
             && matches!(self, Self::Rule(rule) if !rule_requires_review(rule))
+            && restricted_path_only_disposition(norm, None).is_none()
             && check_guard()
             && self.matches_current(RebuildProof::match_rule_norm(norm), current_tag)
     }
@@ -785,9 +788,10 @@ fn is_retired_epic_rule(rule: &RebuildRule) -> bool {
 }
 
 fn rule_requires_review(rule: &RebuildRule) -> bool {
-    // Also reject stale evidence with the retired ID, irrespective of its
-    // older reason or minimum age. Classifiers refuse it before any Review.
+    // Also reject stale evidence with a retired proof ID, irrespective of
+    // an older reason or minimum age.
     is_retired_epic_rule(rule)
+        || is_restricted_path_only_proof(rule)
         || rule.min_age_days > 0
         || matches!(
             rule.id,
@@ -806,6 +810,101 @@ fn rule_requires_review(rule: &RebuildRule) -> bool {
         )
 }
 
+/// The historical paths stay in the original ordered matcher so a withdrawn
+/// first proof never exposes a later overlapping rule. These IDs are not
+/// public proof matches, even when a path may be shown as an observation.
+fn is_restricted_path_only_proof(rule: &RebuildRule) -> bool {
+    matches!(
+        rule.id,
+        "yarn_cache"
+            | "nuget_cache"
+            | "chrome_cache"
+            | "chromium_sw_scriptcache"
+            | "nvidia_dxcache"
+            | "nvidia_glcache"
+            | "spotify_cache"
+            | "spotify_browser_cache"
+            | "javacpp_cache"
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestrictedPathOnlyDisposition {
+    Observe,
+    Withhold,
+}
+
+// The cheap prefilter is only for deciding whether to inspect the original
+// first match. It never supplies proof or admits another path.
+const RESTRICTED_PATH_ONLY_HINTS: &[&str] = &[
+    "\\appdata\\local\\yarn\\cache",
+    "\\appdata\\local\\nuget\\v3-cache",
+    "\\google\\chrome\\user data\\default\\cache",
+    "\\service worker\\scriptcache",
+    "\\nvidia\\dxcache",
+    "\\nvidia\\glcache",
+    "\\appdata\\local\\spotify\\data",
+    "\\appdata\\local\\spotify\\browser\\cache",
+    "\\.javacpp\\cache",
+];
+
+// Even documented producer cache shapes do not establish current ownership,
+// activity, retention needs, or availability of a local regeneration source.
+// Only the conventional NuGet HTTP and JavaCPP cache roots have a supported
+// mapping for a ruleless informational observation. Never offer raw paths
+// with an outer backup lookalike, embedded root, malformed component or nonconventional root.
+fn documented_cache_observation_shape(norm: &str, rule: &RebuildRule) -> bool {
+    let expected: &[&str] = match rule.id {
+        "nuget_cache" => &["appdata", "local", "nuget", "v3-cache"],
+        "javacpp_cache" => &[".javacpp", "cache"],
+        _ => return false,
+    };
+    let mut parts = norm.split('\\');
+    let Some(drive) = parts.next().map(str::as_bytes) else {
+        return false;
+    };
+    if drive.len() != 2 || !drive[0].is_ascii_lowercase() || drive[1] != b':' {
+        return false;
+    }
+    let valid_component = |part: &str| {
+        !part.contains('\u{fffd}')
+            && fadda_core::storage::write_guard::validate_component(part).is_ok()
+    };
+    if parts.next() != Some("users") || !parts.next().is_some_and(valid_component) {
+        return false;
+    }
+    expected.iter().all(|part| parts.next() == Some(*part)) && parts.all(valid_component)
+}
+
+fn restricted_path_only_disposition(
+    norm: &str,
+    prematched: Option<&RebuildRule>,
+) -> Option<RestrictedPathOnlyDisposition> {
+    // A caller's old restricted rule may not be replaced by a different
+    // current proof, nor even by a current observation.
+    if prematched.is_some_and(is_restricted_path_only_proof) {
+        return Some(RestrictedPathOnlyDisposition::Withhold);
+    }
+    if (!norm.contains("cache") && !norm.contains("\\spotify\\data"))
+        || !RESTRICTED_PATH_ONLY_HINTS
+            .iter()
+            .any(|hint| norm.contains(*hint))
+    {
+        return None;
+    }
+    let original_first = RebuildProof::match_rule_norm_with_retired(norm)?;
+    if !is_restricted_path_only_proof(original_first) {
+        return None;
+    }
+    // The current public matcher deliberately exposes none of these IDs.
+    // Any supplied prematch at this point is stale or mismatched evidence.
+    if prematched.is_some() || !documented_cache_observation_shape(norm, original_first) {
+        Some(RestrictedPathOnlyDisposition::Withhold)
+    } else {
+        Some(RestrictedPathOnlyDisposition::Observe)
+    }
+}
+
 pub struct RebuildProof;
 
 impl RebuildProof {
@@ -814,7 +913,8 @@ impl RebuildProof {
     pub fn match_rule_norm(norm: &str) -> Option<&'static RebuildRule> {
         // Preserve the historical first-match order: a retired first match
         // means no current rule, never substituting a later rule.
-        Self::match_rule_norm_with_retired(norm).filter(|rule| !is_retired_epic_rule(rule))
+        Self::match_rule_norm_with_retired(norm)
+            .filter(|rule| !is_retired_epic_rule(rule) && !is_restricted_path_only_proof(rule))
     }
 
     fn match_rule_norm_with_retired(norm: &str) -> Option<&'static RebuildRule> {
@@ -958,6 +1058,12 @@ impl RebuildProof {
         if Self::retired_epic_candidate(norm_lower, prematched_rule) {
             return (VerdictTier::ProtectedOrUnknown, None);
         }
+        if let Some(disposition) = restricted_path_only_disposition(norm_lower, prematched_rule) {
+            return match disposition {
+                RestrictedPathOnlyDisposition::Observe => (VerdictTier::Review, None),
+                RestrictedPathOnlyDisposition::Withhold => (VerdictTier::ProtectedOrUnknown, None),
+            };
+        }
         let rule = prematched_rule;
         // A tag can describe intent, not verified current contents or
         // regeneration availability. Do not promote tag-only candidates.
@@ -1043,6 +1149,17 @@ impl RebuildProof {
         }
 
         if Self::retired_epic_candidate(norm_lower, prematched_rule) {
+            return (VerdictTier::ProtectedOrUnknown, None, None);
+        }
+        if let Some(disposition) = restricted_path_only_disposition(norm_lower, prematched_rule) {
+            // Preserve the existing full Guard requirement for display on an
+            // originally matched cache shape. No rule reaches a Review row,
+            // no proof is minted, and no later rule/tag can replace it.
+            if disposition == RestrictedPathOnlyDisposition::Observe
+                && HardGuard::check(path).is_allowed()
+            {
+                return (VerdictTier::Review, None, None);
+            }
             return (VerdictTier::ProtectedOrUnknown, None, None);
         }
         let rule = prematched_rule;

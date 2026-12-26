@@ -134,6 +134,14 @@ pub trait UiCallbacks {
     fn settings(&mut self) -> &mut FaddaSettings;
 }
 
+#[cfg(any(windows, test))]
+fn legacy_cleanup_confirmation_ar(count: usize, logical_bytes: u64) -> String {
+    format!(
+        "تأكيد التنظيف:\nالتحليل سجّل {count} مرشح وفق القواعد (حجم منطقي تقريبي {:.1} ميجا).\nالقائمة بتعرض لحد 250 نتيجة؛ طلب التنظيف مش محدود بالمعروض.\nالترشيح مش ضمان. نكمل؟",
+        logical_bytes as f64 / 1_048_576.0
+    )
+}
+
 #[cfg(windows)]
 #[allow(clippy::upper_case_acronyms)]
 pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
@@ -335,13 +343,12 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                                 let cap = wide("فضّي");
                                 MessageBoxW(hwnd, mw.as_ptr(), cap.as_ptr(), MB_ICONINFORMATION);
                             } else {
-                                let confirm = format!(
-                                    "تأكيد التنظيف الآمن:\nهيتنظف {} عنصر آمن (حوالي {:.1} ميجا).\nولا برنامج أو ملف شخصي بيتأثر. نكمل؟",
+                                let confirm = legacy_cleanup_confirmation_ar(
                                     st.last_safe_count,
-                                    st.last_safe_bytes as f64 / 1_048_576.0
+                                    st.last_safe_bytes,
                                 );
                                 let cw = wide(&confirm);
-                                let cap = wide("فضّي — تأكيد المسح الآمن");
+                                let cap = wide("فضّي — تأكيد التنظيف");
                                 if MessageBoxW(
                                     hwnd,
                                     cw.as_ptr(),
@@ -641,6 +648,17 @@ mod ui_summary_headline_tests {
             netref: Default::default(),
             selected,
         }
+    }
+
+    #[test]
+    fn legacy_cleanup_confirmation_describes_unshown_candidates_without_guaranteeing_safety() {
+        let actual = legacy_cleanup_confirmation_ar(251, 8_388_608);
+        assert_eq!(
+            actual,
+            "تأكيد التنظيف:\nالتحليل سجّل 251 مرشح وفق القواعد (حجم منطقي تقريبي 8.0 ميجا).\nالقائمة بتعرض لحد 250 نتيجة؛ طلب التنظيف مش محدود بالمعروض.\nالترشيح مش ضمان. نكمل؟"
+        );
+        assert!(!actual.contains("ولا برنامج أو ملف شخصي بيتأثر"));
+        assert!(!actual.contains("مساحة مضمونة"));
     }
 
     #[test]
