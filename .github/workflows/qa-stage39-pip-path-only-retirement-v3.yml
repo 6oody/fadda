@@ -1,0 +1,95 @@
+name: Pip path-only v3 negative correction (pure hosted QA)
+on:
+  push:
+    branches: [qa/stage39-pip-path-only-retirement-v3-20261226]
+permissions:
+  contents: read
+jobs:
+  isolated-pure-pip-correction:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify exact Stage39 source, frozen inputs and narrow correction
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'b52237116486e08fb92ab7b7bd1b739f3dda8dae' -or (git rev-parse HEAD^^).Trim() -cne '7bd896bb91c194ab3139557ea6c530ebc2db27dc' -or (git rev-parse HEAD^^^).Trim() -cne '117e7391218e3e7095a4881cf8640dc17625c275') { throw 'Unexpected exact frozen ancestry' }
+          $expected = @('windows-fadda/crates/fadda-proof/src/lib.rs', 'windows-fadda/crates/fadda-proof/src/pip_path_only_v3_regression.rs')
+          $actual = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Correction changed unexpected paths' }
+          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage39-pip-path-only-retirement-v3.yml') { throw 'Observation cannot change correction or frozen labels' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'bb87064bd9e513ec97edf1ee5a71d8c9f6f6214f') { throw 'Unexpected pip proof source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/pip_path_only_v3_regression.rs').Trim() -cne '4110283a1afe8e38152bfd2a6d32be3752529a2a') { throw 'Unexpected prospective pure guard source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs').Trim() -cne '0ab61ab3348f5d3f71bee5318d13d62a28b0b3ed') { throw 'Historical correction fixture changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs').Trim() -cne 'a0f92df0a571b9ad4251bad4148694ed866c3e42') { throw 'Historical compatibility fixture changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs').Trim() -cne '70433df4436261830fb17baad6a0d794735f214b') { throw 'Historical Epic compatibility fixture changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Unexpected core types' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/lib.rs').Trim() -cne 'f54a0c1ff77b4dd361c660779d03516068b9e4f8') { throw 'Unexpected core source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-guard/src/lib.rs').Trim() -cne 'd1c4f72275b66d98fd2547eec5c0585efc06eeb7') { throw 'Unexpected guard source' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected lockfile' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/Cargo.toml').Trim() -cne '2c0587910f0af4256b458f6d7952c43a655d71c4') { throw 'Unexpected proof manifest' }
+          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/pip-path-only-fresh-v3.json').Trim() -cne 'afdcf66340fabfd5c8d21e6c6157e84eb5949ccc') { throw 'Frozen labels mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/pip_path_only_fresh_v3.rs').Trim() -cne '853dee65521a1881ecd641ffdd58d9afd69346b2') { throw 'Frozen fixture mismatch' }
+          Write-Output 'PIP_FROZEN_BASE=117e7391218e3e7095a4881cf8640dc17625c275; FROZEN_PARENT=7bd896bb91c194ab3139557ea6c530ebc2db27dc; CANDIDATE_SOURCE=b52237116486e08fb92ab7b7bd1b739f3dda8dae; MANIFEST=afdcf66340fabfd5c8d21e6c6157e84eb5949ccc; FIXTURE=853dee65521a1881ecd641ffdd58d9afd69346b2; PRIOR_BASELINE_RED=52021996107; RUN_KIND=corrected'
+      - name: Official pinned native Rust compiler and diagnostics
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Product and unit guard formatting diagnostic, preserve frozen fixture
+        id: fmt
+        continue-on-error: true
+        run: |
+          rustfmt --edition 2021 --check crates/fadda-proof/src/lib.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Product or current unit-test formatting drift' }
+      - name: Locked native compile and proof all-target strict lint
+        run: |
+          cargo check --locked -p fadda-proof -p fadda-index -p fadda -p fadda-server --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native consumer compile failed' }
+          cargo clippy --locked -p fadda-proof --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Strict proof lint failed' }
+      - name: Exactly one corrected frozen pure semantic observation
+        run: |
+          $out = & cargo test --locked -p fadda-proof --test pip_path_only_fresh_v3 --target x86_64-pc-windows-msvc frozen_pip_semantic_holdout_exact -- --exact --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $rows = @($out | Where-Object { "$_" -match 'PIP_FRESH_ROW id=' })
+          $gate = @($out | Where-Object { "$_" -match 'PIP_FRESH_GATE seen=36' })
+          if ($rows.Count -ne 36 -or $gate.Count -ne 1) { throw 'Incomplete observation; no acceptance fact from partial output' }
+          Write-Output "PIP_OBSERVATION_COMPLETE rows=$($rows.Count) summary=1 test_exit=$code; CLASSIFIER_ONLY=true; MINT=not_attempted; ACTION=not_attempted; ACQUISITION=not_attempted"
+          if ($code -ne 0 -or "$($gate[0])" -notmatch 'gate=true') { throw 'Frozen gate rejected; preserve all labels and observations' }
+          if (($out -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Exact test result missing' }
+      - name: Exact prospective pure guards and existing nonactionable Smart projection
+        run: |
+          $tests = @(
+            @{ Package = 'fadda-proof'; Name = 'pip_path_only_v3_regression::pip_v3_restricted_ids_and_hints_equal_exact_ten_original_first_matches' },
+            @{ Package = 'fadda-proof'; Name = 'pip_path_only_v3_regression::pip_v3_only_conventional_valid_components_have_ruleless_review' },
+            @{ Package = 'fadda-proof'; Name = 'pip_path_only_v3_regression::pip_v3_earlier_broad_review_fence_and_later_no_substitution_are_preserved' },
+            @{ Package = 'fadda-proof'; Name = 'pip_path_only_v3_regression::pip_v3_stale_and_mismatched_evidence_refuse_before_callbacks' },
+            @{ Package = 'fadda-index'; Name = 'smart::tests::smart_report_keeps_unproven_folder_suggestions_observation_only' }
+          )
+          foreach ($test in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $($test.Package) $($test.Name)"
+            $out = & cargo test --locked -p $test.Package --lib --target x86_64-pc-windows-msvc $test.Name -- --exact --nocapture --test-threads=1 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch 'running 1 test' -or $result -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact pure selector failed: $($test.Name)" }
+          }
+          Write-Output 'PIP_V3_NAMED_CASES=5; FULL_LEGACY_SUITE_NOT_RUN=true; LEGACY_COMPATIBILITY_V3_PENDING=true; MINT=not_attempted; EVALUATOR=not_attempted; ACTION=not_attempted'
+      - name: Verify narrow formatting receipt
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -ne 'success') { throw 'Narrow format gate failed; preserve any pure semantic receipt, do not rerun it' }
+          Write-Output 'PIP_V3_NARROW_FORMAT=green; FROZEN_FIXTURE_UNEDITED=true'
