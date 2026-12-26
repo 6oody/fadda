@@ -8981,6 +8981,59 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_recorded_unavailable_and_sample_ceiling_copy_fit_in_directwrite() {
+        use crate::recovery_recorded_text::RECORDED_TEXT_BYTE_BUDGET;
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use fadda_undelete::PayloadLocation;
+
+        const SAMPLE: &str = "عيّنة حتى 160 بايت؛ من غير مقارنة بالأصل.";
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        state.undelete_report.as_mut().unwrap().files.truncate(1);
+        let id = state.undelete_report.as_ref().unwrap().files[0].id.clone();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                for (raw, note) in [
+                    (
+                        Some("x".repeat(RECORDED_TEXT_BYTE_BUDGET + 1)),
+                        Some("النص أطول من حد العرض الكامل."),
+                    ),
+                    (Some("   ".into()), Some("النص المسجّل فارغ.")),
+                    (None, None),
+                    (Some("relative-text".into()), None),
+                ] {
+                    state.clear_undelete_preview();
+                    state.set_current_scroll(0.0);
+                    let entry = &mut state.undelete_report.as_mut().unwrap().files[0];
+                    entry.original_path = raw;
+                    entry.payload = PayloadLocation::Resident(vec![b'A'; 168]);
+                    assert!(state.toggle_undelete_preview(id.clone()));
+                    let initial = build_scene(&state, w, h, None, None);
+                    state.set_current_scroll(initial.reveal_recovery_preview_card().unwrap());
+                    let scene = build_scene(&state, w, h, None, None);
+                    assert_ordered_text_fits(
+                        &scene,
+                        "Recovery embedded sample formatting ceiling",
+                        &[(SAMPLE, true)],
+                        true,
+                    );
+                    if let Some(note) = note {
+                        assert_ordered_text_fits(
+                            &scene,
+                            "Recovery recorded text unavailable note",
+                            &[(note, true)],
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_recorded_text_pages_fit_actual_preview_body_in_directwrite() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
         use RecoveryTextCommand::*;
