@@ -84,6 +84,11 @@ pub(crate) fn display_fragment(raw: &str) -> String {
             display.push(c);
         }
     }
+    // Escape expansion can grow the accumulator beyond the visible output.
+    // Release that surplus without changing the ordinary exact-capacity case.
+    if display.capacity() > display.len() {
+        display.shrink_to_fit();
+    }
     display
 }
 
