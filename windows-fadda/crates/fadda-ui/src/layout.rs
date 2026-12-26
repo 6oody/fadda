@@ -6169,6 +6169,7 @@ fn build_personal_folders_panel(
 
 const ARCHIVE_V1_FOLDER_REVIEW_NOTE: &str = "المجلدات الفاضية مش بتتحفظ.";
 const ARCHIVE_V1_FOLDER_RECEIPT_NOTE: &str = "نسخة ملفات فقط؛ المجلدات الفاضية مش محفوظة.";
+const ARCHIVE_RESTORE_LATER_MEMBER_NOTE: &str = "أي ملفات بعد نقطة التوقف ما اتحاولش حفظها.";
 
 const ARCHIVE_LIST_DIRECTORY_LABEL: &str = "مجلد البحث عن النسخ (على الجهاز ده)";
 const ARCHIVE_RESTORE_DIRECTORY_LABEL: &str = "مكان الحفظ المقترح للاستعادة";
@@ -6930,7 +6931,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
     if let Some(prefix) = state.displayed_archive_written_prefix() {
         let reread_note = prefix.files_written > 0;
-        let card = Rect::new(x, y, w, if reread_note { 76.0 } else { 54.0 });
+        let card = Rect::new(x, y, w, if reread_note { 98.0 } else { 76.0 });
         b.card(card);
         for (idx, (label, value)) in [
             ("ملفات اكتمل طلب كتابتها", prefix.files_written.to_string()),
@@ -6976,6 +6977,24 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 false,
             );
         }
+        // Counted member stops end this attempt; no claim that later members
+        // exist, or about other operations or underlying reader prefetch.
+        b.text(
+            ARCHIVE_RESTORE_LATER_MEMBER_NOTE,
+            Rect::new(
+                x + 12.0,
+                y + if reread_note { 73.0 } else { 51.0 },
+                w - 24.0,
+                19.0,
+            ),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
         y = card.bottom() + 12.0;
     }
     if let Some(path) = state.displayed_created_archive_path() {
@@ -13793,20 +13812,26 @@ mod tests {
                 assert!(byte_label.bottom() <= note.y);
                 assert_eq!(scene.content_viewport.intersect(note), Some(note));
             }
+            let later = run(&scene, ARCHIVE_RESTORE_LATER_MEMBER_NOTE, true).unwrap();
+            assert!(unread.map_or(byte_label.bottom(), |note| note.bottom()) <= later.y);
+            assert_eq!(scene.content_viewport.intersect(later), Some(later));
             assert_eq!(state.displayed_archive_logical_bytes(), None);
             assert!(state.displayed_archive_restore().is_none());
         }
 
         state.transfer_subtab = TransferSubTab::LanTransfer;
         assert!(run(&build(&state), FILES, true).is_none());
+        assert!(run(&build(&state), ARCHIVE_RESTORE_LATER_MEMBER_NOTE, true).is_none());
         state.transfer_subtab = TransferSubTab::BackupRestore;
         state.transfer_busy = true;
         assert!(run(&build(&state), FILES, true).is_none());
+        assert!(run(&build(&state), ARCHIVE_RESTORE_LATER_MEMBER_NOTE, true).is_none());
 
         // Older backends and public worker events have an unknown prefix, not zero.
         state.apply_event(event());
         let unknown = build(&state);
         assert!(run(&unknown, FILES, true).is_none());
+        assert!(run(&unknown, ARCHIVE_RESTORE_LATER_MEMBER_NOTE, true).is_none());
         assert!(run(&unknown, UNKNOWN, true).is_some());
         hides_diagnostic(&unknown);
 
@@ -13822,6 +13847,7 @@ mod tests {
         );
         let generic = build(&state);
         assert!(run(&generic, FILES, true).is_none());
+        assert!(run(&generic, ARCHIVE_RESTORE_LATER_MEMBER_NOTE, true).is_none());
         assert!(run(&generic, &exact_detail, true).is_some());
     }
 
@@ -13862,7 +13888,14 @@ mod tests {
                     && (rect.w, rect.h) == (324.0, 30.0)
                     && empty.content_viewport.intersect(*rect) == Some(*rect)
         )));
-        for unsupported in [BEFORE, UNREAD, "اتحفظ 0 ملف.", "مجلد الحفظ", DEST] {
+        for unsupported in [
+            BEFORE,
+            UNREAD,
+            "اتحفظ 0 ملف.",
+            "مجلد الحفظ",
+            DEST,
+            ARCHIVE_RESTORE_LATER_MEMBER_NOTE,
+        ] {
             assert!(
                 !has_text(&empty, unsupported),
                 "zero archive records: {unsupported}"
@@ -13878,6 +13911,7 @@ mod tests {
             );
         }
         assert!(!has_text(&one_empty_file, EMPTY));
+        assert!(!has_text(&one_empty_file, ARCHIVE_RESTORE_LATER_MEMBER_NOTE));
         assert!(one_empty_file.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, color, .. }
                 if text == "اتحفظ 1 ملف." && *color == palette.success_fg

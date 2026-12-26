@@ -12822,25 +12822,28 @@ mod tests {
         const FILES: &str = "ملفات اكتمل طلب كتابتها";
         const BYTES: &str = "حجمها المنطقي فقط";
         const UNREAD: &str = "الناتج ما اتقراش؛ مش مؤكّد إنه ثبت على القرص.";
+        const LATER: &str = "أي ملفات بعد نقطة التوقف ما اتحاولش حفظها.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
-        state.apply_event_with_archive_prefix(
-            WorkerEvent::BackupRestoreFailed {
-                error: ArchiveRestoreError::DestinationOccupied("synthetic occupied leaf".into()),
-                backups: vec![],
-            },
-            Some(ArchiveRestoreWritePrefix {
-                files_written: 1,
-                logical_bytes: 0,
-            }),
-        );
-        let scene = build_scene(&state, 640.0, 460.0, None, None);
-        assert_ordered_text_fits(
-            &scene,
-            "Archive counted prefix",
-            &[(FILES, true), (BYTES, true), (UNREAD, true)],
-            false,
-        );
+        for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
+            state.apply_event_with_archive_prefix(
+                WorkerEvent::BackupRestoreFailed {
+                    error: ArchiveRestoreError::DestinationOccupied("synthetic occupied leaf".into()),
+                    backups: vec![],
+                },
+                Some(ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                }),
+            );
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let mut runs = vec![(FILES, true), (BYTES, true)];
+            if files_written > 0 {
+                runs.push((UNREAD, true));
+            }
+            runs.push((LATER, true));
+            assert_ordered_text_fits(&scene, "Archive counted prefix", &runs, false);
+        }
 
         // Verify each exact phase string using the same status-banner geometry.
         // Generic errors here intentionally have no counted evidence.
@@ -12854,6 +12857,9 @@ mod tests {
             });
             let scene = build_scene(&state, 640.0, 460.0, None, None);
             assert_ordered_text_fits(&scene, "Archive stop status", &[(phase_copy, true)], true);
+            assert!(!scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == LATER
+            )));
         }
     }
 
@@ -12972,6 +12978,13 @@ mod tests {
                             DrawCmd::Text { text, .. } if text == &bytes
                         )));
                         assert_eq!(shown.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == note)), files_written > 0);
+                        let later = "أي ملفات بعد نقطة التوقف ما اتحاولش حفظها.";
+                        assert_ordered_text_fits(
+                            &shown,
+                            "Archive counted pre-leaf later members note",
+                            &[(later, true)],
+                            false,
+                        );
                     }
                 }
             }
