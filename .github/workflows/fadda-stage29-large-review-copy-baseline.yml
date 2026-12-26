@@ -1,0 +1,41 @@
+name: Stage29 frozen LargeForgotten copy pre-change baseline (isolated)
+on:
+  push:
+    branches: [dot/fadda-stage29-large-review-copy-baseline-20261226]
+permissions:
+  contents: read
+jobs:
+  before:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact Stage29 baseline and test scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '902b7254a6f28b9919a83ea45a1f9382ace8fc7e') { throw 'Unexpected exact parent' }
+          $expected = @('.github/workflows/fadda-stage29-large-review-copy-baseline.yml', 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $actual = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Unexpected source baseline' }
+          $num = (git diff --numstat HEAD^ HEAD -- crates/fadda-index/src/smart.rs).Trim() -split "\s+"
+          if ($LASTEXITCODE -ne 0 -or $num.Length -lt 3 -or [int]$num[1] -ne 0) { throw 'Expected inert test append only' }
+      - name: Select pinned hosted Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact frozen metadata producer baseline
+        run: |
+          cargo test --locked -p fadda-index --lib --target x86_64-pc-windows-msvc smart::tests::large_review_copy_before_exact_baseline -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen baseline failed' }

@@ -1459,6 +1459,196 @@ mod tests {
             .iter()
             .any(|f| f.category == SmartFileCategory::LogOrDump));
     }
+
+    // Held-out producer evidence for a reason-only copy change. Every entry is
+    // fabricated metadata; no file acquisition, scan, content, action or IO.
+    fn large_review_copy_entry(name: &str, path: &str, size: u64, mtime: u64) -> IndexedFileEntry {
+        let path = PathBuf::from(path);
+        IndexedFileEntry {
+            category: classify_file_candidate(name, &path, size).expect("fixture category"),
+            path,
+            name: name.into(),
+            size_bytes: size,
+            mtime_secs: mtime,
+            parent_frn: 5,
+        }
+    }
+
+    fn large_review_copy_report(
+        rows: Vec<IndexedFileEntry>,
+        items: &[AnalyzedItem],
+        now: u64,
+        recorded: bool,
+    ) -> DriveInventoryReport {
+        let mut index = PersistentIndex::new(1, 0, 0);
+        let bytes = rows.iter().map(|row| row.size_bytes).sum::<u64>();
+        let files = rows.len() as u32;
+        index.nodes.insert(
+            5,
+            fadda_core::DirAggregate {
+                frn: 5,
+                parent_frn: 5,
+                name: "synthetic-root".into(),
+                full_path: PathBuf::from(r"G:\"),
+                own_bytes: bytes,
+                own_files: files,
+                subtree_bytes: bytes,
+                subtree_files: files,
+                newest_mtime_secs: 0,
+                oldest_mtime_secs: 0,
+                ext_hist: [0; 16],
+                has_cache_tag: false,
+                has_executables: false,
+                dirty: false,
+                cached_ai: None,
+            },
+        );
+        index.record_file_candidates(rows);
+        if !recorded {
+            index.invalidate_file_candidates();
+        }
+        index.build_inventory_report("G", 13, now, items)
+    }
+
+    fn large_review_copy_normalized_signature(
+        label: &str,
+        mut report: DriveInventoryReport,
+        after: bool,
+        target_count: usize,
+    ) {
+        let mut count = 0;
+        let offers: Vec<_> = report
+            .smart_findings
+            .iter()
+            .map(|f| (f.id.clone(), f.offers_manual_quarantine()))
+            .collect();
+        for row in &mut report.smart_findings {
+            assert!(!row.selected);
+            if row.category == SmartFileCategory::LargeForgotten
+                && !row.is_dir
+                && row.review_origin == SmartReviewOrigin::IndexedFileMetadata
+            {
+                let expected = if after {
+                    format!("حجم منطقي كبير للمراجعة؛ تعديل {} يوم", row.age_days)
+                } else {
+                    format!(
+                        "ملف ضخم لم يُعدّل منذ {} يوماً — راجعه لتوفير مساحة كبيرة",
+                        row.age_days
+                    )
+                };
+                assert_eq!(row.reason_ar, expected);
+                assert!(row.offers_manual_quarantine());
+                count += 1;
+                // Only this one presentation string is excluded from exact
+                // before/after signature parity. All other report fields,
+                // order, cap, and action offers remain in the signature.
+                row.reason_ar = "<large-review-reason-copy>".into();
+            }
+        }
+        assert_eq!(count, target_count, "{label}");
+        let normalized = format!("{report:?}|offers={offers:?}");
+        println!(
+            "LARGE_REVIEW_SIGNATURE label={label} targets={count} smart={} largest={} total={} sha256={}",
+            report.smart_findings.len(),
+            report.largest_files.len(),
+            report.total_bytes,
+            sha256_hex(normalized.as_bytes())
+        );
+    }
+
+    fn large_review_copy_frozen_holdout(after: bool) {
+        const MIB: u64 = 1024 * 1024;
+        const DAY: u64 = 86_400;
+        let now = 1_800_000_000u64;
+        let mut rows = vec![
+            large_review_copy_entry("threshold.bin", r"G:\qa-large\threshold.bin", 100 * MIB, now - 60 * DAY),
+            large_review_copy_entry("size-below.bin", r"G:\qa-large\size-below.bin", 100 * MIB - 1, now - 60 * DAY),
+            large_review_copy_entry("age-below.bin", r"G:\qa-large\age-below.bin", 101 * MIB, now - 59 * DAY),
+            large_review_copy_entry("future.bin", r"G:\qa-large\future.bin", 102 * MIB, now + 1),
+            large_review_copy_entry("unknown.bin", r"G:\qa-large\unknown.bin", 103 * MIB, 0),
+            large_review_copy_entry("large.bin", r"G:\qa-large\large.bin", 1024 * 1024 * MIB, now - 365 * DAY),
+            large_review_copy_entry("download.bin", r"G:\qa-large\Downloads\download.bin", 110 * MIB, now - 61 * DAY),
+            large_review_copy_entry("package.msi", r"G:\qa-large\package.msi", 8 * MIB, now - 30 * DAY),
+            large_review_copy_entry("backup.zip", r"G:\qa-large\backup.zip", 32 * MIB, now - 45 * DAY),
+            large_review_copy_entry("trace.log", r"G:\qa-large\trace.log", 2 * MIB, now - DAY),
+            large_review_copy_entry("shadow.bin", r"G:\qa-large\shadow.bin", 600 * MIB, now - 365 * DAY),
+        ];
+        rows.push(rows[0].clone());
+        let shadow = AnalyzedItem {
+            path: PathBuf::from(r"G:\qa-large\shadow.bin"),
+            size_bytes: 500 * MIB,
+            file_count: 2,
+            tier: VerdictTier::Review,
+            rule_id: Some("synthetic-review".into()),
+            owner_app: None,
+            reason_ar: "unchanged folder review".into(),
+            reason_en: String::new(),
+            ai: None,
+            netref: Default::default(),
+            selected: true,
+        };
+        let items = [shadow];
+        let threshold = large_review_copy_report(rows.clone(), &items, now, true);
+        assert_eq!(threshold.smart_findings.len(), 7);
+        let find = |name: &str| threshold.smart_findings.iter().find(|row| row.name == name);
+        for absent in ["size-below.bin", "age-below.bin", "future.bin", "unknown.bin"] {
+            assert!(find(absent).is_none(), "{absent}");
+        }
+        let exact = find("threshold.bin").unwrap();
+        assert_eq!(exact.age_days, 60);
+        assert_eq!(exact.size_bytes, 100 * MIB);
+        assert_eq!(find("large.bin").unwrap().age_days, 365);
+        let personal = find("download.bin").unwrap();
+        assert_eq!(personal.category, SmartFileCategory::ObservationOnly);
+        assert_eq!(personal.reason_ar, "ملف في التنزيلات الشخصية؛ للعرض فقط، مش ترشيح للحذف.");
+        assert!(!personal.offers_manual_quarantine());
+        assert_eq!(find("shadow.bin").unwrap().reason_ar, "unchanged folder review");
+        large_review_copy_normalized_signature("thresholds-and-other-kinds", threshold, after, 2);
+
+        let capped_rows = (0..165u64)
+            .map(|i| {
+                let name = format!("qa-large-cap-{i}.bin");
+                large_review_copy_entry(
+                    &name,
+                    &format!(r"G:\qa-large-cap\{name}"),
+                    (100 + i) * MIB,
+                    now - (60 + i) * DAY,
+                )
+            })
+            .collect::<Vec<_>>();
+        let capped = large_review_copy_report(capped_rows, &[], now, true);
+        assert_eq!(capped.smart_findings.len(), 150);
+        assert_eq!(capped.largest_files.len(), 120);
+        assert_eq!(capped.smart_findings[0].name, "qa-large-cap-164.bin");
+        assert_eq!(capped.smart_findings[149].name, "qa-large-cap-15.bin");
+        large_review_copy_normalized_signature("ranking-and-caps", capped, after, 150);
+
+        let max_now = u64::from(u32::MAX) * DAY + 1;
+        let max_rows = vec![
+            large_review_copy_entry("max-age.bin", r"G:\qa-large\max-age.bin", 111 * MIB, 1),
+            large_review_copy_entry("ordinary-age.bin", r"G:\qa-large\ordinary-age.bin", 112 * MIB, max_now - 60 * DAY),
+        ];
+        let max_age = large_review_copy_report(max_rows, &[], max_now, true);
+        assert!(max_age.smart_findings.iter().any(|row| row.age_days == u32::MAX));
+        large_review_copy_normalized_signature("age-boundary", max_age, after, 2);
+
+        let unknown = large_review_copy_report(rows, &items, now, false);
+        assert!(unknown.largest_files.is_empty());
+        assert_eq!(unknown.smart_findings.len(), 1);
+        assert!(!unknown.file_candidates_recorded());
+        large_review_copy_normalized_signature("unknown-file-coverage", unknown, after, 0);
+        println!("LARGE_REVIEW_GATE after={after} reports=4 targets=154 no_acquisition=true");
+    }
+
+    #[test]
+    fn large_review_copy_before_exact_baseline() {
+        large_review_copy_frozen_holdout(false);
+    }
+
+    #[test]
+    fn large_review_copy_after_reason_truth() {
+        large_review_copy_frozen_holdout(true);
+    }
 }
 
 #[cfg(test)]
