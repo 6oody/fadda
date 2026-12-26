@@ -18,13 +18,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact isolated source and host
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-reading-focus-borrow-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '497764b24d08c05870b8e9e4dbea035a41df16a1') { throw 'Unexpected snapshot' }
-          if ((git rev-parse HEAD~2).Trim() -cne 'e0503ece8fc5deb80b63895a9f3435a62ca8192c') { throw 'Unexpected verified base' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-reading-focus-borrow-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD~2).Trim() -cne '497764b24d08c05870b8e9e4dbea035a41df16a1') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~3).Trim() -cne 'e0503ece8fc5deb80b63895a9f3435a62ca8192c') { throw 'Unexpected verified base' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aca65724aab2c39531cac938855993b60c18435a') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne '183b89ff173f7baecc3fc984c5a014eba816aa7d') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
@@ -38,8 +38,14 @@ jobs:
           $expected = @('windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/fadda-appmove-reading-focus-borrow.yml') | Sort-Object
           if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected scope' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'c9fe3d0e5f040af65c8e02ecdb85cf99a8b5dbc3') { throw 'Unexpected changed mover source' }
-          $stat = @(git diff --numstat 'e0503ece8fc5deb80b63895a9f3435a62ca8192c' HEAD -- 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
-          if ($stat.Count -ne 1 -or $stat[0] -notmatch '^3\s+3\s+windows-fadda/crates/fadda-ui/src/win_d2d\.rs$') { throw 'Unexpected borrow-only source diff' }
+          $patch = @(git diff --no-ext-diff --no-color --unified=0 'e0503ece8fc5deb80b63895a9f3435a62ca8192c' HEAD -- 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
+          $removed = @($patch | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') } | ForEach-Object { $_.Substring(1).Trim() })
+          $added = @($patch | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') } | ForEach-Object { $_.Substring(1).Trim() })
+          $expectedRemoved = @('let Some(current) = self.appmove_evidence_focus.clone() else {', 'if let Some(next) = scene.step_appmove_evidence(&current, backward) {', 'if next != &current {')
+          $expectedAdded = @('let Some(current) = self.appmove_evidence_focus.as_ref() else {', 'if let Some(next) = scene.step_appmove_evidence(current, backward) {', 'if next != current {')
+          Write-Output "APPMOVE_BORROW_REMOVED=$($removed -join ' | ')"
+          Write-Output "APPMOVE_BORROW_ADDED=$($added -join ' | ')"
+          if (($removed -join "`n") -cne ($expectedRemoved -join "`n") -or ($added -join "`n") -cne ($expectedAdded -join "`n")) { throw 'Unexpected exact borrow-only source diff' }
           Write-Output 'EXACT_APPMOVE_BORROW_PINS=10'
       - name: Use pinned official Rust
         run: |
