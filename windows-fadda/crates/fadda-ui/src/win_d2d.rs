@@ -7993,6 +7993,81 @@ mod tests {
     }
 
     #[test]
+    fn native_cleaner_initial_configured_retention_label_fits() {
+        const EDGE_EPS: f32 = 0.001;
+
+        for (width, height) in [(640.0, 460.0), (1060.0, 620.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = AppState::new("synthetic".into(), false, false, false);
+                state.tab = ActiveTab::Cleaner;
+                state.theme = theme;
+                state.cleaner_drive = "G".into();
+                state.drives = vec![crate::state::archive_test_drive("G")];
+                state.drives_loaded = true;
+                state.drives_busy = false;
+                for days in [7u32, 14, 30, 60] {
+                    state.quarantine_days = days;
+                    state.set_current_scroll(0.0);
+                    let expected = format!("مدة الاحتفاظ المحددة للحجر: {days} يوم");
+                    let initial = build_scene(&state, width, height, None, None);
+                    let rect = initial
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == &expected => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("actual configured Cleaner retention");
+                    state.set_current_scroll(
+                        (rect.bottom() + 8.0 - initial.content_viewport.bottom())
+                            .clamp(0.0, initial.max_scroll),
+                    );
+                    let scene = build_scene(&state, width, height, None, None);
+                    assert!(!scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. }
+                            if text.contains("إمكانية الاسترجاع لمدة")
+                    )));
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::Text { text, rtl: true, wrap: false, .. }
+                                    if text == &expected
+                            )
+                        })
+                        .expect("visible configured retention");
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched Cleaner retention text");
+                    };
+                    let vp = scene.content_viewport;
+                    assert!(
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    );
+                    assert_eq!(rect.h, 22.0);
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "initial configured retention",
+                        &[(expected.as_str(), true)],
+                        false,
+                    );
+                    assert!(scene.keyboard_target(&UiAction::RunAnalyze).is_some());
+                    assert_eq!(state.quarantine_days, days);
+                    assert!(state.summary.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_cleaner_unmeasured_usage_caption_fits_without_trimming() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
