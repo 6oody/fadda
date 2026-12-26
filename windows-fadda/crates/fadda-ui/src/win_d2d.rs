@@ -3198,10 +3198,8 @@ unsafe extern "system" fn wnd_proc(
                 if !host.page_recovery_preview_focus(false) {
                     host.scroll_by(240.0);
                 }
-            } else if vk == VK_PRIOR.0 {
-                if !host.page_recovery_preview_focus(true) {
-                    host.scroll_by(-240.0);
-                }
+            } else if vk == VK_PRIOR.0 && !host.page_recovery_preview_focus(true) {
+                host.scroll_by(-240.0);
             }
             LRESULT(0)
         }
@@ -11389,7 +11387,9 @@ mod tests {
                 };
 
                 let scene = host.cleaner_keyboard_scene();
-                assert!(scene.keyboard_target(&action(UNDELETE_VISIBLE_CAP)).is_none());
+                assert!(scene
+                    .keyboard_target(&action(UNDELETE_VISIBLE_CAP))
+                    .is_none());
                 host.focus_cleaner_target(&scene, &first);
                 key(VK_PRIOR.0);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&first));
@@ -11429,17 +11429,26 @@ mod tests {
                 host.focus_cleaner_target(&scene, &opened);
                 host.activate_cleaner_keyboard_focus(false);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&opened));
-                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("page-focus-120"));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("page-focus-120")
+                );
                 let anchor = host.state.undelete_preview_return.clone();
                 let card = host.cleaner_keyboard_scene();
                 assert_eq!(card.keyboard_target(&opened).unwrap().rect.w, 74.0);
                 key(VK_NEXT.0);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&action(120 + step)));
-                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("page-focus-120"));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("page-focus-120")
+                );
                 assert_eq!(host.state.undelete_preview_return, anchor);
                 key(VK_PRIOR.0);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&opened));
-                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("page-focus-120"));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("page-focus-120")
+                );
                 host.activate_cleaner_keyboard_focus(false); // explicit local Close
                 assert!(host.state.undelete_preview_id.is_none());
                 assert_eq!(host.state.selected_undelete_ids, selected);
@@ -11449,7 +11458,9 @@ mod tests {
                 let scene = host.cleaner_keyboard_scene();
                 host.focus_cleaner_target(&scene, &first);
                 host.state.note_undelete_enqueue(
-                    UndeleteActivity::Scan { source_drive: "C".into() },
+                    UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    },
                     true,
                 );
                 let scroll = host.state.current_scroll();
