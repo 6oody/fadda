@@ -16,17 +16,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact Stage42 and isolated native-only source
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '49b7da0d1cdc5b3002056cb1871ac7a01d76c657' -or (git rev-parse HEAD^^).Trim() -cne 'da075208c507511e52c6dd22a8153810e5f1a509') { throw 'Unexpected exact Stage42 ancestry' }
-          $source = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8c3d82d0a03b40389912a9d44b691b2dbf590d1a' -or (git rev-parse HEAD^^).Trim() -cne '49b7da0d1cdc5b3002056cb1871ac7a01d76c657' -or (git rev-parse HEAD^^^).Trim() -cne 'da075208c507511e52c6dd22a8153810e5f1a509') { throw 'Unexpected exact Stage42 ancestry' }
+          $source = @(git -C .. diff --name-only HEAD^^^ HEAD^^)
           if ($LASTEXITCODE -ne 0 -or $source.Count -ne 1 -or $source[0] -cne 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') { throw 'Unexpected source change' }
-          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
+          $workflow = @(git -C .. diff --name-only HEAD^^ HEAD^)
           if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage42-native-cleaner-route-negative.yml') { throw 'Unexpected workflow scope' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '5a1166c4917b23cbafea25b66437c007d8cc1b58') { throw 'Unexpected native candidate source' }
+          $fmt = @(git -C .. diff --name-only HEAD^ HEAD)
+          $expectedFmt = @('windows-fadda/crates/fadda-ui/src/win_d2d.rs', '.github/workflows/qa-stage42-native-cleaner-route-negative.yml')
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expectedFmt -DifferenceObject $fmt)) { throw 'Unexpected formatter-only scope' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'b9bd84e058c61811bf0e2ed03b0f0f4c924ec1f9') { throw 'Unexpected native candidate source' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'State source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '85fce9a395caba42dff504776052eb6d10b239fb') { throw 'Layout source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '359cfc581ff19642a32be9492191c079321b9f4b') { throw 'UI API changed' }
@@ -35,7 +38,7 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '6d72c6dd924500303ca64627328fe54cf92e9728') { throw 'Index source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile changed' }
-          Write-Output 'CLEANER_ROUTE_BASE=da075208c507511e52c6dd22a8153810e5f1a509; CLEANER_ROUTE_SOURCE=49b7da0d1cdc5b3002056cb1871ac7a01d76c657; NATIVE_ONLY=true; STAGE42_VERIFIED=52024477813'
+          Write-Output 'CLEANER_ROUTE_BASE=da075208c507511e52c6dd22a8153810e5f1a509; CLEANER_ROUTE_SOURCE=49b7da0d1cdc5b3002056cb1871ac7a01d76c657; NATIVE_ONLY=true; STAGE42_VERIFIED=52024477813; PRIOR_FMT_PRETEST_RED=52025020983; EXACT_FMT_HUNKS=2'
       - name: Official pinned native Rust compiler and lint
         run: |
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update

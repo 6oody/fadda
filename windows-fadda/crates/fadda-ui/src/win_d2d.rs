@@ -1618,11 +1618,8 @@ impl WindowHost {
         {
             return;
         }
-        if !Self::cleaner_request_route_current(
-            self.state.tab,
-            self.state.cleaner_subtab,
-            &action,
-        ) {
+        if !Self::cleaner_request_route_current(self.state.tab, self.state.cleaner_subtab, &action)
+        {
             return;
         }
         if let UiAction::RecoveryRecordedText(reader_action) = &action {
@@ -3824,7 +3821,9 @@ mod tests {
                     }
                 }
                 for action in &unaffected {
-                    assert!(WindowHost::cleaner_request_route_current(tab, subtab, action));
+                    assert!(WindowHost::cleaner_request_route_current(
+                        tab, subtab, action
+                    ));
                     other += 1;
                 }
             }
