@@ -7585,9 +7585,9 @@ mod tests {
                 })
             ));
             state.apply_event(WorkerEvent::UndeleteRecovered {
-                ok_cnt: u64::from(ok),
+                ok_cnt: usize::from(ok),
                 uncertain_cnt: 0,
-                fail_cnt: u64::from(!ok),
+                fail_cnt: usize::from(!ok),
                 first_error: (!ok).then(|| "synthetic failure".into()),
                 single_saved_name: ok.then(|| "synthetic-name".into()),
             });
