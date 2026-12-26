@@ -1291,10 +1291,7 @@ mod tests {
                     );
                     assert_eq!(
                         validate_archive_serialization_lengths("", [rel.as_str()]),
-                        Err(ArchiveSerializationLengthFailure::Member {
-                            ordinal: 1,
-                            bytes,
-                        })
+                        Err(ArchiveSerializationLengthFailure::Member { ordinal: 1, bytes })
                     );
                 }
             }
@@ -1344,7 +1341,9 @@ mod tests {
         let label = "ع".repeat(2049);
         let failure = validate_archive_serialization_lengths(
             &label,
-            ["tag/first"].into_iter().inspect(|_| visited.set(visited.get() + 1)),
+            ["tag/first"]
+                .into_iter()
+                .inspect(|_| visited.set(visited.get() + 1)),
         )
         .unwrap_err();
         assert_eq!(visited.get(), 0);
@@ -1357,8 +1356,11 @@ mod tests {
             "اسم النسخة أطول من الحد.\n4098 بايت؛ الحد 4096 بايت.\nإنشاء النسخة ما بدأش."
         );
         assert_eq!(
-            ArchiveSerializationLengthFailure::Member { ordinal: 1, bytes: 0 }
-                .into_message_ar(),
+            ArchiveSerializationLengthFailure::Member {
+                ordinal: 1,
+                bytes: 0
+            }
+            .into_message_ar(),
             "مسار الملف رقم 1 فارغ.\nإنشاء النسخة ما بدأش."
         );
     }
