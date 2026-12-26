@@ -8086,6 +8086,14 @@ const CARVED_SAVE_CAUTION_ROW_H: f32 = 40.0;
 // Formatting ceiling for the embedded report sample, not a visible-byte count.
 const RECOVERY_PREVIEW_SAMPLE_BYTES: usize = 160;
 
+// Test-only legacy projection switch and actual invocation/output-row counts.
+// No runtime switch, report cache, or production telemetry is introduced.
+#[cfg(test)]
+std::thread_local! {
+    static RECOVERY_PROJECTION_PROBE: std::cell::Cell<Option<(bool, usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -8634,7 +8642,35 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     );
     y += ctrl_h + 14.0;
 
-    let visible_files: Vec<_> = state.visible_undelete_entries().collect();
+    let recovery_pending = match state.undelete_activity.as_ref() {
+        Some(UndeleteActivity::Scan { source_drive }) => Some((
+            "طلب فحص القرص للقراءة فقط قيد المعالجة",
+            format!("{source_drive}:"),
+        )),
+        Some(UndeleteActivity::Save { destination }) => Some((
+            "طلب حفظ الملفات المختارة قيد المعالجة",
+            path_display(&destination.to_string_lossy()),
+        )),
+        _ => None,
+    };
+    // Typed pending Scan/Save displays only the frozen request. The held
+    // report is not rendered, so do not traverse or allocate its projection.
+    let collect_projection = recovery_pending.is_none();
+    #[cfg(test)]
+    let collect_projection = collect_projection
+        || RECOVERY_PROJECTION_PROBE.with(|probe| probe.get().is_some_and(|(legacy, _, _)| legacy));
+    let visible_files: Vec<_> = if collect_projection {
+        let entries: Vec<_> = state.visible_undelete_entries().collect();
+        #[cfg(test)]
+        RECOVERY_PROJECTION_PROBE.with(|probe| {
+            if let Some((legacy, calls, rows)) = probe.get() {
+                probe.set(Some((legacy, calls + 1, rows + entries.len())));
+            }
+        });
+        entries
+    } else {
+        Vec::new()
+    };
     let files_count = visible_files.len();
     let sel_count = visible_files
         .iter()
@@ -9054,17 +9090,6 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Results card
-    let recovery_pending = match state.undelete_activity.as_ref() {
-        Some(UndeleteActivity::Scan { source_drive }) => Some((
-            "طلب فحص القرص للقراءة فقط قيد المعالجة",
-            format!("{source_drive}:"),
-        )),
-        Some(UndeleteActivity::Save { destination }) => Some((
-            "طلب حفظ الملفات المختارة قيد المعالجة",
-            path_display(&destination.to_string_lossy()),
-        )),
-        _ => None,
-    };
     let header_h = 58.0;
     // The old report may remain while an accepted scan/save is pending.
     // Its disabled destination/selection panel is not the frozen request.
@@ -21282,6 +21307,230 @@ mod tests {
         let protection = build_scene(&st, 1060.0, 720.0, None, None);
         assert!(!draws(&protection, "جارٍ التأمين"));
         assert!(!draws(&protection, "جارٍ النسخ"));
+    }
+
+    fn recovery_projection_probe(
+        state: &AppState,
+        width: f32,
+        height: f32,
+        legacy: bool,
+    ) -> (Scene, (usize, usize), std::time::Duration) {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        RECOVERY_PROJECTION_PROBE.with(|probe| {
+            assert!(probe.replace(Some((legacy, 0, 0))).is_none());
+        });
+        let start = Instant::now();
+        let scene = black_box(build_scene(black_box(state), width, height, None, None));
+        let elapsed = start.elapsed();
+        let (_, calls, rows) = RECOVERY_PROJECTION_PROBE
+            .with(|probe| probe.replace(None))
+            .unwrap();
+        (scene, (calls, rows), elapsed)
+    }
+
+    fn assert_recovery_projection_scene_parity(before: &Scene, after: &Scene) {
+        assert_eq!(before.cmds, after.cmds);
+        assert_eq!(before.hits.len(), after.hits.len());
+        for (old, new) in before.hits.iter().zip(&after.hits) {
+            assert_eq!(old.rect, new.rect);
+            assert_eq!(old.action, new.action);
+        }
+        assert_eq!(before.keyboard_targets.len(), after.keyboard_targets.len());
+        for (old, new) in before.keyboard_targets.iter().zip(&after.keyboard_targets) {
+            assert_eq!(old.rect, new.rect);
+            assert_eq!(old.action, new.action);
+        }
+        // Includes geometry, content extent, scroll, all local evidence/preview
+        // targets and all currently represented private Scene fields.
+        assert_eq!(format!("{before:?}"), format!("{after:?}"));
+    }
+
+    #[test]
+    fn recovery_pending_skips_projection_without_changing_any_scene_or_control() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_ref().unwrap().clone();
+        let expected_rows = report.files.len();
+        let selected = state.selected_undelete_ids.clone();
+        let active_id = report.files[0].id.clone();
+        for width in [640.0, 820.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for scroll in [0.0, 420.0] {
+                    state.set_current_scroll(scroll);
+                    for scope in ["current", "mismatch", "absent"] {
+                        state.undelete_report = if scope == "absent" {
+                            None
+                        } else {
+                            let mut held = report.clone();
+                            if scope == "mismatch" {
+                                held.drive_letter = "Z".into();
+                            }
+                            Some(held)
+                        };
+                        let rows = if scope == "current" {
+                            expected_rows
+                        } else {
+                            0
+                        };
+                        for activity in [
+                            None,
+                            Some(UndeleteActivity::Scan {
+                                source_drive: "C".into(),
+                            }),
+                            Some(UndeleteActivity::Save {
+                                destination: PathBuf::from(r"G:\Synthetic"),
+                            }),
+                            Some(UndeleteActivity::DiskHealth),
+                            Some(UndeleteActivity::VaultSnapshot),
+                            Some(UndeleteActivity::ByteBackup {
+                                source_drive: "C".into(),
+                            }),
+                        ] {
+                            state.undelete_activity = activity;
+                            // A stale card cannot make a pending report visible.
+                            // Idle/current is a positive active-preview control.
+                            state.undelete_preview_id = Some(active_id.clone());
+                            let pending = matches!(
+                                &state.undelete_activity,
+                                Some(UndeleteActivity::Scan { .. })
+                                    | Some(UndeleteActivity::Save { .. })
+                            );
+                            let (before, old_count, _) =
+                                recovery_projection_probe(&state, width, 560.0, true);
+                            let (after, new_count, _) =
+                                recovery_projection_probe(&state, width, 560.0, false);
+                            assert_eq!(old_count, (1, rows));
+                            assert_eq!(new_count, if pending { (0, 0) } else { old_count });
+                            assert_recovery_projection_scene_parity(&before, &after);
+                            if pending {
+                                assert!(after.recovery_preview_targets.is_empty());
+                                assert!(after.recovery_preview_openers.is_empty());
+                                assert!(after.recovery_preview_card.is_none());
+                            }
+                            assert_eq!(state.selected_undelete_ids, selected);
+                            assert_eq!(
+                                state.undelete_preview_id.as_deref(),
+                                Some(active_id.as_str())
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Early non-Recovery branches and the route outside Undelete must not
+        // invoke either old or optimized recovery projection.
+        for route in [UndeleteSubTab::DiskHealth, UndeleteSubTab::Protection] {
+            state.undelete_subtab = route;
+            let (before, old_count, _) = recovery_projection_probe(&state, 640.0, 460.0, true);
+            let (after, new_count, _) = recovery_projection_probe(&state, 640.0, 460.0, false);
+            assert_eq!(old_count, (0, 0));
+            assert_eq!(new_count, (0, 0));
+            assert_recovery_projection_scene_parity(&before, &after);
+        }
+        state.tab = ActiveTab::Home;
+        let (before, old_count, _) = recovery_projection_probe(&state, 640.0, 460.0, true);
+        let (after, new_count, _) = recovery_projection_probe(&state, 640.0, 460.0, false);
+        assert_eq!(old_count, (0, 0));
+        assert_eq!(new_count, (0, 0));
+        assert_recovery_projection_scene_parity(&before, &after);
+    }
+
+    #[test]
+    fn recovery_pending_projection_paired_scene_build_samples() {
+        const REPORT_ROWS: usize = 100_000;
+        const WARMUP_PAIRS: usize = 5;
+        const SAMPLES: usize = 41;
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::Images;
+        state.set_current_scroll(250.0);
+        let seed = state.undelete_report.as_ref().unwrap().files[0].clone();
+        for (shape, expected_rows) in [("dense", UNDELETE_VISIBLE_CAP), ("sparse", 3), ("none", 0)] {
+            let report = state.undelete_report.as_mut().unwrap();
+            report.files = (0..REPORT_ROWS)
+                .map(|i| {
+                    let mut entry = seed.clone();
+                    entry.id = format!("synthetic-{i:06}");
+                    entry.category = if shape == "dense"
+                        || (shape == "sparse" && i >= REPORT_ROWS - 3)
+                    {
+                        "Images".into()
+                    } else {
+                        "Documents".into()
+                    };
+                    entry
+                })
+                .collect();
+            for (operation, activity) in [
+                (
+                    "Scan",
+                    UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    },
+                ),
+                (
+                    "Save",
+                    UndeleteActivity::Save {
+                        destination: PathBuf::from(r"G:\Synthetic"),
+                    },
+                ),
+            ] {
+                state.undelete_activity = None;
+                state.note_undelete_enqueue(activity, true);
+                let (before, old_count, _) = recovery_projection_probe(&state, 640.0, 460.0, true);
+                let (after, new_count, _) = recovery_projection_probe(&state, 640.0, 460.0, false);
+                assert_eq!(old_count, (1, expected_rows));
+                assert_eq!(new_count, (0, 0));
+                assert_recovery_projection_scene_parity(&before, &after);
+
+                let measure = |legacy| {
+                    let (scene, count, elapsed) =
+                        recovery_projection_probe(&state, 640.0, 460.0, legacy);
+                    assert_eq!(count, if legacy { old_count } else { new_count });
+                    std::hint::black_box(scene);
+                    elapsed.as_nanos()
+                };
+                let mut baseline = Vec::with_capacity(SAMPLES);
+                let mut optimized = Vec::with_capacity(SAMPLES);
+                let mut paired_wins = 0;
+                for i in 0..(WARMUP_PAIRS + SAMPLES) {
+                    let (old, new) = if i % 2 == 0 {
+                        (measure(true), measure(false))
+                    } else {
+                        let new = measure(false);
+                        (measure(true), new)
+                    };
+                    if i >= WARMUP_PAIRS {
+                        baseline.push(old);
+                        optimized.push(new);
+                        paired_wins += usize::from(new < old);
+                    }
+                }
+                baseline.sort_unstable();
+                optimized.sort_unstable();
+                // No timing threshold: preserve actual measured medians/wins
+                // for review instead of making hosted-runner timing a flaky test.
+                println!(
+                    "PENDING_PROJECTION_METRIC operation={operation} shape={shape} report_rows={REPORT_ROWS} warmups={WARMUP_PAIRS} pairs={SAMPLES} legacy_calls={} legacy_rows={} optimized_calls={} optimized_rows={} legacy_median_ns={} optimized_median_ns={} paired_wins={paired_wins}",
+                    old_count.0,
+                    old_count.1,
+                    new_count.0,
+                    new_count.1,
+                    baseline[SAMPLES / 2],
+                    optimized[SAMPLES / 2],
+                );
+            }
+        }
     }
 
     #[test]
