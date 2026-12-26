@@ -1438,7 +1438,10 @@ impl WindowHost {
             // public AppState event handling remains unchanged.
             let ancillary_allowed = match &ev {
                 WorkerEvent::DiskHealthLoaded(_) => {
-                    matches!(self.state.undelete_activity, Some(UndeleteActivity::DiskHealth))
+                    matches!(
+                        self.state.undelete_activity,
+                        Some(UndeleteActivity::DiskHealth)
+                    )
                 }
                 WorkerEvent::VaultSnapshotDone(_) => matches!(
                     self.state.undelete_activity,
@@ -4187,7 +4190,9 @@ mod tests {
                 DiskHealthStatus::NoWarning,
             )]));
             state.note_undelete_enqueue(UndeleteActivity::VaultSnapshot, true);
-            state.apply_event(WorkerEvent::VaultSnapshotDone(Err("prior vault error".into())));
+            state.apply_event(WorkerEvent::VaultSnapshotDone(Err(
+                "prior vault error".into()
+            )));
             state.note_undelete_enqueue(
                 UndeleteActivity::Save {
                     destination: PathBuf::from("prior-synthetic-destination"),
@@ -4212,7 +4217,9 @@ mod tests {
             }
             state.can_undo = true;
             state.completed_clean_scan = Some(73);
-            state.selected_safe_paths.insert(state.analyzed_items[0].path.clone());
+            state
+                .selected_safe_paths
+                .insert(state.analyzed_items[0].path.clone());
             state.set_current_scroll(15.0);
             state
         }
@@ -4243,7 +4250,9 @@ mod tests {
                         notice.status.clone(),
                         notice.detail.as_ref().map(|detail| match detail {
                             ProtectionNoticeDetail::ImageOutput(path) => (Some(path.clone()), None),
-                            ProtectionNoticeDetail::ImageError(error) => (None, Some(error.clone())),
+                            ProtectionNoticeDetail::ImageError(error) => {
+                                (None, Some(error.clone()))
+                            }
                         }),
                     )
                 }),
@@ -4324,9 +4333,8 @@ mod tests {
                 host.keyboard_focus = Some(UiAction::RunAnalyze);
                 host.pressed = Some(UiAction::RunUndo);
                 host.hovered = Some(UiAction::ToggleTheme);
-                host.scroll_continuation = Some(PointerScrollContinuation::Wheel {
-                    max_scroll: 50.0,
-                });
+                host.scroll_continuation =
+                    Some(PointerScrollContinuation::Wheel { max_scroll: 50.0 });
                 let prior_scroll = host.state.current_scroll();
                 let invalidations = host.invalidation_requests.get();
 
