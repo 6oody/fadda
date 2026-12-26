@@ -1,0 +1,43 @@
+name: QA Stage38 root summary product balanced
+on:
+  push:
+    branches: [ 'qa/stage38-root-summary-product-balanced-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-root-summary-product-balanced:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage38 base and narrow candidate source
+        run: |
+          if ((git rev-parse HEAD^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_root_summary_candidate_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage38-root-summary-product-balanced.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart.rs") -ne '482231c0fce9e70d42d3a40fdc1b1cf5edcb8bf8') { throw 'Unexpected product candidate source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_root_summary_candidate_qa.rs") -ne '46901d403cd4fa8f705fc479f453b82d420face2') { throw 'Unexpected frozen QA source' }
+          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-index/src/smart.rs") -ne '18cb19881a094615681ae65edeb75dfc4bbaf849') { throw 'Unexpected pinned previous source' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before measurement
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-index --all-targets
+      - name: Strict native all-target Clippy before measurement
+        run: cargo clippy --locked -p fadda-index --all-targets -- -D warnings
+      - name: Exact inert malformed-map root and fallback models
+        run: cargo test --locked -p fadda-index --release --lib root_summary_exhaustive_inert_malformed_maps_exact -- --nocapture --test-threads=1
+      - name: Actual product and exact prior report balanced six-permutation benchmark
+        run: cargo test --locked -p fadda-index --release --lib pure_root_summary_product_balanced_exact -- --ignored --nocapture --test-threads=1

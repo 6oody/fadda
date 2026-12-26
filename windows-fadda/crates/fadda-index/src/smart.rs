@@ -444,6 +444,29 @@ impl PersistentIndex {
         }
     }
 
+    // The existing root selection and own-file total share one traversal.
+    // An eligible seed establishes only a size floor, not the answer: equal
+    // eligible rows must still replace the choice in original map order.
+    fn root_and_file_summary(&self) -> (Option<u64>, u64) {
+        let mut floor = self.nodes.get(&5).and_then(|n| {
+            (n.parent_frn == n.frn || !self.nodes.contains_key(&n.parent_frn))
+                .then_some(n.subtree_bytes)
+        });
+        let mut root = None;
+        let mut total_files = 0u64;
+        for n in self.nodes.values() {
+            total_files += n.own_files as u64;
+            if floor.is_some_and(|bound| n.subtree_bytes < bound) {
+                continue;
+            }
+            if n.parent_frn == n.frn || !self.nodes.contains_key(&n.parent_frn) {
+                floor = Some(n.subtree_bytes);
+                root = Some(n.frn);
+            }
+        }
+        (root, total_files)
+    }
+
     /// Builds inventory and smart findings from indexed metadata without opening file contents.
     pub fn build_inventory_report(
         &self,
@@ -452,8 +475,7 @@ impl PersistentIndex {
         now_secs: u64,
         analyzed_items: &[AnalyzedItem],
     ) -> DriveInventoryReport {
-        let root_frn = self.root_frn();
-        let total_files: u64 = self.nodes.values().map(|n| n.own_files as u64).sum();
+        let (root_frn, total_files) = self.root_and_file_summary();
         let total_dirs = self.nodes.len() as u64;
         let total_bytes = root_frn
             .and_then(|r| self.nodes.get(&r))
@@ -1933,3 +1955,7 @@ mod root_report_compaction_product_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "smart_root_summary_candidate_qa.rs"]
+mod smart_root_summary_candidate_qa;
