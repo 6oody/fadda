@@ -8514,6 +8514,142 @@ mod tests {
     }
 
     #[test]
+    fn native_appmove_visible_names_preserve_raw_selected_identity() {
+        use crate::state::{archive_test_drive, AppSubTab};
+
+        // Exact short fabricated display strings. Literal escape-looking
+        // names may still display alike; this is not unique identity proof.
+        let names = [
+            ("برنامج A", "برنامج A"),
+            ("A\u{061c}ب", r"A\u{61c}ب"),
+            ("A\u{200e}ب", r"A\u{200e}ب"),
+            ("A\u{200f}ب", r"A\u{200f}ب"),
+            ("A\u{202a}ب", r"A\u{202a}ب"),
+            ("A\u{202b}ب", r"A\u{202b}ب"),
+            ("A\u{202c}ب", r"A\u{202c}ب"),
+            ("A\u{202d}ب", r"A\u{202d}ب"),
+            ("A\u{202e}ب", r"A\u{202e}ب"),
+            ("A\u{2066}ب", r"A\u{2066}ب"),
+            ("A\u{2067}ب", r"A\u{2067}ب"),
+            ("A\u{2068}ب", r"A\u{2068}ب"),
+            ("A\u{2069}ب", r"A\u{2069}ب"),
+            ("A\nب", r"A\u{a}ب"),
+            (r"A\u{202e}ب", r"A\u{202e}ب"),
+        ];
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        state.appmove_target_drive = "G".into();
+        state.drives = ["C", "G"].into_iter().map(archive_test_drive).collect();
+        let template = state.apps[0].clone();
+        state.apps = ["Other", "Fixture"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| fadda_mover::DetectedApp {
+                id: format!("fixture-app-{i}"),
+                name: name.into(),
+                drive_letter: "C".into(),
+                install_path: PathBuf::from(format!(r"C:\Fixture\Tool{i}")),
+                is_moved: false,
+                ..template.clone()
+            })
+            .collect();
+        let raw_id = state.apps[1].id.clone();
+        let raw_path = state.apps[1].install_path.clone();
+        let request = UiAction::RequestMoveApp(1);
+        let confirm = UiAction::ConfirmMoveApp(1);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for width in [640.0, 820.0, 1060.0] {
+                for (raw, visible) in names {
+                    state.apps[1].name = raw.into();
+                    state.pending_move_idx = None;
+                    state.set_current_scroll(0.0);
+                    let ready = build_scene(&state, width, 720.0, None, None);
+                    let pointer = ready.hits.iter().find(|hit| hit.action == request).unwrap();
+                    assert_eq!(
+                        ready.hit_test(pointer.rect.x + 2.0, pointer.rect.y + 2.0),
+                        Some(&request)
+                    );
+                    let check_name = |scene: &Scene, size_expected: f32| {
+                        let runs: Vec<_> = scene
+                            .cmds
+                            .iter()
+                            .filter(|cmd| matches!(
+                                cmd, DrawCmd::Text { text, size, rtl: false, wrap: false, .. }
+                                    if text == visible && *size == size_expected
+                            ))
+                            .collect();
+                        assert_eq!(runs.len(), 1, "exact recorded name display role");
+                        if raw != visible {
+                            assert!(!scene.cmds.iter().any(|cmd| matches!(
+                                cmd, DrawCmd::Text { text, size, .. }
+                                    if text == raw && *size == size_expected
+                            )));
+                        }
+                        let mut one = scene.clone();
+                        one.cmds = vec![runs[0].clone()];
+                        let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                            unreachable!("text only");
+                        };
+                        const EDGE_EPS: f32 = 0.001;
+                        let vp = scene.content_viewport;
+                        assert!(
+                            rect.x >= vp.x - EDGE_EPS
+                                && rect.y >= vp.y - EDGE_EPS
+                                && rect.right() <= vp.right() + EDGE_EPS
+                                && rect.bottom() <= vp.bottom() + EDGE_EPS
+                        );
+                        if width == 640.0 {
+                            assert_eq!(rect.w, if size_expected == 13.5 { 98.0 } else { 308.0 });
+                        }
+                        assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+                        rect.x = 0.0;
+                        rect.y = 0.0;
+                        one.content_viewport = *rect;
+                        assert_ordered_text_fits(
+                            &one,
+                            "AppMove short visible recorded name",
+                            &[(visible, false)],
+                            false,
+                        );
+                    };
+                    check_name(&ready, 13.5);
+                    // Model only the existing review-only dispatcher selection.
+                    state.pending_move_idx = Some(1);
+                    let pending = build_scene(&state, width, 720.0, None, None);
+                    check_name(&pending, 13.5);
+                    check_name(&pending, 14.0);
+                    let active = pending
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == confirm)
+                        .expect("raw selected index still has its original confirmation");
+                    assert_eq!(
+                        pending.hit_test(active.rect.x + 2.0, active.rect.y + 2.0),
+                        Some(&confirm)
+                    );
+                    assert_eq!(
+                        pending
+                            .hits
+                            .iter()
+                            .filter(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_)))
+                            .count(),
+                        1
+                    );
+                    assert!(pending.keyboard_target(&confirm).is_none());
+                    assert_eq!(state.pending_move_idx, Some(1));
+                    assert_eq!(state.apps[1].name, raw);
+                    assert_eq!(state.apps[1].id, raw_id);
+                    assert_eq!(state.apps[1].install_path, raw_path);
+                    assert_eq!(state.appmove_target_drive, "G");
+                    assert_eq!(state.apps[0].name, "Other");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_appmove_selected_volume_header_and_policy_fit() {
         use crate::state::{archive_test_drive, AppSubTab};
 
