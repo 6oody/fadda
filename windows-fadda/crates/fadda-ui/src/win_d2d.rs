@@ -8615,16 +8615,14 @@ mod tests {
             (787.0, 460.0),
             (788.0, 460.0),
             (820.0, 560.0),
+            (1060.0, 620.0),
         ] {
             let compact = width < 788.0;
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 // The wide route preserves its existing one-line coverage and
-                // row metrics. Compact additionally exercises all coverage flags
-                // and a large, but bounded, explicit selection.
+                // row metrics. Both routes measure the same selected totals;
+                // compact also exercises every duplicate coverage flag.
                 for stress in [0, 1, 2] {
-                    if stress > 0 && !compact {
-                        continue;
-                    }
                     let total = if stress > 0 { 150 } else { 2 };
                     let selected_count = total - 1;
                     // The last synthetic case exercises the full u64 logical
@@ -8717,8 +8715,16 @@ mod tests {
                     state.selected_smart_ids.extend(selected);
                     let snapshot = state.selected_smart_ids.clone();
                     let heading = format!("{selected_count} متاح للحجر • 1 للعرض فقط");
-                    let action_label = format!(
-                        "حجر المختار ({selected_count} • {})",
+                    let action_label = if compact {
+                        format!(
+                            "حجر المختار ({selected_count} • {})",
+                            crate::state::format_bytes_human(selected_bytes)
+                        )
+                    } else {
+                        "حجر المختار".into()
+                    };
+                    let selection_detail = format!(
+                        "المختار: {selected_count} • الحجم المنطقي: {}",
                         crate::state::format_bytes_human(selected_bytes)
                     );
                     let coverage = if compact {
@@ -8749,7 +8755,7 @@ mod tests {
                         head.x - if compact { 14.0 } else { 280.0 },
                         head.y - 8.0,
                         row.w + 4.0,
-                        if compact { 210.0 } else { 82.0 },
+                        if compact { 210.0 } else { 108.0 },
                     );
                     assert_eq!(scene.content_viewport.intersect(bar), Some(bar));
                     assert!(scene.cmds.iter().any(|cmd| matches!(
@@ -8794,6 +8800,20 @@ mod tests {
                         let unknown = fit(&mut d2d, text(&scene, UNKNOWN), true);
                         assert_eq!(bar.intersect(unknown), Some(unknown));
                         assert!(coverage_rect.intersect(unknown).is_none());
+                        assert!(!scene.cmds.iter().any(|cmd| matches!(
+                            cmd,
+                            DrawCmd::Text { text, .. } if text == &selection_detail
+                        )));
+                    } else {
+                        let detail = fit(&mut d2d, text(&scene, &selection_detail), false);
+                        assert_eq!(
+                            detail,
+                            Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 22.0)
+                        );
+                        assert_eq!(coverage_rect.y, bar.y + 82.0);
+                        for item in [head, guide, quarantine, select_all, coverage_rect] {
+                            assert!(detail.intersect(item).is_none());
+                        }
                     }
 
                     state.set_current_scroll(scene.reveal_smart_evidence(&first).unwrap());
@@ -8833,8 +8853,48 @@ mod tests {
                     )));
                     assert_eq!(state.selected_smart_ids, snapshot);
 
-                    // The no-action compact header must not leave a dead button band.
+                    // Wide zero selection has the same header geometry without
+                    // an actionable quarantine button and with exact zero values.
                     state.cleaner_busy = false;
+                    if !compact {
+                        state.selected_smart_ids.clear();
+                        state.set_current_scroll(0.0);
+                        let first = build_scene(&state, width, height, None, None);
+                        let start = rect(text(&first, &heading));
+                        state.set_current_scroll((start.y - 16.0).clamp(0.0, first.max_scroll));
+                        let zero = build_scene(&state, width, height, None, None);
+                        let detail = fit(
+                            &mut d2d,
+                            text(&zero, "المختار: 0 • الحجم المنطقي: 0 B"),
+                            false,
+                        );
+                        assert_eq!(
+                            detail,
+                            Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 22.0)
+                        );
+                        let disabled = fit(&mut d2d, text(&zero, "حدد عناصر للحجر"), false);
+                        assert_eq!(quarantine.intersect(disabled), Some(disabled));
+                        assert!(zero.cmds.iter().any(|cmd| matches!(
+                            cmd,
+                            DrawCmd::FillRoundedRect { rect, radius, .. }
+                                if *rect == bar && *radius == 12.0
+                        )));
+                        assert!(!zero
+                            .hits
+                            .iter()
+                            .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+                        assert_eq!(
+                            zero.hits
+                                .iter()
+                                .find(|hit| hit.action == UiAction::ToggleSmartSelectAll)
+                                .unwrap()
+                                .rect,
+                            select_all
+                        );
+                        assert!(state.selected_smart_ids.is_empty());
+                        state.selected_smart_ids = snapshot.clone();
+                    }
+                    // No-action headers must not leave a dead button or status band.
                     state
                         .inventory
                         .as_mut()
@@ -8882,6 +8942,10 @@ mod tests {
                         UiAction::ToggleSmartFinding(_)
                             | UiAction::ToggleSmartSelectAll
                             | UiAction::QuarantineSelectedSmart
+                    )));
+                    assert!(!only.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::Text { text, .. } if text.starts_with("المختار:")
                     )));
                     assert_eq!(state.selected_smart_ids, snapshot);
                 }

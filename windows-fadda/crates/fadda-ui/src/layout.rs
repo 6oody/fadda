@@ -3696,6 +3696,9 @@ fn build_cleaner_smart_panel(
 
     // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
     let compact = w < 500.0;
+    // Wide controls retain their original hit rectangles. A separate line
+    // keeps the exact selected count and logical total out of the narrow button.
+    let wide_selection_detail = !compact && selectable_count > 0;
     let files_notice_h = if unknown_files {
         if compact {
             40.0
@@ -3720,12 +3723,16 @@ fn build_cleaner_smart_panel(
     };
     let coverage_y = if compact && selectable_count > 0 {
         94.0
+    } else if wide_selection_detail {
+        82.0
     } else {
         56.0
     };
     let coverage_h = if compact { 64.0 } else { 20.0 };
     let files_notice_y = if compact {
         coverage_y + coverage_h + 4.0
+    } else if wide_selection_detail {
+        104.0
     } else {
         78.0
     };
@@ -3736,7 +3743,7 @@ fn build_cleaner_smart_panel(
             coverage_y + coverage_h + 8.0
         }
     } else {
-        82.0 + files_notice_h
+        82.0 + files_notice_h + if wide_selection_detail { 26.0 } else { 0.0 }
     };
     let bar = Rect::new(x, y, w, bar_h);
     b.card(bar);
@@ -3806,13 +3813,15 @@ fn build_cleaner_smart_panel(
     if selectable_count > 0 {
         b.button(
             Rect::new(bar.x + 14.0, bar.y + action_y, quarantine_w, 34.0),
-            &if sel_cnt > 0 {
+            &if sel_cnt == 0 {
+                "حدد عناصر للحجر".into()
+            } else if compact {
                 format!(
                     "حجر المختار ({sel_cnt} • {})",
                     format_bytes_human(sel_bytes)
                 )
             } else {
-                "حدد عناصر للحجر".into()
+                "حجر المختار".into()
             },
             p.success_btn,
             Color::rgb(12, 102, 52),
@@ -3834,6 +3843,22 @@ fn build_cleaner_smart_panel(
             Some(p.border),
             !state.cleaner_busy,
             UiAction::ToggleSmartSelectAll,
+        );
+    }
+    if wide_selection_detail {
+        b.text(
+            format!(
+                "المختار: {sel_cnt} • الحجم المنطقي: {}",
+                format_bytes_human(sel_bytes)
+            ),
+            Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 22.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
         );
     }
     b.text(
@@ -9040,6 +9065,12 @@ mod tests {
                 .iter()
                 .any(|h| h.action == UiAction::ToggleSmartFinding(folder.id.clone())));
             assert!(!has(&b, "حجر المختار (1"));
+            if w >= 500.0 {
+                assert!(has(&b, "المختار: 0 • الحجم المنطقي: 0 B"));
+                assert!(!has(&b, "المختار: 1 •"));
+            } else {
+                assert!(!has(&b, "المختار: 0 • الحجم المنطقي:"));
+            }
             let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
             build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
             assert!(has(&b, "المجلدات فقط"));
@@ -15873,7 +15904,8 @@ mod tests {
                 "صفر مسجّل",
                 "عند الحد",
                 "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي",
-                "حجر المختار (1 • 7.0 MB)",
+                "حجر المختار",
+                "المختار: 1 • الحجم المنطقي: 7.0 MB",
             ] {
                 assert!(texts.contains(&text), "missing {text}");
             }
@@ -15990,7 +16022,10 @@ mod tests {
         assert!(has_target(&UiAction::ToggleSmartSelectAll));
         assert!(!has_target(&observation_action));
         assert!(ready.cmds.iter().any(|cmd| matches!(
-            cmd, DrawCmd::Text { text, .. } if text == "حجر المختار (1 • 2.0 MB)"
+            cmd, DrawCmd::Text { text, .. } if text == "حجر المختار"
+        )));
+        assert!(ready.cmds.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if text == "المختار: 1 • الحجم المنطقي: 2.0 MB"
         )));
         assert!(!ready.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, .. } if text.starts_with("حجر آمن")
