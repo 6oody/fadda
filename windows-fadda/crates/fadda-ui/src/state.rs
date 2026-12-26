@@ -3651,6 +3651,48 @@ impl AppState {
             .take(UNDELETE_VISIBLE_CAP)
     }
 
+    // QA-only matched iterator shapes, never compiled into the program.
+    // The production owned-ID method above remains exactly unchanged.
+    #[cfg(test)]
+    fn qa_undelete_fused_borrowed_projection(
+        &self,
+        filter: UndeleteCategoryFilter,
+    ) -> impl Iterator<Item = &DeletedFileEntry> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        self.scoped_undelete_report()
+            .into_iter()
+            .flat_map(|report| report.files.iter())
+            .filter(move |&entry| {
+                entry
+                    .source_drive
+                    .eq_ignore_ascii_case(&self.undelete_source_drive)
+                    && entry.recoverability != Recoverability::Unrecoverable
+                    && filter.matches(&entry.category)
+                    && seen.insert(entry.id.as_str())
+            })
+            .take(UNDELETE_VISIBLE_CAP)
+    }
+
+    #[cfg(test)]
+    fn qa_undelete_split_borrowed_projection(
+        &self,
+        filter: UndeleteCategoryFilter,
+    ) -> impl Iterator<Item = &DeletedFileEntry> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        self.scoped_undelete_report()
+            .into_iter()
+            .flat_map(|report| report.files.iter())
+            .filter(move |entry| {
+                entry
+                    .source_drive
+                    .eq_ignore_ascii_case(&self.undelete_source_drive)
+                    && entry.recoverability != Recoverability::Unrecoverable
+                    && filter.matches(&entry.category)
+            })
+            .filter(move |&entry| seen.insert(entry.id.as_str()))
+            .take(UNDELETE_VISIBLE_CAP)
+    }
+
     #[cfg(any(windows, test))]
     fn can_select_undelete(&self) -> bool {
         self.tab == ActiveTab::Undelete
@@ -6550,6 +6592,286 @@ mod tests {
             }
             assert!(!filter.matches(unrelated));
         }
+    }
+
+    // Count the original owned-ID insertion attempts separately; no counting
+    // or wrapper collecting internally in timed projection samples.
+    fn qa_undelete_owned_id_clone_attempts(
+        state: &AppState,
+        filter: UndeleteCategoryFilter,
+    ) -> usize {
+        let mut seen = HashSet::new();
+        let mut attempts = 0;
+        let _count = state
+            .scoped_undelete_report()
+            .into_iter()
+            .flat_map(|report| report.files.iter())
+            .filter(|entry| {
+                entry
+                    .source_drive
+                    .eq_ignore_ascii_case(&state.undelete_source_drive)
+                    && entry.recoverability != Recoverability::Unrecoverable
+                    && filter.matches(&entry.category)
+                    && {
+                        attempts += 1;
+                        seen.insert(entry.id.clone())
+                    }
+            })
+            .take(UNDELETE_VISIBLE_CAP)
+            .count();
+        attempts
+    }
+
+    fn qa_undelete_projection_sample<'a, I>(make: impl FnOnce() -> I, expected: usize) -> u128
+    where
+        I: Iterator<Item = &'a DeletedFileEntry>,
+    {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let start = Instant::now();
+        let rows: Vec<_> = black_box(make().collect());
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(rows.len(), expected);
+        black_box(rows);
+        elapsed
+    }
+
+    #[test]
+    fn qa_undelete_matched_projection_study() {
+        use std::hint::black_box;
+
+        const FRESH_ROWS: usize = 25_000;
+        const LARGE_ROWS: usize = 100_000;
+        const WARMUP_TRIPLETS: usize = 12;
+        const SAMPLES: usize = 66;
+        const ORDERS: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+
+        struct Case {
+            family: &'static str,
+            shape: &'static str,
+            filter: UndeleteCategoryFilter,
+            rows: usize,
+            expected: usize,
+            clones: usize,
+        }
+        let case = |family, shape, filter, rows, expected, clones| Case {
+            family,
+            shape,
+            filter,
+            rows,
+            expected,
+            clones,
+        };
+        let images = UndeleteCategoryFilter::Images;
+        let cap = UNDELETE_VISIBLE_CAP;
+        let mut cases = vec![
+            case("prior", "small", images, 3, 3, 3),
+            case("prior", "dense", images, LARGE_ROWS, cap, cap),
+            case("prior", "sparse", images, LARGE_ROWS, 3, 3),
+            case("prior", "none", images, LARGE_ROWS, 0, 0),
+            case("prior", "duplicates", images, LARGE_ROWS, 12, LARGE_ROWS),
+        ];
+        for filter in UndeleteCategoryFilter::ALL {
+            cases.extend([
+                case("fresh", "dense", filter, FRESH_ROWS, cap, cap),
+                case("fresh", "late", filter, FRESH_ROWS, 3, 3),
+                case("fresh", "none-drive", filter, FRESH_ROWS, 0, 0),
+                case("fresh", "none-unavailable", filter, FRESH_ROWS, 0, 0),
+                case(
+                    "fresh",
+                    "mixed-duplicates",
+                    filter,
+                    FRESH_ROWS,
+                    12,
+                    FRESH_ROWS / 2,
+                ),
+            ]);
+            if filter != UndeleteCategoryFilter::All {
+                cases.push(case("fresh", "none-category", filter, FRESH_ROWS, 0, 0));
+            }
+        }
+        assert_eq!(cases.len(), 40);
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        let seed = state.undelete_report.as_ref().unwrap().files[0].clone();
+        let selected = state.selected_undelete_ids.clone();
+        let mut regressions = [0, 0];
+        for case in &cases {
+            state.undelete_filter = case.filter;
+            let category = match case.filter {
+                UndeleteCategoryFilter::All => "Documents",
+                UndeleteCategoryFilter::Images => "iMaGe",
+                UndeleteCategoryFilter::Documents => "DoCuMeNtS",
+                UndeleteCategoryFilter::Video => "vIdEo",
+                UndeleteCategoryFilter::Audio => "aUdIo",
+                UndeleteCategoryFilter::Archives => "aRcHiVe",
+            };
+            state.undelete_report.as_mut().unwrap().files = (0..case.rows)
+                .map(|i| {
+                    let mut entry = seed.clone();
+                    let (id, accepted_category) = if case.family == "prior" {
+                        (
+                            if case.shape == "duplicates" { i % 12 } else { i },
+                            if matches!(case.shape, "small" | "dense" | "duplicates")
+                                || (case.shape == "sparse" && i >= case.rows - 3)
+                            {
+                                "Images"
+                            } else {
+                                "Documents"
+                            },
+                        )
+                    } else {
+                        (
+                            if case.shape == "mixed-duplicates" {
+                                (i / 4) % 12
+                            } else {
+                                i
+                            },
+                            category,
+                        )
+                    };
+                    entry.id = format!("mft-{id:06}");
+                    entry.category = accepted_category.into();
+                    if case.family == "fresh" {
+                        // Vary competing metadata without changing identity.
+                        entry.name = format!("synthetic-{i:06}");
+                        if case.shape == "none-drive" {
+                            entry.source_drive = "Z".into();
+                        } else if case.shape == "none-unavailable" {
+                            entry.recoverability = Recoverability::Unrecoverable;
+                        } else if case.shape == "none-category" {
+                            entry.category = "not-a-recognized-category".into();
+                        } else if case.shape == "late" && i < case.rows - 3 {
+                            match i % 3 {
+                                0 => entry.source_drive = "Z".into(),
+                                1 => entry.recoverability = Recoverability::Unrecoverable,
+                                _ if case.filter == UndeleteCategoryFilter::All => {
+                                    entry.source_drive = "Z".into();
+                                }
+                                _ => entry.category = "not-a-recognized-category".into(),
+                            }
+                        } else if case.shape == "mixed-duplicates" {
+                            match i % 4 {
+                                0 => entry.source_drive = "Z".into(),
+                                1 => entry.recoverability = Recoverability::Unrecoverable,
+                                2 => entry.source_drive = "c".into(),
+                                _ => entry.recoverability = Recoverability::PartiallyOverwritten,
+                            }
+                        }
+                    }
+                    entry
+                })
+                .collect();
+
+            // Exact accepted entry reference, order and cap, not ID text only.
+            let owned: Vec<_> = state.undelete_entries_for_filter(case.filter).collect();
+            let fused: Vec<_> = state.qa_undelete_fused_borrowed_projection(case.filter).collect();
+            let split: Vec<_> = state.qa_undelete_split_borrowed_projection(case.filter).collect();
+            assert_eq!(owned.len(), case.expected);
+            assert_eq!(
+                qa_undelete_owned_id_clone_attempts(&state, case.filter),
+                case.clones
+            );
+            for alternative in [&fused, &split] {
+                assert_eq!(owned.len(), alternative.len());
+                for (before, after) in owned.iter().zip(alternative.iter()) {
+                    assert!(std::ptr::eq(*before, *after));
+                }
+            }
+            if case.shape == "mixed-duplicates" {
+                let report = state.scoped_undelete_report().unwrap();
+                for (ordinal, row) in owned.iter().enumerate() {
+                    assert!(std::ptr::eq(*row, &report.files[ordinal * 4 + 2]));
+                }
+            }
+            assert_eq!(state.selected_undelete_ids, selected);
+
+            // All three methods return opaque iterators; identical generic
+            // collect/timer source, runtime filter and state black-boxed before
+            // each timer. Balance all six execution orders before measuring.
+            let measure = |variant| {
+                let st = black_box(&state);
+                let filter = black_box(st.undelete_filter);
+                match variant {
+                    0 => qa_undelete_projection_sample(
+                        || st.undelete_entries_for_filter(filter),
+                        case.expected,
+                    ),
+                    1 => qa_undelete_projection_sample(
+                        || st.qa_undelete_fused_borrowed_projection(filter),
+                        case.expected,
+                    ),
+                    2 => qa_undelete_projection_sample(
+                        || st.qa_undelete_split_borrowed_projection(filter),
+                        case.expected,
+                    ),
+                    _ => unreachable!(),
+                }
+            };
+            let mut samples: [Vec<u128>; 3] = std::array::from_fn(|_| Vec::with_capacity(SAMPLES));
+            let mut wins = [0, 0];
+            let mut losses = [0, 0];
+            for i in 0..(WARMUP_TRIPLETS + SAMPLES) {
+                let mut times = [0, 0, 0];
+                for variant in ORDERS[i % ORDERS.len()] {
+                    times[variant] = measure(variant);
+                }
+                if i >= WARMUP_TRIPLETS {
+                    for (sample, elapsed) in samples.iter_mut().zip(times) {
+                        sample.push(elapsed);
+                    }
+                    for candidate in 0..2 {
+                        wins[candidate] += usize::from(times[candidate + 1] < times[0]);
+                        losses[candidate] += usize::from(times[candidate + 1] > times[0]);
+                    }
+                }
+            }
+            samples.iter_mut().for_each(|sample| sample.sort_unstable());
+            let medians: [u128; 3] = std::array::from_fn(|i| samples[i][SAMPLES / 2]);
+            let material: [bool; 2] = std::array::from_fn(|i| {
+                medians[0] > 0
+                    && medians[i + 1] * 100 >= medians[0] * 110
+                    && losses[i] * 4 >= SAMPLES * 3
+            });
+            for (total, material_case) in regressions.iter_mut().zip(material) {
+                *total += usize::from(material_case);
+            }
+            println!(
+                "MATCHED_PROJECTION_METRIC family={} filter={:?} shape={} report_rows={} projected={} legacy_clone_attempts={} warmups={WARMUP_TRIPLETS} triplets={SAMPLES} owned_median_ns={} fused_median_ns={} split_median_ns={} fused_wins={} fused_losses={} split_wins={} split_losses={} fused_material_regression={} split_material_regression={}",
+                case.family,
+                case.filter,
+                case.shape,
+                case.rows,
+                case.expected,
+                case.clones,
+                medians[0],
+                medians[1],
+                medians[2],
+                wins[0],
+                losses[0],
+                wins[1],
+                losses[1],
+                material[0],
+                material[1],
+            );
+        }
+        println!(
+            "MATCHED_PROJECTION_SUMMARY cases={} fused_material_regressions={} split_material_regressions={}",
+            cases.len(),
+            regressions[0],
+            regressions[1],
+        );
     }
 
     #[test]
