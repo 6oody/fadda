@@ -12755,4 +12755,218 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn epic_owner_guidance_static_card_native_text_fit_witness() {
+        // QA-only planned copy/geometry. No product scene, card, current
+        // filesystem metadata, action, worker, provider, or native scan.
+        use crate::layout::{Palette, CONTENT_MAX_WIDTH, CONTENT_PAD_X, SIDEBAR_WIDTH};
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const CARD_H: f32 = 156.0;
+        const EPS: f32 = 0.75;
+        const TITLE: &str = "مطابقة شكلية لتوثيق Epic • مش ترشيح حذف";
+        const LEGACY: &str = "التوثيق للقديم ويشترط إغلاق المشغّل؛ الملكية والإصدار والإغلاق غير مؤكدة.";
+        const PREVIEW: &str = "Preview له إجراء داخل التطبيق؛ الحاجة للاحتفاظ وإمكان إعادة البناء وتكلفته والاتصال غير مؤكدة.";
+        const NAMES: [&str; 7] = [
+            "webcache",
+            "webcache_4147",
+            "webcache, webcache_4147",
+            "webcache_4430",
+            "webcache, webcache_4430",
+            "webcache_4147, webcache_4430",
+            "webcache, webcache_4147, webcache_4430",
+        ];
+
+        fn planned_run(
+            text: &str,
+            rect: Rect,
+            size: f32,
+            weight: TextWeight,
+            color: Color,
+            rtl: bool,
+            wrap: bool,
+        ) -> DrawCmd {
+            DrawCmd::Text {
+                text: text.into(),
+                rect,
+                size,
+                weight,
+                color,
+                rtl,
+                align: if rtl {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
+                valign: VAlign::Center,
+                wrap,
+            }
+        }
+
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut cases = 0usize;
+        let mut layouts = 0usize;
+        let mut failures = 0usize;
+        let mut max_body_lines = 0u32;
+        let mut min_inner = f32::INFINITY;
+        for client_w in [640.0_f32, 800.0, 820.0, 1060.0, 1128.0] {
+            let card_w = (client_w - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0)
+                .clamp(320.0, CONTENT_MAX_WIDTH);
+            let card = Rect::new(0.0, 0.0, card_w, CARD_H);
+            let inner_w = card_w - 28.0;
+            min_inner = min_inner.min(inner_w);
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let p = Palette::for_theme(theme);
+                for (mask_index, names) in NAMES.into_iter().enumerate() {
+                    cases += 1;
+                    let runs = [
+                        (
+                            "title",
+                            planned_run(
+                                TITLE,
+                                Rect::new(14.0, 10.0, inner_w, 22.0),
+                                13.0,
+                                TextWeight::SemiBold,
+                                p.ink,
+                                true,
+                                false,
+                            ),
+                        ),
+                        (
+                            "names",
+                            planned_run(
+                                names,
+                                Rect::new(14.0, 35.0, inner_w, 20.0),
+                                12.0,
+                                TextWeight::Regular,
+                                p.ink,
+                                false,
+                                false,
+                            ),
+                        ),
+                        (
+                            "legacy",
+                            planned_run(
+                                LEGACY,
+                                Rect::new(14.0, 58.0, inner_w, 40.0),
+                                12.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                true,
+                            ),
+                        ),
+                        (
+                            "preview",
+                            planned_run(
+                                PREVIEW,
+                                Rect::new(14.0, 101.0, inner_w, 40.0),
+                                12.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                true,
+                            ),
+                        ),
+                    ];
+                    let mut previous_bottom = 0.0;
+                    for (slot, run) in runs {
+                        let DrawCmd::Text {
+                            text,
+                            rect,
+                            size,
+                            weight,
+                            rtl,
+                            align,
+                            valign,
+                            wrap,
+                            ..
+                        } = run
+                        else {
+                            unreachable!();
+                        };
+                        assert_eq!(card.intersect(rect), Some(rect));
+                        assert!(rect.y >= previous_bottom);
+                        previous_bottom = rect.bottom();
+                        let format = d2d
+                            .text_format(TextFormatKey {
+                                size_tenths: (size * 10.0).round() as u32,
+                                weight,
+                                rtl,
+                                align,
+                                valign,
+                                wrap,
+                            })
+                            .expect("actual production font format");
+                        let utf16 = to_utf16(&text);
+                        let (m, lines, line_count, ink) = unsafe {
+                            let layout = d2d
+                                .dwrite_factory
+                                .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                                .expect("actual native text layout");
+                            let mut m = DWRITE_TEXT_METRICS::default();
+                            layout.GetMetrics(&mut m).expect("actual text metrics");
+                            let mut lines =
+                                vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                            let mut line_count = 0;
+                            layout
+                                .GetLineMetrics(Some(&mut lines), &mut line_count)
+                                .expect("actual line metrics");
+                            let ink = layout.GetOverhangMetrics().expect("actual ink metrics");
+                            (m, lines, line_count, ink)
+                        };
+                        let measured_units = lines.iter().map(|line| line.length as usize).sum::<usize>();
+                        let trimmed = lines.iter().any(|line| line.isTrimmed.as_bool());
+                        let line_fit = if wrap {
+                            max_body_lines = max_body_lines.max(line_count);
+                            (1..=2).contains(&line_count)
+                        } else {
+                            line_count == 1
+                        };
+                        let ok = line_fit
+                            && line_count == m.lineCount
+                            && measured_units == utf16.len()
+                            && !trimmed
+                            && m.top >= -EPS
+                            && m.top + m.height <= rect.h + EPS
+                            && m.left >= -EPS
+                            && m.left + m.width <= rect.w + EPS
+                            && [ink.left, ink.top, ink.right, ink.bottom]
+                                .iter()
+                                .all(|edge| *edge <= EPS);
+                        layouts += 1;
+                        failures += (!ok) as usize;
+                        println!(
+                            "EPIC_GUIDANCE_FIT width={client_w} theme={theme:?} mask={} slot={slot} rect={:.1}x{:.1} font={size:.1} wrap={wrap} lines={} utf16={measured_units}/{} metrics={:.3},{:.3},{:.3},{:.3} ink={:.3},{:.3},{:.3},{:.3} trimmed={trimmed} ok={ok}",
+                            mask_index + 1,
+                            rect.w,
+                            rect.h,
+                            line_count,
+                            utf16.len(),
+                            m.left,
+                            m.top,
+                            m.width,
+                            m.height,
+                            ink.left,
+                            ink.top,
+                            ink.right,
+                            ink.bottom
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 70);
+        assert_eq!(layouts, 280);
+        assert_eq!(min_inner, 324.0);
+        println!(
+            "EPIC_GUIDANCE_FIT_GATE cases={cases} layouts={layouts} failures={failures} card_h={CARD_H} min_inner={min_inner} max_body_lines={max_body_lines} production_card=false"
+        );
+        assert_eq!(
+            failures, 0,
+            "hold the proposed guidance card; full planned text did not fit"
+        );
+    }
 }
