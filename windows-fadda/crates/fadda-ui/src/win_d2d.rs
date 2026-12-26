@@ -438,7 +438,219 @@ impl D2dResources {
         }
     }
 
+    // Optimization is restricted to known, non-nested content clips and
+    // ordinary identity-transformed render targets. All unsupported scenes
+    // use the original drawing path; no scene geometry or interaction changes.
+    fn clipped_text_rect_is_ordinary(rect: Rect) -> bool {
+        rect.w > 0.0
+            && rect.h > 0.0
+            && [rect.x, rect.y, rect.right(), rect.bottom()]
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 1_000_000.0)
+    }
+
+    fn eligible_content_text_clip(scene: &Scene) -> Option<Rect> {
+        let viewport = scene.content_viewport;
+        if !Self::clipped_text_rect_is_ordinary(viewport) {
+            return None;
+        }
+        let mut active = false;
+        let mut seen = false;
+        for cmd in &scene.cmds {
+            match cmd {
+                DrawCmd::PushClip(rect) => {
+                    if active || *rect != viewport {
+                        return None;
+                    }
+                    active = true;
+                    seen = true;
+                }
+                DrawCmd::PopClip => {
+                    if !active {
+                        return None;
+                    }
+                    active = false;
+                }
+                _ => {}
+            }
+        }
+        (!active && seen).then_some(viewport)
+    }
+
+    fn identity_text_clip_target(rt: &ID2D1RenderTarget) -> bool {
+        let mut transform = windows::Foundation::Numerics::Matrix3x2::default();
+        let (mut dpi_x, mut dpi_y) = (0.0, 0.0);
+        unsafe {
+            rt.GetTransform(&mut transform);
+            rt.GetDpi(&mut dpi_x, &mut dpi_y);
+        }
+        transform.M11 == 1.0
+            && transform.M12 == 0.0
+            && transform.M21 == 0.0
+            && transform.M22 == 1.0
+            && transform.M31 == 0.0
+            && transform.M32 == 0.0
+            && dpi_x.is_finite()
+            && dpi_x >= 96.0
+            && dpi_y.is_finite()
+            && dpi_y >= 96.0
+    }
+
+    fn text_layout_is_vertically_disjoint(rect: Rect, clip: Rect) -> bool {
+        // DrawTextLayout is already clipped to its layout rect. Retain
+        // boundary and partial rows with a conservative raster margin.
+        Self::clipped_text_rect_is_ordinary(rect)
+            && (rect.bottom() < clip.y - 4.0 || rect.y > clip.bottom() + 4.0)
+    }
+
     fn render_scene(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        scene: &Scene,
+    ) {
+        let clip = Self::eligible_content_text_clip(scene)
+            .filter(|_| Self::identity_text_clip_target(rt));
+        let mut clip_active = false;
+        unsafe {
+            for cmd in &scene.cmds {
+                match cmd {
+                    DrawCmd::FillRect { rect, color } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let r = to_d2d_rect(*rect);
+                        rt.FillRectangle(&r, brush);
+                    }
+                    DrawCmd::FillRoundedRect {
+                        rect,
+                        radius,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(*rect),
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        rt.FillRoundedRectangle(&rr, brush);
+                    }
+                    DrawCmd::StrokeRoundedRect {
+                        rect,
+                        radius,
+                        width,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let inset = width * 0.5;
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: rect.x + inset,
+                                top: rect.y + inset,
+                                right: rect.right() - inset,
+                                bottom: rect.bottom() - inset,
+                            },
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        rt.DrawRoundedRectangle(&rr, brush, *width, None);
+                    }
+                    DrawCmd::FillCircle {
+                        cx,
+                        cy,
+                        radius,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        let ell = D2D1_ELLIPSE {
+                            point: to_d2d_pt(*cx, *cy),
+                            radiusX: *radius,
+                            radiusY: *radius,
+                        };
+                        rt.FillEllipse(&ell, brush);
+                    }
+                    DrawCmd::Line {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        width,
+                        color,
+                    } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        rt.DrawLine(
+                            to_d2d_pt(*x0, *y0),
+                            to_d2d_pt(*x1, *y1),
+                            brush,
+                            *width,
+                            None,
+                        );
+                    }
+                    DrawCmd::Icon { kind, rect, color } => {
+                        brush.SetColor(&to_d2d_color(*color));
+                        draw_vector_icon(rt, brush, &self.round_stroke, *kind, *rect);
+                    }
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        size,
+                        weight,
+                        color,
+                        rtl,
+                        align,
+                        valign,
+                        wrap,
+                    } => {
+                        if text.is_empty() || rect.w <= 1.0 || rect.h <= 1.0 {
+                            continue;
+                        }
+                        if clip_active
+                            && size.is_finite()
+                            && *size > 0.0
+                            && clip.is_some_and(|r| Self::text_layout_is_vertically_disjoint(*rect, r))
+                        {
+                            continue;
+                        }
+                        let key = TextFormatKey {
+                            size_tenths: (*size * 10.0).round() as u32,
+                            weight: *weight,
+                            rtl: *rtl,
+                            align: *align,
+                            valign: *valign,
+                            wrap: *wrap,
+                        };
+                        if let Some(fmt) = self.text_format(key) {
+                            let utf16 = to_utf16(text);
+                            if let Ok(layout) = self.dwrite_factory.CreateTextLayout(
+                                &utf16,
+                                &fmt,
+                                rect.w.max(1.0),
+                                rect.h.max(1.0),
+                            ) {
+                                brush.SetColor(&to_d2d_color(*color));
+                                rt.DrawTextLayout(
+                                    to_d2d_pt(rect.x, rect.y),
+                                    &layout,
+                                    brush,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                );
+                            }
+                        }
+                    }
+                    DrawCmd::PushClip(rect) => {
+                        clip_active = true;
+                        let r = to_d2d_rect(*rect);
+                        rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    }
+                    DrawCmd::PopClip => {
+                        clip_active = false;
+                        rt.PopAxisAlignedClip();
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn render_scene_legacy_for_qa(
         &mut self,
         rt: &ID2D1RenderTarget,
         brush: &ID2D1SolidColorBrush,
@@ -15446,5 +15658,570 @@ mod tests {
         }
         assert_eq!(cases, 40);
         println!("LARGE_REVIEW_NATIVE_GATE cases=40 exact_other_draws=true hits_unchanged=true no_authority_change=true");
+    }
+
+    // QA-only: repeat actual production WIC drawing from already-built
+    // fabricated reports. No worker, device, backend, real path or PNG output.
+    struct PostReportWicTarget {
+        bitmap: IWICBitmap,
+        rt: ID2D1RenderTarget,
+        brush: ID2D1SolidColorBrush,
+        width: u32,
+        height: u32,
+    }
+
+    impl PostReportWicTarget {
+        fn new(
+            d2d: &D2dResources,
+            wic: &IWICImagingFactory,
+            width: u32,
+            height: u32,
+            dpi: f32,
+        ) -> Self {
+            unsafe {
+                let bitmap = wic
+                    .CreateBitmap(
+                        width,
+                        height,
+                        &GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapCacheOnDemand,
+                    )
+                    .expect("in-memory WIC bitmap");
+                let props = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: dpi,
+                    dpiY: dpi,
+                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+                };
+                let rt = d2d
+                    .d2d_factory
+                    .CreateWicBitmapRenderTarget(&bitmap, &props)
+                    .expect("WIC render target");
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                let brush = rt
+                    .CreateSolidColorBrush(&to_d2d_color(Color::WHITE), None)
+                    .expect("WIC brush");
+                Self {
+                    bitmap,
+                    rt,
+                    brush,
+                    width,
+                    height,
+                }
+            }
+        }
+
+        fn frame(&self, d2d: &mut D2dResources, scene: &Scene) -> f64 {
+            let start = std::time::Instant::now();
+            unsafe {
+                self.rt.BeginDraw();
+                d2d.render_scene(&self.rt, &self.brush, scene);
+                self.rt.EndDraw(None, None).expect("WIC frame");
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        }
+
+        fn legacy_frame(&self, d2d: &mut D2dResources, scene: &Scene) -> f64 {
+            let start = std::time::Instant::now();
+            unsafe {
+                self.rt.BeginDraw();
+                d2d.render_scene_legacy_for_qa(&self.rt, &self.brush, scene);
+                self.rt.EndDraw(None, None).expect("WIC frame");
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        }
+
+        fn pixels(&self) -> Vec<u8> {
+            let mut pixels = vec![0; (self.width * self.height * 4) as usize];
+            unsafe {
+                self.bitmap
+                    .CopyPixels(core::ptr::null(), self.width * 4, &mut pixels)
+                    .expect("read in-memory BGRA");
+            }
+            pixels
+        }
+    }
+
+    fn post_report_wic_state(subtab: CleanerSubTab, rows: usize, theme: ThemeMode) -> AppState {
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin, TreeNodeSummary,
+        };
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = subtab;
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|d| d.letter == "G");
+        state.theme = theme;
+        let names = [
+            "مراجعة ملفات تجريبية قديمة",
+            "Test installer alpha 2024",
+            "ملف طويل — mixed 🗂️ 😀 2025",
+            "مجلد عرض تجريبي مع اسم متعدد الكلمات",
+            "résumé cafe\u{0301} - اختبار",
+        ];
+        let mut report = DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: rows },
+            ..Default::default()
+        };
+        if subtab == CleanerSubTab::Smart {
+            report.smart_findings = (0..rows)
+                .map(|i| SmartFinding {
+                    id: format!("synthetic-{i}"),
+                    path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                    name: format!("{} {i}", names[i % names.len()]),
+                    size_bytes: 1_048_576 * (rows - i) as u64,
+                    file_count: 1 + (i % 500) as u32,
+                    age_days: 30 + (i % 300) as u32,
+                    category: match i % 3 {
+                        0 => SmartFileCategory::OldInstaller,
+                        1 => SmartFileCategory::ObservationOnly,
+                        _ => SmartFileCategory::LogOrDump,
+                    },
+                    reason_ar: format!("دليل مصطنع للمراجعة — {}", names[(i + 2) % names.len()]),
+                    review_origin: SmartReviewOrigin::Unavailable,
+                    is_dir: i % 2 == 0,
+                    selected: false,
+                })
+                .collect();
+        } else {
+            report.top_dirs = (0..rows)
+                .map(|i| TreeNodeSummary {
+                    frn: 10 + i as u64,
+                    parent_frn: 5,
+                    name: format!("{} {i}", names[i % names.len()]),
+                    full_path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                    size_bytes: 1_048_576 * (rows - i) as u64,
+                    pct_of_drive: Some(100.0 * (rows - i) as f32 / rows.max(1) as f32),
+                    file_count: 1 + (i % 500) as u32,
+                    is_dir: i % 2 == 0,
+                    mtime_secs: 0,
+                })
+                .collect();
+            report.top_dirs_tracked_count = Some(rows);
+        }
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive: "G".into(),
+            scan_id,
+            summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+            items: Vec::new(),
+            inventory: Some(report),
+            has_quarantine: false,
+        });
+        assert_eq!(state.completed_clean_scan, Some(scan_id));
+        if subtab == CleanerSubTab::Tree {
+            state.show_root_tree();
+        }
+        state
+    }
+
+    fn post_report_wic_count(scene: &Scene) -> (usize, usize, usize, usize) {
+        // Structural accounting, not an instrumented allocation counter.
+        let mut active = false;
+        let mut clips = 0;
+        let mut all = 0;
+        let mut units = 0;
+        let mut isolated = 0;
+        let mut isolated_units = 0;
+        for cmd in &scene.cmds {
+            match cmd {
+                DrawCmd::PushClip(rect) => {
+                    assert!(!active);
+                    assert_eq!(*rect, scene.content_viewport);
+                    active = true;
+                    clips += 1;
+                }
+                DrawCmd::PopClip => {
+                    assert!(active);
+                    active = false;
+                }
+                DrawCmd::Text { text, rect, .. }
+                    if !text.is_empty() && rect.w > 1.0 && rect.h > 1.0 =>
+                {
+                    all += 1;
+                    let n = text.encode_utf16().count();
+                    units += n;
+                    if active
+                        && (rect.bottom() < scene.content_viewport.y - 4.0
+                            || rect.y > scene.content_viewport.bottom() + 4.0)
+                    {
+                        isolated += 1;
+                        isolated_units += n;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(!active && clips > 0);
+        (all, units, isolated, isolated_units)
+    }
+
+    fn post_report_wic_scenes() -> Vec<(String, u32, u32, Scene)> {
+        let mut cases = Vec::new();
+        for (subtab, cap) in [(CleanerSubTab::Smart, 150), (CleanerSubTab::Tree, 120)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for (width, height) in [(640, 460), (820, 560), (1060, 780)] {
+                    let mut state = post_report_wic_state(subtab, cap, theme);
+                    let first = build_scene(&state, width as f32, height as f32, None, None);
+                    assert!(first.max_scroll > height as f32);
+                    for (label, ratio) in [("top", 0.0), ("mid", 0.5), ("bottom", 1.0)] {
+                        state.set_current_scroll(first.max_scroll * ratio);
+                        let scene = build_scene(&state, width as f32, height as f32, None, None);
+                        cases.push((
+                            format!("{subtab:?}-{theme:?}-{width}x{height}-{cap}-{label}"),
+                            width,
+                            height,
+                            scene,
+                        ));
+                    }
+                }
+                for count in [0, 4] {
+                    let state = post_report_wic_state(subtab, count, theme);
+                    let scene = build_scene(&state, 1060.0, 900.0, None, None);
+                    cases.push((
+                        format!("{subtab:?}-{theme:?}-1060x900-{count}-top"),
+                        1060,
+                        900,
+                        scene,
+                    ));
+                }
+            }
+        }
+        cases
+    }
+
+    fn post_report_wic_p50_p95(mut values: Vec<f64>) -> (f64, f64) {
+        values.sort_by(f64::total_cmp);
+        assert_eq!(values.len(), 31);
+        (values[15], values[29])
+    }
+
+    #[test]
+    fn native_post_report_clip_text_layout_baseline() {
+        let _com = init_com();
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .expect("headless WIC")
+        };
+        let mut d2d = D2dResources::new().expect("D2D");
+        let cases = post_report_wic_scenes();
+        assert_eq!(cases.len(), 44);
+        let mut large = 0;
+        let mut small = 0;
+        for (label, width, height, scene) in cases {
+            let (all, units, isolated, isolated_units) = post_report_wic_count(&scene);
+            if label.contains("-150-") || label.contains("-120-") {
+                assert!(isolated >= 100 && isolated < all, "{label}");
+                large += 1;
+            } else {
+                small += 1;
+            }
+            let target = PostReportWicTarget::new(&d2d, &wic, width, height, 96.0);
+            for _ in 0..4 {
+                target.legacy_frame(&mut d2d, &scene);
+            }
+            let first = target.pixels();
+            assert_eq!(first[3], 255, "{label}");
+            let samples = (0..31).map(|_| target.legacy_frame(&mut d2d, &scene)).collect();
+            let (p50, p95) = post_report_wic_p50_p95(samples);
+            assert!(first == target.pixels(), "repeat BGRA mismatch {label}");
+            println!(
+                "POST_REPORT_BASELINE {label} cmds={} eligible_text={all} utf16_units={units} \
+                 isolated_text={isolated} isolated_units={isolated_units} p50_ms={p50:.4} p95_ms={p95:.4}",
+                scene.cmds.len()
+            );
+        }
+        assert_eq!((large, small), (36, 8));
+        println!("POST_REPORT_BASELINE exact repeat BGRA 44/44; samples=31 per case; WIC 96DPI grayscale; post-report draw only");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post_report_wic_compare_pixels(
+        a: &mut D2dResources,
+        b: &mut D2dResources,
+        wic: &IWICImagingFactory,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        dpi: f32,
+        translated: bool,
+    ) {
+        let pixel_w = (width as f32 * dpi / 96.0).round() as u32;
+        let pixel_h = (height as f32 * dpi / 96.0).round() as u32;
+        let legacy = PostReportWicTarget::new(a, wic, pixel_w, pixel_h, dpi);
+        let candidate = PostReportWicTarget::new(b, wic, pixel_w, pixel_h, dpi);
+        if translated {
+            let transform = windows::Foundation::Numerics::Matrix3x2 {
+                M11: 1.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: 0.25,
+                M32: 0.75,
+            };
+            unsafe {
+                legacy.rt.SetTransform(&transform);
+                candidate.rt.SetTransform(&transform);
+                for target in [&legacy, &candidate] {
+                    target.rt.BeginDraw();
+                    target.rt.Clear(None);
+                    target.rt.EndDraw(None, None).expect("clear WIC target");
+                }
+            }
+        }
+        assert_eq!(
+            D2dResources::identity_text_clip_target(&candidate.rt),
+            !translated && dpi >= 96.0
+        );
+        legacy.legacy_frame(a, scene);
+        candidate.frame(b, scene);
+        let old = legacy.pixels();
+        let new = candidate.pixels();
+        assert!(
+            old == new,
+            "BGRA mismatch dpi={dpi} translated={translated}: changed_bytes={}",
+            old.iter().zip(&new).filter(|(x, y)| x != y).count()
+        );
+    }
+
+    fn post_report_wic_edge_scene(theme: ThemeMode) -> Scene {
+        let state = post_report_wic_state(CleanerSubTab::Smart, 0, theme);
+        let mut scene = build_scene(&state, 640.0, 460.0, None, None);
+        let palette = crate::layout::Palette::for_theme(theme);
+        let clip = Rect::new(18.25, 32.375, 280.5, 250.25);
+        scene.content_viewport = clip;
+        scene.cmds = vec![
+            DrawCmd::FillRect {
+                rect: Rect::new(0.0, 0.0, 640.0, 460.0),
+                color: palette.canvas,
+            },
+            DrawCmd::PushClip(clip),
+        ];
+        let text = ["مراجعة   تجريبية 😀", "mixed A\u{0301} — العربية 🗂️"];
+        for (i, y) in [
+            clip.y - 31.0,
+            clip.y - 30.125,
+            clip.y - 30.0,
+            clip.y - 29.875,
+            clip.y - 5.0,
+            clip.y + 0.125,
+            clip.bottom() - 2.0,
+            clip.bottom() + 3.875,
+            clip.bottom() + 4.0,
+            clip.bottom() + 4.125,
+            clip.bottom() + 9.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            scene.cmds.push(DrawCmd::Text {
+                text: text[i % text.len()].into(),
+                rect: Rect::new(24.5, y, 123.875, 26.0),
+                size: 14.5,
+                weight: TextWeight::SemiBold,
+                color: palette.ink,
+                rtl: i % 2 == 0,
+                align: TextAlign::Center,
+                valign: VAlign::Center,
+                wrap: i % 2 != 0,
+            });
+        }
+        // Horizontal-only separation, overlapping stroke and an unclipped
+        // text run must keep the original rendering path.
+        scene.cmds.push(DrawCmd::Text {
+            text: "horizontal only".into(),
+            rect: Rect::new(320.0, 60.0, 100.0, 20.0),
+            size: 12.5,
+            weight: TextWeight::Regular,
+            color: palette.accent_ink,
+            rtl: false,
+            align: TextAlign::Left,
+            valign: VAlign::Top,
+            wrap: false,
+        });
+        scene.cmds.push(DrawCmd::Line {
+            x0: 20.0,
+            y0: clip.bottom() - 0.125,
+            x1: 400.0,
+            y1: clip.bottom() + 0.125,
+            width: 1.0,
+            color: palette.accent_ink,
+        });
+        scene.cmds.push(DrawCmd::PopClip);
+        scene.cmds.push(DrawCmd::Text {
+            text: "خارج نطاق القص — visible".into(),
+            rect: Rect::new(32.0, 340.0, 300.0, 26.0),
+            size: 16.0,
+            weight: TextWeight::Bold,
+            color: palette.ink,
+            rtl: true,
+            align: TextAlign::Right,
+            valign: VAlign::Top,
+            wrap: false,
+        });
+        scene
+    }
+
+    #[test]
+    fn native_post_report_clip_text_skip_equivalence_and_perf() {
+        let _com = init_com();
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .expect("headless WIC")
+        };
+        // Two resources/targets, independent format caches, same host/scene.
+        let mut a = D2dResources::new().expect("legacy resources");
+        let mut b = D2dResources::new().expect("candidate resources");
+        let cases = post_report_wic_scenes();
+        assert_eq!(cases.len(), 44);
+        let mut large_passed = 0;
+        let mut small_passed = 0;
+        let mut pixel_cases = 0;
+        let mut failed = Vec::new();
+        for (label, width, height, scene) in &cases {
+            assert_eq!(
+                D2dResources::eligible_content_text_clip(scene),
+                Some(scene.content_viewport),
+                "{label}"
+            );
+            let old = PostReportWicTarget::new(&a, &wic, *width, *height, 96.0);
+            let new = PostReportWicTarget::new(&b, &wic, *width, *height, 96.0);
+            assert!(D2dResources::identity_text_clip_target(&new.rt));
+            // First draw after previous case also witnesses newly visible text.
+            old.legacy_frame(&mut a, scene);
+            new.frame(&mut b, scene);
+            let initial = old.pixels();
+            assert!(initial == new.pixels(), "first draw BGRA {label}");
+            for _ in 0..4 {
+                old.legacy_frame(&mut a, scene);
+                new.frame(&mut b, scene);
+            }
+            let mut old_ms = Vec::with_capacity(31);
+            let mut new_ms = Vec::with_capacity(31);
+            for i in 0..31 {
+                if i % 2 == 0 {
+                    old_ms.push(old.legacy_frame(&mut a, scene));
+                    new_ms.push(new.frame(&mut b, scene));
+                } else {
+                    new_ms.push(new.frame(&mut b, scene));
+                    old_ms.push(old.legacy_frame(&mut a, scene));
+                }
+            }
+            assert!(initial == old.pixels(), "legacy repeat BGRA {label}");
+            assert!(initial == new.pixels(), "candidate repeat BGRA {label}");
+            pixel_cases += 1;
+            println!("POST_REPORT_PAIRED_SAMPLES {label} old_ms={old_ms:?} new_ms={new_ms:?}");
+            let (old50, old95) = post_report_wic_p50_p95(old_ms);
+            let (new50, new95) = post_report_wic_p50_p95(new_ms);
+            let (all, units, isolated, isolated_units) = post_report_wic_count(scene);
+            let large = label.contains("-150-") || label.contains("-120-");
+            let passed = if large {
+                new95 <= old95 * 0.80
+            } else {
+                !(new95 > old95 * 1.05 && new95 - old95 > 0.2)
+            };
+            if passed {
+                if large {
+                    large_passed += 1;
+                } else {
+                    small_passed += 1;
+                }
+            } else {
+                failed.push(label.clone());
+            }
+            println!(
+                "POST_REPORT_PAIRED {label} eligible_text={all} utf16_units={units} \
+                 isolated_text={isolated} isolated_units={isolated_units} \
+                 old_p50_ms={old50:.4} new_p50_ms={new50:.4} \
+                 old_p95_ms={old95:.4} new_p95_ms={new95:.4} passed={passed}"
+            );
+            // Additional exact pixels across actual WIC target DPI. Not timed
+            // against the 96 DPI baseline samples.
+            for dpi in [144.0, 192.0] {
+                post_report_wic_compare_pixels(
+                    &mut a, &mut b, &wic, scene, *width, *height, dpi, false,
+                );
+                pixel_cases += 1;
+            }
+        }
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let scene = post_report_wic_edge_scene(theme);
+            let clip = scene.content_viewport;
+            assert_eq!(D2dResources::eligible_content_text_clip(&scene), Some(clip));
+            let skip = |y| {
+                D2dResources::text_layout_is_vertically_disjoint(
+                    Rect::new(24.5, y, 123.875, 26.0),
+                    clip,
+                )
+            };
+            assert!(skip(clip.y - 30.125));
+            assert!(!skip(clip.y - 30.0));
+            assert!(!skip(clip.y - 29.875));
+            assert!(!skip(clip.bottom() + 4.0));
+            assert!(skip(clip.bottom() + 4.125));
+            assert!(!D2dResources::text_layout_is_vertically_disjoint(
+                Rect::new(320.0, 60.0, 100.0, 20.0),
+                clip
+            ));
+            assert!(!D2dResources::text_layout_is_vertically_disjoint(
+                Rect::new(f32::NAN, -100.0, 100.0, 20.0),
+                clip
+            ));
+            assert!(!D2dResources::text_layout_is_vertically_disjoint(
+                Rect::new(10.0, -100.0, 100.0, f32::INFINITY),
+                clip
+            ));
+
+            let mut nested = scene.clone();
+            nested.cmds.insert(2, DrawCmd::PushClip(clip));
+            nested.cmds.insert(nested.cmds.len() - 2, DrawCmd::PopClip);
+            let mut unknown = scene.clone();
+            unknown.cmds[1] = DrawCmd::PushClip(Rect::new(20.0, 40.0, 260.0, 220.0));
+            assert!(D2dResources::eligible_content_text_clip(&nested).is_none());
+            assert!(D2dResources::eligible_content_text_clip(&unknown).is_none());
+
+            let mut unmatched = scene.clone();
+            unmatched.cmds.remove(unmatched.cmds.len() - 2);
+            assert!(D2dResources::eligible_content_text_clip(&unmatched).is_none());
+            let mut malformed = scene.clone();
+            malformed.content_viewport.w = f32::NAN;
+            assert!(D2dResources::eligible_content_text_clip(&malformed).is_none());
+            // No unmatched/nonfinite commands are ever submitted to Direct2D.
+            for dpi in [96.0, 144.0, 192.0] {
+                for fixture in [&scene, &nested, &unknown] {
+                    post_report_wic_compare_pixels(
+                        &mut a, &mut b, &wic, fixture, 640, 460, dpi, false,
+                    );
+                    pixel_cases += 1;
+                }
+            }
+            post_report_wic_compare_pixels(
+                &mut a, &mut b, &wic, &scene, 640, 460, 72.0, false,
+            );
+            pixel_cases += 1;
+            post_report_wic_compare_pixels(
+                &mut a, &mut b, &wic, &scene, 640, 460, 96.0, true,
+            );
+            pixel_cases += 1;
+        }
+        assert_eq!(pixel_cases, 154);
+        println!(
+            "POST_REPORT_GATE exact_BGRA={pixel_cases}/154 \
+             large_p95_20pct={large_passed}/36 small_no_regression={small_passed}/8 \
+             paired_ABBA=31 samples per side; WIC grayscale 96DPI timing only"
+        );
+        assert!(
+            failed.is_empty(),
+            "predeclared performance gate failed: {failed:?}"
+        );
     }
 }
