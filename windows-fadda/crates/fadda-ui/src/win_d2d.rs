@@ -11473,8 +11473,10 @@ mod tests {
         let mut d2d = D2dResources::new().expect("native DirectWrite resources");
         // Optional capture only on the authorized hosted QA runner. The
         // mockup has no backend, window launch or user/device input.
-        let capture =
-            std::env::var("FADDA_QA_RECOVERY_INSPECTOR_MOCKUP").ok().as_deref() == Some("1");
+        let capture = std::env::var("FADDA_QA_RECOVERY_INSPECTOR_MOCKUP")
+            .ok()
+            .as_deref()
+            == Some("1");
         let artifact = if capture {
             assert_eq!(
                 std::env::var("RUNNER_ENVIRONMENT").ok().as_deref(),
@@ -11562,7 +11564,9 @@ mod tests {
                         assert!(!*wrap, "mockup uses finite single-line runs");
                         assert_eq!(scene.content_viewport.intersect(*rect), Some(*rect));
                         assert!(
-                            text_rects.iter().all(|other| other.intersect(*rect).is_none()),
+                            text_rects
+                                .iter()
+                                .all(|other| other.intersect(*rect).is_none()),
                             "mockup text geometry overlaps: {text}"
                         );
                         text_rects.push(*rect);
