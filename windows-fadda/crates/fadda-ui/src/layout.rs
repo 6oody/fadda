@@ -409,6 +409,24 @@ pub struct ScrollbarGeometry {
     pub max_scroll: f32,
 }
 
+// A keyboard reading position, not an action or a pointer target.
+// Ordinal disambiguates duplicate names/IDs within the accepted report.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SmartEvidenceKey {
+    drive: String,
+    scan_id: u64,
+    ordinal: usize,
+    id: String,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct SmartEvidenceRow {
+    key: SmartEvidenceKey,
+    rect: Rect,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -423,6 +441,8 @@ pub struct Scene {
     pub cmds: Vec<DrawCmd>,
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
+    #[cfg(any(windows, test))]
+    smart_evidence_rows: Vec<SmartEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -537,6 +557,80 @@ impl Scene {
             index.map_or(0, |i| (i + 1) % len)
         };
         self.keyboard_targets.get(next)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn smart_evidence_edge(&self, backward: bool) -> Option<&SmartEvidenceKey> {
+        let row = if backward {
+            self.smart_evidence_rows.last()?
+        } else {
+            self.smart_evidence_rows.first()?
+        };
+        Some(&row.key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_smart_evidence(
+        &self,
+        current: &SmartEvidenceKey,
+        backward: bool,
+    ) -> Option<&SmartEvidenceKey> {
+        let index = self
+            .smart_evidence_rows
+            .iter()
+            .position(|row| &row.key == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.smart_evidence_rows.len() - 1)
+        };
+        Some(&self.smart_evidence_rows[next].key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn smart_evidence_rect(&self, key: &SmartEvidenceKey) -> Option<Rect> {
+        self.smart_evidence_rows
+            .iter()
+            .find(|row| &row.key == key)
+            .map(|row| row.rect)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_smart_evidence(&self, key: &SmartEvidenceKey) -> Option<f32> {
+        let row = self.smart_evidence_rect(key)?;
+        let vp = self.content_viewport;
+        let delta = if row.y < vp.y + 8.0 {
+            row.y - (vp.y + 8.0)
+        } else if row.bottom() > vp.bottom() - 8.0 {
+            row.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn smart_evidence_overlay(
+        &self,
+        key: &SmartEvidenceKey,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let row = self.smart_evidence_rect(key)?;
+        if row.intersect(self.content_viewport) != Some(row) {
+            return None;
+        }
+        // The existing origin captions occupy y+2..18 and y+44..60.
+        // Keep the 2-DIP stroke in the existing 62-DIP row's perimeter.
+        Some(DrawCmd::StrokeRoundedRect {
+            rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
+            radius: 6.0,
+            width: 2.0,
+            color: if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            },
+        })
     }
 
     // Local keep-intent focus is meaningful only with its identifying
@@ -789,6 +883,8 @@ struct Builder<'a> {
     cmds: Vec<DrawCmd>,
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
+    #[cfg(any(windows, test))]
+    smart_evidence_rows: Vec<SmartEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -809,6 +905,8 @@ impl<'a> Builder<'a> {
             cmds: Vec::with_capacity(256),
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
+            #[cfg(any(windows, test))]
+            smart_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
@@ -1187,6 +1285,8 @@ fn build_scene_at_scroll(
         cmds: b.cmds,
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
+        #[cfg(any(windows, test))]
+        smart_evidence_rows: b.smart_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
@@ -3728,6 +3828,22 @@ fn build_cleaner_smart_panel(
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
+        #[cfg(any(windows, test))]
+        if evidence_current
+            && state.pending_clean.is_none()
+            && state.tab == ActiveTab::Cleaner
+            && state.cleaner_subtab == CleanerSubTab::Smart
+        {
+            b.smart_evidence_rows.push(SmartEvidenceRow {
+                key: SmartEvidenceKey {
+                    drive: state.cleaner_drive.clone(),
+                    scan_id: state.clean_scan_id,
+                    ordinal: idx,
+                    id: f.id.clone(),
+                },
+                rect: row_rect,
+            });
+        }
         let can_quarantine = f.offers_manual_quarantine();
         let checked = can_quarantine && state.selected_smart_ids.contains(&f.id);
         let act = UiAction::ToggleSmartFinding(f.id.clone());
@@ -3930,15 +4046,10 @@ fn build_cleaner_tree_panel(
         None => "اضغط «فحص الآن» عشان تبني فهرس الملفات".into(),
     };
 
-    let crumb = if state.tree_stack.is_empty() {
-        format!("{}:\\", state.cleaner_drive)
-    } else {
-        let mut s = format!("{}:\\", state.cleaner_drive);
-        for (_, name) in &state.tree_stack {
-            s.push_str(name);
-            s.push('\\');
-        }
-        s
+    let crumb = match state.tree_stack.as_slice() {
+        [] => format!("{}:\\", state.cleaner_drive),
+        [(_, name)] => format!("{}:\\{}\\", state.cleaner_drive, name),
+        _ => format!("{}:\\…\\", state.cleaner_drive),
     };
 
     if !state.tree_stack.is_empty() {
@@ -3982,17 +4093,59 @@ fn build_cleaner_tree_panel(
         VAlign::Center,
         false,
     );
-    b.text(
-        crumb,
-        Rect::new(text_x, detail_y + 22.0, text_w, 18.0),
-        11.0,
-        TextWeight::Regular,
-        p.muted,
-        false,
-        TextAlign::Left,
-        VAlign::Center,
-        false,
-    );
+    let crumb_rect = Rect::new(text_x, detail_y + 22.0, text_w, 18.0);
+    let deep_leaf = state
+        .tree_stack
+        .last()
+        .filter(|_| state.tree_stack.len() > 1);
+    if let Some((_, leaf)) = deep_leaf {
+        // Elide ancestors explicitly so the current stored folder name does not
+        // compete with the length or direction of the preceding path.
+        b.text(
+            crumb,
+            Rect::new(crumb_rect.x, crumb_rect.y, 52.0, crumb_rect.h),
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        let (label, rtl, ink, align) = if leaf.is_empty() {
+            ("اسم المجلد غير متاح", true, p.muted, TextAlign::Right)
+        } else {
+            (leaf.as_str(), false, p.ink, TextAlign::Left)
+        };
+        b.text(
+            label,
+            Rect::new(
+                crumb_rect.x + 56.0,
+                crumb_rect.y,
+                crumb_rect.w - 56.0,
+                crumb_rect.h,
+            ),
+            11.0,
+            TextWeight::SemiBold,
+            ink,
+            rtl,
+            align,
+            VAlign::Center,
+            false,
+        );
+    } else {
+        b.text(
+            crumb,
+            crumb_rect,
+            11.0,
+            TextWeight::Regular,
+            p.muted,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+    }
     if unknown_files {
         b.text(
             "المجلدات فقط • ترشيحات الملفات تحتاج فحص كامل",
@@ -7298,8 +7451,12 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .as_ref()
         .filter(|_| !state.undelete_busy())
     {
-        if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
-            let pcard = Rect::new(x, y, w, 194.0);
+        if let Some((index, entry)) = visible_files
+            .iter()
+            .enumerate()
+            .find(|(_, file)| &file.id == pid)
+        {
+            let pcard = Rect::new(x, y, w, 254.0);
             b.recovery_preview_card = Some(pcard);
             b.card(pcard);
             b.text(
@@ -7371,7 +7528,61 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
             }
-            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 94.0, pcard.w - 28.0, 92.0);
+            // Identify this existing visible row without touching its selection or payload.
+            // The ordinal describes the capped projection, never the full scan.
+            let identity = Rect::new(pcard.x + 10.0, pcard.y + 92.0, pcard.w - 20.0, 58.0);
+            b.fill_rounded(identity, 7.0, p.card_alt);
+            let value_w = (identity.w - 26.0) / 2.0;
+            let value_x = identity.x + 8.0;
+            let label_x = value_x + value_w + 10.0;
+            for (offset, label, value) in [
+                (
+                    0.0,
+                    "الموضع ضمن المعروض",
+                    format!("{}/{}", index + 1, files_count),
+                ),
+                (18.0, "الحجم المسجّل (بايت)", entry.size_bytes.to_string()),
+            ] {
+                let iy = identity.y + 2.0 + offset;
+                b.text(
+                    label,
+                    Rect::new(label_x, iy, value_w, 18.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    value,
+                    Rect::new(value_x, iy, value_w, 18.0),
+                    11.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+            }
+            b.text(
+                if state.selected_undelete_ids.contains(&entry.id) {
+                    "ضمن الاختيار الحالي"
+                } else {
+                    "مش ضمن الاختيار الحالي"
+                },
+                Rect::new(value_x, identity.y + 38.0, identity.w - 16.0, 18.0),
+                11.5,
+                TextWeight::Regular,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 154.0, pcard.w - 28.0, 92.0);
             let (preview_text, rtl) = match &entry.payload {
                 fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
                     ("مفيش عيّنة بايتات للعرض.".into(), true)
@@ -13100,6 +13311,114 @@ mod tests {
     }
 
     #[test]
+    fn cleaner_tree_nested_location_keeps_exact_leaf_with_abbreviated_ancestor_marker() {
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.cleaner_drive = "G".into();
+        state.tree_nodes.clear();
+        let parent = format!("parent-{}", "x".repeat(80));
+        let second = format!("مشروع-{}", "y".repeat(80));
+        let leaf = "نهائي-2026";
+        let prefix = r"G:\…\";
+        let back = UiAction::TreeGoUp;
+        for (w, detail_y) in [(352.0, 45.0), (532.0, 27.0)] {
+            state.tree_stack = vec![
+                (10, parent.clone()),
+                (11, second.clone()),
+                (12, leaf.into()),
+            ];
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            let text_rect = |cmds: &[DrawCmd], label: &str, direction| {
+                cmds.iter().find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, rtl, ..
+                    } if text == label && *rtl == direction => Some(*rect),
+                    _ => None,
+                })
+            };
+            let prefix_rect = Rect::new(132.0, detail_y + 22.0, 52.0, 18.0);
+            let leaf_rect = Rect::new(188.0, detail_y + 22.0, w - 202.0, 18.0);
+            assert_eq!(text_rect(&b.cmds, prefix, false), Some(prefix_rect));
+            assert_eq!(text_rect(&b.cmds, leaf, false), Some(leaf_rect));
+            assert!(prefix_rect.right() < leaf_rect.x);
+            assert!(!b.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text.contains(&parent) || text.contains(&second)
+            )));
+            let original_back = Rect::new(12.0, detail_y + 2.0, 110.0, 34.0);
+            assert_eq!(
+                b.hits
+                    .iter()
+                    .find(|hit| hit.action == back)
+                    .map(|hit| hit.rect),
+                Some(original_back)
+            );
+            assert_eq!(b.hits.len(), 1);
+
+            // Pop only the inert presentation stack; no navigation worker runs.
+            state.tree_stack.pop();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(text_rect(&b.cmds, prefix, false), Some(prefix_rect));
+            assert_eq!(text_rect(&b.cmds, &second, false), Some(leaf_rect));
+            assert!(text_rect(&b.cmds, leaf, false).is_none());
+
+            state.tree_stack.last_mut().unwrap().1.clear();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(text_rect(&b.cmds, prefix, false), Some(prefix_rect));
+            assert_eq!(
+                text_rect(&b.cmds, "اسم المجلد غير متاح", true),
+                Some(leaf_rect)
+            );
+            assert!(text_rect(&b.cmds, &second, false).is_none());
+
+            state.tree_stack.pop();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(
+                text_rect(&b.cmds, &format!("G:\\{parent}\\"), false),
+                Some(Rect::new(132.0, detail_y + 22.0, w - 146.0, 18.0))
+            );
+            assert!(text_rect(&b.cmds, prefix, false).is_none());
+            state.tree_stack.clear();
+            let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
+            build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+            assert_eq!(
+                text_rect(&b.cmds, r"G:\", false),
+                Some(Rect::new(14.0, detail_y + 22.0, w - 28.0, 18.0))
+            );
+            assert!(!b.hits.iter().any(|hit| hit.action == back));
+        }
+
+        // The existing keyboard reveal remains a Back target and exposes the
+        // compact location at the same time in the completed Tree scene.
+        state.tree_stack = vec![(10, parent), (11, second), (12, leaf.into())];
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            state.set_current_scroll(0.0);
+            let initial = build_scene(&state, width, height, None, None);
+            let offset = initial.reveal_keyboard_target(&back).expect("Tree Back");
+            state.set_current_scroll(offset);
+            let scene = build_scene(&state, width, height, None, None);
+            let target = scene.keyboard_target(&back).expect("Tree Back").rect;
+            assert_eq!((target.w, target.h), (110.0, 34.0));
+            assert_eq!(target.intersect(scene.content_viewport), Some(target));
+            assert_eq!(
+                scene.hit_test(target.x + target.w / 2.0, target.y + target.h / 2.0),
+                Some(&back)
+            );
+            assert_eq!(scene.keyboard_activation(&back, false), Some(back.clone()));
+            for label in [prefix, leaf] {
+                assert!(scene.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, rect, .. }
+                        if text == label && scene.content_viewport.intersect(*rect) == Some(*rect)
+                )));
+            }
+        }
+    }
+
+    #[test]
     fn cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage() {
         use fadda_core::DriveInventoryReport;
 
@@ -16255,9 +16574,12 @@ mod tests {
         report.files[0].id = A.into();
         report.files[0].name = NAME.into();
         report.files[0].original_path = Some(PATH_A.into());
+        report.files[0].size_bytes = 1024;
         let mut duplicate = report.files[0].clone();
         duplicate.id = B.into();
         duplicate.original_path = Some(PATH_B.into());
+        duplicate.size_bytes = 1025;
+        assert_eq!(format_bytes_human(1024), format_bytes_human(1025));
         report.files.push(duplicate);
         report.recoverable_count = 2;
         state.selected_undelete_ids.clear();
@@ -16272,7 +16594,7 @@ mod tests {
                     state.set_current_scroll(scene.reveal_recovery_preview_card().unwrap());
                     let shown = build(state);
                     let card = shown.recovery_preview_card.unwrap();
-                    assert_eq!(card.h, 194.0);
+                    assert_eq!(card.h, 254.0);
                     assert_eq!(shown.content_viewport.intersect(card), Some(card));
                     shown
                 };
@@ -16308,15 +16630,60 @@ mod tests {
                         Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0)
                     );
                     assert!(name.bottom() <= label.y && label.bottom() <= value.y);
-                    assert!(value.bottom() <= card.y + 94.0);
+                    assert!(value.bottom() <= card.y + 92.0);
+                    let (ordinal, bytes, selection, other_bytes, other_selection) = if id == A {
+                        (
+                            "1/2",
+                            "1024",
+                            "ضمن الاختيار الحالي",
+                            "1025",
+                            "مش ضمن الاختيار الحالي",
+                        )
+                    } else {
+                        (
+                            "2/2",
+                            "1025",
+                            "مش ضمن الاختيار الحالي",
+                            "1024",
+                            "ضمن الاختيار الحالي",
+                        )
+                    };
+                    let ordinal_label = in_card(&scene, card, "الموضع ضمن المعروض", true).unwrap();
+                    let ordinal_value = in_card(&scene, card, ordinal, false).unwrap();
+                    let size_label = in_card(&scene, card, "الحجم المسجّل (بايت)", true).unwrap();
+                    let size_value = in_card(&scene, card, bytes, false).unwrap();
+                    let selected = in_card(&scene, card, selection, true).unwrap();
+                    assert!(value.bottom() <= ordinal_label.y);
+                    assert!(ordinal_value.right() < ordinal_label.x);
+                    assert!(size_value.right() < size_label.x);
+                    assert_eq!(ordinal_label.y, ordinal_value.y);
+                    assert_eq!(size_label.y, size_value.y);
+                    assert!(ordinal_label.bottom() <= size_label.y);
+                    assert!(size_label.bottom() <= selected.y);
+                    assert!(selected.bottom() <= card.y + 154.0);
+                    for rect in [
+                        ordinal_label,
+                        ordinal_value,
+                        size_label,
+                        size_value,
+                        selected,
+                    ] {
+                        assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                        assert_eq!(
+                            scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                            None
+                        );
+                    }
+                    assert!(in_card(&scene, card, other_bytes, false).is_none());
+                    assert!(in_card(&scene, card, other_selection, true).is_none());
                     assert!(in_card(&scene, card, other, false).is_none());
                     assert!(in_card(&scene, card, UNKNOWN, true).is_none());
                     assert!(scene.cmds.iter().any(|cmd| matches!(
                         cmd,
                         DrawCmd::Text { rect, .. }
                             if card.intersect(*rect) == Some(*rect)
-                                && rect.y >= card.y + 94.0
-                                && rect.bottom() == card.y + 186.0
+                                && rect.y >= card.y + 154.0
+                                && rect.bottom() == card.y + 246.0
                     )));
                     let close = Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0);
                     assert_eq!(
@@ -16369,6 +16736,74 @@ mod tests {
                 state.undelete_activity = None;
             }
         }
+    }
+
+    #[test]
+    fn recovery_preview_identity_uses_current_capped_projection_not_report_totals() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        state.selected_undelete_ids.clear();
+        let report = state.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        let row = |i: usize| {
+            let mut entry = seed.clone();
+            entry.id = format!("candidate-{i}");
+            let is_image = i.is_multiple_of(2);
+            entry.category = if is_image { "image" } else { "document" }.into();
+            entry.size_bytes = 10_000 + i as u64;
+            entry
+        };
+        report.files = (0..=UNDELETE_VISIBLE_CAP).map(&row).collect();
+        let mut foreign = row(900);
+        foreign.source_drive = "X".into();
+        let mut unavailable = row(901);
+        unavailable.recoverability = Recoverability::Unrecoverable;
+        report.files.insert(0, foreign);
+        report.files.insert(0, unavailable);
+        report.files.insert(3, row(0)); // Duplicate ID must not shift visible ordinal.
+        report.recoverable_count = 9999;
+
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let check = |state: &AppState, ordinal: &str, bytes: &str| {
+            let scene = build(state);
+            let card = scene.recovery_preview_card.unwrap();
+            for value in [ordinal, bytes] {
+                assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+                    DrawCmd::Text { text, rect, rtl: false, .. }
+                        if text == value && card.intersect(*rect) == Some(*rect)
+                )));
+            }
+        };
+        let set_preview = |state: &mut AppState, i: usize| {
+            state.undelete_preview_id = Some(format!("candidate-{i}"));
+        };
+        set_preview(&mut state, UNDELETE_VISIBLE_CAP - 1);
+        check(&state, "250/250", "10249");
+        set_preview(&mut state, UNDELETE_VISIBLE_CAP);
+        assert!(build(&state).recovery_preview_card.is_none());
+        set_preview(&mut state, 900);
+        assert!(build(&state).recovery_preview_card.is_none());
+        set_preview(&mut state, 901);
+        assert!(build(&state).recovery_preview_card.is_none());
+
+        state.undelete_filter = UndeleteCategoryFilter::Documents;
+        set_preview(&mut state, 249);
+        check(&state, "125/125", "10249");
+        // Same report, ID, and row count; no cached bytes may leak into a new scene.
+        state
+            .undelete_report
+            .as_mut()
+            .unwrap()
+            .files
+            .iter_mut()
+            .find(|file| file.id == "candidate-249")
+            .unwrap()
+            .size_bytes = 77777;
+        check(&state, "125/125", "77777");
+        assert!(state.selected_undelete_ids.is_empty());
     }
 
     #[test]
