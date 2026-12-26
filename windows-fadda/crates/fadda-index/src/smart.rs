@@ -1714,3 +1714,7 @@ mod tests {
 #[cfg(test)]
 #[path = "smart_top120_synthetic_release.rs"]
 mod smart_top120_synthetic_release;
+
+#[cfg(test)]
+#[path = "smart_root_report_retention_qa.rs"]
+mod smart_root_report_retention_qa;
