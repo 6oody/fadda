@@ -7655,6 +7655,66 @@ mod tests {
     }
 
     #[test]
+    fn compact_appmove_destination_free_basis_fits_directwrite() {
+        use crate::state::AppSubTab;
+        use fadda_core::drives::NativeDriveInfo;
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const LABEL: &str = "فراغ القرص";
+        const NOTE: &str = "المتاح لك غير مقاس";
+        const UNKNOWN: &str = "المساحة مش معروفة";
+        let scenarios = [
+            (60 * GIB, 30 * GIB, 30 * GIB, Some("30.00 GB")),
+            (128 * GIB, 0, 129 * GIB, Some("129.00 GB")),
+            (128 * GIB, 128 * GIB, 0, Some("0 B")),
+            (0, 0, 30 * GIB, None),
+        ];
+        for width in [640.0, 820.0, 1060.0] {
+            for subtab in [
+                AppSubTab::Move,
+                AppSubTab::PersonalFolders,
+                AppSubTab::UnusedAndManage,
+            ] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::AppMove;
+                state.app_subtab = subtab;
+                state.appmove_target_drive = "G".into();
+                for (total_bytes, used_bytes, free_bytes, expected) in scenarios {
+                    state.drives = vec![NativeDriveInfo {
+                        letter: "G".into(),
+                        label: "Fixture drive".into(),
+                        filesystem: "NTFS".into(),
+                        drive_type: "Fixed".into(),
+                        total_bytes,
+                        used_bytes,
+                        free_bytes,
+                        is_system_drive: false,
+                    }];
+                    let scene = build_scene(&state, width, 720.0, None, None);
+                    if let Some(value) = expected {
+                        assert_ordered_text_fits(
+                            &scene,
+                            "AppMove destination volume-free basis",
+                            &[(LABEL, true), (value, false), (NOTE, true)],
+                            false,
+                        );
+                    } else {
+                        assert_ordered_text_fits(
+                            &scene,
+                            "AppMove destination capacity unavailable",
+                            &[(UNKNOWN, true)],
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        println!(
+            "APPMOVE_VOLUME_FREE_DWRITE compact_three_widths=true three_subtabs=true quota_zero_unknown=true no_trim=true no_worker=true"
+        );
+    }
+
+    #[test]
     fn native_smart_review_origin_captions_fit_existing_geometry() {
         use fadda_core::{
             DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
