@@ -17418,8 +17418,7 @@ mod tests {
                             };
                             let scene = build_scene(&state, width, height, None, None);
                             let title = if mode == 0 { HELD } else { ACTIVE };
-                            let card =
-                                Rect::new(width - SIDEBAR_WIDTH + 12.0, 64.0, 208.0, 30.0);
+                            let card = Rect::new(width - SIDEBAR_WIDTH + 12.0, 64.0, 208.0, 30.0);
                             let palette = neutral_shell_palette(theme);
                             assert!(text_contrast(palette.warning_fg, palette.warning_bg) >= 4.5);
 
