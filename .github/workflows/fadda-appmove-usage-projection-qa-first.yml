@@ -18,13 +18,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact isolated source and host
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-usage-projection-qa-first-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0e3c481cb0432e7d594d46babc1f5a12358b93c1') { throw 'Unexpected snapshot' }
-          if ((git rev-parse HEAD~2).Trim() -cne '84d075ad953e2a50a4f28052201a8ed183497d37') { throw 'Unexpected verified base' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-usage-projection-qa-first-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD~2).Trim() -cne '0e3c481cb0432e7d594d46babc1f5a12358b93c1') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~3).Trim() -cne '84d075ad953e2a50a4f28052201a8ed183497d37') { throw 'Unexpected verified base' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne 'f30cfb92038ab656adf8b54a386649e26bea9c8e') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aca65724aab2c39531cac938855993b60c18435a') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne '183b89ff173f7baecc3fc984c5a014eba816aa7d') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
@@ -78,53 +78,9 @@ jobs:
             $code = $LASTEXITCODE
             $lines | ForEach-Object { Write-Output $_ }
             $raw = $lines -join "`n"
-            $bench = @($lines | Where-Object { $_ -match '^APPMOVE_USAGE_PROJECTION case=.* samples=31 .* parity=true -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
-              $failed += $name
-              Write-Output "NAMED_TEST_FAILED $name"
-            } else {
-              Write-Output "NAMED_TEST_OK $name"
-            }
-          }
-          if ($failed.Count -ne 0) { throw "Exact tests failed: $($failed -join ', ')" }
-          Write-Output "NAMED_TESTS_VERIFIED=$($tests.Count)"
-          if ((git status --porcelain).Length -ne 0) { throw 'Checkout unexpectedly changed' }
-      - name: Require all independent gates
-        if: always()
-        env:
-          FMT_RESULT: ${{ steps.fmt.outcome }}
-          COMPILE_RESULT: ${{ steps.compile.outcome }}
-          LINT_RESULT: ${{ steps.lint.outcome }}
-          TEST_RESULT: ${{ steps.tests.outcome }}
-        run: |
-          foreach ($result in @($env:FMT_RESULT, $env:COMPILE_RESULT, $env:LINT_RESULT, $env:TEST_RESULT)) {
-            if ($result -cne 'success') { throw "Gate not green: $result" }
-          }
-          Write-Output 'APPMOVE_USAGE_QA_NO_MOVE_GATES=VERIFIED'
- })
-            $pairs = @($lines | Where-Object { $_ -match '^APPMOVE_USAGE_PAIRED case=' })
-            $scene = @($lines | Where-Object { $_ -match '^APPMOVE_USAGE_SCENE_BASELINE case=.* no_mutator_hits=true error_preserved=true -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
-              $failed += $name
-              Write-Output "NAMED_TEST_FAILED $name"
-            } else {
-              Write-Output "NAMED_TEST_OK $name"
-            }
-          }
-          if ($failed.Count -ne 0) { throw "Exact tests failed: $($failed -join ', ')" }
-          Write-Output "NAMED_TESTS_VERIFIED=$($tests.Count)"
-          if ((git status --porcelain).Length -ne 0) { throw 'Checkout unexpectedly changed' }
-      - name: Require all independent gates
-        if: always()
-        env:
-          FMT_RESULT: ${{ steps.fmt.outcome }}
-          COMPILE_RESULT: ${{ steps.compile.outcome }}
-          LINT_RESULT: ${{ steps.lint.outcome }}
-          TEST_RESULT: ${{ steps.tests.outcome }}
-        run: |
-          foreach ($result in @($env:FMT_RESULT, $env:COMPILE_RESULT, $env:LINT_RESULT, $env:TEST_RESULT)) {
-            if ($result -cne 'success') { throw "Gate not green: $result" }
-          }
-          Write-Output 'APPMOVE_USAGE_QA_NO_MOVE_GATES=VERIFIED'
- })
+            $bench = @($lines | Where-Object { $_ -match 'APPMOVE_USAGE_PROJECTION case=\S+ .* samples=31 .* parity=true' })
+            $pairs = @($lines | Where-Object { $_ -match 'APPMOVE_USAGE_PAIRED case=\S+' })
+            $scene = @($lines | Where-Object { $_ -match 'APPMOVE_USAGE_SCENE_BASELINE case=\S+ .* no_mutator_hits=true error_preserved=true' })
             Write-Output "USAGE_BENCH_CASES=$($bench.Count) USAGE_PAIRED_CASES=$($pairs.Count) USAGE_SCENE_BASELINES=$($scene.Count)"
             if ($bench.Count -ne 12 -or $pairs.Count -ne 12 -or $scene.Count -ne 2) { throw 'Missing complete paired benchmark/scene receipts' }
             if ($code -ne 0 -or $raw -notmatch 'running 1 test\b' -or $raw -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
