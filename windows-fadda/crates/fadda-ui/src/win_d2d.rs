@@ -8071,6 +8071,171 @@ mod tests {
     }
 
     #[test]
+    fn native_cleaner_hero_wraps_undo_and_preserves_existing_hits() {
+        use fadda_core::{AnalyzedItem, VerdictTier};
+
+        const EDGE_EPS: f32 = 0.001;
+        let scan = UiAction::RunAnalyze;
+        let review = UiAction::RequestConfirmClean;
+        let undo = UiAction::RunUndo;
+        for width in [640.0, 821.0, 822.0, 1060.0] {
+            let wrapped = width < 822.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = AppState::new("synthetic".into(), false, false, false);
+                state.tab = ActiveTab::Cleaner;
+                state.cleaner_subtab = CleanerSubTab::Safe;
+                state.cleaner_drive = "G".into();
+                state.drives = ["C", "D", "E", "G", "H", "I"]
+                    .into_iter()
+                    .map(crate::state::archive_test_drive)
+                    .collect();
+                state.drives_loaded = true;
+                state.drives_busy = false;
+                state.theme = theme;
+                state.can_undo = true;
+                state.analyzed_items = (0..149)
+                    .map(|index| AnalyzedItem {
+                        path: PathBuf::from(format!("synthetic-review-{index}")),
+                        size_bytes: 8192,
+                        file_count: 1,
+                        tier: VerdictTier::Safe,
+                        rule_id: None,
+                        owner_app: None,
+                        reason_ar: "synthetic review".into(),
+                        reason_en: "synthetic review".into(),
+                        ai: None,
+                        netref: Default::default(),
+                        selected: false,
+                    })
+                    .collect();
+                let paths: Vec<_> = state
+                    .analyzed_items
+                    .iter()
+                    .map(|item| item.path.clone())
+                    .collect();
+                state.selected_safe_paths.extend(paths);
+                state.completed_clean_scan = Some(1);
+                state.summary = Some(crate::UiSummary::from_items(
+                    &state.analyzed_items,
+                    11,
+                    true,
+                    None,
+                    None,
+                    None,
+                ));
+                let selected = state.selected_safe_paths.clone();
+                let initial = build_scene(&state, width, 460.0, None, None);
+                assert!(initial.keyboard_target(&scan).is_some());
+                assert!(initial.keyboard_target(&undo).is_none());
+                state.set_current_scroll(initial.reveal_keyboard_target(&review).unwrap());
+                let focused = build_scene(&state, width, 460.0, None, None);
+                let target = focused.keyboard_target(&review).unwrap().rect;
+                assert_eq!(focused.content_viewport.intersect(target), Some(target));
+                // Inspect the existing scene gate: do not dispatch its action.
+                assert_eq!(focused.keyboard_activation(&review, false), Some(review.clone()));
+                assert_eq!(focused.keyboard_activation(&review, true), None);
+                assert!(focused.keyboard_target(&undo).is_none());
+
+                // An existing pointer-only Undo can be brought into view by
+                // normal pane scroll; this does not add a keyboard command.
+                let undo_label = initial
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == "استرجاع آخر تنظيف" => {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("actual Undo label");
+                state.set_current_scroll(
+                    (undo_label.bottom() + 8.0 - initial.content_viewport.bottom())
+                        .clamp(0.0, initial.max_scroll),
+                );
+                let scene = build_scene(&state, width, 460.0, None, None);
+                let hit = |action: &UiAction| {
+                    scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == *action)
+                        .expect("visible existing hero action")
+                        .rect
+                };
+                let scan_rect = hit(&scan);
+                let review_rect = hit(&review);
+                let undo_rect = hit(&undo);
+                if wrapped {
+                    assert_eq!(undo_rect.y, scan_rect.y + 48.0);
+                    assert_eq!(undo_rect.right(), scan_rect.right());
+                } else {
+                    assert_eq!(undo_rect.y, scan_rect.y);
+                    assert_eq!(undo_rect.right() + 10.0, review_rect.x);
+                }
+                assert_eq!(review_rect.right() + 10.0, scan_rect.x);
+                assert!(review_rect.intersect(undo_rect).is_none());
+                let vp = scene.content_viewport;
+                for (action, rect) in [
+                    (&scan, scan_rect),
+                    (&review, review_rect),
+                    (&undo, undo_rect),
+                ] {
+                    assert_eq!(vp.intersect(rect), Some(rect));
+                    assert_eq!(
+                        scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                        Some(action)
+                    );
+                }
+                let hero_top = scan_rect.y - 94.0;
+                for (expected, rtl) in [
+                    ("قرص الفحص:", true),
+                    ("G:", false),
+                    ("إعادة الفحص", true),
+                    ("مراجعة المختار (149)", true),
+                    ("استرجاع آخر تنظيف", true),
+                ] {
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::Text { text, rect, rtl: direction, wrap: false, .. }
+                                    if text == expected && *direction == rtl
+                                        && rect.y >= hero_top && rect.bottom() <= undo_rect.bottom()
+                            )
+                        })
+                        .expect("visible hero text");
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched hero text");
+                    };
+                    assert!(
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    );
+                    if expected == "مراجعة المختار (149)" {
+                        assert_eq!(rect.w, review_rect.w - 16.0);
+                    }
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "Cleaner hero actions",
+                        &[(expected, rtl)],
+                        false,
+                    );
+                }
+                assert!(scene.keyboard_target(&undo).is_none());
+                assert_eq!(state.selected_safe_paths, selected);
+                assert!(state.can_undo);
+            }
+        }
+    }
+
+    #[test]
     fn compact_cleaner_unmeasured_usage_caption_fits_without_trimming() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
