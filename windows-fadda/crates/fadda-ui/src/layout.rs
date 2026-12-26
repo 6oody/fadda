@@ -13169,8 +13169,46 @@ mod tests {
             buckets.into_iter().flatten().take(CAP).collect()
         }
 
+        // Independent one-pass variant, still test-only. Continue validating
+        // every size after rank zero fills, or an inversion could silently
+        // invalidate the stable top-CAP assumption.
+        fn one_pass_order(apps: &[DetectedApp], busy: bool) -> Vec<usize> {
+            if busy {
+                return Vec::new();
+            }
+            if apps.len() <= CAP {
+                return current_order(apps, false);
+            }
+            let mut buckets = [[0usize; CAP]; 4];
+            let mut counts = [0usize; 4];
+            let mut previous = u64::MAX;
+            for (idx, app) in apps.iter().enumerate() {
+                if app.size_bytes > previous {
+                    return current_order(apps, false);
+                }
+                previous = app.size_bytes;
+                if counts[0] < CAP {
+                    let rank = usize::from(usage_rank(app.usage_status));
+                    if counts[rank] < CAP {
+                        buckets[rank][counts[rank]] = idx;
+                        counts[rank] += 1;
+                    }
+                }
+            }
+            let mut order = Vec::with_capacity(CAP);
+            for (bucket, count) in buckets.iter().zip(counts) {
+                let keep = count.min(CAP - order.len());
+                order.extend_from_slice(&bucket[..keep]);
+                if order.len() == CAP {
+                    break;
+                }
+            }
+            order
+        }
+
         // 0 = nonincreasing size, mixed usage; 1 = size ties with mixed usage;
-        // 2 = already rank-grouped and size-descending; 3 = unsorted.
+        // 2 = already rank-grouped and size-descending; 3 = unsorted;
+        // 4 = one late size inversion; 5 = rank-clustered with late inversion.
         fn catalog(template: &DetectedApp, n: usize, kind: usize) -> Vec<DetectedApp> {
             let mut rng = 0x8db1_7127u32;
             let statuses = [
@@ -13183,7 +13221,7 @@ mod tests {
                 .map(|idx| {
                     rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                     let mixed = ((rng >> 16) & 3) as usize;
-                    let rank = if kind == 2 {
+                    let rank = if kind == 2 || kind == 5 {
                         (idx / n.div_ceil(4).max(1)).min(3)
                     } else {
                         mixed
@@ -13191,6 +13229,7 @@ mod tests {
                     let size = match kind {
                         1 => ((n - idx) / 16) as u64 * 4096,
                         3 => u64::from(rng) % 4_000_000,
+                        4 | 5 if idx + 1 == n => (n + 1) as u64 * 4096,
                         _ => (n - idx) as u64 * 4096,
                     };
                     DetectedApp {
@@ -13240,10 +13279,13 @@ mod tests {
         // Boundary/tie/raw-index parity must hold even if the caller's catalog
         // does not have the normal worker's size-descending order.
         for n in [0, 1, 149, 150, 151, 1000] {
-            for kind in 0..4 {
+            for kind in 0..6 {
                 let apps = catalog(&template, n, kind);
-                assert_eq!(proposed_order(&apps, false), current_order(&apps, false));
+                let expected = current_order(&apps, false);
+                assert_eq!(proposed_order(&apps, false), expected);
+                assert_eq!(one_pass_order(&apps, false), expected);
                 assert!(proposed_order(&apps, true).is_empty());
+                assert!(one_pass_order(&apps, true).is_empty());
             }
         }
 
@@ -13259,15 +13301,20 @@ mod tests {
             ("50k-size-ties", 50_000, 1, false),
             ("50k-rank-clustered", 50_000, 2, false),
             ("50k-unsorted-fallback", 50_000, 3, false),
+            ("10k-late-inversion-fallback", 10_000, 4, false),
+            ("50k-late-inversion-fallback", 50_000, 4, false),
+            ("50k-rank0-cap-late-inversion", 50_000, 5, false),
             ("50k-busy-discarded-projection", 50_000, 0, true),
         ];
         for (label, n, kind, busy) in cases {
             let apps = catalog(&template, n, kind);
             let expected = current_order(&apps, busy);
             assert_eq!(proposed_order(&apps, busy), expected);
+            assert_eq!(one_pass_order(&apps, busy), expected);
             for _ in 0..3 {
                 assert_eq!(black_box(current_order(black_box(&apps), busy)), expected);
                 assert_eq!(black_box(proposed_order(black_box(&apps), busy)), expected);
+                assert_eq!(black_box(one_pass_order(black_box(&apps), busy)), expected);
             }
             let reps = if n <= 151 { 128 } else { 1 };
             let mut old = Vec::with_capacity(SAMPLES);
@@ -13289,6 +13336,26 @@ mod tests {
                 expected.len()
             );
             println!("APPMOVE_USAGE_PAIRED case={label} old_ns={old:?} proposed_ns={proposed:?}");
+
+            let mut old_one = Vec::with_capacity(SAMPLES);
+            let mut one_pass = Vec::with_capacity(SAMPLES);
+            for i in 0..SAMPLES {
+                if i % 2 == 0 {
+                    old_one.push(time_one(current_order, &apps, busy, reps, &expected));
+                    one_pass.push(time_one(one_pass_order, &apps, busy, reps, &expected));
+                } else {
+                    one_pass.push(time_one(one_pass_order, &apps, busy, reps, &expected));
+                    old_one.push(time_one(current_order, &apps, busy, reps, &expected));
+                }
+            }
+            let (old_med, old_p95) = median_p95(&old_one);
+            let (one_med, one_p95) = median_p95(&one_pass);
+            let wins = old_one.iter().zip(&one_pass).filter(|(a, b)| b < a).count();
+            println!(
+                "APPMOVE_USAGE_ONEPASS case={label} n={n} busy={busy} samples={SAMPLES} reps={reps} old_median_ns={old_med} old_p95_ns={old_p95} onepass_median_ns={one_med} onepass_p95_ns={one_p95} paired_wins={wins} order_count={} parity=true",
+                expected.len()
+            );
+            println!("APPMOVE_USAGE_ONEPASS_PAIRED case={label} old_ns={old_one:?} onepass_ns={one_pass:?}");
 
             // The existing real scene consumes the stable order, not the
             // prospective function. Verify that observable baseline for a
