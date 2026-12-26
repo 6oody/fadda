@@ -4167,7 +4167,10 @@ mod tests {
                     }
                     WorkerCmd::UndeleteRecover { entries, dest_dir } if save => {
                         assert_eq!(
-                            entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(),
+                            entries
+                                .iter()
+                                .map(|entry| entry.id.clone())
+                                .collect::<Vec<_>>(),
                             expected_ids
                         );
                         assert_eq!(dest_dir, frozen_destination);
@@ -4236,7 +4239,11 @@ mod tests {
                 // Fabricate a stale previously presented confirmation using
                 // the existing state helper, not a new native request.
                 host.state.begin_safe_preview();
-                let pending = host.state.pending_clean.clone().expect("stale confirmation fixture");
+                let pending = host
+                    .state
+                    .pending_clean
+                    .clone()
+                    .expect("stale confirmation fixture");
                 let selected_safe = host.state.selected_safe_paths.clone();
                 let selected_smart = host.state.selected_smart_ids.clone();
                 let selected_undelete = host.state.selected_undelete_ids.clone();
@@ -4299,7 +4306,10 @@ mod tests {
                 assert!(!host.state.pending_recovery_request());
                 assert!(!host.state.undelete_busy());
                 if save {
-                    let receipt = host.state.visible_recovery_save_details().expect("bound error receipt");
+                    let receipt = host
+                        .state
+                        .visible_recovery_save_details()
+                        .expect("bound error receipt");
                     assert_eq!(receipt.destination.as_ref(), Some(&frozen_destination));
                     assert_eq!(host.state.selected_undelete_ids, selected_undelete);
                     assert_eq!(host.state.undelete_report.is_some(), !switch_source);
