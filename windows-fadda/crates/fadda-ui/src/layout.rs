@@ -8865,10 +8865,15 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         Some(UndeleteActivity::Scan { source_drive }) => Some((
             "طلب فحص القرص للقراءة فقط قيد المعالجة",
             format!("{source_drive}:"),
+            None,
         )),
-        Some(UndeleteActivity::Save { destination }) => Some((
+        Some(UndeleteActivity::Save {
+            destination,
+            selected_source_letter,
+        }) => Some((
             "طلب حفظ الملفات المختارة قيد المعالجة",
             path_display(&destination.to_string_lossy()),
+            Some(*selected_source_letter),
         )),
         _ => None,
     };
@@ -8917,6 +8922,16 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let summary_h = (status.text.lines().count() as f32 * 18.0 + 8.0).max(42.0);
             b.status_banner(Rect::new(x, y, w, summary_h), status);
             y += summary_h + 10.0;
+            let source_row = Rect::new(x, y, w, 36.0);
+            b.card(source_row);
+            build_recovery_save_source_row(
+                b,
+                source_row.x + 14.0,
+                source_row.y + 6.0,
+                source_row.w - 28.0,
+                details.selected_source_letter,
+            );
+            y += source_row.h + 10.0;
             if let Some(ref error) = details.first_error {
                 y = build_recovery_receipt_detail(b, x, y, w, "سبب تعذّر الحفظ", error, true);
             }
@@ -9328,11 +9343,19 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     };
     let row_h = if w < 480.0 { 78.0 } else { 58.0 };
     let compact_pending = w < 480.0 && recovery_pending.is_some();
+    let save_source_h = if recovery_pending
+        .as_ref()
+        .is_some_and(|(_, _, save_source)| save_source.is_some())
+    {
+        28.0
+    } else {
+        0.0
+    };
     let body_h = if compact_pending {
         // Separate wrapping runs keep the queued operation and its frozen scope legible.
-        152.0
+        152.0 + save_source_h
     } else if recovery_pending.is_some() || files_count == 0 {
-        118.0
+        118.0 + save_source_h
     } else {
         files_count as f32 * row_h
     };
@@ -9410,7 +9433,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     let mut ry = controls_y + save_h;
-    if let Some((label, scope)) = recovery_pending {
+    if let Some((label, scope, save_source)) = recovery_pending {
         b.cmds.push(DrawCmd::Icon {
             kind: IconKind::Spinner(state.anim_tick),
             rect: Rect::new(res_rect.x + res_rect.w * 0.5 - 14.0, ry + 26.0, 28.0, 28.0),
@@ -9448,6 +9471,15 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             },
             compact_pending,
         );
+        if let Some(selected_source_letter) = save_source {
+            build_recovery_save_source_row(
+                b,
+                details_x,
+                scope_rect.bottom() + 2.0,
+                details_w,
+                selected_source_letter,
+            );
+        }
     } else if let Some(report) = scoped_report {
         if visible_files.is_empty() {
             let message = if state.undelete_filter != UndeleteCategoryFilter::All
@@ -9843,6 +9875,46 @@ fn build_recovery_recorded_text_page(
     }
 }
 
+// The source label describes the picker at the accepted Save request,
+// never the current selector or verified physical provenance.
+fn build_recovery_save_source_row(
+    b: &mut Builder<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    selected_source_letter: Option<char>,
+) {
+    let p = b.p;
+    let value_w = 82.0;
+    let (value, rtl) = if let Some(letter) = selected_source_letter {
+        (format!("{letter}:"), false)
+    } else {
+        ("غير مسجّل".into(), true)
+    };
+    b.text(
+        "القرص المختار وقت طلب الحفظ",
+        Rect::new(x + value_w + 8.0, y, w - value_w - 8.0, 24.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        value,
+        Rect::new(x, y, value_w, 24.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        rtl,
+        TextAlign::Center,
+        VAlign::Center,
+        false,
+    );
+}
+
 fn build_recovery_receipt_detail(
     b: &mut Builder<'_>,
     x: f32,
@@ -10065,6 +10137,30 @@ fn build_undelete_save_choices(
             UiAction::RunUndeleteRecover,
         );
     }
+}
+
+// A display-only association with the recorded storage path's drive letter.
+// It says nothing about volume identity, write access or quarantine contents.
+fn listed_storage_free(state: &AppState) -> Option<(u8, u64)> {
+    if !state.drives_loaded || state.drives_busy {
+        return None;
+    }
+    let [letter, b':', b'\\', ..] = state.storage_root_display.as_bytes() else {
+        return None;
+    };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let letter = letter.to_ascii_uppercase();
+    let mut matches = state
+        .drives
+        .iter()
+        .filter(|drive| drive.letter.as_bytes().eq_ignore_ascii_case(&[letter]));
+    let drive = matches.next()?;
+    if matches.next().is_some() || drive.total_bytes == 0 || drive.free_bytes > drive.total_bytes {
+        return None;
+    }
+    Some((letter, drive.free_bytes))
 }
 
 fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
@@ -10384,7 +10480,69 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         ry += rh;
     }
 
-    y + c3.h + 12.0
+    // A passive snapshot below the existing Settings cards. Keep their controls
+    // and geometry unchanged. A stale or unavailable list supplies no value.
+    let capacity = Rect::new(x, c3.bottom() + 14.0, w, 160.0);
+    b.card(capacity);
+    let field = |dy, h| Rect::new(capacity.x + 18.0, capacity.y + dy, capacity.w - 36.0, h);
+    b.text(
+        "المساحة الحرة للقرص المذكور في مسار التخزين",
+        field(6.0, 34.0),
+        13.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+    let (value, rtl) = match listed_storage_free(state) {
+        Some((letter, free)) => (
+            format!("{}: • {}", char::from(letter), format_bytes_human(free)),
+            false,
+        ),
+        None if state.drives_busy => ("قائمة الأقراص قيد التحديث".into(), true),
+        None => ("المساحة غير متاحة".into(), true),
+    };
+    b.text(
+        value,
+        field(44.0, 28.0),
+        15.0,
+        TextWeight::SemiBold,
+        p.ink,
+        rtl,
+        if rtl {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        },
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "من آخر قائمة للأقراص • مساحة القرص كله، مش حجم الحجر.",
+        field(76.0, 36.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+    b.text(
+        "الحجر على نفس القرص ممكن ما يفضّيش مساحة.",
+        field(116.0, 36.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+
+    capacity.bottom() + 12.0
 }
 
 #[cfg(test)]
@@ -10846,6 +11004,138 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn settings_storage_snapshot_requires_settled_unique_recorded_letter() {
+        let mut state = AppState::new(r"g:\Fixture".into(), false, false, false);
+        let mut drive = crate::state::archive_test_drive("G");
+        drive.total_bytes = 1024;
+        drive.free_bytes = 0;
+        state.drives = vec![drive.clone()];
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives_loaded = true;
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives_busy = false;
+        assert_eq!(listed_storage_free(&state), Some((b'G', 0)));
+        state.drives[0].free_bytes = 1024;
+        assert_eq!(listed_storage_free(&state), Some((b'G', 1024)));
+        state.drives[0].free_bytes = 1025;
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives[0].total_bytes = 0;
+        state.drives[0].free_bytes = 0;
+        assert_eq!(listed_storage_free(&state), None);
+
+        state.drives = vec![drive.clone(), crate::state::archive_test_drive("g")];
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives = vec![crate::state::archive_test_drive("H")];
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives = vec![drive];
+        for spelling in [
+            "",
+            "G",
+            "G:",
+            "G:relative",
+            "G:/Fixture",
+            r"GG:\Fixture",
+            r"1:\Fixture",
+            r"\\?\G:\Fixture",
+            r"\\host\share",
+            r"Ｇ:\Fixture",
+        ] {
+            state.storage_root_display = spelling.into();
+            assert_eq!(listed_storage_free(&state), None, "{spelling}");
+        }
+        state.storage_root_display = r"G:\".into();
+        assert_eq!(listed_storage_free(&state), Some((b'G', 0)));
+        state.drives[0].total_bytes = u64::MAX;
+        state.drives[0].free_bytes = u64::MAX;
+        assert_eq!(listed_storage_free(&state), Some((b'G', u64::MAX)));
+        state.drives_busy = true;
+        assert_eq!(listed_storage_free(&state), None);
+        println!("STORAGE_SNAPSHOT_CASES known_zero=true unavailable_distinct=true no_probe=true");
+    }
+
+    #[test]
+    fn settings_storage_snapshot_card_is_passive_and_preserves_existing_hits() {
+        for width in [352.0, 679.0, 680.0, 740.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for elevated in [false, true] {
+                    let mut state = AppState::new(r"G:\Fixture".into(), false, false, elevated);
+                    state.theme = theme;
+                    state.drives_loaded = true;
+                    state.drives_busy = false;
+                    let mut drive = crate::state::archive_test_drive("G");
+                    drive.total_bytes = 4096;
+                    drive.free_bytes = 0;
+                    state.drives = vec![drive];
+                    let palette = Palette::for_theme(theme);
+                    let mut b = Builder::new(palette, None, None);
+                    let bottom = build_settings_tab(&mut b, &state, 0.0, 0.0, width);
+                    let card = Rect::new(0.0, bottom - 172.0, width, 160.0);
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == card && *radius == 12.0
+                    )));
+                    let expected = [
+                        (
+                            "المساحة الحرة للقرص المذكور في مسار التخزين",
+                            true,
+                            true,
+                            6.0,
+                            34.0,
+                        ),
+                        ("G: • 0 B", false, false, 44.0, 28.0),
+                        (
+                            "من آخر قائمة للأقراص • مساحة القرص كله، مش حجم الحجر.",
+                            true,
+                            true,
+                            76.0,
+                            36.0,
+                        ),
+                        (
+                            "الحجر على نفس القرص ممكن ما يفضّيش مساحة.",
+                            true,
+                            true,
+                            116.0,
+                            36.0,
+                        ),
+                    ];
+                    for (expected, rtl, wrap, dy, h) in expected {
+                        let rect = Rect::new(18.0, card.y + dy, width - 36.0, h);
+                        assert!(b.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect: actual, rtl: direction, wrap: actual_wrap, .. }
+                                if text == expected && *actual == rect && *direction == rtl
+                                    && *actual_wrap == wrap
+                        )));
+                        assert_eq!(card.intersect(rect), Some(rect));
+                    }
+                    assert!(b.hits.iter().all(|hit| hit.rect.intersect(card).is_none()));
+                    assert!(b
+                        .keyboard_targets
+                        .iter()
+                        .all(|hit| hit.rect.intersect(card).is_none()));
+                    let previous_hits: Vec<_> = b
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect();
+                    state.drives_busy = true;
+                    let mut pending = Builder::new(palette, None, None);
+                    let pending_bottom = build_settings_tab(&mut pending, &state, 0.0, 0.0, width);
+                    assert_eq!(pending_bottom, bottom);
+                    let pending_hits: Vec<_> = pending
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect();
+                    assert_eq!(pending_hits, previous_hits);
+                    assert!(pending.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text == "قائمة الأقراص قيد التحديث"
+                    )));
+                }
+            }
+        }
     }
 
     #[test]
@@ -12254,6 +12544,7 @@ mod tests {
         state.note_undelete_enqueue(
             UndeleteActivity::Save {
                 destination: SAVED_DIR.into(),
+                selected_source_letter: None,
             },
             true,
         );
@@ -12397,6 +12688,7 @@ mod tests {
         state.note_undelete_enqueue(
             UndeleteActivity::Save {
                 destination: RECOVERY_PATH.into(),
+                selected_source_letter: None,
             },
             true,
         );
@@ -17365,6 +17657,7 @@ mod tests {
         state.note_undelete_enqueue(
             UndeleteActivity::Save {
                 destination: PathBuf::from("synthetic-destination"),
+                selected_source_letter: None,
             },
             true,
         );
@@ -17482,6 +17775,7 @@ mod tests {
                         },
                         UndeleteActivity::Save {
                             destination: PathBuf::from("synthetic-destination"),
+                            selected_source_letter: None,
                         },
                     ] {
                         state.undelete_activity = Some(activity);
@@ -17549,6 +17843,7 @@ mod tests {
                                 }),
                                 2 => Some(UndeleteActivity::Save {
                                     destination: PathBuf::from("synthetic-destination"),
+                                    selected_source_letter: None,
                                 }),
                                 _ => None,
                             };
@@ -19343,6 +19638,7 @@ mod tests {
         state.note_undelete_enqueue(
             UndeleteActivity::Save {
                 destination: PathBuf::from(r"G:\Synthetic"),
+                selected_source_letter: None,
             },
             true,
         );
@@ -19721,6 +20017,7 @@ mod tests {
             state.set_current_scroll(0.0);
             state.undelete_activity = Some(UndeleteActivity::Save {
                 destination: r"G:\Recovered".into(),
+                selected_source_letter: None,
             });
             let pending = build(&state);
             assert!(label_rect(&pending, "طلب حفظ الملفات المختارة قيد المعالجة").is_some());
@@ -19818,6 +20115,7 @@ mod tests {
             assert!(label_rect(&scanning, "طلب فحص القرص للقراءة فقط قيد المعالجة").is_some());
             state.undelete_activity = Some(UndeleteActivity::Save {
                 destination: r"G:\Recovered".into(),
+                selected_source_letter: None,
             });
             let saving = build(&state);
             assert!(label_rect(&saving, HELP).is_none());
@@ -20307,6 +20605,7 @@ mod tests {
 
                 state.undelete_activity = Some(UndeleteActivity::Save {
                     destination: PathBuf::from(DEST),
+                    selected_source_letter: None,
                 });
                 let pending = build_scene(&state, 640.0, 460.0, None, None);
                 assert!(text_run(&pending, CAVEAT).is_none());
@@ -21278,6 +21577,7 @@ mod tests {
             },
             UndeleteActivity::Save {
                 destination: PathBuf::from(r"G:\Synthetic"),
+                selected_source_letter: None,
             },
             UndeleteActivity::DiskHealth,
         ] {
@@ -21562,6 +21862,7 @@ mod tests {
                     state.note_undelete_enqueue(
                         UndeleteActivity::Save {
                             destination: PathBuf::from(r"G:\Synthetic"),
+                            selected_source_letter: None,
                         },
                         true,
                     );
@@ -21689,6 +21990,7 @@ mod tests {
             hidden(&state);
             state.undelete_activity = Some(UndeleteActivity::Save {
                 destination: PathBuf::from(r"G:\Synthetic"),
+                selected_source_letter: None,
             });
             hidden(&state);
             state.undelete_activity = None;
@@ -21938,6 +22240,7 @@ mod tests {
         let receive = |state: &mut AppState, destination: &str, error: &str| {
             state.undelete_activity = Some(UndeleteActivity::Save {
                 destination: destination.into(),
+                selected_source_letter: None,
             });
             state.apply_event(WorkerEvent::UndeleteRecovered {
                 ok_cnt: 2,
@@ -21991,6 +22294,7 @@ mod tests {
         st.undelete_dest_dir = r"D:\Edited".into();
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: SUBMITTED.into(),
+            selected_source_letter: None,
         });
 
         let scene = build_scene(&st, 640.0, 460.0, None, None);
@@ -22056,6 +22360,7 @@ mod tests {
 
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         let save = build_scene(&st, 1060.0, 720.0, None, None);
         assert!(draws(&save, "طلب حفظ الملفات المختارة"));
@@ -22164,6 +22469,7 @@ mod tests {
                             }),
                             Some(UndeleteActivity::Save {
                                 destination: PathBuf::from(r"G:\Synthetic"),
+                                selected_source_letter: None,
                             }),
                             Some(UndeleteActivity::DiskHealth),
                             Some(UndeleteActivity::VaultSnapshot),
@@ -22261,6 +22567,7 @@ mod tests {
                     "Save",
                     UndeleteActivity::Save {
                         destination: PathBuf::from(r"G:\Synthetic"),
+                        selected_source_letter: None,
                     },
                 ),
             ] {
@@ -22420,6 +22727,7 @@ mod tests {
             st.note_undelete_enqueue(
                 UndeleteActivity::Save {
                     destination: SUBMITTED.into(),
+                    selected_source_letter: None,
                 },
                 true,
             );
@@ -22436,7 +22744,7 @@ mod tests {
             assert!(st.selected_undelete_ids.is_empty());
             assert!(matches!(
                 st.undelete_activity.as_ref(),
-                Some(UndeleteActivity::Save { destination })
+                Some(UndeleteActivity::Save { destination, .. })
                     if destination.as_path() == Path::new(SUBMITTED)
             ));
             let changed = scene(&st);
@@ -22479,6 +22787,7 @@ mod tests {
             st.note_undelete_enqueue(
                 UndeleteActivity::Save {
                     destination: SUBMITTED.into(),
+                    selected_source_letter: None,
                 },
                 true,
             );

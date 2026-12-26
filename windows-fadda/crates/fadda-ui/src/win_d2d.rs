@@ -2323,9 +2323,10 @@ impl WindowHost {
                 if !entries.is_empty() {
                     let dest_dir = PathBuf::from(&self.state.undelete_dest_dir);
                     self.queue_undelete(
-                        UndeleteActivity::Save {
-                            destination: dest_dir.clone(),
-                        },
+                        UndeleteActivity::save_request(
+                            dest_dir.clone(),
+                            &self.state.undelete_source_drive,
+                        ),
                         WorkerCmd::UndeleteRecover { entries, dest_dir },
                     );
                 }
@@ -4431,6 +4432,7 @@ mod tests {
             state.note_undelete_enqueue(
                 UndeleteActivity::Save {
                     destination: PathBuf::from("prior-synthetic-destination"),
+                    selected_source_letter: None,
                 },
                 true,
             );
@@ -4533,6 +4535,7 @@ mod tests {
             }),
             Some(UndeleteActivity::Save {
                 destination: PathBuf::from("current-synthetic-destination"),
+                selected_source_letter: None,
             }),
             Some(UndeleteActivity::DiskHealth),
             Some(UndeleteActivity::VaultSnapshot),
@@ -4681,6 +4684,15 @@ mod tests {
                 }
                 assert_eq!(host.state.selected_undelete_ids, selected_recovery);
                 assert!(host.state.pending_recovery_request());
+                if save {
+                    assert!(matches!(
+                        host.state.undelete_activity,
+                        Some(UndeleteActivity::Save {
+                            selected_source_letter: Some('C'),
+                            ..
+                        })
+                    ));
+                }
                 if switch_source {
                     host.handle_action(UiAction::SelectUndeleteSource("Z".into()));
                     assert!(host.state.undelete_report.is_none());
@@ -4813,6 +4825,7 @@ mod tests {
                         .visible_recovery_save_details()
                         .expect("bound error receipt");
                     assert_eq!(receipt.destination.as_ref(), Some(&frozen_destination));
+                    assert_eq!(receipt.selected_source_letter, Some('C'));
                     assert_eq!(host.state.selected_undelete_ids, selected_undelete);
                     assert_eq!(host.state.undelete_report.is_some(), !switch_source);
                 }
@@ -9359,6 +9372,7 @@ mod tests {
         st.tab = ActiveTab::Undelete;
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PATH.into(),
+            selected_source_letter: None,
         });
         let first = build_scene(&st, W, H, None, None);
         let bottom = first
@@ -11202,6 +11216,99 @@ mod tests {
     }
 
     #[test]
+    fn native_settings_storage_snapshot_card_fits_at_scroll_end_without_hits() {
+        const TITLE: &str = "المساحة الحرة للقرص المذكور في مسار التخزين";
+        const WHOLE_DRIVE: &str = "من آخر قائمة للأقراص • مساحة القرص كله، مش حجم الحجر.";
+        const SAME_DRIVE: &str = "الحجر على نفس القرص ممكن ما يفضّيش مساحة.";
+        const EDGE_EPS: f32 = 0.001;
+        for width in [640.0, 820.0, 968.0, 1060.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for case in 0..4 {
+                    let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+                    state.tab = ActiveTab::Settings;
+                    state.theme = theme;
+                    state.drives_loaded = true;
+                    state.drives_busy = case == 3;
+                    let mut drive = crate::state::archive_test_drive("G");
+                    drive.total_bytes = match case {
+                        0 => 4096,
+                        1 => u64::MAX,
+                        2 => 0,
+                        _ => 4096,
+                    };
+                    drive.free_bytes = if case == 1 { u64::MAX } else { 0 };
+                    state.drives = vec![drive];
+                    let (value, rtl) = match case {
+                        0 => ("G: • 0 B", false),
+                        1 => ("G: • 17179869184.00 GB", false),
+                        2 => ("المساحة غير متاحة", true),
+                        _ => ("قائمة الأقراص قيد التحديث", true),
+                    };
+
+                    let initial = build_scene(&state, width, 460.0, None, None);
+                    assert!(initial.max_scroll > 0.0);
+                    state.set_current_scroll(initial.max_scroll);
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let vp = scene.content_viewport;
+                    let heading = scene
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == TITLE => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("visible storage snapshot title");
+                    let card =
+                        Rect::new(heading.x - 18.0, heading.y - 6.0, heading.w + 36.0, 160.0);
+                    assert!(card.x >= vp.x - EDGE_EPS && card.y >= vp.y - EDGE_EPS);
+                    assert!(card.right() <= vp.right() + EDGE_EPS);
+                    assert!(card.bottom() <= vp.bottom() + EDGE_EPS);
+                    assert!(scene
+                        .hits
+                        .iter()
+                        .all(|hit| card.intersect(hit.rect).is_none()));
+                    assert_eq!(
+                        scene.hit_test(card.x + card.w / 2.0, card.y + card.h / 2.0),
+                        None
+                    );
+
+                    for (expected, rtl, wrap) in [
+                        (TITLE, true, true),
+                        (value, rtl, false),
+                        (WHOLE_DRIVE, true, true),
+                        (SAME_DRIVE, true, true),
+                    ] {
+                        let draw = scene
+                            .cmds
+                            .iter()
+                            .find(|cmd| matches!(
+                                cmd, DrawCmd::Text { text, rect, rtl: direction, wrap: actual, .. }
+                                    if text == expected && *direction == rtl && *actual == wrap
+                                        && card.intersect(*rect) == Some(*rect)
+                            ))
+                            .expect("visible storage snapshot text");
+                        let mut one = scene.clone();
+                        one.cmds = vec![draw.clone()];
+                        let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                            unreachable!("matched storage snapshot text");
+                        };
+                        rect.x = 0.0;
+                        rect.y = 0.0;
+                        one.content_viewport = *rect;
+                        assert_ordered_text_fits(
+                            &one,
+                            "storage snapshot",
+                            &[(expected, rtl)],
+                            wrap,
+                        );
+                    }
+                }
+            }
+        }
+        println!("STORAGE_SNAPSHOT_NATIVE_FIT scenes=32 scroll_end=true no_hits=true");
+    }
+
+    #[test]
     fn native_compact_settings_status_values_and_elevation_label_fit() {
         const ROOT: &str = r"G:\Fixture\مجلد فضّي🙂";
         const LABELS: [&str; 4] = [
@@ -12347,6 +12454,7 @@ mod tests {
                         _ => {
                             state.undelete_activity = Some(UndeleteActivity::Save {
                                 destination: PathBuf::from("synthetic-destination"),
+                                selected_source_letter: None,
                             });
                         }
                     }
@@ -12431,6 +12539,154 @@ mod tests {
         }
         assert_eq!(checked, 48);
         println!("RECOVERY_CLEANER_ADVISORY_NATIVE exact_text_runs={checked} advisory_only=true");
+    }
+
+    #[test]
+    fn native_recovery_save_selected_source_row_fits_frozen_and_unknown_receipts() {
+        use crate::state::UndeleteSubTab;
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const CAPTION: &str = "القرص المختار وقت طلب الحفظ";
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut measured = 0;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                for (recorded, value, value_rtl) in
+                    [("C", "C:", false), ("invalid", "غير مسجّل", true)]
+                {
+                    let mut state = AppState::demo_preview("synthetic".into(), false);
+                    state.tab = ActiveTab::Undelete;
+                    state.undelete_subtab = UndeleteSubTab::Recovery;
+                    state.theme = theme;
+                    state.undelete_source_drive = "C".into();
+                    if !state.drives.iter().any(|drive| drive.letter == "H") {
+                        let mut other = state.drives[0].clone();
+                        other.letter = "H".into();
+                        other.is_system_drive = false;
+                        state.drives.push(other);
+                    }
+                    state.note_undelete_enqueue(
+                        UndeleteActivity::save_request(
+                            PathBuf::from(r"G:\SyntheticRecovered"),
+                            recorded,
+                        ),
+                        true,
+                    );
+                    state.set_undelete_source_drive("H".into());
+                    for completed in [false, true] {
+                        if completed {
+                            state.apply_event(WorkerEvent::UndeleteRecovered {
+                                ok_cnt: 0,
+                                uncertain_cnt: 0,
+                                fail_cnt: 1,
+                                first_error: Some("synthetic failure".into()),
+                                single_saved_name: None,
+                            });
+                        }
+                        state.set_current_scroll(0.0);
+                        let initial = build_scene(&state, width, height, None, None);
+                        let caption_rect = |scene: &Scene| {
+                            scene
+                                .cmds
+                                .iter()
+                                .find_map(|cmd| match cmd {
+                                    DrawCmd::Text { text, rect, .. } if text == CAPTION => {
+                                        Some(*rect)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("selected request source caption")
+                        };
+                        let initial_caption = caption_rect(&initial);
+                        state.set_current_scroll(
+                            (initial_caption.bottom() + 8.0 - initial.content_viewport.bottom())
+                                .clamp(0.0, initial.max_scroll),
+                        );
+                        let scene = build_scene(&state, width, height, None, None);
+                        let caption = caption_rect(&scene);
+                        assert_eq!(state.undelete_source_drive, "H");
+                        assert_eq!(scene.content_viewport.intersect(caption), Some(caption));
+                        for (expected, rtl) in [(CAPTION, true), (value, value_rtl)] {
+                            let (rect, key) = scene
+                                .cmds
+                                .iter()
+                                .find_map(|cmd| match cmd {
+                                    DrawCmd::Text {
+                                        text,
+                                        rect,
+                                        size,
+                                        weight,
+                                        rtl: direction,
+                                        align,
+                                        valign,
+                                        wrap,
+                                        ..
+                                    } if text == expected
+                                        && rect.y == caption.y
+                                        && *direction == rtl =>
+                                    {
+                                        Some((
+                                            *rect,
+                                            TextFormatKey {
+                                                size_tenths: (*size * 10.0).round() as u32,
+                                                weight: *weight,
+                                                rtl: *direction,
+                                                align: *align,
+                                                valign: *valign,
+                                                wrap: *wrap,
+                                            },
+                                        ))
+                                    }
+                                    _ => None,
+                                })
+                                .expect("exact source row run, not the current source picker");
+                            assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                            assert!(scene
+                                .hits
+                                .iter()
+                                .all(|hit| hit.rect.intersect(rect).is_none()));
+                            assert!(!key.wrap);
+                            if expected != CAPTION {
+                                assert!(rect.right() < caption.x);
+                            }
+                            let format =
+                                d2d.text_format(key).expect("production source row format");
+                            unsafe {
+                                let text = to_utf16(expected);
+                                let layout = d2d
+                                    .dwrite_factory
+                                    .CreateTextLayout(&text, &format, rect.w, rect.h)
+                                    .expect("production source row layout");
+                                let mut metrics = DWRITE_TEXT_METRICS::default();
+                                layout.GetMetrics(&mut metrics).unwrap();
+                                assert_eq!(metrics.lineCount, 1);
+                                let mut line = [DWRITE_LINE_METRICS::default()];
+                                let mut actual = 0;
+                                layout.GetLineMetrics(Some(&mut line), &mut actual).unwrap();
+                                assert_eq!(actual, 1);
+                                assert_eq!(line[0].length as usize, text.len());
+                                let ink = layout.GetOverhangMetrics().unwrap();
+                                assert!(
+                                    !line[0].isTrimmed.as_bool()
+                                        && metrics.left >= -EPS
+                                        && metrics.left + metrics.width <= rect.w + EPS
+                                        && metrics.top >= -EPS
+                                        && metrics.top + metrics.height <= rect.h + EPS
+                                        && [ink.left, ink.top, ink.right, ink.bottom]
+                                            .iter()
+                                            .all(|edge| *edge <= EPS),
+                                    "selected-source row overflow {expected}: {metrics:?} {ink:?}"
+                                );
+                            }
+                            measured += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(measured, 32);
     }
 
     #[test]
@@ -12977,6 +13233,7 @@ mod tests {
                             (
                                 UndeleteActivity::Save {
                                     destination: SUBMITTED.into(),
+                                    selected_source_letter: None,
                                 },
                                 SAVE,
                                 SUBMITTED,
