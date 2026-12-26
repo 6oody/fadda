@@ -30,6 +30,11 @@ use std::path::{Path, PathBuf};
 #[cfg(any(windows, test))]
 use std::sync::Arc;
 
+#[cfg(test)]
+mod recovery_inspector_mockup;
+#[cfg(test)]
+pub(crate) use recovery_inspector_mockup::{build_recovery_inspector_mockup, InspectorMockState};
+
 pub const SIDEBAR_WIDTH: f32 = 232.0;
 pub const CONTENT_MAX_WIDTH: f32 = 840.0;
 pub const CONTENT_PAD_X: f32 = 28.0;
