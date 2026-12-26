@@ -3636,6 +3636,27 @@ impl AppState {
         &self,
         filter: UndeleteCategoryFilter,
     ) -> impl Iterator<Item = &DeletedFileEntry> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        self.scoped_undelete_report()
+            .into_iter()
+            .flat_map(|report| report.files.iter())
+            .filter(move |entry| {
+                entry
+                    .source_drive
+                    .eq_ignore_ascii_case(&self.undelete_source_drive)
+                    && entry.recoverability != Recoverability::Unrecoverable
+                    && filter.matches(&entry.category)
+            })
+            .filter(move |&entry| seen.insert(entry.id.as_str()))
+            .take(UNDELETE_VISIBLE_CAP)
+    }
+
+    // Test-only literal prior owned-ID iterator for matched measurements.
+    #[cfg(test)]
+    fn qa_undelete_owned_projection(
+        &self,
+        filter: UndeleteCategoryFilter,
+    ) -> impl Iterator<Item = &DeletedFileEntry> {
         let mut seen = HashSet::new();
         self.scoped_undelete_report()
             .into_iter()
@@ -6550,6 +6571,392 @@ mod tests {
             }
             assert!(!filter.matches(unrelated));
         }
+    }
+
+    fn assert_same_undelete_projection(old: &[&DeletedFileEntry], new: &[&DeletedFileEntry]) {
+        assert_eq!(old.len(), new.len());
+        for (before, after) in old.iter().zip(new) {
+            // Equal textual IDs alone would miss a change of the first
+            // matching duplicate. Compare the actual immutable entry.
+            assert!(std::ptr::eq(*before, *after));
+        }
+    }
+
+    #[test]
+    fn undelete_split_projection_preserves_first_eligible_entry_and_cap() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        let seed = state.undelete_report.as_ref().unwrap().files[0].clone();
+        let row =
+            |id: &str, name: &str, category: &str, drive: &str, recoverability| DeletedFileEntry {
+                id: id.into(),
+                name: name.into(),
+                category: category.into(),
+                source_drive: drive.into(),
+                original_path: Some(format!("recorded/{name}")),
+                recoverability,
+                ..seed.clone()
+            };
+        let recoverable = Recoverability::Recoverable;
+        let partial = Recoverability::PartiallyOverwritten;
+        let unavailable = Recoverability::Unrecoverable;
+        let mut rows = vec![
+            row("same", "foreign", "image", "Z", recoverable),
+            row("same", "unavailable", "image", "C", unavailable),
+            row("same", "video-first", "Video", "C", partial),
+            row("same", "image-first", "Images", "c", recoverable),
+            row("same", "image-later", "image", "C", recoverable),
+            row("CASE", "upper", "Documents", "C", recoverable),
+            row("case", "lower", "document", "c", partial),
+            row("", "empty-first", "Audio", "C", recoverable),
+            row("", "empty-later", "Audio", "C", partial),
+            row("ع", "unicode", "Archives", "C", recoverable),
+            row("ع\u{0651}", "unicode-mark", "archive", "C", partial),
+        ];
+        for category in ["image", "DoCuMeNtS", "Video", "Audio", "Archives", "other"] {
+            for i in 0..=UNDELETE_VISIBLE_CAP {
+                let id = format!("{category}-{i:03}");
+                rows.push(row(&id, &id, category, "C", recoverable));
+                if i % 7 == 0 {
+                    rows.push(row(&id, "later-duplicate", category, "c", partial));
+                }
+            }
+        }
+        state.undelete_report.as_mut().unwrap().files = rows;
+        state.selected_undelete_ids = state
+            .undelete_report
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .step_by(13)
+            .map(|entry| entry.id.clone())
+            .collect();
+        state.selected_undelete_ids.insert("stale-selection".into());
+        let selected = state.selected_undelete_ids.clone();
+        state.undelete_preview_id = Some("same".into());
+
+        for filter in UndeleteCategoryFilter::ALL {
+            state.undelete_filter = filter;
+            let old: Vec<_> = state.qa_undelete_owned_projection(filter).collect();
+            let actual: Vec<_> = state.visible_undelete_entries().collect();
+            assert_same_undelete_projection(&old, &actual);
+            assert_eq!(actual.len(), UNDELETE_VISIBLE_CAP);
+            if filter == UndeleteCategoryFilter::All || filter == UndeleteCategoryFilter::Video {
+                assert_eq!(actual[0].name, "video-first");
+            } else if filter == UndeleteCategoryFilter::Images {
+                assert_eq!(actual[0].name, "image-first");
+            } else if filter == UndeleteCategoryFilter::Documents {
+                assert_eq!(actual[0].id, "CASE");
+                assert_eq!(actual[1].id, "case");
+            } else if filter == UndeleteCategoryFilter::Audio {
+                assert_eq!(actual[0].name, "empty-first");
+            } else if filter == UndeleteCategoryFilter::Archives {
+                assert_eq!(actual[0].id, "ع");
+                assert_eq!(actual[1].id, "ع\u{0651}");
+            }
+            let selected_old: Vec<_> = old
+                .into_iter()
+                .filter(|entry| selected.contains(&entry.id))
+                .collect();
+            let dispatch = state.undelete_entries_to_recover();
+            assert_eq!(dispatch.len(), selected_old.len());
+            for (before, after) in selected_old.iter().zip(&dispatch) {
+                assert_eq!(before.id, after.id);
+                assert_eq!(before.name, after.name);
+                assert_eq!(before.original_path, after.original_path);
+                assert_eq!(before.source_drive, after.source_drive);
+                assert_eq!(before.recoverability, after.recoverability);
+            }
+            assert_eq!(state.selected_undelete_ids, selected);
+            assert_eq!(state.undelete_preview_id.as_deref(), Some("same"));
+
+            // Generic busy still uses the projection for display, but retains
+            // the existing refusal to dispatch selected entries.
+            state.undelete_activity = Some(UndeleteActivity::DiskHealth);
+            let old: Vec<_> = state.qa_undelete_owned_projection(filter).collect();
+            let actual: Vec<_> = state.visible_undelete_entries().collect();
+            assert_same_undelete_projection(&old, &actual);
+            assert!(state.undelete_entries_to_recover().is_empty());
+            assert_eq!(state.selected_undelete_ids, selected);
+            state.undelete_activity = None;
+        }
+
+        state.undelete_report.as_mut().unwrap().drive_letter = "Z".into();
+        for filter in UndeleteCategoryFilter::ALL {
+            state.undelete_filter = filter;
+            let old: Vec<_> = state.qa_undelete_owned_projection(filter).collect();
+            let actual: Vec<_> = state.visible_undelete_entries().collect();
+            assert!(old.is_empty());
+            assert_same_undelete_projection(&old, &actual);
+            assert!(state.undelete_entries_to_recover().is_empty());
+        }
+        state.undelete_report = None;
+        let old: Vec<_> = state
+            .qa_undelete_owned_projection(UndeleteCategoryFilter::All)
+            .collect();
+        let actual: Vec<_> = state
+            .undelete_entries_for_filter(UndeleteCategoryFilter::All)
+            .collect();
+        assert_same_undelete_projection(&old, &actual);
+        assert!(actual.is_empty());
+        assert_eq!(state.selected_undelete_ids, selected);
+    }
+
+    // Count the original owned-ID insertion attempts separately; no counting
+    // or wrapper collecting internally in timed projection samples.
+    fn qa_undelete_owned_id_clone_attempts(
+        state: &AppState,
+        filter: UndeleteCategoryFilter,
+    ) -> usize {
+        let mut seen = HashSet::new();
+        let mut attempts = 0;
+        let _count = state
+            .scoped_undelete_report()
+            .into_iter()
+            .flat_map(|report| report.files.iter())
+            .filter(|entry| {
+                entry
+                    .source_drive
+                    .eq_ignore_ascii_case(&state.undelete_source_drive)
+                    && entry.recoverability != Recoverability::Unrecoverable
+                    && filter.matches(&entry.category)
+                    && {
+                        attempts += 1;
+                        seen.insert(entry.id.clone())
+                    }
+            })
+            .take(UNDELETE_VISIBLE_CAP)
+            .count();
+        attempts
+    }
+
+    fn qa_undelete_projection_sample<'a, I>(make: impl FnOnce() -> I, expected: usize) -> u128
+    where
+        I: Iterator<Item = &'a DeletedFileEntry>,
+    {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let start = Instant::now();
+        let rows: Vec<_> = black_box(make().collect());
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(rows.len(), expected);
+        black_box(rows);
+        elapsed
+    }
+
+    #[test]
+    fn undelete_split_projection_matched_release_gate() {
+        use std::hint::black_box;
+
+        const FRESH_ROWS: usize = 25_000;
+        const LARGE_ROWS: usize = 100_000;
+        const WARMUP_PAIRS: usize = 12;
+        const SAMPLES: usize = 66;
+
+        struct Case {
+            family: &'static str,
+            shape: &'static str,
+            filter: UndeleteCategoryFilter,
+            rows: usize,
+            expected: usize,
+            clones: usize,
+        }
+        let case = |family, shape, filter, rows, expected, clones| Case {
+            family,
+            shape,
+            filter,
+            rows,
+            expected,
+            clones,
+        };
+        let images = UndeleteCategoryFilter::Images;
+        let cap = UNDELETE_VISIBLE_CAP;
+        let mut cases = vec![
+            case("prior", "small", images, 3, 3, 3),
+            case("prior", "dense", images, LARGE_ROWS, cap, cap),
+            case("prior", "sparse", images, LARGE_ROWS, 3, 3),
+            case("prior", "none", images, LARGE_ROWS, 0, 0),
+            case("prior", "duplicates", images, LARGE_ROWS, 12, LARGE_ROWS),
+        ];
+        for filter in UndeleteCategoryFilter::ALL {
+            cases.extend([
+                case("fresh", "dense", filter, FRESH_ROWS, cap, cap),
+                case("fresh", "late", filter, FRESH_ROWS, 3, 3),
+                case("fresh", "none-drive", filter, FRESH_ROWS, 0, 0),
+                case("fresh", "none-unavailable", filter, FRESH_ROWS, 0, 0),
+                case(
+                    "fresh",
+                    "mixed-duplicates",
+                    filter,
+                    FRESH_ROWS,
+                    12,
+                    FRESH_ROWS / 2,
+                ),
+            ]);
+            if filter != UndeleteCategoryFilter::All {
+                cases.push(case("fresh", "none-category", filter, FRESH_ROWS, 0, 0));
+            }
+        }
+        assert_eq!(cases.len(), 40);
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        let seed = state.undelete_report.as_ref().unwrap().files[0].clone();
+        let selected = state.selected_undelete_ids.clone();
+        let mut regressions = 0;
+        for case in &cases {
+            state.undelete_filter = case.filter;
+            let category = match case.filter {
+                UndeleteCategoryFilter::All => "Documents",
+                UndeleteCategoryFilter::Images => "iMaGe",
+                UndeleteCategoryFilter::Documents => "DoCuMeNtS",
+                UndeleteCategoryFilter::Video => "vIdEo",
+                UndeleteCategoryFilter::Audio => "aUdIo",
+                UndeleteCategoryFilter::Archives => "aRcHiVe",
+            };
+            state.undelete_report.as_mut().unwrap().files = (0..case.rows)
+                .map(|i| {
+                    let mut entry = seed.clone();
+                    let (id, accepted_category) = if case.family == "prior" {
+                        (
+                            if case.shape == "duplicates" {
+                                i % 12
+                            } else {
+                                i
+                            },
+                            if matches!(case.shape, "small" | "dense" | "duplicates")
+                                || (case.shape == "sparse" && i >= case.rows - 3)
+                            {
+                                "Images"
+                            } else {
+                                "Documents"
+                            },
+                        )
+                    } else {
+                        (
+                            if case.shape == "mixed-duplicates" {
+                                (i / 4) % 12
+                            } else {
+                                i
+                            },
+                            category,
+                        )
+                    };
+                    entry.id = format!("mft-{id:06}");
+                    entry.category = accepted_category.into();
+                    if case.family == "fresh" {
+                        // Vary competing metadata without changing identity.
+                        entry.name = format!("synthetic-{i:06}");
+                        if case.shape == "none-drive" {
+                            entry.source_drive = "Z".into();
+                        } else if case.shape == "none-unavailable" {
+                            entry.recoverability = Recoverability::Unrecoverable;
+                        } else if case.shape == "none-category" {
+                            entry.category = "not-a-recognized-category".into();
+                        } else if case.shape == "late" && i < case.rows - 3 {
+                            match i % 3 {
+                                0 => entry.source_drive = "Z".into(),
+                                1 => entry.recoverability = Recoverability::Unrecoverable,
+                                _ if case.filter == UndeleteCategoryFilter::All => {
+                                    entry.source_drive = "Z".into();
+                                }
+                                _ => entry.category = "not-a-recognized-category".into(),
+                            }
+                        } else if case.shape == "mixed-duplicates" {
+                            match i % 4 {
+                                0 => entry.source_drive = "Z".into(),
+                                1 => entry.recoverability = Recoverability::Unrecoverable,
+                                2 => entry.source_drive = "c".into(),
+                                _ => entry.recoverability = Recoverability::PartiallyOverwritten,
+                            }
+                        }
+                    }
+                    entry
+                })
+                .collect();
+
+            // Exact accepted reference, order and cap, not ID text only.
+            let owned: Vec<_> = state.qa_undelete_owned_projection(case.filter).collect();
+            let split: Vec<_> = state.undelete_entries_for_filter(case.filter).collect();
+            assert_eq!(owned.len(), case.expected);
+            assert_eq!(
+                qa_undelete_owned_id_clone_attempts(&state, case.filter),
+                case.clones
+            );
+            assert_same_undelete_projection(&owned, &split);
+            if case.shape == "mixed-duplicates" {
+                let report = state.scoped_undelete_report().unwrap();
+                for (ordinal, row) in owned.iter().enumerate() {
+                    assert!(std::ptr::eq(*row, &report.files[ordinal * 4 + 2]));
+                }
+            }
+            assert_eq!(state.selected_undelete_ids, selected);
+
+            // Both methods return opaque iterators; identical generic
+            // collect/timer source and runtime filter/state black-boxed before
+            // each timer. Alternate the pair order throughout.
+            let measure = |legacy| {
+                let st = black_box(&state);
+                let filter = black_box(st.undelete_filter);
+                if legacy {
+                    qa_undelete_projection_sample(
+                        || st.qa_undelete_owned_projection(filter),
+                        case.expected,
+                    )
+                } else {
+                    qa_undelete_projection_sample(
+                        || st.undelete_entries_for_filter(filter),
+                        case.expected,
+                    )
+                }
+            };
+            let mut baseline = Vec::with_capacity(SAMPLES);
+            let mut optimized = Vec::with_capacity(SAMPLES);
+            let mut wins = 0;
+            let mut losses = 0;
+            for i in 0..(WARMUP_PAIRS + SAMPLES) {
+                let (old, new) = if i % 2 == 0 {
+                    (measure(true), measure(false))
+                } else {
+                    let new = measure(false);
+                    (measure(true), new)
+                };
+                if i >= WARMUP_PAIRS {
+                    baseline.push(old);
+                    optimized.push(new);
+                    wins += usize::from(new < old);
+                    losses += usize::from(new > old);
+                }
+            }
+            baseline.sort_unstable();
+            optimized.sort_unstable();
+            let old = baseline[SAMPLES / 2];
+            let new = optimized[SAMPLES / 2];
+            // Predeclared material regression: >=10% slower median and at
+            // least 75% of paired samples slower. Keep every case in output.
+            let material = old > 0 && new * 100 >= old * 110 && losses * 4 >= SAMPLES * 3;
+            regressions += usize::from(material);
+            println!(
+                "SPLIT_PROJECTION_METRIC family={} filter={:?} shape={} report_rows={} projected={} legacy_clone_attempts={} warmups={WARMUP_PAIRS} pairs={SAMPLES} owned_median_ns={old} split_median_ns={new} split_wins={wins} split_losses={losses} material_regression={material}",
+                case.family,
+                case.filter,
+                case.shape,
+                case.rows,
+                case.expected,
+                case.clones,
+            );
+        }
+        println!(
+            "SPLIT_PROJECTION_SUMMARY cases={} material_regressions={regressions}",
+            cases.len(),
+        );
+        assert_eq!(regressions, 0, "predeclared material projection regression");
     }
 
     #[test]
