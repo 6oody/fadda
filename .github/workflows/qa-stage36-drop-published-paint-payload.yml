@@ -1,0 +1,45 @@
+name: QA Stage36 exact postpublication paint payload release
+on:
+  push:
+    branches: [ 'qa/stage36-drop-published-paint-payload-20261226' ]
+permissions:
+  contents: read
+jobs:
+  inert-native-publication:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact base and narrow publication delta
+        run: |
+          if ((git rev-parse HEAD^) -ne 'fcc5683bd0b046428e0446d6adfb288763cfdc1c') { throw 'Unexpected Stage36 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/win_d2d.rs' -or $paths -notcontains '.github/workflows/qa-stage36-drop-published-paint-payload.yml') { throw 'Unexpected changed paths' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          $hunks = @($delta | Where-Object { $_.StartsWith('@@') })
+          if ($removed.Count -ne 1 -or $removed[0] -cne '-        if let Some(scene) = drawn {') { throw 'Unexpected removed line' }
+          if ($added -cnotcontains '+        if let Some(mut scene) = drawn {' -or $added -cnotcontains '+            drop(std::mem::take(&mut scene.cmds));') { throw 'Missing exact publication delta' }
+          if ($hunks.Count -ne 3) { throw 'Unexpected source hunks' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before native regression
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-ui --all-targets
+      - name: Strict native all-target Clippy
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Actual synthetic publication lifecycle no HWND or renderer
+        run: cargo test --locked -p fadda-ui --lib native_published_scene_discards_paint_only_after_successful_publication -- --nocapture --test-threads=1
