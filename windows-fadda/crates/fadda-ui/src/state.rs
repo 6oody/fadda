@@ -6598,8 +6598,8 @@ mod tests {
         state.undelete_subtab = UndeleteSubTab::Recovery;
         state.undelete_source_drive = "C".into();
         let seed = state.undelete_report.as_ref().unwrap().files[0].clone();
-        let row = |id: &str, name: &str, category: &str, drive: &str, recoverability| {
-            DeletedFileEntry {
+        let row =
+            |id: &str, name: &str, category: &str, drive: &str, recoverability| DeletedFileEntry {
                 id: id.into(),
                 name: name.into(),
                 category: category.into(),
@@ -6607,8 +6607,7 @@ mod tests {
                 original_path: Some(format!("recorded/{name}")),
                 recoverability,
                 ..seed.clone()
-            }
-        };
+            };
         let recoverable = Recoverability::Recoverable;
         let partial = Recoverability::PartiallyOverwritten;
         let unavailable = Recoverability::Unrecoverable;
@@ -6732,7 +6731,12 @@ mod tests {
 
         for (shape, count, expected, clone_attempts) in [
             ("small", 3, 3, 3),
-            ("dense", LARGE_ROWS, UNDELETE_VISIBLE_CAP, UNDELETE_VISIBLE_CAP),
+            (
+                "dense",
+                LARGE_ROWS,
+                UNDELETE_VISIBLE_CAP,
+                UNDELETE_VISIBLE_CAP,
+            ),
             ("sparse", LARGE_ROWS, 3, 3),
             ("none", LARGE_ROWS, 0, 0),
             ("duplicates", LARGE_ROWS, 12, LARGE_ROWS),
