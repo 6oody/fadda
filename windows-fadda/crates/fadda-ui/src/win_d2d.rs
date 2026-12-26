@@ -2254,7 +2254,10 @@ impl WindowHost {
     }
 
     fn retire_recovery_preview_focus(&mut self) {
-        if matches!(self.keyboard_focus.as_ref(), Some(UiAction::ToggleUndeletePreview(_))) {
+        if matches!(
+            self.keyboard_focus.as_ref(),
+            Some(UiAction::ToggleUndeletePreview(_))
+        ) {
             self.keyboard_focus = None;
         }
     }
@@ -2658,7 +2661,9 @@ impl WindowHost {
             self.focus_cleaner_target(&scene, &action);
             return;
         }
-        if let Some(target) = scene.recovery_preview_tab_target(self.keyboard_focus.as_ref(), backward) {
+        if let Some(target) =
+            scene.recovery_preview_tab_target(self.keyboard_focus.as_ref(), backward)
+        {
             self.focus_cleaner_target(&scene, &target.action);
             return;
         }
@@ -3032,8 +3037,7 @@ unsafe extern "system" fn wnd_proc(
                     host.scroll_by(48.0);
                 }
             } else if vk == VK_UP.0 {
-                if !host.step_recovery_preview_focus(true)
-                    && !host.step_smart_evidence_focus(true)
+                if !host.step_recovery_preview_focus(true) && !host.step_smart_evidence_focus(true)
                 {
                     host.scroll_by(-48.0);
                 }
@@ -9860,7 +9864,10 @@ mod tests {
         let last = action(UNDELETE_VISIBLE_CAP - 1);
         let picker = UiAction::PickUndeleteFolder;
 
-        for theme in [crate::state::ThemeMode::Light, crate::state::ThemeMode::Dark] {
+        for theme in [
+            crate::state::ThemeMode::Light,
+            crate::state::ThemeMode::Dark,
+        ] {
             for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
                 let (cmd_tx, cmd_rx) = mpsc::channel();
                 let (evt_tx, evt_rx) = mpsc::channel();
@@ -9906,14 +9913,33 @@ mod tests {
                     assert!(scene.keyboard_target(&action(hidden)).is_none());
                 }
                 assert_eq!(
-                    scene.step_recovery_preview_target(&first, false).unwrap().action,
+                    scene
+                        .step_recovery_preview_target(&first, false)
+                        .unwrap()
+                        .action,
                     second
                 );
-                let first_ordinary = scene.next_keyboard_target(None, false).unwrap().action.clone();
-                assert_eq!(scene.next_keyboard_target(Some(&picker), false).unwrap().action, first_ordinary);
-                assert!(scene.keyboard_target(&UiAction::ToggleUndeleteSelect("roving-001".into())).is_none());
-                assert!(scene.keyboard_target(&UiAction::ToggleUndeleteSelectAll).is_none());
-                assert!(scene.keyboard_target(&UiAction::RunUndeleteRecover).is_none());
+                let first_ordinary = scene
+                    .next_keyboard_target(None, false)
+                    .unwrap()
+                    .action
+                    .clone();
+                assert_eq!(
+                    scene
+                        .next_keyboard_target(Some(&picker), false)
+                        .unwrap()
+                        .action,
+                    first_ordinary
+                );
+                assert!(scene
+                    .keyboard_target(&UiAction::ToggleUndeleteSelect("roving-001".into()))
+                    .is_none());
+                assert!(scene
+                    .keyboard_target(&UiAction::ToggleUndeleteSelectAll)
+                    .is_none());
+                assert!(scene
+                    .keyboard_target(&UiAction::RunUndeleteRecover)
+                    .is_none());
 
                 // Enter one logical group from the ordinary wrap. Up/down
                 // changes only the focused Preview button, not selection/card.
@@ -9923,7 +9949,12 @@ mod tests {
                 assert!(host.step_recovery_preview_focus(true));
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&first));
                 unsafe {
-                    wnd_proc((*ptr).hwnd, WM_KEYDOWN, WPARAM(VK_DOWN.0 as usize), LPARAM(0));
+                    wnd_proc(
+                        (*ptr).hwnd,
+                        WM_KEYDOWN,
+                        WPARAM(VK_DOWN.0 as usize),
+                        LPARAM(0),
+                    );
                 }
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&second));
                 assert!(host.state.undelete_preview_id.is_none());
@@ -9932,8 +9963,14 @@ mod tests {
                 let shown = host.cleaner_keyboard_scene();
                 let opener = shown.keyboard_target(&second).unwrap().rect;
                 assert_eq!((opener.w, opener.h), (58.0, 28.0));
-                assert_eq!(shown.keyboard_activation(&second, false), Some(second.clone()));
-                assert_eq!(shown.hit_test(opener.x + opener.w * 0.5, opener.y + opener.h * 0.5), Some(&second));
+                assert_eq!(
+                    shown.keyboard_activation(&second, false),
+                    Some(second.clone())
+                );
+                assert_eq!(
+                    shown.hit_test(opener.x + opener.w * 0.5, opener.y + opener.h * 0.5),
+                    Some(&second)
+                );
                 assert!(matches!(
                     shown.keyboard_focus_overlay(&second, theme),
                     Some(DrawCmd::StrokeRoundedRect { rect, .. }) if rect == opener
@@ -9946,28 +9983,48 @@ mod tests {
                 assert!(hidden.keyboard_focus_overlay(&second, theme).is_none());
                 host.activate_cleaner_keyboard_focus(false); // reveal only
                 assert!(host.state.undelete_preview_id.is_none());
-                let original = host.cleaner_keyboard_scene().keyboard_target(&second).unwrap().rect;
+                let original = host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .unwrap()
+                    .rect;
                 host.activate_cleaner_keyboard_focus(false);
-                assert_eq!(host.state.undelete_preview_id.as_deref(), Some("roving-001"));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("roving-001")
+                );
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&second));
                 let opened = host.cleaner_keyboard_scene();
                 let close = opened.keyboard_target(&second).unwrap().rect;
                 assert_eq!((close.w, close.h), (74.0, 26.0));
-                assert_eq!(opened.keyboard_activation(&second, false), Some(second.clone()));
+                assert_eq!(
+                    opened.keyboard_activation(&second, false),
+                    Some(second.clone())
+                );
                 let anchor = host.state.undelete_preview_return.clone();
                 assert_eq!(host.state.selected_undelete_ids, selected);
 
                 // A canonical card Close is one group stop. Tab leads into
                 // the existing current recorded-text reader, not a checkbox.
-                let open = UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
+                let open =
+                    UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
                 host.move_cleaner_keyboard_focus(false);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&open));
                 host.activate_cleaner_keyboard_focus(false);
-                assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back));
+                assert!(
+                    matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back)
+                );
                 unsafe {
-                    wnd_proc((*ptr).hwnd, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0));
+                    wnd_proc(
+                        (*ptr).hwnd,
+                        WM_KEYDOWN,
+                        WPARAM(VK_ESCAPE.0 as usize),
+                        LPARAM(0),
+                    );
                 }
-                assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Open));
+                assert!(
+                    matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Open)
+                );
                 assert_eq!(host.state.undelete_preview_return, anchor);
                 host.move_cleaner_keyboard_focus(true);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&second));
@@ -9975,7 +10032,11 @@ mod tests {
                 assert!(host.state.undelete_preview_id.is_none());
                 assert!(host.state.undelete_preview_return.is_none());
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&second));
-                let returned = host.cleaner_keyboard_scene().keyboard_target(&second).unwrap().rect;
+                let returned = host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .unwrap()
+                    .rect;
                 assert!((returned.y - original.y).abs() < 0.5);
                 assert_eq!(host.state.selected_undelete_ids, selected);
 
@@ -9995,9 +10056,14 @@ mod tests {
 
                 let scene = host.cleaner_keyboard_scene();
                 host.focus_cleaner_target(&scene, &second);
-                host.handle_action(UiAction::SetUndeleteFilter(UndeleteCategoryFilter::Documents));
+                host.handle_action(UiAction::SetUndeleteFilter(
+                    UndeleteCategoryFilter::Documents,
+                ));
                 assert!(host.keyboard_focus.is_none());
-                assert!(host.cleaner_keyboard_scene().keyboard_target(&second).is_some());
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .is_some());
                 host.activate_cleaner_keyboard_focus(false);
                 assert!(host.state.undelete_preview_id.is_none());
                 // Filter changes preserve their pre-existing selection policy.
@@ -10007,13 +10073,24 @@ mod tests {
                 host.focus_cleaner_target(&scene, &second);
                 host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Protection));
                 assert!(host.keyboard_focus.is_none());
-                assert!(host.cleaner_keyboard_scene().keyboard_target(&second).is_none());
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .is_none());
                 host.handle_action(UiAction::SetUndeleteSubTab(UndeleteSubTab::Recovery));
 
                 let scene = host.cleaner_keyboard_scene();
                 host.focus_cleaner_target(&scene, &second);
-                host.state.note_undelete_enqueue(UndeleteActivity::Scan { source_drive: "C".into() }, true);
-                assert!(host.cleaner_keyboard_scene().keyboard_target(&second).is_none());
+                host.state.note_undelete_enqueue(
+                    UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    },
+                    true,
+                );
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .is_none());
                 host.activate_cleaner_keyboard_focus(false);
                 assert!(host.keyboard_focus.is_none());
                 assert!(host.state.undelete_preview_id.is_none());
@@ -10021,30 +10098,46 @@ mod tests {
                 // A held same-ID logical focus must not revive across the
                 // accepted typed scan replacement, even if the ID still exists.
                 let mut replacement = host.state.undelete_report.as_ref().unwrap().clone();
-                replacement.files.iter_mut().find(|entry| entry.id == "roving-001").unwrap().name = "replacement".into();
+                replacement
+                    .files
+                    .iter_mut()
+                    .find(|entry| entry.id == "roving-001")
+                    .unwrap()
+                    .name = "replacement".into();
                 host.keyboard_focus = Some(second.clone());
-                evt_tx.send(DesktopWorkerMessage::Event {
-                    event: Box::new(WorkerEvent::UndeleteScanned(Ok(replacement))),
-                    archive_written_prefix: None,
-                    archive_stop_evidence: None,
-                    analyze_ready_at: None,
-                }).unwrap();
+                evt_tx
+                    .send(DesktopWorkerMessage::Event {
+                        event: Box::new(WorkerEvent::UndeleteScanned(Ok(replacement))),
+                        archive_written_prefix: None,
+                        archive_stop_evidence: None,
+                        analyze_ready_at: None,
+                    })
+                    .unwrap();
                 host.poll_worker();
                 assert!(host.keyboard_focus.is_none());
-                assert!(host.cleaner_keyboard_scene().keyboard_target(&second).is_some());
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .is_some());
                 host.activate_cleaner_keyboard_focus(false);
                 assert!(host.state.undelete_preview_id.is_none());
 
                 // A different busy activity keeps existing pointer presentation,
                 // but contributes no local keyboard group or activation.
                 host.state.undelete_activity = Some(UndeleteActivity::DiskHealth);
-                assert!(host.cleaner_keyboard_scene().keyboard_target(&second).is_none());
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .is_none());
                 host.keyboard_focus = Some(second.clone());
                 assert!(host.step_recovery_preview_focus(false));
                 assert!(host.keyboard_focus.is_none());
                 host.state.undelete_activity = None;
                 host.state.undelete_report.as_mut().unwrap().drive_letter = "Z".into();
-                assert!(host.cleaner_keyboard_scene().keyboard_target(&second).is_none());
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&second)
+                    .is_none());
                 host.state.undelete_report = None;
                 host.keyboard_focus = Some(second.clone());
                 host.activate_cleaner_keyboard_focus(false);
