@@ -12405,7 +12405,10 @@ mod tests {
                         cmd, DrawCmd::Text { text, rect, rtl: false, .. }
                             if text == "G:" && *rect == marker_rect
                     )));
-                    assert_eq!(scene.hit_test(marker_rect.x + 2.0, marker_rect.y + 2.0), None);
+                    assert_eq!(
+                        scene.hit_test(marker_rect.x + 2.0, marker_rect.y + 2.0),
+                        None
+                    );
                     if let Some(expected) = expected {
                         let note = find(NOTE, true).expect("caller headroom not measured");
                         let value = scene
@@ -12417,7 +12420,10 @@ mod tests {
                                     rect,
                                     rtl: false,
                                     ..
-                                } if text == expected && rect.x == marker_rect.x && rect.y > label.y => {
+                                } if text == expected
+                                    && rect.x == marker_rect.x
+                                    && rect.y > label.y =>
+                                {
                                     Some(*rect)
                                 }
                                 _ => None,
@@ -12532,9 +12538,9 @@ mod tests {
                         .find(|d| d.letter.eq_ignore_ascii_case(selected));
                     let at_rect = |rect: Rect| {
                         scene.cmds.iter().find_map(|cmd| match cmd {
-                            DrawCmd::Text { text, rect: r, rtl, .. } if *r == rect => {
-                                Some((text.as_str(), *rtl))
-                            }
+                            DrawCmd::Text {
+                                text, rect: r, rtl, ..
+                            } if *r == rect => Some((text.as_str(), *rtl)),
                             _ => None,
                         })
                     };
@@ -12551,7 +12557,11 @@ mod tests {
                             assert_eq!(at_rect(value), None);
                             assert!(find("المتاح لك غير مقاس", true).is_none());
                         } else {
-                            let expected = if selected == "G" { "30.00 GB" } else { "7.00 GB" };
+                            let expected = if selected == "G" {
+                                "30.00 GB"
+                            } else {
+                                "7.00 GB"
+                            };
                             assert_eq!(at_rect(value), Some((expected, false)));
                             assert!(find("المتاح لك غير مقاس", true).is_some());
                         }
@@ -12573,11 +12583,18 @@ mod tests {
                         );
                         let hit = scene.hits.iter().find(|hit| hit.action == action).unwrap();
                         assert_eq!(hit.rect, expected);
-                        assert_eq!(scene.hit_test(expected.x + 2.0, expected.y + 2.0), Some(&action));
+                        assert_eq!(
+                            scene.hit_test(expected.x + 2.0, expected.y + 2.0),
+                            Some(&action)
+                        );
                     }
                     assert_eq!(state.appmove_target_drive, selected);
                     assert_eq!(
-                        scene.hits.iter().filter(|hit| matches!(hit.action, UiAction::SelectAppMoveTarget(_))).count(),
+                        scene
+                            .hits
+                            .iter()
+                            .filter(|hit| matches!(hit.action, UiAction::SelectAppMoveTarget(_)))
+                            .count(),
                         state.drives.len()
                     );
                 }
