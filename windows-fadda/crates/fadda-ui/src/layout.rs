@@ -15404,11 +15404,9 @@ mod tests {
                             "ضمن الاختيار الحالي",
                         )
                     };
-                    let ordinal_label =
-                        in_card(&scene, card, "الموضع ضمن المعروض", true).unwrap();
+                    let ordinal_label = in_card(&scene, card, "الموضع ضمن المعروض", true).unwrap();
                     let ordinal_value = in_card(&scene, card, ordinal, false).unwrap();
-                    let size_label =
-                        in_card(&scene, card, "الحجم المسجّل (بايت)", true).unwrap();
+                    let size_label = in_card(&scene, card, "الحجم المسجّل (بايت)", true).unwrap();
                     let size_value = in_card(&scene, card, bytes, false).unwrap();
                     let selected = in_card(&scene, card, selection, true).unwrap();
                     assert!(value.bottom() <= ordinal_label.y);
@@ -15419,7 +15417,13 @@ mod tests {
                     assert!(ordinal_label.bottom() <= size_label.y);
                     assert!(size_label.bottom() <= selected.y);
                     assert!(selected.bottom() <= card.y + 154.0);
-                    for rect in [ordinal_label, ordinal_value, size_label, size_value, selected] {
+                    for rect in [
+                        ordinal_label,
+                        ordinal_value,
+                        size_label,
+                        size_value,
+                        selected,
+                    ] {
                         assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
                         assert_eq!(
                             scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
