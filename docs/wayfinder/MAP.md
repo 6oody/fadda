@@ -11,6 +11,7 @@
 ## Decisions so far
 
 - [القياس المتحقق لحد دلوقتي](tickets/00-current-baseline.md): نسخة QA مثبتة على بيئة ويندوز تجريبية؛ مش منتجًا جاهزًا للبيع.
+- [سجل القبول حسب الأهداف — Stage28/29](acceptance-stage29.md): أثر الكود المتكامل وحدود الدليل لكل هدف؛ لا إعلان إصدار. [Stage27 وقيد الحزمة](https://github.com/6oody/fadda/blob/cab8f910765b7146f9988f831437f2e7f622cce2/docs/wayfinder/acceptance-stage27.md) و[Stage24](https://github.com/6oody/fadda/blob/f66aae5c44087c2175816d0b021e249598061e55/docs/wayfinder/acceptance-stage24.md).
 
 ## Decision frontier
 
