@@ -10067,6 +10067,30 @@ fn build_undelete_save_choices(
     }
 }
 
+// A display-only association with the recorded storage path's drive letter.
+// It says nothing about volume identity, write access or quarantine contents.
+fn listed_storage_free(state: &AppState) -> Option<(u8, u64)> {
+    if !state.drives_loaded || state.drives_busy {
+        return None;
+    }
+    let [letter, b':', b'\\', ..] = state.storage_root_display.as_bytes() else {
+        return None;
+    };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let letter = letter.to_ascii_uppercase();
+    let mut matches = state
+        .drives
+        .iter()
+        .filter(|drive| drive.letter.as_bytes().eq_ignore_ascii_case(&[letter]));
+    let drive = matches.next()?;
+    if matches.next().is_some() || drive.total_bytes == 0 || drive.free_bytes > drive.total_bytes {
+        return None;
+    }
+    Some((letter, drive.free_bytes))
+}
+
 fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -10384,7 +10408,69 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         ry += rh;
     }
 
-    y + c3.h + 12.0
+    // A passive snapshot below the existing Settings cards. Keep their controls
+    // and geometry unchanged. A stale or unavailable list supplies no value.
+    let capacity = Rect::new(x, c3.bottom() + 14.0, w, 160.0);
+    b.card(capacity);
+    let field = |dy, h| Rect::new(capacity.x + 18.0, capacity.y + dy, capacity.w - 36.0, h);
+    b.text(
+        "المساحة الحرة للقرص المذكور في مسار التخزين",
+        field(6.0, 34.0),
+        13.5,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+    let (value, rtl) = match listed_storage_free(state) {
+        Some((letter, free)) => (
+            format!("{}: • {}", char::from(letter), format_bytes_human(free)),
+            false,
+        ),
+        None if state.drives_busy => ("قائمة الأقراص قيد التحديث".into(), true),
+        None => ("المساحة غير متاحة".into(), true),
+    };
+    b.text(
+        value,
+        field(44.0, 28.0),
+        15.0,
+        TextWeight::SemiBold,
+        p.ink,
+        rtl,
+        if rtl {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        },
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "من آخر قائمة للأقراص • مساحة القرص كله، مش حجم الحجر.",
+        field(76.0, 36.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+    b.text(
+        "الحجر على نفس القرص ممكن ما يفضّيش مساحة.",
+        field(116.0, 36.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+
+    capacity.bottom() + 12.0
 }
 
 #[cfg(test)]
@@ -10846,6 +10932,139 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+
+    #[test]
+    fn settings_storage_snapshot_requires_settled_unique_recorded_letter() {
+        let mut state = AppState::new(r"g:\Fixture".into(), false, false, false);
+        let mut drive = crate::state::archive_test_drive("G");
+        drive.total_bytes = 1024;
+        drive.free_bytes = 0;
+        state.drives = vec![drive.clone()];
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives_loaded = true;
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives_busy = false;
+        assert_eq!(listed_storage_free(&state), Some((b'G', 0)));
+        state.drives[0].free_bytes = 1024;
+        assert_eq!(listed_storage_free(&state), Some((b'G', 1024)));
+        state.drives[0].free_bytes = 1025;
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives[0].total_bytes = 0;
+        state.drives[0].free_bytes = 0;
+        assert_eq!(listed_storage_free(&state), None);
+
+        state.drives = vec![drive.clone(), crate::state::archive_test_drive("g")];
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives = vec![crate::state::archive_test_drive("H")];
+        assert_eq!(listed_storage_free(&state), None);
+        state.drives = vec![drive];
+        for spelling in [
+            "",
+            "G",
+            "G:",
+            "G:relative",
+            "G:/Fixture",
+            r"GG:\Fixture",
+            r"1:\Fixture",
+            r"\\?\G:\Fixture",
+            r"\\host\share",
+            r"Ｇ:\Fixture",
+        ] {
+            state.storage_root_display = spelling.into();
+            assert_eq!(listed_storage_free(&state), None, "{spelling}");
+        }
+        state.storage_root_display = r"G:\".into();
+        assert_eq!(listed_storage_free(&state), Some((b'G', 0)));
+        state.drives[0].total_bytes = u64::MAX;
+        state.drives[0].free_bytes = u64::MAX;
+        assert_eq!(listed_storage_free(&state), Some((b'G', u64::MAX)));
+        state.drives_busy = true;
+        assert_eq!(listed_storage_free(&state), None);
+        println!("STORAGE_SNAPSHOT_CASES known_zero=true unavailable_distinct=true no_probe=true");
+    }
+
+    #[test]
+    fn settings_storage_snapshot_card_is_passive_and_preserves_existing_hits() {
+        for width in [352.0, 679.0, 680.0, 740.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for elevated in [false, true] {
+                    let mut state = AppState::new(r"G:\Fixture".into(), false, false, elevated);
+                    state.theme = theme;
+                    state.drives_loaded = true;
+                    state.drives_busy = false;
+                    let mut drive = crate::state::archive_test_drive("G");
+                    drive.total_bytes = 4096;
+                    drive.free_bytes = 0;
+                    state.drives = vec![drive];
+                    let palette = Palette::for_theme(theme);
+                    let mut b = Builder::new(palette, None, None);
+                    let bottom = build_settings_tab(&mut b, &state, 0.0, 0.0, width);
+                    let card = Rect::new(0.0, bottom - 172.0, width, 160.0);
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == card && *radius == 12.0
+                    )));
+                    let expected = [
+                        (
+                            "المساحة الحرة للقرص المذكور في مسار التخزين",
+                            true,
+                            true,
+                            6.0,
+                            34.0,
+                        ),
+                        ("G: • 0 B", false, false, 44.0, 28.0),
+                        (
+                            "من آخر قائمة للأقراص • مساحة القرص كله، مش حجم الحجر.",
+                            true,
+                            true,
+                            76.0,
+                            36.0,
+                        ),
+                        (
+                            "الحجر على نفس القرص ممكن ما يفضّيش مساحة.",
+                            true,
+                            true,
+                            116.0,
+                            36.0,
+                        ),
+                    ];
+                    for (expected, rtl, wrap, dy, h) in expected {
+                        let rect = Rect::new(18.0, card.y + dy, width - 36.0, h);
+                        assert!(b.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect: actual, rtl: direction, wrap: actual_wrap, .. }
+                                if text == expected && *actual == rect && *direction == rtl
+                                    && *actual_wrap == wrap
+                        )));
+                        assert_eq!(card.intersect(rect), Some(rect));
+                    }
+                    assert!(b.hits.iter().all(|hit| hit.rect.intersect(card).is_none()));
+                    assert!(b
+                        .keyboard_targets
+                        .iter()
+                        .all(|hit| hit.rect.intersect(card).is_none()));
+                    let previous_hits: Vec<_> = b
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect();
+                    state.drives_busy = true;
+                    let mut pending = Builder::new(palette, None, None);
+                    let pending_bottom = build_settings_tab(&mut pending, &state, 0.0, 0.0, width);
+                    assert_eq!(pending_bottom, bottom);
+                    let pending_hits: Vec<_> = pending
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect();
+                    assert_eq!(pending_hits, previous_hits);
+                    assert!(pending.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text == "قائمة الأقراص قيد التحديث"
+                    )));
+                }
+            }
+        }
     }
 
     #[test]
