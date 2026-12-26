@@ -6791,8 +6791,12 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         .as_ref()
         .filter(|_| !state.undelete_busy())
     {
-        if let Some(entry) = visible_files.iter().find(|file| &file.id == pid) {
-            let pcard = Rect::new(x, y, w, 194.0);
+        if let Some((index, entry)) = visible_files
+            .iter()
+            .enumerate()
+            .find(|(_, file)| &file.id == pid)
+        {
+            let pcard = Rect::new(x, y, w, 254.0);
             b.recovery_preview_card = Some(pcard);
             b.card(pcard);
             b.text(
@@ -6864,7 +6868,61 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     false,
                 );
             }
-            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 94.0, pcard.w - 28.0, 92.0);
+            // Identify this existing visible row without touching its selection or payload.
+            // The ordinal describes the capped projection, never the full scan.
+            let identity = Rect::new(pcard.x + 10.0, pcard.y + 92.0, pcard.w - 20.0, 58.0);
+            b.fill_rounded(identity, 7.0, p.card_alt);
+            let value_w = (identity.w - 26.0) / 2.0;
+            let value_x = identity.x + 8.0;
+            let label_x = value_x + value_w + 10.0;
+            for (offset, label, value) in [
+                (
+                    0.0,
+                    "الموضع ضمن المعروض",
+                    format!("{}/{}", index + 1, files_count),
+                ),
+                (18.0, "الحجم المسجّل (بايت)", entry.size_bytes.to_string()),
+            ] {
+                let iy = identity.y + 2.0 + offset;
+                b.text(
+                    label,
+                    Rect::new(label_x, iy, value_w, 18.0),
+                    11.5,
+                    TextWeight::Regular,
+                    p.ink,
+                    true,
+                    TextAlign::Right,
+                    VAlign::Center,
+                    false,
+                );
+                b.text(
+                    value,
+                    Rect::new(value_x, iy, value_w, 18.0),
+                    11.5,
+                    TextWeight::SemiBold,
+                    p.ink,
+                    false,
+                    TextAlign::Left,
+                    VAlign::Center,
+                    false,
+                );
+            }
+            b.text(
+                if state.selected_undelete_ids.contains(&entry.id) {
+                    "ضمن الاختيار الحالي"
+                } else {
+                    "مش ضمن الاختيار الحالي"
+                },
+                Rect::new(value_x, identity.y + 38.0, identity.w - 16.0, 18.0),
+                11.5,
+                TextWeight::Regular,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 154.0, pcard.w - 28.0, 92.0);
             let (preview_text, rtl) = match &entry.payload {
                 fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
                     ("مفيش عيّنة بايتات للعرض.".into(), true)
@@ -15272,9 +15330,12 @@ mod tests {
         report.files[0].id = A.into();
         report.files[0].name = NAME.into();
         report.files[0].original_path = Some(PATH_A.into());
+        report.files[0].size_bytes = 1024;
         let mut duplicate = report.files[0].clone();
         duplicate.id = B.into();
         duplicate.original_path = Some(PATH_B.into());
+        duplicate.size_bytes = 1025;
+        assert_eq!(format_bytes_human(1024), format_bytes_human(1025));
         report.files.push(duplicate);
         report.recoverable_count = 2;
         state.selected_undelete_ids.clear();
@@ -15289,7 +15350,7 @@ mod tests {
                     state.set_current_scroll(scene.reveal_recovery_preview_card().unwrap());
                     let shown = build(state);
                     let card = shown.recovery_preview_card.unwrap();
-                    assert_eq!(card.h, 194.0);
+                    assert_eq!(card.h, 254.0);
                     assert_eq!(shown.content_viewport.intersect(card), Some(card));
                     shown
                 };
@@ -15325,15 +15386,56 @@ mod tests {
                         Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0)
                     );
                     assert!(name.bottom() <= label.y && label.bottom() <= value.y);
-                    assert!(value.bottom() <= card.y + 94.0);
+                    assert!(value.bottom() <= card.y + 92.0);
+                    let (ordinal, bytes, selection, other_bytes, other_selection) = if id == A {
+                        (
+                            "1/2",
+                            "1024",
+                            "ضمن الاختيار الحالي",
+                            "1025",
+                            "مش ضمن الاختيار الحالي",
+                        )
+                    } else {
+                        (
+                            "2/2",
+                            "1025",
+                            "مش ضمن الاختيار الحالي",
+                            "1024",
+                            "ضمن الاختيار الحالي",
+                        )
+                    };
+                    let ordinal_label =
+                        in_card(&scene, card, "الموضع ضمن المعروض", true).unwrap();
+                    let ordinal_value = in_card(&scene, card, ordinal, false).unwrap();
+                    let size_label =
+                        in_card(&scene, card, "الحجم المسجّل (بايت)", true).unwrap();
+                    let size_value = in_card(&scene, card, bytes, false).unwrap();
+                    let selected = in_card(&scene, card, selection, true).unwrap();
+                    assert!(value.bottom() <= ordinal_label.y);
+                    assert!(ordinal_value.right() < ordinal_label.x);
+                    assert!(size_value.right() < size_label.x);
+                    assert_eq!(ordinal_label.y, ordinal_value.y);
+                    assert_eq!(size_label.y, size_value.y);
+                    assert!(ordinal_label.bottom() <= size_label.y);
+                    assert!(size_label.bottom() <= selected.y);
+                    assert!(selected.bottom() <= card.y + 154.0);
+                    for rect in [ordinal_label, ordinal_value, size_label, size_value, selected] {
+                        assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                        assert_eq!(
+                            scene.hit_test(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+                            None
+                        );
+                    }
+                    assert!(in_card(&scene, card, other_bytes, false).is_none());
+                    assert!(in_card(&scene, card, other_selection, true).is_none());
                     assert!(in_card(&scene, card, other, false).is_none());
                     assert!(in_card(&scene, card, UNKNOWN, true).is_none());
                     assert!(scene.cmds.iter().any(|cmd| matches!(
                         cmd,
                         DrawCmd::Text { rect, .. }
                             if card.intersect(*rect) == Some(*rect)
-                                && rect.y >= card.y + 94.0
-                                && rect.bottom() == card.y + 186.0
+                                && rect.y >= card.y + 154.0
+                                && rect.bottom() == card.y + 246.0
                     )));
                     let close = Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0);
                     assert_eq!(
@@ -15386,6 +15488,73 @@ mod tests {
                 state.undelete_activity = None;
             }
         }
+    }
+
+    #[test]
+    fn recovery_preview_identity_uses_current_capped_projection_not_report_totals() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        state.selected_undelete_ids.clear();
+        let report = state.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        let row = |i: usize| {
+            let mut entry = seed.clone();
+            entry.id = format!("candidate-{i}");
+            entry.category = if i % 2 == 0 { "image" } else { "document" }.into();
+            entry.size_bytes = 10_000 + i as u64;
+            entry
+        };
+        report.files = (0..=UNDELETE_VISIBLE_CAP).map(&row).collect();
+        let mut foreign = row(900);
+        foreign.source_drive = "X".into();
+        let mut unavailable = row(901);
+        unavailable.recoverability = Recoverability::Unrecoverable;
+        report.files.insert(0, foreign);
+        report.files.insert(0, unavailable);
+        report.files.insert(3, row(0)); // Duplicate ID must not shift visible ordinal.
+        report.recoverable_count = 9999;
+
+        let build = |state: &AppState| build_scene(state, 640.0, 460.0, None, None);
+        let check = |state: &AppState, ordinal: &str, bytes: &str| {
+            let scene = build(state);
+            let card = scene.recovery_preview_card.unwrap();
+            for value in [ordinal, bytes] {
+                assert!(scene.cmds.iter().any(|cmd| matches!(cmd,
+                    DrawCmd::Text { text, rect, rtl: false, .. }
+                        if text == value && card.intersect(*rect) == Some(*rect)
+                )));
+            }
+        };
+        let set_preview = |state: &mut AppState, i: usize| {
+            state.undelete_preview_id = Some(format!("candidate-{i}"));
+        };
+        set_preview(&mut state, UNDELETE_VISIBLE_CAP - 1);
+        check(&state, "250/250", "10249");
+        set_preview(&mut state, UNDELETE_VISIBLE_CAP);
+        assert!(build(&state).recovery_preview_card.is_none());
+        set_preview(&mut state, 900);
+        assert!(build(&state).recovery_preview_card.is_none());
+        set_preview(&mut state, 901);
+        assert!(build(&state).recovery_preview_card.is_none());
+
+        state.undelete_filter = UndeleteCategoryFilter::Documents;
+        set_preview(&mut state, 249);
+        check(&state, "125/125", "10249");
+        // Same report, ID, and row count; no cached bytes may leak into a new scene.
+        state
+            .undelete_report
+            .as_mut()
+            .unwrap()
+            .files
+            .iter_mut()
+            .find(|file| file.id == "candidate-249")
+            .unwrap()
+            .size_bytes = 77777;
+        check(&state, "125/125", "77777");
+        assert!(state.selected_undelete_ids.is_empty());
     }
 
     #[test]
