@@ -1,0 +1,91 @@
+name: QA Stage38 wide placeholder projection witness
+on:
+  push:
+    branches: [ 'qa/stage38-wide-placeholder-witness-20261226' ]
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      RUSTFLAGS: '--check-cfg=cfg(wide_placeholder_alloc_qa)'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage38 base and QA-only hook
+        run: |
+          if ((git rev-parse HEAD^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 5 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_wide_placeholder_qa.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_wide_placeholder_timing_qa.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_wide_placeholder_alloc_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage38-wide-placeholder-witness.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart.rs") -ne '2740b795d4855be48008af9173af1af671a8469b') { throw 'Unexpected pinned QA source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_wide_placeholder_qa.rs") -ne '8134174338df25be115466f4fe25fda9704b0863') { throw 'Unexpected pinned QA source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_wide_placeholder_timing_qa.rs") -ne 'e1635747d74653483b81e2287b93a0ac41308421') { throw 'Unexpected pinned QA source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_wide_placeholder_alloc_qa.rs") -ne '39b53b614eceb08be78a4f4768421e0ab8f3e08d') { throw 'Unexpected pinned QA source' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_wide_placeholder_qa.rs"]' -or $added -cnotcontains '+mod smart_wide_placeholder_qa;') { throw 'Unexpected non-test source change' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before measurement
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-index --all-targets
+      - name: Strict native all-target Clippy before measurement
+        run: cargo clippy --locked -p fadda-index --all-targets -- -D warnings
+      - name: Exact same-size sort tie identities and fallback
+        run: cargo test --locked -p fadda-index --release --lib exact_same_type_shell_sort_and_locator_fallback -- --nocapture --test-threads=1
+      - name: Default allocator balanced full-report benchmark
+        run: cargo test --locked -p fadda-index --release --lib pure_wide_shell_report_balanced_exact -- --ignored --nocapture --test-threads=1
+  allocation:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      RUSTFLAGS: '--check-cfg=cfg(wide_placeholder_alloc_qa) --cfg=wide_placeholder_alloc_qa'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage38 base and QA-only hook
+        run: |
+          if ((git rev-parse HEAD^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 5 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_wide_placeholder_qa.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_wide_placeholder_timing_qa.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_wide_placeholder_alloc_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage38-wide-placeholder-witness.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart.rs") -ne '2740b795d4855be48008af9173af1af671a8469b') { throw 'Unexpected pinned QA source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_wide_placeholder_qa.rs") -ne '8134174338df25be115466f4fe25fda9704b0863') { throw 'Unexpected pinned QA source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_wide_placeholder_timing_qa.rs") -ne 'e1635747d74653483b81e2287b93a0ac41308421') { throw 'Unexpected pinned QA source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_wide_placeholder_alloc_qa.rs") -ne '39b53b614eceb08be78a4f4768421e0ab8f3e08d') { throw 'Unexpected pinned QA source' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_wide_placeholder_qa.rs"]' -or $added -cnotcontains '+mod smart_wide_placeholder_qa;') { throw 'Unexpected non-test source change' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before measurement
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-index --all-targets
+      - name: Strict native all-target Clippy before measurement
+        run: cargo clippy --locked -p fadda-index --all-targets -- -D warnings
+      - name: Separate scoped allocator witness
+        run: cargo test --locked -p fadda-index --release --lib pure_wide_shell_nested_allocation_exact -- --nocapture --test-threads=1

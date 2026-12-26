@@ -1933,3 +1933,7 @@ mod root_report_compaction_product_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "smart_wide_placeholder_qa.rs"]
+mod smart_wide_placeholder_qa;
