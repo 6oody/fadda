@@ -478,6 +478,29 @@ struct RecoveryPreviewTarget {
     close: bool,
 }
 
+// A displayed profile position is not source identity or permission to copy.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RescueEvidenceKey {
+    selected_drive: String,
+    drive: String,
+    ordinal: usize,
+    id: String,
+    username: String,
+    folder_label: String,
+    source: OsString,
+    size_bytes: u64,
+    file_count: u64,
+    preview: Option<OsString>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct RescueEvidenceRow {
+    key: RescueEvidenceKey,
+    rect: Rect,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -496,6 +519,8 @@ pub struct Scene {
     smart_evidence_rows: Vec<SmartEvidenceRow>,
     #[cfg(any(windows, test))]
     tree_evidence_rows: Vec<TreeEvidenceRow>,
+    #[cfg(any(windows, test))]
+    rescue_evidence_rows: Vec<RescueEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -832,6 +857,80 @@ impl Scene {
         })
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn rescue_evidence_edge(&self, backward: bool) -> Option<&RescueEvidenceKey> {
+        let row = if backward {
+            self.rescue_evidence_rows.last()?
+        } else {
+            self.rescue_evidence_rows.first()?
+        };
+        Some(&row.key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_rescue_evidence(
+        &self,
+        current: &RescueEvidenceKey,
+        backward: bool,
+    ) -> Option<&RescueEvidenceKey> {
+        let index = self
+            .rescue_evidence_rows
+            .iter()
+            .position(|row| &row.key == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.rescue_evidence_rows.len() - 1)
+        };
+        Some(&self.rescue_evidence_rows[next].key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn rescue_evidence_rect(&self, key: &RescueEvidenceKey) -> Option<Rect> {
+        self.rescue_evidence_rows
+            .iter()
+            .find(|row| &row.key == key)
+            .map(|row| row.rect)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_rescue_evidence(&self, key: &RescueEvidenceKey) -> Option<f32> {
+        let row = self.rescue_evidence_rect(key)?;
+        let vp = self.content_viewport;
+        let delta = if row.y < vp.y + 8.0 {
+            row.y - (vp.y + 8.0)
+        } else if row.bottom() > vp.bottom() - 8.0 {
+            row.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn rescue_evidence_overlay(
+        &self,
+        key: &RescueEvidenceKey,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let row = self.rescue_evidence_rect(key)?;
+        if row.intersect(self.content_viewport) != Some(row) {
+            return None;
+        }
+        // Keep the full existing row and any recorded destination preview
+        // together in view; the reading perimeter contributes no hit target.
+        Some(DrawCmd::StrokeRoundedRect {
+            rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
+            radius: 6.0,
+            width: 2.0,
+            color: if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            },
+        })
+    }
+
     // Local keep-intent focus is meaningful only with its identifying
     // original numbered path in view. All other action geometry stays as before.
     fn keyboard_evidence_rect(&self, action: &UiAction) -> Option<Rect> {
@@ -1117,6 +1216,8 @@ struct Builder<'a> {
     smart_evidence_rows: Vec<SmartEvidenceRow>,
     #[cfg(any(windows, test))]
     tree_evidence_rows: Vec<TreeEvidenceRow>,
+    #[cfg(any(windows, test))]
+    rescue_evidence_rows: Vec<RescueEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -1142,6 +1243,8 @@ impl<'a> Builder<'a> {
             smart_evidence_rows: Vec::new(),
             #[cfg(any(windows, test))]
             tree_evidence_rows: Vec::new(),
+            #[cfg(any(windows, test))]
+            rescue_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
@@ -1525,6 +1628,8 @@ fn build_scene_at_scroll(
         smart_evidence_rows: b.smart_evidence_rows,
         #[cfg(any(windows, test))]
         tree_evidence_rows: b.tree_evidence_rows,
+        #[cfg(any(windows, test))]
+        rescue_evidence_rows: b.rescue_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
@@ -7368,6 +7473,15 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 })
                 .collect();
             let preview_count = previews.iter().filter(|target| target.is_some()).count();
+            #[cfg(any(windows, test))]
+            let evidence_current = state.tab == ActiveTab::Transfer
+                && state.transfer_subtab == TransferSubTab::DataRescue
+                && !state.transfer_busy
+                && state.drives.iter().any(|drive| {
+                    drive
+                        .letter
+                        .eq_ignore_ascii_case(&state.rescue_source_drive)
+                });
             let card = Rect::new(
                 x,
                 y,
@@ -7396,6 +7510,36 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 for (i, entry) in state.offline_profiles.iter().enumerate() {
                     if i > 0 {
                         b.hairline(card.x + 14.0, card.right() - 14.0, ry);
+                    }
+                    #[cfg(any(windows, test))]
+                    if evidence_current
+                        && entry
+                            .drive_letter
+                            .eq_ignore_ascii_case(&state.rescue_source_drive)
+                    {
+                        let height = row_h
+                            + if previews[i].is_some() {
+                                preview_h
+                            } else {
+                                0.0
+                            };
+                        b.rescue_evidence_rows.push(RescueEvidenceRow {
+                            key: RescueEvidenceKey {
+                                selected_drive: state.rescue_source_drive.clone(),
+                                drive: entry.drive_letter.clone(),
+                                ordinal: i,
+                                id: entry.id.clone(),
+                                username: entry.username.clone(),
+                                folder_label: entry.folder_label_ar.clone(),
+                                source: entry.source_path.as_os_str().to_os_string(),
+                                size_bytes: entry.size_bytes,
+                                file_count: entry.file_count,
+                                preview: previews[i]
+                                    .as_ref()
+                                    .map(|path| path.as_os_str().to_os_string()),
+                            },
+                            rect: Rect::new(card.x + 2.0, ry, card.w - 4.0, height),
+                        });
                     }
                     b.button(
                         Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0),
