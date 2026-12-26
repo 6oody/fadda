@@ -1,0 +1,82 @@
+name: Retire direct native Tree quarantine (isolated read-only QA)
+on:
+  push:
+    branches: [qa/stage44-tree-direct-retirement-20261226]
+permissions:
+  contents: read
+jobs:
+  native-tree-read-only:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify exact Stage44 and deny-only layout/host candidate
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '139ad8e240daa8bab49b813835f667e64f7c10e1' -or (git rev-parse HEAD^^).Trim() -cne '9f0f83e46906994ca605b4e58fd581d3c503d867' -or (git rev-parse HEAD^^^).Trim() -cne 'c0af4eb658d1fe9296fd9ed980ad7f2d8207b39d') { throw 'Unexpected exact Stage44 ancestry' }
+          $expected = @('windows-fadda/crates/fadda-ui/src/layout.rs','windows-fadda/crates/fadda-ui/src/win_d2d.rs')
+          $actual = @(git -C .. diff --name-only HEAD^^^ HEAD^^)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected retirement source scope' }
+          $early = @(git -C .. diff --name-only HEAD^^ HEAD^)
+          if ($LASTEXITCODE -ne 0 -or $early.Count -ne 1 -or $early[0] -cne 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') { throw 'Unexpected early refusal-only source scope' }
+          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage44-tree-direct-retirement.yml') { throw 'Unexpected workflow scope' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b2b7ddc3bb178848e565eae0d21b5882b6ff914f') { throw 'Unexpected read-only Tree layout' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '535ac4a44feac78a7e8fb1777e4d8f76b5bd128f') { throw 'Unexpected stale action refusal source' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'd058073f398ad0498e79c7c53be67db7e49af181') { throw 'State or Tree memory policy changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '359cfc581ff19642a32be9492191c079321b9f4b') { throw 'UI API changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne '62dd1803fb45cb213be2db33a85c81c5611c0672') { throw 'CLI/backend changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'bb87064bd9e513ec97edf1ee5a71d8c9f6f6214f') { throw 'Proof source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '6d72c6dd924500303ca64627328fe54cf92e9728') { throw 'Index source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core eligibility source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile changed' }
+          Write-Output 'TREE_RETIRE_BASE=c0af4eb658d1fe9296fd9ed980ad7f2d8207b39d; TREE_RETIRE_SOURCE=9f0f83e46906994ca605b4e58fd581d3c503d867; EARLY_REFUSAL_SOURCE=139ad8e240daa8bab49b813835f667e64f7c10e1; STAGE44_VERIFIED=52026206569; HISTORICAL_DIRECT_HIT_EXPECTATIONS_VERSIONED=true; DIRECT_TREE_ACTION_RETIRED_ONLY'
+      - name: Official pinned native Rust compiler and lint
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Strict exact formatting before native QA
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting drift before native QA' }
+      - name: Locked native UI all-target check and strict lint
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI strict lint failed' }
+      - name: Exact versioned Tree read-only geometry and inert native refusal
+        run: |
+          $tests = @(
+            'layout::tests::cleaner_tree_read_only_disclosure_keeps_existing_drill_hit',
+            'layout::tests::cleaner_tree_read_only_retires_direct_action_and_shows_scope',
+            'layout::tests::cleaner_tree_read_only_escapes_names_and_preserves_raw_drill_and_paths',
+            'layout::tests::cleaner_tree_read_only_scope_explains_indexed_sizes_without_claiming_usage',
+            'layout::tests::cleaner_pending_recovery_denies_four_current_controls_and_tree_stays_read_only',
+            'layout::tests::cleaner_read_only_smart_tree_keys_preserve_drill_and_retire_direct_tree_action',
+            'win_d2d::tests::native_tree_read_only_evidence_focus_preserves_drill_and_inert_old_action_area',
+            'win_d2d::tests::compact_nested_tree_read_only_scope_keeps_not_disk_usage_qualifier',
+            'win_d2d::tests::native_retired_tree_action_is_inert_even_for_current_eligible_rows',
+            'win_d2d::tests::native_pending_recovery_denies_stale_cleaner_mutations_before_dispatch',
+            'layout::tests::cleaner_recovery_warning_is_fixed_advice_with_exact_scene_authority_parity'
+          )
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $name"
+            $out = & cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture --test-threads=1 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch 'running 1 test' -or $result -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw "Exact native synthetic selector failed: $name" }
+          }
+          Write-Output 'TREE_RETIRE_NAMED_CASES=11; DIRECT_TREE_ACTION_INTENTIONALLY_RETIRED; HISTORICAL_EXPECTATIONS_VERSIONED; SAFE_SMART_OTHER_ACTIONS_UNCHANGED; NO_NEW_WORKER_ACTION; NO_ACTUAL_WORKER_OR_BACKEND; NO_DEVICE; FULL_LEGACY_SUITE_NOT_RUN; NO_RELEASE'
