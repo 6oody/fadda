@@ -305,3 +305,28 @@ fn restricted_path_only_preserves_original_earlier_unrelated_winners() {
         (VerdictTier::ProtectedOrUnknown, None)
     );
 }
+
+// Versioned current counterpart of the old pure same-rule evidence regression;
+// prior exact source and outcomes remain on Stage38. The Chrome proof ID is
+// now withdrawn, not substituted. No token or actual Guard is constructed.
+#[test]
+fn versioned_legacy_same_rule_reverification_refuses_retired_competitor() {
+    let original =
+        RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\d3dscache").unwrap();
+    let changed_path = r"g:\users\alice\appdata\local\google\chrome\user data\default\cache";
+    let changed = RebuildProof::match_rule_norm_with_retired(changed_path).unwrap();
+    let aged =
+        RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\crashdumps").unwrap();
+
+    assert_ne!(original.id, changed.id);
+    assert_eq!(changed.id, "chrome_cache");
+    assert!(RebuildProof::match_rule_norm(changed_path).is_none());
+    assert!(rule_requires_review(changed));
+    assert!(aged.min_age_days > 0);
+
+    let evidence = RebuildEvidence::Rule(original);
+    assert!(evidence.matches_current(Some(original), || panic!("must not consult a tag")));
+    assert!(!evidence.matches_current(Some(changed), || panic!("must not substitute a tag")));
+    assert!(!evidence.matches_current(None, || panic!("must not fall back to a tag")));
+    assert!(!RebuildEvidence::Rule(aged).matches_current(Some(aged), || None));
+}
