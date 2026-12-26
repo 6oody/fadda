@@ -1598,6 +1598,20 @@ fn compact_accepted_tree_rows(rows: &mut Vec<TreeNodeSummary>) {
     *rows = packed;
 }
 
+/// Release only substantial backing of already-retired, empty analyzed rows.
+/// Live rows and all existing retirement decisions remain untouched.
+fn release_retired_analyzed_backing(rows: &mut Vec<AnalyzedItem>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    if rows.is_empty()
+        && rows
+            .capacity()
+            .saturating_mul(std::mem::size_of::<AnalyzedItem>())
+            >= MIN_UNUSED_BYTES
+    {
+        drop(std::mem::take(rows));
+    }
+}
+
 impl AppState {
     pub fn new(
         storage_root_display: String,
@@ -2724,6 +2738,7 @@ impl AppState {
             self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
+            release_retired_analyzed_backing(&mut self.analyzed_items);
             self.clear_undelete_results();
             self.undelete_status = None;
             self.protection_notice = None;
@@ -2750,6 +2765,7 @@ impl AppState {
             self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
+            release_retired_analyzed_backing(&mut self.analyzed_items);
             self.cleaner_drive = sys_letter.clone();
         }
         if reset_undelete {
@@ -7933,5 +7949,118 @@ mod tests {
         }
         assert_eq!(passed, 5);
         println!("TREE_RETAINED_PRODUCT_GATE cases={passed}/5 exact_filter_order_coverage=true moved_owners=true stale_ignored=true no_worker=true");
+    }
+
+    #[test]
+    fn local_drive_reset_releases_only_large_empty_analyzed_backing() {
+        let unit = std::mem::size_of::<AnalyzedItem>();
+        let floor = 1_048_576usize;
+        let large = floor.div_ceil(unit) + 1;
+        let owners = |rows: &[AnalyzedItem]| {
+            rows.iter()
+                .map(|row| {
+                    (
+                        row.path.as_os_str().as_encoded_bytes().as_ptr() as usize,
+                        row.reason_ar.as_ptr() as usize,
+                        row.rule_id.as_ref().unwrap().as_ptr() as usize,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut passed = 0;
+        for (cap, route, is_initial, retire, release) in [
+            (large, 0usize, false, true, true),
+            (large, 1, false, true, true),
+            (large, 2, true, true, true),
+            (32, 0, false, true, false),
+            (large, 2, false, false, false),
+        ] {
+            let mut state = AppState::new("fabricated".into(), false, false, false);
+            state.cleaner_drive = "G".into();
+            state.undelete_source_drive = "C".into();
+            state.appmove_target_drive = "D".into();
+            state.analyzed_items = Vec::with_capacity(cap);
+            for i in 0..2 {
+                state.analyzed_items.push(AnalyzedItem {
+                    path: PathBuf::from(format!("fabricated-row-{i}")),
+                    size_bytes: 1_048_576,
+                    file_count: 1,
+                    tier: VerdictTier::Review,
+                    rule_id: Some("fixture_rule".into()),
+                    owner_app: None,
+                    reason_ar: "مراجعة تجريبية".into(),
+                    reason_en: "synthetic".into(),
+                    ai: None,
+                    netref: fadda_core::NetRefVerdict::default(),
+                    selected: false,
+                });
+            }
+            state.summary = Some(UiSummary::from_items(
+                &state.analyzed_items,
+                0,
+                false,
+                None,
+                None,
+                None,
+            ));
+            state.tree_stack.push((10, "fabricated-parent".into()));
+            state.tree_loading = true;
+            state.tree_tracked_count = Some(1);
+            let selected_path = PathBuf::from("fabricated-selection");
+            state.selected_safe_paths.insert(selected_path);
+            state.completed_clean_scan = Some(7);
+            state.selected_smart_ids.insert("inert-selection".into());
+            let before_owners = owners(&state.analyzed_items);
+            let rows = format!("{:?}", state.analyzed_items);
+            let summary = format!("{:?}", state.summary);
+            let before_cap = state.analyzed_items.capacity();
+            let before_ptr = state.analyzed_items.as_ptr();
+            let request = state.tree_request_id;
+            let smart = state.selected_smart_ids.clone();
+            let drives = match route {
+                0 => Vec::new(),
+                1 => vec![archive_test_drive("C"), archive_test_drive("D")],
+                _ => vec![
+                    archive_test_drive("C"),
+                    archive_test_drive("G"),
+                    archive_test_drive("D"),
+                ],
+            };
+            state.apply_drives(drives, is_initial);
+            assert_eq!(state.selected_smart_ids, smart);
+            if retire {
+                assert!(state.analyzed_items.is_empty());
+                assert!(state.summary.is_none());
+                assert!(state.tree_stack.is_empty() && state.tree_nodes.is_empty());
+                assert!(state.selected_safe_paths.is_empty());
+                assert_eq!(state.completed_clean_scan, None);
+                assert_eq!(state.tree_request_id, request.wrapping_add(1));
+                assert!(!state.tree_loading);
+                assert_eq!(state.tree_tracked_count, None);
+                if release {
+                    assert!(before_cap * unit >= floor);
+                    assert_eq!(state.analyzed_items.capacity(), 0);
+                } else {
+                    assert!(before_cap * unit < floor);
+                    assert_eq!(state.analyzed_items.capacity(), before_cap);
+                    assert_eq!(state.analyzed_items.as_ptr(), before_ptr);
+                }
+            } else {
+                assert_eq!(state.analyzed_items.len(), 2);
+                assert_eq!(state.analyzed_items.capacity(), before_cap);
+                assert_eq!(state.analyzed_items.as_ptr(), before_ptr);
+                assert_eq!(format!("{:?}", state.analyzed_items), rows);
+                assert_eq!(format!("{:?}", state.summary), summary);
+                assert_eq!(owners(&state.analyzed_items), before_owners);
+                assert_eq!(state.tree_request_id, request);
+                assert!(state.tree_loading);
+                assert_eq!(state.tree_tracked_count, Some(1));
+                assert_eq!(state.completed_clean_scan, Some(7));
+                assert_eq!(state.selected_safe_paths.len(), 1);
+            }
+            passed += 1;
+        }
+        assert_eq!(passed, 5);
+        println!("ANALYZED_LOCAL_RESET_GATE cases={passed}/5 exact_retirement=true nonretired_owners=true small_unchanged=true no_worker=true");
     }
 }

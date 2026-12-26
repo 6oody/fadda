@@ -5079,7 +5079,7 @@ fn build_cleaner_tree_panel(
     };
     let text_w = (bar.right() - 14.0 - text_x).max(120.0);
     b.text(
-        "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص",
+        "للعرض فقط • الحجم المفهرس، مش استخدام القرص",
         scope,
         12.0,
         TextWeight::SemiBold,
@@ -5294,20 +5294,8 @@ fn build_cleaner_tree_panel(
             }
         }
 
-        // Left: Quarantine button for non-system items + size & %
-        let q_btn = Rect::new(row_rect.x + 12.0, ry + 12.0, 74.0, 30.0);
-        if fadda_core::tree_path_offers_manual_quarantine(&node.full_path) {
-            b.button(
-                q_btn,
-                "نقل للحجر",
-                p.ghost_bg,
-                p.ghost_hover,
-                p.danger_fg,
-                Some(p.border),
-                !state.cleaner_busy && !state.pending_recovery_request(),
-                UiAction::QuarantineTreePath(node.full_path.clone()),
-            );
-        }
+        // Tree is read-only until an explicit reviewed row confirmation exists.
+        // The former direct-action slot stays inert; row geometry is unchanged.
 
         b.text(
             format_bytes_human(node.size_bytes),
@@ -16325,7 +16313,7 @@ mod tests {
     }
 
     #[test]
-    fn cleaner_tree_disclosure_cue_matches_existing_drill_hit() {
+    fn cleaner_tree_read_only_disclosure_keeps_existing_drill_hit() {
         use fadda_core::TreeNodeSummary;
 
         let mut state = AppState::new("synthetic".into(), false, false, false);
@@ -16398,14 +16386,13 @@ mod tests {
                                 }));
                             }
                         }
-                        let quarantine = UiAction::QuarantineTreePath(node.full_path.clone());
-                        assert_eq!(
-                            b.hits
-                                .iter()
-                                .find(|hit| hit.action == quarantine)
-                                .map(|hit| hit.rect),
-                            Some(Rect::new(14.0, row_y + 12.0, 74.0, 30.0))
-                        );
+                        let retired = UiAction::QuarantineTreePath(node.full_path.clone());
+                        assert!(!b.hits.iter().any(|hit| hit.action == retired));
+                        let former_slot = Rect::new(14.0, row_y + 12.0, 74.0, 30.0);
+                        assert!(b
+                            .hits
+                            .iter()
+                            .all(|hit| hit.rect.intersect(former_slot).is_none()));
                     }
 
                     // Only the valid folder has the existing drill region.
@@ -16436,8 +16423,10 @@ mod tests {
         }
     }
 
+    // Current read-only Tree behavior intentionally supersedes direct-action
+    // hit expectations on the historical verified Stage44 c0af4eb6.
     #[test]
-    fn cleaner_tree_manual_quarantine_uses_neutral_copy() {
+    fn cleaner_tree_read_only_retires_direct_action_and_shows_scope() {
         let mut state = AppState::new("synthetic".into(), false, false, false);
         let path = PathBuf::from("fixture-row");
         state.tree_nodes.push(fadda_core::TreeNodeSummary {
@@ -16455,11 +16444,15 @@ mod tests {
         let action = UiAction::QuarantineTreePath(path);
         let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
         build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
-        let target = b.hits.iter().find(|hit| hit.action == action).unwrap();
+        assert!(!b.hits.iter().any(|hit| hit.action == action));
         assert!(b.cmds.iter().any(|cmd| matches!(
             cmd,
-            DrawCmd::Text { text, rect, .. }
-                if text == "نقل للحجر" && rect.intersect(target.rect) == Some(*rect)
+            DrawCmd::Text { text, .. }
+                if text == "للعرض فقط • الحجم المفهرس، مش استخدام القرص"
+        )));
+        assert!(!b.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, .. } if text == "نقل للحجر"
         )));
         assert!(!b
             .cmds
@@ -16521,7 +16514,7 @@ mod tests {
     }
 
     #[test]
-    fn cleaner_tree_escapes_recorded_names_without_changing_raw_hits() {
+    fn cleaner_tree_read_only_escapes_names_and_preserves_raw_drill_and_paths() {
         use fadda_core::TreeNodeSummary;
 
         let mut state = AppState::new("synthetic".into(), false, false, false);
@@ -16545,6 +16538,11 @@ mod tests {
             })
             .collect();
         state.tree_tracked_count = Some(2);
+        let original_paths: Vec<_> = state
+            .tree_nodes
+            .iter()
+            .map(|node| node.full_path.clone())
+            .collect();
         let drill = UiAction::DrillTreeNode(10, dir.into());
         let back = UiAction::TreeGoUp;
         const RAW_MARKS: [char; 4] = ['\u{061c}', '\u{200e}', '\u{200f}', '\u{202e}'];
@@ -16606,19 +16604,14 @@ mod tests {
                     Some(Rect::new(12.0, detail_y + 2.0, 110.0, 34.0))
                 );
                 for (index, node) in state.tree_nodes.iter().enumerate() {
-                    let raw_action = UiAction::QuarantineTreePath(node.full_path.clone());
-                    assert_eq!(
-                        b.hits
-                            .iter()
-                            .find(|hit| hit.action == raw_action)
-                            .map(|hit| hit.rect),
-                        Some(Rect::new(
-                            14.0,
-                            first_y + index as f32 * 54.0 + 12.0,
-                            74.0,
-                            30.0
-                        ))
-                    );
+                    let retired = UiAction::QuarantineTreePath(node.full_path.clone());
+                    assert!(!b.hits.iter().any(|hit| hit.action == retired));
+                    let former_slot =
+                        Rect::new(14.0, first_y + index as f32 * 54.0 + 12.0, 74.0, 30.0);
+                    assert!(b
+                        .hits
+                        .iter()
+                        .all(|hit| hit.rect.intersect(former_slot).is_none()));
                 }
                 assert!(b.cmds.iter().all(|cmd| !matches!(
                     cmd,
@@ -16649,6 +16642,14 @@ mod tests {
                 assert_eq!(state.tree_stack[1].1, deep);
                 assert_eq!(state.tree_nodes[0].name, dir);
                 assert_eq!(state.tree_nodes[1].name, file);
+                assert_eq!(
+                    state
+                        .tree_nodes
+                        .iter()
+                        .map(|node| node.full_path.clone())
+                        .collect::<Vec<_>>(),
+                    original_paths
+                );
             }
         }
     }
@@ -16762,7 +16763,7 @@ mod tests {
     }
 
     #[test]
-    fn cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage() {
+    fn cleaner_tree_read_only_scope_explains_indexed_sizes_without_claiming_usage() {
         use fadda_core::DriveInventoryReport;
 
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
@@ -16805,7 +16806,7 @@ mod tests {
                         rtl: true,
                         wrap: true,
                         ..
-                    } if text == "الحجم الظاهر للملفات المفهرسة، مش استخدام القرص" => {
+                    } if text == "للعرض فقط • الحجم المفهرس، مش استخدام القرص" => {
                         Some(*rect)
                     }
                     _ => None,
@@ -17688,7 +17689,7 @@ mod tests {
     }
 
     #[test]
-    fn cleaner_pending_recovery_denies_only_five_fresh_mutation_controls() {
+    fn cleaner_pending_recovery_denies_four_current_controls_and_tree_stays_read_only() {
         use crate::state::CleanupSelection;
         use fadda_core::{DriveInventoryReport, FileCandidateCoverage, TreeNodeSummary};
 
@@ -17753,7 +17754,13 @@ mod tests {
                     let pending = state.pending_clean.clone();
                     let mut idle = Builder::new(Palette::for_theme(theme), None, None);
                     let idle_height = build_cleaner_tab(&mut idle, &state, 0.0, 0.0, width);
-                    for target in [&action, &UiAction::RunUndo, &UiAction::RunAnalyze] {
+                    let tree_retired = matches!(&action, UiAction::QuarantineTreePath(_));
+                    assert_eq!(
+                        idle.hits.iter().any(|hit| hit.action == action),
+                        !tree_retired,
+                        "idle fixture differs for {action:?}"
+                    );
+                    for target in [&UiAction::RunUndo, &UiAction::RunAnalyze] {
                         assert!(
                             idle.hits.iter().any(|hit| &hit.action == target),
                             "idle fixture missing {target:?}"
@@ -18813,7 +18820,7 @@ mod tests {
     }
 
     #[test]
-    fn cleaner_read_only_smart_tree_subtab_keys_do_not_expand_action_authority() {
+    fn cleaner_read_only_smart_tree_keys_preserve_drill_and_retire_direct_tree_action() {
         for sub in CleanerSubTab::ALL {
             assert!(scoped_keyboard_action(&UiAction::SetCleanerSubTab(sub)));
         }
@@ -18862,14 +18869,14 @@ mod tests {
             mtime_secs: 0,
         }];
         let tree = build_scene(&state, 820.0, 2000.0, None, None);
-        for action in [
-            UiAction::DrillTreeNode(7, "cached".into()),
-            UiAction::QuarantineTreePath(path),
-        ] {
-            assert!(tree.hits.iter().any(|hit| hit.action == action));
-            assert!(tree.keyboard_target(&action).is_none());
-            assert_eq!(tree.keyboard_activation(&action, false), None);
-        }
+        let drill = UiAction::DrillTreeNode(7, "cached".into());
+        assert!(tree.hits.iter().any(|hit| hit.action == drill));
+        assert!(tree.keyboard_target(&drill).is_none());
+        assert_eq!(tree.keyboard_activation(&drill, false), None);
+        let retired = UiAction::QuarantineTreePath(path);
+        assert!(!tree.hits.iter().any(|hit| hit.action == retired));
+        assert!(tree.keyboard_target(&retired).is_none());
+        assert_eq!(tree.keyboard_activation(&retired, false), None);
         assert!(tree.keyboard_target(&UiAction::TreeGoUp).is_some());
 
         // Deliberate cleanup preview continues to have its own restricted
