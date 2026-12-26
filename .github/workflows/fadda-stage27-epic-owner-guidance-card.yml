@@ -1,0 +1,81 @@
+name: Stage27 bounded Epic owner documentation card native regressions (isolated)
+on:
+  push:
+    branches: [dot/fadda-stage27-epic-owner-guidance-card-20261226]
+permissions:
+  contents: read
+jobs:
+  guidance:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact Stage27 parent and source scope
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7') { throw 'Unexpected exact parent' }
+          $expected = @('.github/workflows/fadda-stage27-epic-owner-guidance-card.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
+          $actual = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b6a07c0d9a7a9947a1a21828c620d9884e057ed0') { throw 'Unexpected layout baseline' }
+          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'ec32051107c15f9ca1ada8d11b84c576583ef5d1') { throw 'Unexpected native baseline' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf') { throw 'Retired proof changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'aadc30a3fb783c93366cb59419ef6553f3d75759') { throw 'State changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types changed' }
+          $num = (git diff --numstat HEAD^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
+          if ($LASTEXITCODE -ne 0 -or $num.Length -lt 3 -or [int]$num[1] -ne 0) { throw 'Expected append-only native tests' }
+          function TreeRows([string]$s) {
+            $panel = $s.IndexOf('fn build_cleaner_tree_panel(')
+            $a = $s.IndexOf('    let row_h = 54.0;', $panel)
+            $z = $s.IndexOf('fn build_appmove_tab(', $a)
+            if ($panel -lt 0 -or $a -lt 0 -or $z -lt 0) { throw 'Missing exact Tree row anchors' }
+            return $s.Substring($a, $z - $a)
+          }
+          $before = ((git show 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs') -join [char]10)
+          $after = ((git show 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs') -join [char]10)
+          if ((TreeRows $before) -cne (TreeRows $after)) { throw 'Existing Tree row drawing/action source changed' }
+      - name: Select pinned hosted Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact fresh and existing pure native scene regressions
+        run: |
+          $tests = @(
+            'layout::tests::epic_guidance_fresh_lexical_metadata_holdout',
+            'layout::tests::epic_guidance_fresh_projection_scope_and_display_cap',
+            'layout::tests::epic_guidance_fresh_paired_tree_panel_geometry_and_actions',
+            'win_d2d::tests::epic_guidance_actual_card_native_text_fit_and_read_only_scene',
+            'win_d2d::tests::epic_guidance_actual_card_stale_projection_scroll_focus_no_worker_messages',
+            'layout::tests::cleaner_tree_disclosure_cue_matches_existing_drill_hit',
+            'layout::tests::cleaner_tree_discloses_display_cap_without_faking_unavailable_counts',
+            'layout::tests::cleaner_tree_explains_indexed_sizes_without_claiming_disk_usage',
+            'win_d2d::tests::native_tree_evidence_reading_focus_is_noncommand_and_preserves_hits',
+            'win_d2d::tests::native_tree_evidence_nested_revision_and_scope_reject_stale_rows'
+          )
+          foreach ($name in $tests) {
+            $out = & cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output "$_" }
+            if ($code -ne 0 -or -not ($out -match 'test result: ok\. 1 passed; 0 failed; 0 ignored')) { throw "HOLD guidance exact test $name" }
+          }
+      - name: Format and native consumer compilation only
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
+          cargo check --locked -p fadda-ui -p fadda --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+      - name: Strict native UI test Clippy
+        run: |
+          cargo clippy --locked -p fadda-ui --lib --tests --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'UI test Clippy failed' }
