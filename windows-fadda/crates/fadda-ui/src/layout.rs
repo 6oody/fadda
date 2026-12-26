@@ -8582,35 +8582,48 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     y += 166.0;
 
     // Card 2b: Quarantine retention duration selector (persisted in settings.json outside C:)
-    let cq = Rect::new(x, y, w, 74.0);
+    // On compact panes show the existing expiry explanation before its controls.
+    let compact_retention = w < 600.0;
+    let cq = Rect::new(x, y, w, if compact_retention { 126.0 } else { 74.0 });
     b.card(cq);
+    let title_rect = if compact_retention {
+        Rect::new(cq.x + 18.0, cq.y + 6.0, cq.w - 36.0, 34.0)
+    } else {
+        Rect::new(cq.x + 280.0, cq.y + 12.0, (cq.w - 300.0).max(120.0), 24.0)
+    };
+    let note_rect = if compact_retention {
+        Rect::new(cq.x + 18.0, cq.y + 42.0, cq.w - 36.0, 28.0)
+    } else {
+        Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0)
+    };
     b.text(
         "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي",
-        Rect::new(cq.x + 280.0, cq.y + 12.0, (cq.w - 300.0).max(120.0), 24.0),
+        title_rect,
         13.5,
         TextWeight::SemiBold,
         p.ink,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        compact_retention,
     );
     b.text(
         "يُحفظ تلقائياً في settings.json على القرص غير C:",
-        Rect::new(cq.x + 280.0, cq.y + 38.0, (cq.w - 300.0).max(120.0), 20.0),
+        note_rect,
         11.5,
         TextWeight::Regular,
         p.muted,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        compact_retention,
     );
+    let button_y = cq.y + if compact_retention { 78.0 } else { 21.0 };
     let mut qx = cq.x + 18.0;
     for days in [7u32, 14, 30, 60] {
         let active = state.quarantine_days == days;
         b.button(
-            Rect::new(qx, cq.y + 21.0, 58.0, 32.0),
+            Rect::new(qx, button_y, 58.0, 32.0),
             &format!("{days} يوم"),
             if active { p.accent } else { p.ghost_bg },
             if active {
@@ -8625,7 +8638,7 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         );
         qx += 64.0;
     }
-    y += 88.0;
+    y += cq.h + 14.0;
 
     // Card 3: System & Storage info
     let c3 = Rect::new(x, y, w, 212.0);
@@ -9013,6 +9026,101 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn settings_retention_compact_warning_keeps_exact_day_actions_and_style() {
+        const TITLE: &str = "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي";
+        const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
+        for width in [352.0, 599.0, 600.0, 740.0] {
+            let compact = width < 600.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for selected in [7u32, 14, 30, 60] {
+                    let mut state = AppState::new("synthetic".into(), false, false, false);
+                    state.theme = theme;
+                    state.quarantine_days = selected;
+                    let palette = Palette::for_theme(theme);
+                    let mut b = Builder::new(palette, None, None);
+                    build_settings_tab(&mut b, &state, 0.0, 0.0, width);
+                    let text_rect = |value: &str, expected_wrap: bool| {
+                        b.cmds.iter().find_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                rtl: true,
+                                wrap,
+                                ..
+                            } if text == value && *wrap == expected_wrap => Some(*rect),
+                            _ => None,
+                        })
+                    };
+                    let title = text_rect(TITLE, compact).expect("expiry warning");
+                    let note = text_rect(NOTE, compact).expect("persistence note");
+                    let top = title.y - if compact { 6.0 } else { 12.0 };
+                    let card = Rect::new(0.0, top, width, if compact { 126.0 } else { 74.0 });
+                    let expected_title = if compact {
+                        Rect::new(18.0, top + 6.0, width - 36.0, 34.0)
+                    } else {
+                        Rect::new(280.0, top + 12.0, width - 300.0, 24.0)
+                    };
+                    let expected_note = if compact {
+                        Rect::new(18.0, top + 42.0, width - 36.0, 28.0)
+                    } else {
+                        Rect::new(280.0, top + 38.0, width - 300.0, 20.0)
+                    };
+                    assert_eq!(title, expected_title);
+                    assert_eq!(note, expected_note);
+                    assert_eq!(card.intersect(title), Some(title));
+                    assert_eq!(card.intersect(note), Some(note));
+                    assert!(title.intersect(note).is_none());
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == card && *radius == 12.0
+                    )));
+
+                    let actions: Vec<_> = b
+                        .hits
+                        .iter()
+                        .filter_map(|hit| match hit.action {
+                            UiAction::SetQuarantineDays(days) => Some((days, hit.rect)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(actions.len(), 4);
+                    for (idx, days) in [7u32, 14, 30, 60].into_iter().enumerate() {
+                        let rect = Rect::new(
+                            18.0 + idx as f32 * 64.0,
+                            top + if compact { 78.0 } else { 21.0 },
+                            58.0,
+                            32.0,
+                        );
+                        assert_eq!(actions[idx], (days, rect));
+                        assert_eq!(card.intersect(rect), Some(rect));
+                        assert!(rect.intersect(title).is_none());
+                        assert!(rect.intersect(note).is_none());
+                        let label = format!("{days} يوم");
+                        assert_eq!(
+                            text_rect(&label, false),
+                            Some(Rect::new(rect.x + 8.0, rect.y, 42.0, rect.h))
+                        );
+                        let fill = if days == selected {
+                            palette.accent
+                        } else {
+                            palette.ghost_bg
+                        };
+                        assert!(b.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::FillRoundedRect { rect: actual, color, .. }
+                                if *actual == rect && *color == fill
+                        )));
+                        assert!(!b
+                            .keyboard_targets
+                            .iter()
+                            .any(|hit| hit.action == UiAction::SetQuarantineDays(days)));
+                    }
+                    assert_eq!(state.quarantine_days, selected);
+                }
+            }
+        }
     }
 
     #[test]
