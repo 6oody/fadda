@@ -8309,14 +8309,15 @@ mod tests {
         host.height_dip = 460.0;
         let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
         let scene = host.cleaner_keyboard_scene();
-        assert_eq!(
-            scene
-                .keyboard_targets
-                .iter()
-                .filter(|hit| matches!(hit.action, UiAction::ReviewListedArchive { .. }))
-                .count(),
-            128
-        );
+        for ordinal in 0..128 {
+            assert!(scene
+                .keyboard_target(&UiAction::ReviewListedArchive {
+                    generation,
+                    ordinal,
+                    open: true,
+                })
+                .is_some());
+        }
         host.focus_cleaner_target(&scene, &open);
         let (x, y) = stale_pointer_fixture_hit(&mut host, &open);
         host.pressed = Some(open.clone());
