@@ -115,11 +115,87 @@ impl UiSummary {
         let gb = (self.safe_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
         let secs = (self.elapsed_ms as f64) / 1000.0;
         if gb >= 0.1 {
-            format!("تقدر ترجّع {gb:.2} جيجا بأمان (في {secs:.2} ثانية)")
+            format!(
+                "الحجم المنطقي المسجّل للعناصر المصنّفة آمنة: {gb:.2} جيجا • التحليل: {secs:.2} ثانية"
+            )
         } else {
             let mb = (self.safe_bytes as f64) / (1024.0 * 1024.0);
-            format!("تقدر ترجّع {mb:.1} ميجا بأمان (في {secs:.2} ثانية)")
+            format!(
+                "الحجم المنطقي المسجّل للعناصر المصنّفة آمنة: {mb:.1} ميجا • التحليل: {secs:.2} ثانية"
+            )
         }
+    }
+}
+
+#[cfg(test)]
+mod ui_summary_headline_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn item(tier: VerdictTier, size_bytes: u64, selected: bool) -> AnalyzedItem {
+        AnalyzedItem {
+            path: PathBuf::from("synthetic"),
+            size_bytes,
+            file_count: 1,
+            tier,
+            rule_id: None,
+            owner_app: None,
+            reason_ar: "اختبار".into(),
+            reason_en: "synthetic".into(),
+            ai: None,
+            netref: Default::default(),
+            selected,
+        }
+    }
+
+    #[test]
+    fn legacy_headline_reports_recorded_logical_candidate_size_without_reclaim_claim() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let check = |summary: &UiSummary, expected: &str| {
+            let text = summary.headline_ar();
+            assert_eq!(
+                text,
+                format!("الحجم المنطقي المسجّل للعناصر المصنّفة آمنة: {expected} • التحليل: 1.25 ثانية")
+            );
+            for claim in ["تقدر ترجّع", "بأمان", "مساحة مستردّة", "مساحة مضمونة"] {
+                assert!(!text.contains(claim));
+            }
+        };
+        let empty = UiSummary::from_items(&[], 1250, false, None, None, None);
+        assert_eq!((empty.safe_count, empty.safe_bytes), (0, 0));
+        check(&empty, "0.0 ميجا");
+        let zero_item = [item(VerdictTier::Safe, 0, true)];
+        let known_zero = UiSummary::from_items(&zero_item, 1250, false, None, None, None);
+        assert_eq!((known_zero.safe_count, known_zero.safe_bytes), (1, 0));
+        assert!(zero_item[0].selected);
+        check(&known_zero, "0.0 ميجا");
+
+        // Preserve the existing units, threshold and rounding. The other
+        // tiers remain excluded from the SAFE logical-size sum.
+        for (bytes, expected) in [
+            (1_572_864, "1.5 ميجا"),
+            (107_374_182, "102.4 ميجا"),
+            (107_374_183, "0.10 جيجا"),
+            (GIB, "1.00 جيجا"),
+        ] {
+            let items = [
+                item(VerdictTier::Safe, bytes, true),
+                item(VerdictTier::Review, 2 * GIB, false),
+                item(VerdictTier::FoundByAi, 3 * GIB, false),
+                item(VerdictTier::ProtectedOrUnknown, 4 * GIB, false),
+            ];
+            let summary = UiSummary::from_items(&items, 1250, true, None, None, None);
+            assert_eq!((summary.safe_count, summary.safe_bytes), (1, bytes));
+            assert_eq!((summary.review_count, summary.review_bytes), (1, 2 * GIB));
+            assert_eq!((summary.ai_count, summary.ai_bytes), (1, 3 * GIB));
+            assert_eq!(summary.elapsed_ms, 1250);
+            assert!(summary.warm_path);
+            assert!(items[0].selected && items[1..].iter().all(|item| !item.selected));
+            check(&summary, expected);
+        }
+        println!(
+            "LEGACY_HEADLINE_LOGICAL empty_and_known_zero=true four_size_boundaries=true numeric_elapsed_unchanged=true tiers_selection_unchanged=true no_reclaim_claim=true no_worker=true"
+        );
     }
 }
 
