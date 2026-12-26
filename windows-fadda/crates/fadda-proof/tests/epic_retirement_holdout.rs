@@ -557,15 +557,8 @@ fn observe(case: Case, signal: Signal) -> ResultSignature {
     } else {
         matched
     };
-    let (tier, returned_rule) = RebuildProof::classify_path_rules_fast(
-        case.norm,
-        supplied,
-        false,
-        0,
-        0,
-        ai.as_ref(),
-        &nr,
-    );
+    let (tier, returned_rule) =
+        RebuildProof::classify_path_rules_fast(case.norm, supplied, false, 0, 0, ai.as_ref(), &nr);
     ResultSignature {
         public_match: matched.map(|r| r.id),
         tier,

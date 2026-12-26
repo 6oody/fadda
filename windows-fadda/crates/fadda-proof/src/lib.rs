@@ -29,11 +29,11 @@ mod component_crx_review_regression;
 #[cfg(test)]
 mod electron_cacheddata_review_regression;
 #[cfg(test)]
+mod epic_retired_proof_regression;
+#[cfg(test)]
 mod gpucache_review_regression;
 #[cfg(test)]
 mod rdp_bitmap_review_regression;
-#[cfg(test)]
-mod epic_retired_proof_regression;
 
 const CACHE_DIR_TAG_MAX_BYTES: usize = 4096;
 const CACHE_DIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";

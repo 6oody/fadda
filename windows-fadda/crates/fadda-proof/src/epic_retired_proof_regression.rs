@@ -53,10 +53,8 @@ fn epic_retired_evidence_refuses_stale_id_and_no_fallback() {
 fn epic_retired_first_match_preserves_prior_and_refuses_wrong_prematch() {
     let retired =
         r"m:\users\qa-inert\appdata\local\epicgameslauncher\saved\webcache_9998\qa-child\cache";
-    let earlier =
-        r"n:\users\qa-inert\appdata\local\qa-browser\gpucache\epicgameslauncher\saved\webcache\cache";
-    let later =
-        r"p:\users\qa-inert\appdata\local\epicgameslauncher\saved\webcache_4147\qa\saved\logs\cache";
+    let earlier = r"n:\users\qa-inert\appdata\local\qa-browser\gpucache\epicgameslauncher\saved\webcache\cache";
+    let later = r"p:\users\qa-inert\appdata\local\epicgameslauncher\saved\webcache_4147\qa\saved\logs\cache";
     let unrelated =
         RebuildProof::match_rule_norm(r"m:\users\qa-inert\appdata\local\d3dscache").unwrap();
     let known_cache = NetRefVerdict {
@@ -89,7 +87,10 @@ fn epic_retired_first_match_preserves_prior_and_refuses_wrong_prematch() {
     }
     let matched = RebuildProof::match_rule_norm(earlier).unwrap();
     assert_eq!(matched.id, "chromium_gpucache");
-    assert!(!RebuildProof::retired_epic_candidate(earlier, Some(matched)));
+    assert!(!RebuildProof::retired_epic_candidate(
+        earlier,
+        Some(matched)
+    ));
     let (tier, rule) = RebuildProof::classify_path_rules_fast(
         earlier,
         Some(matched),
