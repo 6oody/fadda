@@ -3532,6 +3532,15 @@ impl AppState {
         self.undelete_activity.is_some()
     }
 
+    // Current accepted native request only, not a source lease or a held
+    // report lock. Other Undelete activities are intentionally excluded.
+    pub(crate) fn pending_recovery_request(&self) -> bool {
+        matches!(
+            self.undelete_activity.as_ref(),
+            Some(UndeleteActivity::Scan { .. } | UndeleteActivity::Save { .. })
+        )
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn note_undelete_enqueue(&mut self, activity: UndeleteActivity, accepted: bool) {
         let status = (!accepted).then(|| StatusBanner {
