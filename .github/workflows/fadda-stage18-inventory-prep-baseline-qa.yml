@@ -1,0 +1,81 @@
+name: Stage18 isolated synthetic inventory preparation baseline
+on:
+  push:
+    branches: [dot/fadda-stage18-inventory-prep-baseline-qa-20261226]
+permissions:
+  contents: read
+jobs:
+  preparation-compute:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify exact Stage18 ancestor and QA-only changed paths
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '25a8dd6da20290bab8d32cc883af15817ed1d4db' -or (git rev-parse HEAD^^).Trim() -cne 'ff01c20c40f3c64ca19a0495776d5e60d77a4372' -or (git rev-parse HEAD^^^).Trim() -cne 'df90fed0ddd0e783fd6d13093ae27486f551250e' -or (git rev-parse HEAD^^^^).Trim() -cne '517bc9f681e1108c7180950283d6748c9956e158') { throw 'Unexpected head or ancestry' }
+          $changed=@(git diff --name-only '517bc9f681e1108c7180950283d6748c9956e158' HEAD | Sort-Object)
+          $expected=@('.github/workflows/fadda-stage18-inventory-prep-baseline-qa.yml','windows-fadda/crates/fadda-index/tests/support/inventory_preparation_baseline_common.rs','windows-fadda/crates/fadda-index/tests/inventory_preparation_timing_qa.rs','windows-fadda/crates/fadda-index/tests/inventory_preparation_alloc_qa.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/support/inventory_preparation_baseline_common.rs').Trim() -cne '968e90cb91598f141bb500ff49e6b78aa0dc6da9') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/inventory_preparation_timing_qa.rs').Trim() -cne '19078823671c1aff3390e01436ff0d84a8fa87f8') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/inventory_preparation_alloc_qa.rs').Trim() -cne '98550ea9420666fbbb0d6cdcde94ee976f9bcd57') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Stage18 report source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Index source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne '4b44f3b10c25e14d5f0399d042de5961a71cd094') { throw 'Synthetic builder source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs').Trim() -cne 'f99d7db8c8d9d0339631d91d9804e6f8b3b07a38') { throw 'Integrated top120 QA source mismatch' }
+          Write-Output 'PREP_QA_SCOPE_OK'
+      - name: Native MSVC check and release actual report timing and allocation census
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach ($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned Rust compiler mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-index --test inventory_preparation_timing_qa --test inventory_preparation_alloc_qa
+          if ($LASTEXITCODE -ne 0) { throw 'Native QA check failed' }
+          Write-Output 'PREP_QA_NATIVE_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test inventory_preparation_timing_qa release_preparation_baseline -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'PREP_TIMING_DONE scenarios=7 phases=7 rounds=9 actual_total=true shadow_attribution=true full_fields_order_exact=true default_allocator=true setup_outside=true output_drop_outside=true no_real_io=true' }).Count
+          $totals=@($out | Where-Object { $_ -match '^PREP_TOTAL case=' }).Count
+          $slices=@($out | Where-Object { $_ -match '^PREP_PHASE case=' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $totals -ne 7 -or $slices -ne 49) { throw 'Synthetic prep baseline timing gate failed' }
+          Write-Output 'PREP_QA_TIMING_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test inventory_preparation_alloc_qa preparation_allocation_baseline -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'PREP_ALLOC_DONE scenarios=7 phases=7 actual_total=true shadow_attribution=true full_fields_order_exact=true requested_bytes_not_rss=true setup_outside=true no_real_io=true' }).Count
+          $totals=@($out | Where-Object { $_ -match '^PREP_ALLOC_TOTAL case=' }).Count
+          $slices=@($out | Where-Object { $_ -match '^PREP_ALLOC_PHASE case=' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $totals -ne 7 -or $slices -ne 49) { throw 'Synthetic prep allocation census gate failed' }
+          Write-Output 'PREP_QA_ALLOC_OK'
