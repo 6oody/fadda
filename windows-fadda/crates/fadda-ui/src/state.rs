@@ -1554,6 +1554,25 @@ pub struct AppState {
     pub anim_tick: u32,
 }
 
+/// Retain only needed backing for the already accepted, filtered tree rows.
+/// Move existing rows after a fallible reservation; leave them unchanged on refusal.
+fn compact_accepted_tree_rows(rows: &mut Vec<TreeNodeSummary>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    let unused_bytes = rows
+        .capacity()
+        .saturating_sub(rows.len())
+        .saturating_mul(std::mem::size_of::<TreeNodeSummary>());
+    if unused_bytes < MIN_UNUSED_BYTES {
+        return;
+    }
+    let mut packed = Vec::new();
+    if packed.try_reserve_exact(rows.len()).is_err() {
+        return;
+    }
+    packed.append(rows);
+    *rows = packed;
+}
+
 impl AppState {
     pub fn new(
         storage_root_display: String,
@@ -2948,6 +2967,7 @@ impl AppState {
                         .into_iter()
                         .filter(|row| row.is_dir || !unknown)
                         .collect();
+                    compact_accepted_tree_rows(&mut self.tree_nodes);
                     self.tree_tracked_count = if unknown {
                         None
                     } else {
@@ -7643,3 +7663,7 @@ mod tests {
         assert!(!st.undelete_busy());
     }
 }
+
+#[cfg(test)]
+#[path = "state_tree_retention_product_qa.rs"]
+mod state_tree_retention_product_qa;

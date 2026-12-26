@@ -1,0 +1,41 @@
+name: QA Stage42 Tree accepted-event retention product
+on:
+  push:
+    branches: [ 'qa/stage42-tree-event-retention-product-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-tree-event-retention-product:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage42 base and narrow source pins
+        run: |
+          if ((git rev-parse HEAD^) -ne 'da075208c507511e52c6dd22a8153810e5f1a509') { throw 'Unexpected Stage42 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state_tree_retention_product_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage42-tree-event-retention-product.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-ui/src/state.rs") -ne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'Unexpected previous state source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state.rs") -ne '54fc4b87ceedbe9bf22fba5dde96219e250b701b') { throw 'Unexpected product candidate source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_tree_retention_product_qa.rs") -ne '65e0aaa9011a4dd127cdf2b5b08139a36c7b09fd') { throw 'Unexpected pure QA source' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before witness
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-ui --all-targets
+      - name: Strict native all-target Clippy before witness
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Exact current accepted product retention and refusal with stale controls
+        run: cargo test --locked -p fadda-ui --release --lib actual_tree_event_product_ -- --nocapture --test-threads=1
