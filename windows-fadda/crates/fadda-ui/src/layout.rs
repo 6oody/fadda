@@ -20537,9 +20537,11 @@ mod tests {
         const SCAN: &str = "طلب فحص القرص للقراءة فقط قيد المعالجة";
         const SAVE: &str = "طلب حفظ الملفات المختارة قيد المعالجة";
         let draws = |scene: &Scene, expected: &str| {
-            scene.cmds.iter().any(|cmd| matches!(
-                cmd, DrawCmd::Text { text, .. } if text == expected
-            ))
+            scene.cmds.iter().any(|cmd| {
+                matches!(
+                    cmd, DrawCmd::Text { text, .. } if text == expected
+                )
+            })
         };
         let no_save_hits = |scene: &Scene| {
             assert!(!scene.hits.iter().any(|hit| matches!(
@@ -20548,8 +20550,12 @@ mod tests {
                     | UiAction::QuickSetUndeleteDestDrive(_)
                     | UiAction::RunUndeleteRecover
             )));
-            assert!(scene.keyboard_target(&UiAction::PickUndeleteFolder).is_none());
-            assert!(scene.keyboard_target(&UiAction::RunUndeleteRecover).is_none());
+            assert!(scene
+                .keyboard_target(&UiAction::PickUndeleteFolder)
+                .is_none());
+            assert!(scene
+                .keyboard_target(&UiAction::RunUndeleteRecover)
+                .is_none());
         };
         let pending = |scene: &Scene, label: &str, has_report: bool| {
             assert!(draws(scene, label));
@@ -20570,7 +20576,11 @@ mod tests {
                     .iter()
                     .filter(|hit| matches!(hit.action, UiAction::SetUndeleteFilter(_)))
                     .count(),
-                if has_report { UndeleteCategoryFilter::ALL.len() } else { 0 }
+                if has_report {
+                    UndeleteCategoryFilter::ALL.len()
+                } else {
+                    0
+                }
             );
         };
 
@@ -20587,12 +20597,20 @@ mod tests {
             let idle = scene(&st);
             assert!(draws(&idle, PANEL));
             assert!(draws(&idle, EDITED));
-            assert!(idle.hits.iter().any(|hit| hit.action == UiAction::PickUndeleteFolder));
-            assert!(idle.hits.iter().any(|hit| hit.action == UiAction::RunUndeleteRecover));
+            assert!(idle
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::PickUndeleteFolder));
+            assert!(idle
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::RunUndeleteRecover));
 
             // Prior scoped report stays held during the accepted typed scan.
             st.note_undelete_enqueue(
-                UndeleteActivity::Scan { source_drive: "C".into() },
+                UndeleteActivity::Scan {
+                    source_drive: "C".into(),
+                },
                 true,
             );
             assert!(st.scoped_undelete_report().is_some());
@@ -20614,7 +20632,9 @@ mod tests {
             st.toggle_undelete_entry(id);
             let selected = st.selected_undelete_ids.clone();
             st.note_undelete_enqueue(
-                UndeleteActivity::Save { destination: SUBMITTED.into() },
+                UndeleteActivity::Save {
+                    destination: SUBMITTED.into(),
+                },
                 true,
             );
             assert!(st.scoped_undelete_report().is_some());
@@ -20663,13 +20683,17 @@ mod tests {
             st.undelete_activity = None;
             st.undelete_report = None;
             st.note_undelete_enqueue(
-                UndeleteActivity::Scan { source_drive: "C".into() },
+                UndeleteActivity::Scan {
+                    source_drive: "C".into(),
+                },
                 true,
             );
             pending(&scene(&st), SCAN, false);
             st.undelete_activity = None;
             st.note_undelete_enqueue(
-                UndeleteActivity::Save { destination: SUBMITTED.into() },
+                UndeleteActivity::Save {
+                    destination: SUBMITTED.into(),
+                },
                 true,
             );
             let no_report = scene(&st);
