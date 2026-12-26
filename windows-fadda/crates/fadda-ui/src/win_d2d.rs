@@ -5268,7 +5268,10 @@ mod tests {
                 state.app_subtab = AppSubTab::Move;
                 state.theme = theme;
                 state.appmove_target_drive = "G".into();
-                state.drives = ["C", "G", "H"].into_iter().map(archive_test_drive).collect();
+                state.drives = ["C", "G", "H"]
+                    .into_iter()
+                    .map(archive_test_drive)
+                    .collect();
                 let template = state.apps[0].clone();
                 state.apps = (0..201)
                     .map(|idx| fadda_mover::DetectedApp {
@@ -5311,7 +5314,10 @@ mod tests {
                 let initial = host.cleaner_keyboard_scene();
                 let first = initial.appmove_evidence_edge(false).unwrap().clone();
                 let last = initial.appmove_evidence_edge(true).unwrap().clone();
-                let second = initial.step_appmove_evidence(&first, false).unwrap().clone();
+                let second = initial
+                    .step_appmove_evidence(&first, false)
+                    .unwrap()
+                    .clone();
                 assert_ne!(first, second);
                 assert!(initial.next_keyboard_target(None, false).is_none());
                 for action in [
