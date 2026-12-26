@@ -8132,7 +8132,10 @@ mod tests {
                 let target = focused.keyboard_target(&review).unwrap().rect;
                 assert_eq!(focused.content_viewport.intersect(target), Some(target));
                 // Inspect the existing scene gate: do not dispatch its action.
-                assert_eq!(focused.keyboard_activation(&review, false), Some(review.clone()));
+                assert_eq!(
+                    focused.keyboard_activation(&review, false),
+                    Some(review.clone())
+                );
                 assert_eq!(focused.keyboard_activation(&review, true), None);
                 assert!(focused.keyboard_target(&undo).is_none());
 
