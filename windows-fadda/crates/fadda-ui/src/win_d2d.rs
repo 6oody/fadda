@@ -2031,9 +2031,17 @@ impl WindowHost {
             }
             UiAction::RequestMoveApp(idx) => {
                 self.state.pending_move_idx = Some(idx);
+                if let Some(offset) = self
+                    .cleaner_keyboard_scene()
+                    .reveal_appmove_confirmation(idx)
+                {
+                    self.state.set_current_scroll(offset);
+                }
             }
             UiAction::CancelMoveApp => {
-                self.state.pending_move_idx = None;
+                if self.state.pending_move_idx.take().is_some() {
+                    self.clamp_appmove_review_scroll_after_close();
+                }
             }
             UiAction::ConfirmMoveApp(idx) => {
                 if !self.state.apps_busy {
@@ -2580,6 +2588,17 @@ impl WindowHost {
         }
     }
 
+    fn clamp_appmove_review_scroll_after_close(&mut self) {
+        if self.state.tab == ActiveTab::AppMove
+            && self.state.app_subtab == crate::state::AppSubTab::Move
+        {
+            let max_scroll = self.cleaner_keyboard_scene().max_scroll;
+            if self.state.current_scroll() > max_scroll {
+                self.state.set_current_scroll(max_scroll);
+            }
+        }
+    }
+
     fn cleaner_keyboard_scene(&self) -> Scene {
         // Rebuild from current state; old hit regions can outlive a page, scan or pending preview.
         build_scene(&self.state, self.width_dip, self.height_dip, None, None)
@@ -2707,13 +2726,27 @@ impl WindowHost {
         true
     }
 
-    // Up/down moves only this local reading position, never checkbox selection.
+    // Up/down and page movement keep this local reading position, never
+    // checkbox selection or preview activation.
     fn step_recovery_preview_focus(&mut self, backward: bool) -> bool {
+        self.move_recovery_preview_focus(backward, false)
+    }
+
+    fn page_recovery_preview_focus(&mut self, backward: bool) -> bool {
+        self.move_recovery_preview_focus(backward, true)
+    }
+
+    fn move_recovery_preview_focus(&mut self, backward: bool, page: bool) -> bool {
         let Some(current @ UiAction::ToggleUndeletePreview(_)) = self.keyboard_focus.clone() else {
             return false;
         };
         let scene = self.cleaner_keyboard_scene();
-        if let Some(next) = scene.step_recovery_preview_target(&current, backward) {
+        let next = if page {
+            scene.page_recovery_preview_target(&current, backward)
+        } else {
+            scene.step_recovery_preview_target(&current, backward)
+        };
+        if let Some(next) = next {
             if next.action != current
                 || scene.reveal_keyboard_target(&current) != Some(self.state.current_scroll())
             {
@@ -3161,6 +3194,7 @@ unsafe extern "system" fn wnd_proc(
                     host.handle_action(UiAction::CancelConfirmClean);
                 }
                 if host.state.pending_move_idx.take().is_some() {
+                    host.clamp_appmove_review_scroll_after_close();
                     host.retire_pointer_scene();
                 }
                 host.invalidate();
@@ -3181,8 +3215,10 @@ unsafe extern "system" fn wnd_proc(
                     host.scroll_by(-48.0);
                 }
             } else if vk == VK_NEXT.0 {
-                host.scroll_by(240.0);
-            } else if vk == VK_PRIOR.0 {
+                if !host.page_recovery_preview_focus(false) {
+                    host.scroll_by(240.0);
+                }
+            } else if vk == VK_PRIOR.0 && !host.page_recovery_preview_focus(true) {
                 host.scroll_by(-240.0);
             }
             LRESULT(0)
@@ -5122,6 +5158,244 @@ mod tests {
         assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
         assert!(host.last_scene.is_some());
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn native_appmove_review_only_reveals_index_and_clamps_cancel_without_work() {
+        use crate::state::{archive_test_drive, AppSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        const SCOPE: &str = "نقل مجلد البرنامج على نفس الجهاز فقط.";
+        const LIMIT: &str = "تشغيله وتفعيله بعد النقل مش مضمونين.";
+        fn position_review(host: &mut WindowHost, idx: usize, button_top: f32) {
+            assert!(host.state.pending_move_idx.is_none());
+            host.state.set_current_scroll(0.0);
+            let scene = host.cleaner_keyboard_scene();
+            let raw_name = &host.state.apps[idx].name;
+            let name = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text, rect, size, ..
+                    } if text == raw_name && *size == 13.5 => Some(*rect),
+                    _ => None,
+                })
+                .expect("actual raw indexed row text");
+            let scroll = (name.y + 5.0 - button_top).clamp(0.0, scene.max_scroll);
+            host.state.set_current_scroll(scroll);
+        }
+
+        fn open_review(host: &mut WindowHost, idx: usize) -> (f32, f32) {
+            let action = UiAction::RequestMoveApp(idx);
+            let (x, y) = stale_pointer_fixture_hit(host, &action);
+            host.pressed = Some(action.clone());
+            let pressed = host.pressed.take();
+            let fresh = host.matching_pointer_release(pressed, x, y).unwrap();
+            assert_eq!(fresh, action);
+            // The existing request action is review-only; never activate Confirm.
+            host.handle_action(fresh);
+            assert_eq!(host.state.pending_move_idx, Some(idx));
+            assert!(host.last_scene.is_none() && host.pressed.is_none());
+            assert_eq!(host.matching_pointer_release(Some(action), x, y), None);
+            (x, y)
+        }
+
+        fn verify_revealed(host: &WindowHost, idx: usize) {
+            let scene = host.cleaner_keyboard_scene();
+            let visible = |rect: Rect| {
+                const EDGE_EPS: f32 = 0.001;
+                let vp = scene.content_viewport;
+                rect.x >= vp.x - EDGE_EPS
+                    && rect.y >= vp.y - EDGE_EPS
+                    && rect.right() <= vp.right() + EDGE_EPS
+                    && rect.bottom() <= vp.bottom() + EDGE_EPS
+            };
+            assert_eq!(
+                scene.reveal_appmove_confirmation(idx),
+                Some(host.state.current_scroll())
+            );
+            assert_eq!(scene.reveal_appmove_confirmation(idx + 1), None);
+            let heading = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == "٣. اتأكد من البرنامج والوجهة" => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let card = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::FillRoundedRect { rect, .. }
+                        if rect.x == heading.x - 14.0
+                            && rect.y == heading.y - 8.0
+                            && rect.w == heading.w + 28.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .expect("actual inline confirmation card");
+            assert_eq!(card.h, 196.0);
+            assert!(visible(card));
+            assert!(card.y >= 8.0 - 0.001);
+            assert!(card.bottom() <= scene.content_viewport.bottom() - 8.0 + 0.001);
+            for expected in [SCOPE, LIMIT] {
+                let rect = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                        _ => None,
+                    })
+                    .expect("existing confirmation scope");
+                assert!(visible(rect));
+                assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+            }
+            for action in [UiAction::ConfirmMoveApp(idx), UiAction::CancelMoveApp] {
+                let rect = scene
+                    .hits
+                    .iter()
+                    .find(|hit| hit.action == action)
+                    .expect("existing review pointer action")
+                    .rect;
+                assert!(visible(rect));
+                assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), Some(&action));
+                assert!(scene.keyboard_target(&action).is_none());
+            }
+        }
+
+        let _com = init_com();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::AppMove;
+                state.app_subtab = AppSubTab::Move;
+                state.appmove_target_drive = "G".into();
+                state.theme = theme;
+                state.drives = ["C", "G"].into_iter().map(archive_test_drive).collect();
+                let template = state.apps[0].clone();
+                state.apps = (0..40)
+                    .map(|idx| fadda_mover::DetectedApp {
+                        id: format!("synthetic-app-{idx}"),
+                        name: format!("Fixture-{idx}"),
+                        drive_letter: "C".into(),
+                        install_path: PathBuf::from(format!(r"C:\Fixture\Tool{idx}")),
+                        is_moved: false,
+                        ..template.clone()
+                    })
+                    .collect();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                host.width_dip = width;
+                host.height_dip = height;
+                let (window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+                // A last-row pointer near the bottom used to leave the 196-DIP
+                // review mostly offscreen. Opening now reveals its actual card.
+                let late = 39;
+                position_review(&mut host, late, height - 40.0);
+                let old_scroll = host.state.current_scroll();
+                let closed_max = host.cleaner_keyboard_scene().max_scroll;
+                let (_, click_y) = open_review(&mut host, late);
+                assert!(click_y > height - 50.0);
+                assert!(host.state.current_scroll() > old_scroll);
+                assert!(host.state.current_scroll() > closed_max);
+                verify_revealed(&host, late);
+
+                // Cancel is an existing review-only action. The old offset
+                // exceeded the shorter list; clamp as part of closing.
+                let open_scroll = host.state.current_scroll();
+                let (cx, cy) = stale_pointer_fixture_hit(&mut host, &UiAction::CancelMoveApp);
+                let cancel = host
+                    .matching_pointer_release(Some(UiAction::CancelMoveApp), cx, cy)
+                    .unwrap();
+                host.handle_action(cancel);
+                assert!(host.state.pending_move_idx.is_none());
+                assert_eq!(host.state.current_scroll(), open_scroll.min(closed_max));
+                let closed = host.cleaner_keyboard_scene();
+                assert_eq!(closed.max_scroll, closed_max);
+                assert_eq!(closed.reveal_appmove_confirmation(late), None);
+                assert!(closed
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::RequestMoveApp(late)));
+                assert_eq!(
+                    host.matching_pointer_release(Some(UiAction::CancelMoveApp), cx, cy),
+                    None
+                );
+
+                // An entirely visible review does not jump the user's scroll.
+                position_review(&mut host, 10, 125.0);
+                let same = host.state.current_scroll();
+                open_review(&mut host, 10);
+                assert_eq!(host.state.current_scroll(), same);
+                verify_revealed(&host, 10);
+
+                // Existing frame invalidation still protects a pressed Confirm
+                // through resize; do not dispatch even a fabricated confirmation.
+                let confirm = UiAction::ConfirmMoveApp(10);
+                let (x, y) = stale_pointer_fixture_hit(&mut host, &confirm);
+                host.pressed = Some(confirm.clone());
+                let resized = if width == 640.0 {
+                    (820, 560)
+                } else {
+                    (640, 460)
+                };
+                host.on_resize(resized.0, resized.1);
+                assert!(host.last_scene.is_none() && host.pressed.is_none());
+                assert_eq!(host.state.pending_move_idx, Some(10));
+                assert_eq!(host.matching_pointer_release(Some(confirm), x, y), None);
+                let fresh = host.prepare_paint_scene();
+                assert!(host.state.current_scroll() <= fresh.max_scroll);
+                assert!(fresh.reveal_appmove_confirmation(10).is_some());
+                host.handle_action(UiAction::CancelMoveApp);
+
+                // Fresh review after resize uses the current viewport. Escape
+                // also closes and clamps the late-row scroll immediately.
+                let resized_height = host.height_dip;
+                position_review(&mut host, late, resized_height - 40.0);
+                let resized_closed_max = host.cleaner_keyboard_scene().max_scroll;
+                open_review(&mut host, late);
+                verify_revealed(&host, late);
+                assert!(host.state.current_scroll() > resized_closed_max);
+                assert_eq!(
+                    unsafe {
+                        wnd_proc(
+                            window.0,
+                            WM_KEYDOWN,
+                            WPARAM(VK_ESCAPE.0 as usize),
+                            LPARAM(0),
+                        )
+                    }
+                    .0,
+                    0
+                );
+                assert!(host.state.pending_move_idx.is_none());
+                assert_eq!(host.state.current_scroll(), resized_closed_max);
+                assert!(host.last_scene.is_none());
+
+                // The old invalid-index behavior remains non-operating;
+                // without a rendered card the reveal helper returns nothing.
+                let offset = host.state.current_scroll();
+                host.handle_action(UiAction::RequestMoveApp(usize::MAX));
+                assert_eq!(host.state.current_scroll(), offset);
+                let invalid = host.cleaner_keyboard_scene();
+                assert_eq!(invalid.reveal_appmove_confirmation(usize::MAX), None);
+                assert!(!invalid
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+                host.handle_action(UiAction::CancelMoveApp);
+                assert!(host.state.pending_move_idx.is_none());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
+        }
     }
 
     #[test]
@@ -11594,6 +11868,161 @@ mod tests {
     }
 
     #[test]
+    fn recovery_preview_page_keys_move_current_roving_focus_without_activation() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
+        use fadda_undelete::Recoverability;
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let action = |i: usize| UiAction::ToggleUndeletePreview(format!("page-focus-{i:03}"));
+        let first = action(0);
+        let last = action(UNDELETE_VISIBLE_CAP - 1);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height, step) in [(640.0, 460.0, 5usize), (820.0, 560.0, 9usize)] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (_evt_tx, evt_rx) = mpsc::channel();
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.undelete_filter = UndeleteCategoryFilter::All;
+                state.theme = theme;
+                let report = state.undelete_report.as_mut().unwrap();
+                let seed = report.files[0].clone();
+                report.files = (0..=UNDELETE_VISIBLE_CAP)
+                    .map(|i| {
+                        let mut entry = seed.clone();
+                        entry.id = format!("page-focus-{i:03}");
+                        entry.name = "same-name.txt".into();
+                        entry.recoverability = Recoverability::Recoverable;
+                        entry.source_drive = "C".into();
+                        entry
+                    })
+                    .collect();
+                state.selected_undelete_ids.clear();
+                state.selected_undelete_ids.insert("page-focus-000".into());
+                let selected = state.selected_undelete_ids.clone();
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                let (_window, ptr) = attach_synthetic_focus_window(&mut host);
+                host.width_dip = width;
+                host.height_dip = height;
+                let key = |vk: u16| unsafe {
+                    wnd_proc((*ptr).hwnd, WM_KEYDOWN, WPARAM(vk as usize), LPARAM(0));
+                };
+
+                let scene = host.cleaner_keyboard_scene();
+                assert!(scene
+                    .keyboard_target(&action(UNDELETE_VISIBLE_CAP))
+                    .is_none());
+                host.focus_cleaner_target(&scene, &first);
+                key(VK_PRIOR.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&first));
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step)));
+                let shown = host.cleaner_keyboard_scene();
+                assert_eq!(
+                    shown.keyboard_activation(&action(step), false),
+                    Some(action(step))
+                );
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step * 2)));
+                key(VK_PRIOR.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step)));
+                key(VK_DOWN.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(step + 1)));
+                assert!(host.state.undelete_preview_id.is_none());
+                assert_eq!(host.state.selected_undelete_ids, selected);
+
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &action(UNDELETE_VISIBLE_CAP - 2));
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&last));
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&last));
+                key(VK_PRIOR.0);
+                assert_eq!(
+                    host.keyboard_focus.as_ref(),
+                    Some(&action(UNDELETE_VISIBLE_CAP - 1 - step))
+                );
+                assert!(host.state.undelete_preview_id.is_none());
+
+                // Explicit local Enter opens one card. Page navigation moves
+                // focus only, leaving that preview bound to its original row.
+                let scene = host.cleaner_keyboard_scene();
+                let opened = action(120);
+                host.focus_cleaner_target(&scene, &opened);
+                host.activate_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&opened));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("page-focus-120")
+                );
+                let anchor = host.state.undelete_preview_return.clone();
+                let card = host.cleaner_keyboard_scene();
+                assert_eq!(card.keyboard_target(&opened).unwrap().rect.w, 74.0);
+                key(VK_NEXT.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&action(120 + step)));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("page-focus-120")
+                );
+                assert_eq!(host.state.undelete_preview_return, anchor);
+                key(VK_PRIOR.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&opened));
+                assert_eq!(
+                    host.state.undelete_preview_id.as_deref(),
+                    Some("page-focus-120")
+                );
+                host.activate_cleaner_keyboard_focus(false); // explicit local Close
+                assert!(host.state.undelete_preview_id.is_none());
+                assert_eq!(host.state.selected_undelete_ids, selected);
+
+                // Stale pending/route positions consume the key and retire,
+                // without jumping the inactive viewport or dispatching work.
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &first);
+                host.state.note_undelete_enqueue(
+                    UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    },
+                    true,
+                );
+                let scroll = host.state.current_scroll();
+                key(VK_NEXT.0);
+                assert!(host.keyboard_focus.is_none());
+                assert_eq!(host.state.current_scroll(), scroll);
+                assert_eq!(host.state.selected_undelete_ids, selected);
+                host.state.undelete_activity = None;
+                host.keyboard_focus = Some(first.clone());
+                host.state.undelete_subtab = UndeleteSubTab::Protection;
+                let scroll = host.state.current_scroll();
+                key(VK_PRIOR.0);
+                assert!(host.keyboard_focus.is_none());
+                assert_eq!(host.state.current_scroll(), scroll);
+                host.state.undelete_subtab = UndeleteSubTab::Recovery;
+
+                // Outside the Preview group, the original 240-DIP scroll
+                // gesture and ordinary focus behavior are still in force.
+                let ordinary = UiAction::RunUndeleteQuick;
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &ordinary);
+                host.state.set_current_scroll(0.0);
+                let drawn = host.prepare_paint_scene();
+                let max = drawn.max_scroll;
+                host.publish_pointer_scene(Some(drawn));
+                key(VK_NEXT.0);
+                assert_eq!(host.state.current_scroll(), 240.0f32.min(max));
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
+                key(VK_PRIOR.0);
+                assert_eq!(host.state.current_scroll(), 0.0);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
+                assert_eq!(host.state.selected_undelete_ids, selected);
+                assert!(host.state.undelete_preview_id.is_none());
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
+        }
+    }
+
+    #[test]
     fn recovery_preview_roving_group_uses_current_local_hits_and_retires_scope() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
         use fadda_undelete::{PayloadLocation, Recoverability};
@@ -14816,5 +15245,206 @@ mod tests {
         assert_eq!(host.state.selected_smart_ids, selected_smart);
         assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
         println!("EPIC_GUIDANCE_STALE_SCOPE scroll_clamped=true old_pointer_retired=true worker_messages=0");
+    }
+
+    #[test]
+    fn large_review_reason_native_compact_and_wide_fit_preserves_scene_authority() {
+        use crate::state::archive_test_drive;
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const EPS: f32 = 0.75;
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut cases = 0;
+        for (width, compact) in [
+            (640.0, true),
+            (787.0, true),
+            (788.0, false),
+            (820.0, false),
+            (1060.0, false),
+        ] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for age_days in [60u32, 365, 36_500, u32::MAX] {
+                    let reason = format!("حجم منطقي كبير؛ تعديل {age_days} يوم؛ راجع");
+                    let old_reason =
+                        format!("ملف ضخم لم يُعدّل منذ {age_days} يوماً — راجعه لتوفير مساحة كبيرة");
+                    let mut state = AppState::demo_preview("synthetic".into(), false);
+                    state.tab = ActiveTab::Cleaner;
+                    state.cleaner_subtab = CleanerSubTab::Smart;
+                    state.theme = theme;
+                    state.apply_drives(vec![archive_test_drive("G")], false);
+                    state.cleaner_drive = "G".into();
+                    let finding = SmartFinding {
+                        id: "qa-large-reason".into(),
+                        path: PathBuf::from(r"G:\qa-only\large.bin"),
+                        name: "large.bin".into(),
+                        size_bytes: 100 * 1024 * 1024,
+                        file_count: 1,
+                        age_days,
+                        category: SmartFileCategory::LargeForgotten,
+                        reason_ar: reason.clone(),
+                        review_origin: SmartReviewOrigin::IndexedFileMetadata,
+                        is_dir: false,
+                        selected: false,
+                    };
+                    let inventory = DriveInventoryReport {
+                        drive_letter: "G".into(),
+                        total_files: 1,
+                        total_bytes: finding.size_bytes,
+                        file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
+                            retained: 1,
+                        },
+                        smart_findings: vec![finding.clone()],
+                        ..Default::default()
+                    };
+                    let items = vec![];
+                    let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+                    let scan_id = state.begin_clean_scan();
+                    state.apply_event(WorkerEvent::Analyzed {
+                        drive: "G".into(),
+                        scan_id,
+                        summary,
+                        items,
+                        inventory: Some(inventory),
+                        has_quarantine: false,
+                    });
+                    state.selected_smart_ids.insert(finding.id.clone());
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, width, 460.0, None, None);
+                    let initial_rect = initial
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == &reason => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("actual Smart reason");
+                    state.set_current_scroll((initial_rect.y - 8.0).clamp(0.0, initial.max_scroll));
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let mut baseline_state = state.clone();
+                    baseline_state.inventory.as_mut().unwrap().smart_findings[0].reason_ar =
+                        old_reason.clone();
+                    let baseline = build_scene(&baseline_state, width, 460.0, None, None);
+
+                    let mut normalized = scene.cmds.clone();
+                    let runs: Vec<_> = normalized
+                        .iter_mut()
+                        .filter_map(|cmd| match cmd {
+                            DrawCmd::Text {
+                                text,
+                                rect,
+                                size,
+                                weight,
+                                rtl,
+                                align,
+                                valign,
+                                wrap,
+                                ..
+                            } if text == &reason => {
+                                *text = old_reason.clone();
+                                Some((
+                                    *rect,
+                                    TextFormatKey {
+                                        size_tenths: (*size * 10.0).round() as u32,
+                                        weight: *weight,
+                                        rtl: *rtl,
+                                        align: *align,
+                                        valign: *valign,
+                                        wrap: *wrap,
+                                    },
+                                ))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(runs.len(), 1);
+                    let (rect, key) = runs[0];
+                    assert_eq!(key.size_tenths, 110);
+                    assert_eq!(key.weight, TextWeight::Regular);
+                    assert!(key.rtl);
+                    assert_eq!(key.align, TextAlign::Right);
+                    assert_eq!(key.valign, VAlign::Center);
+                    assert_eq!(key.wrap, compact);
+                    assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
+                    assert_eq!(normalized, baseline.cmds);
+                    assert_eq!(scene.content_height, baseline.content_height);
+                    assert_eq!(scene.max_scroll, baseline.max_scroll);
+                    assert_eq!(
+                        scene
+                            .hits
+                            .iter()
+                            .map(|h| (&h.action, h.rect))
+                            .collect::<Vec<_>>(),
+                        baseline
+                            .hits
+                            .iter()
+                            .map(|h| (&h.action, h.rect))
+                            .collect::<Vec<_>>()
+                    );
+                    for action in [
+                        UiAction::ToggleSmartFinding(finding.id.clone()),
+                        UiAction::ToggleSmartSelectAll,
+                        UiAction::QuarantineSelectedSmart,
+                    ] {
+                        assert_eq!(
+                            scene.keyboard_target(&action).map(|h| h.rect),
+                            baseline.keyboard_target(&action).map(|h| h.rect)
+                        );
+                    }
+                    let evidence = scene.smart_evidence_edge(false);
+                    assert_eq!(evidence, baseline.smart_evidence_edge(false));
+                    if let Some(key) = evidence {
+                        assert_eq!(
+                            scene.smart_evidence_rect(key),
+                            baseline.smart_evidence_rect(key)
+                        );
+                    }
+                    assert!(state.selected_smart_ids.contains(&finding.id));
+                    assert_eq!(
+                        state.inventory.as_ref().unwrap().smart_findings,
+                        vec![finding]
+                    );
+
+                    let format = d2d.text_format(key).expect("actual Smart format");
+                    let utf16 = to_utf16(&reason);
+                    unsafe {
+                        let layout = d2d
+                            .dwrite_factory
+                            .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                            .expect("actual Smart reason layout");
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        layout.GetMetrics(&mut m).unwrap();
+                        let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                        let mut count = 0;
+                        layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
+                        let ink = layout.GetOverhangMetrics().unwrap();
+                        let units = lines.iter().map(|l| l.length as usize).sum::<usize>();
+                        let ok = (if compact {
+                            (1..=2).contains(&count)
+                        } else {
+                            count == 1
+                        }) && count == m.lineCount
+                            && units == utf16.len()
+                            && lines.iter().all(|l| !l.isTrimmed.as_bool())
+                            && m.top >= -EPS
+                            && m.top + m.height <= rect.h + EPS
+                            && m.left >= -EPS
+                            && m.left + m.width <= rect.w + EPS
+                            && [ink.left, ink.top, ink.right, ink.bottom]
+                                .iter()
+                                .all(|v| *v <= EPS);
+                        println!("LARGE_REVIEW_NATIVE width={width} theme={theme:?} age={age_days} compact={compact} rect={}x{} lines={count} units={units}/{} width_metric={} height_metric={} ok={ok}", rect.w, rect.h, utf16.len(), m.width, m.height);
+                        assert!(ok, "complete reason did not fit at {width}, age {age_days}");
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 40);
+        println!("LARGE_REVIEW_NATIVE_GATE cases=40 exact_other_draws=true hits_unchanged=true no_authority_change=true");
     }
 }
