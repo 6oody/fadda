@@ -1,0 +1,103 @@
+name: Recorded text projection accumulator on Stage32 (isolated pure QA and benchmark)
+on:
+  push:
+    branches: [dot/fadda-display-fragment-accumulator-stage32-20261226]
+permissions:
+  contents: read
+jobs:
+  synthetic-only:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Verify exact snapshot and narrow source delta
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '5d825a5d276911c3224aeb062b682e003d25186e') { throw 'Unexpected snapshot' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected source blob windows-fadda/Cargo.lock' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'Unexpected source blob windows-fadda/crates/fadda-cli/src/main.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Unexpected source blob windows-fadda/crates/fadda-core/src/write_guard.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/backup.rs').Trim() -cne '6f20af219eb1a30876ed011616598e50c6343421') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/backup.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'c9fe3d0e5f040af65c8e02ecdb85cf99a8b5dbc3') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/lib.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne 'bfe4e9fa262f34c0f15938a1ff8de188907ff4cb') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '6714e55e99c13fcdcbae1b655fa44bf3da63bb95') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '310cd823e1190873a5940ce5b81aca6b088295be') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '26185a7d32569e2feaf0b719ba78fe52892dcf92') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          $actual = @(git diff --name-only e9684a81482c24fe882a6dabde25afe5c19516fc HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-display-fragment-accumulator-stage32.yml', 'windows-fadda/crates/fadda-ui/src/archive_path_reader.rs') | Sort-Object
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected changed path set' }
+      - name: Exact official toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Format gate
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failed' }
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Native compile and strict lint
+        run: |
+          cargo check --locked -p fadda-mover -p fadda-ui -p fadda --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+          cargo clippy --locked -p fadda-mover -p fadda-ui -p fadda --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+      - name: Exact old-output Unicode projection and cross-view compact text parity
+        run: |
+          $tests = @(
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::display_fragment_accumulator_preserves_exact_old_unicode_projection' },
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::opaque_recorded_ranges_preserve_original_order_visible_budget_and_marks' },
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::opaque_recorded_range_visit_reports_only_delivered_prefix' },
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::opaque_recorded_dense_mark_runs_use_visible_tokens_without_losing_raw_offsets' },
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::archive_path_reader_keeps_bounded_common_arabic_marks_with_base' },
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::archive_path_reader_escapes_direction_marks_locally' },
+            @{ Package = 'fadda-ui'; Name = 'archive_path_reader::tests::archive_path_reader_roundtrip_preserves_every_original_unit_and_escape_token' },
+            @{ Package = 'fadda-ui'; Name = 'layout::tests::archive_list_detail_text_bounds_preserve_escaped_scalars_and_declared_values' },
+            @{ Package = 'fadda-ui'; Name = 'layout::tests::cleaner_tree_escapes_recorded_names_without_changing_raw_hits' },
+            @{ Package = 'fadda-ui'; Name = 'layout::tests::smart_recorded_name_escapes_preserve_identity_reasons_and_evidence' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::native_archive_path_reader_compact_labels_and_piece_text_fit' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::native_appmove_visible_names_preserve_raw_selected_identity' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::compact_archive_list_detail_fits_native_text_and_marks_limits' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::compact_cleaner_tree_escaped_name_and_separate_count_fit' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::native_smart_recorded_name_escapes_fit_without_identity_changes' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::recovery_recorded_path_summary_bounds_rows_and_preserves_reader_return' },
+            @{ Package = 'fadda-ui'; Name = 'win_d2d::tests::recovery_recorded_reader_local_keyboard_exit_preserves_original_preview_return' }
+          )
+          foreach ($test in $tests) {
+            Write-Output "NAMED_TEST_BEGIN $($test.Package) $($test.Name)"
+            $out = & cargo test --locked -p $test.Package --lib $test.Name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { throw "Exact selector failed: $($test.Name)" }
+          }
+          Write-Output 'ARCHIVE_FRAGMENT_EXPECTED_NAMED_CASES=17'
+
+      - name: Paired pure Release timing and retained output capacity
+        run: |
+          Write-Output 'ARCHIVE_FRAGMENT_RELEASE_BENCH_BEGIN'
+          $out = & cargo test --locked --release -p fadda-ui --lib archive_path_reader::tests::display_fragment_accumulator_paired_projection_benchmark -- --exact --ignored --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $result = $out -join "`n"
+          if ($code -ne 0 -or $result -notmatch 'running 1 test' -or $result -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Pure benchmark did not finish' }
+          foreach ($kind in @('ordinary', 'mixed', 'escape-heavy')) {
+            if (@($out | Where-Object { $_ -match ('ARCHIVE_FRAGMENT_BENCH kind=' + $kind + ' rows=128 strings=256 repeats=32 pairs=9') }).Count -ne 1) { throw "Missing exact benchmark summary: $kind" }
+            if (@($out | Where-Object { $_ -match ('ARCHIVE_FRAGMENT_PAIR kind=' + $kind + ' pair=') }).Count -ne 9) { throw "Incomplete timing pairs: $kind" }
+          }
+          Write-Output 'ARCHIVE_FRAGMENT_RELEASE_BENCH_EXPECTED_PAIRS=27'
