@@ -22,7 +22,11 @@ use crate::state::{
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
 use fadda_undelete::{validate_recovery_destination, DiskHealthStatus, Recoverability, ScanSource};
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::sync::Arc;
 
 pub const SIDEBAR_WIDTH: f32 = 232.0;
 pub const CONTENT_MAX_WIDTH: f32 = 840.0;
@@ -435,6 +439,45 @@ struct SmartEvidenceRow {
     rect: Rect,
 }
 
+// The scope is a snapshot of a recorded projection, never file authority.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+struct TreeEvidenceScope {
+    drive: String,
+    scan_id: u64,
+    projection_revision: u64,
+    stack: Vec<(u64, String)>,
+    folders_only: bool,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TreeEvidenceKey {
+    scope: Arc<TreeEvidenceScope>,
+    ordinal: usize,
+    frn: u64,
+    parent_frn: u64,
+    is_dir: bool,
+    name: String,
+    path: OsString,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct TreeEvidenceRow {
+    key: TreeEvidenceKey,
+    rect: Rect,
+}
+
+// One local Preview control per current projected result. The active
+// result uses its evidence-card Close, not a second keyboard stop at the row.
+#[derive(Debug, Clone)]
+struct RecoveryPreviewTarget {
+    hit: HitRegion,
+    evidence: Rect,
+    close: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -451,10 +494,13 @@ pub struct Scene {
     keyboard_targets: Vec<HitRegion>,
     #[cfg(any(windows, test))]
     smart_evidence_rows: Vec<SmartEvidenceRow>,
+    #[cfg(any(windows, test))]
+    tree_evidence_rows: Vec<TreeEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
+    recovery_preview_targets: Vec<RecoveryPreviewTarget>,
     archive_path_reader_card: Option<(u64, ArchivePathRow, Rect)>,
     archive_path_reader_openers: Vec<(u64, ArchivePathRow, Rect)>,
     #[cfg(any(windows, test))]
@@ -463,7 +509,73 @@ pub struct Scene {
 
 impl Scene {
     pub fn keyboard_target(&self, action: &UiAction) -> Option<&HitRegion> {
+        if matches!(action, UiAction::ToggleUndeletePreview(_)) {
+            return self
+                .recovery_preview_keyboard_target(action)
+                .map(|target| &target.hit);
+        }
         self.keyboard_targets.iter().find(|h| &h.action == action)
+    }
+
+    fn recovery_preview_keyboard_target(
+        &self,
+        action: &UiAction,
+    ) -> Option<&RecoveryPreviewTarget> {
+        self.recovery_preview_targets
+            .iter()
+            .find(|target| &target.hit.action == action)
+    }
+
+    // One logical stop in the existing cycle, before the first local reader
+    // control if present, otherwise at wrap. Ordinary target order is unchanged.
+    #[cfg(any(windows, test))]
+    pub(crate) fn recovery_preview_tab_target(
+        &self,
+        current: Option<&UiAction>,
+        backward: bool,
+    ) -> Option<&HitRegion> {
+        let group = &self.recovery_preview_targets;
+        let entry = group.iter().find(|target| target.close).or_else(|| {
+            if backward {
+                group.last()
+            } else {
+                group.first()
+            }
+        })?;
+        let ordinary = &self.keyboard_targets;
+        let len = ordinary.len();
+        if len == 0 {
+            return current.is_none().then_some(&entry.hit);
+        }
+        let insertion = ordinary
+            .iter()
+            .position(|target| matches!(target.action, UiAction::RecoveryRecordedText(_)))
+            .unwrap_or(len);
+        let before = (insertion + len - 1) % len;
+        let after = insertion % len;
+        if current.is_some_and(|action| self.recovery_preview_keyboard_target(action).is_some()) {
+            return ordinary.get(if backward { before } else { after });
+        }
+        (current == Some(&ordinary[if backward { after } else { before }].action))
+            .then_some(&entry.hit)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_recovery_preview_target(
+        &self,
+        current: &UiAction,
+        backward: bool,
+    ) -> Option<&HitRegion> {
+        let group = &self.recovery_preview_targets;
+        let index = group
+            .iter()
+            .position(|entry| &entry.hit.action == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(group.len() - 1)
+        };
+        group.get(next).map(|entry| &entry.hit)
     }
 
     #[cfg(any(windows, test))]
@@ -472,6 +584,11 @@ impl Scene {
         action: &UiAction,
         theme: ThemeMode,
     ) -> Option<DrawCmd> {
+        if matches!(action, UiAction::ToggleUndeletePreview(_))
+            && self.keyboard_activation(action, false).is_none()
+        {
+            return None;
+        }
         let target = self.keyboard_target(action)?.rect;
         let filled_focus = match action {
             UiAction::ConfirmClean => true,
@@ -641,10 +758,89 @@ impl Scene {
         })
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_evidence_edge(&self, backward: bool) -> Option<&TreeEvidenceKey> {
+        let row = if backward {
+            self.tree_evidence_rows.last()?
+        } else {
+            self.tree_evidence_rows.first()?
+        };
+        Some(&row.key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_tree_evidence(
+        &self,
+        current: &TreeEvidenceKey,
+        backward: bool,
+    ) -> Option<&TreeEvidenceKey> {
+        let index = self
+            .tree_evidence_rows
+            .iter()
+            .position(|row| &row.key == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.tree_evidence_rows.len() - 1)
+        };
+        Some(&self.tree_evidence_rows[next].key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_evidence_rect(&self, key: &TreeEvidenceKey) -> Option<Rect> {
+        self.tree_evidence_rows
+            .iter()
+            .find(|row| &row.key == key)
+            .map(|row| row.rect)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_tree_evidence(&self, key: &TreeEvidenceKey) -> Option<f32> {
+        let row = self.tree_evidence_rect(key)?;
+        let vp = self.content_viewport;
+        let delta = if row.y < vp.y + 8.0 {
+            row.y - (vp.y + 8.0)
+        } else if row.bottom() > vp.bottom() - 8.0 {
+            row.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_evidence_overlay(
+        &self,
+        key: &TreeEvidenceKey,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let row = self.tree_evidence_rect(key)?;
+        if row.intersect(self.content_viewport) != Some(row) {
+            return None;
+        }
+        // The existing 54-DIP row includes both observation and pointer affordances.
+        // Reading focus draws only its perimeter and contributes no hit target.
+        Some(DrawCmd::StrokeRoundedRect {
+            rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
+            radius: 6.0,
+            width: 2.0,
+            color: if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            },
+        })
+    }
+
     // Local keep-intent focus is meaningful only with its identifying
     // original numbered path in view. All other action geometry stays as before.
     fn keyboard_evidence_rect(&self, action: &UiAction) -> Option<Rect> {
         let button = self.keyboard_target(action)?.rect;
+        if matches!(action, UiAction::ToggleUndeletePreview(_)) {
+            return self
+                .recovery_preview_keyboard_target(action)
+                .map(|target| target.evidence);
+        }
         if matches!(action, UiAction::SetDuplicateRetentionIntent { .. }) {
             self.retention_focus_rows
                 .iter()
@@ -784,6 +980,12 @@ impl Scene {
         if r.x < vp.x || r.y < vp.y || r.right() > vp.right() || r.bottom() > vp.bottom() {
             return None;
         }
+        if let Some(target) = self.recovery_preview_keyboard_target(focus) {
+            let button = target.hit.rect;
+            if self.hit_test(button.x + button.w * 0.5, button.y + button.h * 0.5) != Some(focus) {
+                return None;
+            }
+        }
         Some(focus.clone())
     }
 
@@ -814,6 +1016,13 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
         ) => state.undelete_subtab == UndeleteSubTab::Recovery && !state.undelete_busy(),
         (ActiveTab::Undelete, UiAction::RecoveryRecordedText(action)) => {
             state.can_recovery_text_action(action)
+        }
+        (ActiveTab::Undelete, UiAction::ToggleUndeletePreview(id)) => {
+            state.undelete_subtab == UndeleteSubTab::Recovery
+                && !state.undelete_busy()
+                && state
+                    .visible_undelete_entries()
+                    .any(|entry| &entry.id == id)
         }
         (
             ActiveTab::Transfer,
@@ -906,10 +1115,13 @@ struct Builder<'a> {
     keyboard_targets: Vec<HitRegion>,
     #[cfg(any(windows, test))]
     smart_evidence_rows: Vec<SmartEvidenceRow>,
+    #[cfg(any(windows, test))]
+    tree_evidence_rows: Vec<TreeEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
+    recovery_preview_targets: Vec<RecoveryPreviewTarget>,
     archive_path_reader_card: Option<(u64, ArchivePathRow, Rect)>,
     archive_path_reader_openers: Vec<(u64, ArchivePathRow, Rect)>,
 }
@@ -928,10 +1140,13 @@ impl<'a> Builder<'a> {
             keyboard_targets: Vec::new(),
             #[cfg(any(windows, test))]
             smart_evidence_rows: Vec::new(),
+            #[cfg(any(windows, test))]
+            tree_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
             recovery_preview_openers: Vec::new(),
+            recovery_preview_targets: Vec::new(),
             archive_path_reader_card: None,
             archive_path_reader_openers: Vec::new(),
         }
@@ -1308,10 +1523,13 @@ fn build_scene_at_scroll(
         keyboard_targets: b.keyboard_targets,
         #[cfg(any(windows, test))]
         smart_evidence_rows: b.smart_evidence_rows,
+        #[cfg(any(windows, test))]
+        tree_evidence_rows: b.tree_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
         recovery_preview_openers: b.recovery_preview_openers,
+        recovery_preview_targets: b.recovery_preview_targets,
         archive_path_reader_card: b.archive_path_reader_card,
         archive_path_reader_openers: b.archive_path_reader_openers,
         #[cfg(any(windows, test))]
@@ -2005,6 +2223,12 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let (text, height) = if let Some(counts) = counts {
             use std::fmt::Write;
 
+            // A compact status banner must not hide coverage limits behind
+            // its trailing counters. Keep exactly the accepted count labels
+            // and values, reserving a separate line for each visible count.
+            let compact_counts = w < 600.0;
+            let separator = if compact_counts { "\n" } else { " • " };
+            let mut count_lines = 1;
             let mut text = format!("{message}\nأقراص تأكد فحصها: {}", counts.confirmed);
             for (label, count) in [
                 ("قيد الفحص", counts.scanning),
@@ -2014,10 +2238,17 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 ("حروف لم يتحدد نوعها", counts.unclassified_letters),
             ] {
                 if count != 0 {
-                    let _ = write!(text, " • {label}: {count}");
+                    let _ = write!(text, "{separator}{label}: {count}");
+                    count_lines += 1;
                 }
             }
-            (text, 60.0)
+            // Allow two wrapped lines for the status message itself.
+            let height = if compact_counts {
+                (8.0 + 18.0 * (count_lines + 2) as f32).max(60.0)
+            } else {
+                60.0
+            };
+            (text, height)
         } else {
             (message.into(), 48.0)
         };
@@ -2095,6 +2326,156 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y += rect.h + 8.0;
     }
     build_profile_advisory(b, state, x, y + 10.0, w)
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OverviewBannerFixture {
+    BusyMixed,
+    CancelledMixed,
+    IncompleteMixed,
+    Complete,
+    UnclassifiedOnly,
+    NoCounts,
+}
+
+#[cfg(test)]
+impl OverviewBannerFixture {
+    pub(crate) fn expected(self, compact: bool) -> String {
+        let (message, counts): (&str, &[&str]) = match self {
+            Self::BusyMixed => (
+                "جارٍ الفحص. النتائج تظهر بعد التحقق من نهايته.",
+                &[
+                    "أقراص تأكد فحصها: 1",
+                    "قيد الفحص: 1",
+                    "في الانتظار: 1",
+                    "بلا نتيجة مؤكدة: 1",
+                    "حروف مكررة: 1",
+                    "حروف لم يتحدد نوعها: 1",
+                ],
+            ),
+            Self::CancelledMixed => (
+                "توقف الفحص. تُعرض النتائج المؤكدة فقط.",
+                &[
+                    "أقراص تأكد فحصها: 1",
+                    "بلا نتيجة مؤكدة: 3",
+                    "حروف مكررة: 1",
+                    "حروف لم يتحدد نوعها: 1",
+                ],
+            ),
+            Self::IncompleteMixed => (
+                "نطاق الفحص غير مكتمل.",
+                &[
+                    "أقراص تأكد فحصها: 1",
+                    "بلا نتيجة مؤكدة: 3",
+                    "حروف مكررة: 1",
+                    "حروف لم يتحدد نوعها: 1",
+                ],
+            ),
+            Self::Complete => (
+                "اكتمل التحقق من سجلات الأسماء والهويات فقط",
+                &["أقراص تأكد فحصها: 1", "حروف مكررة: 1"],
+            ),
+            Self::UnclassifiedOnly => (
+                "نطاق الفحص غير مكتمل.",
+                &["أقراص تأكد فحصها: 0", "حروف لم يتحدد نوعها: 1"],
+            ),
+            Self::NoCounts => ("بنحدد حروف الأقراص المحلية الثابتة.", &[]),
+        };
+        if counts.is_empty() {
+            return message.into();
+        }
+        format!(
+            "{message}\n{}",
+            counts.join(if compact { "\n" } else { " • " })
+        )
+    }
+
+    pub(crate) fn height(self, compact: bool) -> f32 {
+        match self {
+            Self::NoCounts => 48.0,
+            Self::BusyMixed if compact => 152.0,
+            Self::CancelledMixed | Self::IncompleteMixed if compact => 116.0,
+            Self::Complete | Self::UnclassifiedOnly if compact => 80.0,
+            _ => 60.0,
+        }
+    }
+}
+
+/// Synthetic state receipts only. Never attach the returned in-memory job
+/// to a worker, or query real drive letters.
+#[cfg(test)]
+pub(crate) fn overview_banner_fixture(case: OverviewBannerFixture) -> AppState {
+    use crate::batch_scan::ScanEpoch;
+    use crate::fast_overview::{OverviewEvent, OverviewUpdate, UnavailableReason};
+
+    let mut state = AppState::new("synthetic".into(), false, false, false);
+    state.tab = ActiveTab::Overview;
+    let _fixture_job = state.fast_overview.begin().expect("inert Overview state");
+    let updates = match case {
+        OverviewBannerFixture::NoCounts => vec![],
+        OverviewBannerFixture::UnclassifiedOnly => vec![
+            OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters: vec![],
+                unclassified_letters: 1,
+            },
+            OverviewUpdate::End(OverviewEnd::NoVolumes),
+        ],
+        OverviewBannerFixture::Complete => vec![
+            OverviewUpdate::Discovered(vec![b'C', b'D']),
+            OverviewUpdate::Started(b'C'),
+            OverviewUpdate::VolumeDone(
+                b'C',
+                VolumeResult::Complete {
+                    identity_name_rows: 1,
+                    elapsed_ms: 11,
+                },
+            ),
+            OverviewUpdate::Started(b'D'),
+            OverviewUpdate::VolumeDone(b'D', VolumeResult::AlreadyReported),
+            OverviewUpdate::End(OverviewEnd::Complete),
+        ],
+        _ => {
+            let mut updates = vec![
+                OverviewUpdate::DiscoveredWithUnclassified {
+                    fixed_letters: vec![b'C', b'D', b'E', b'F', b'G'],
+                    unclassified_letters: 1,
+                },
+                OverviewUpdate::Started(b'C'),
+                OverviewUpdate::VolumeDone(
+                    b'C',
+                    VolumeResult::Complete {
+                        identity_name_rows: 1,
+                        elapsed_ms: 11,
+                    },
+                ),
+                OverviewUpdate::Started(b'D'),
+                OverviewUpdate::VolumeDone(b'D', VolumeResult::AlreadyReported),
+                OverviewUpdate::Started(b'E'),
+                OverviewUpdate::VolumeDone(
+                    b'E',
+                    VolumeResult::Unavailable {
+                        reason: UnavailableReason::Permission,
+                        elapsed_ms: 12,
+                    },
+                ),
+                OverviewUpdate::Started(b'F'),
+            ];
+            if matches!(case, OverviewBannerFixture::CancelledMixed) {
+                updates.push(OverviewUpdate::End(OverviewEnd::Cancelled));
+            } else if matches!(case, OverviewBannerFixture::IncompleteMixed) {
+                updates.push(OverviewUpdate::End(OverviewEnd::Incomplete));
+            }
+            updates
+        }
+    };
+    for update in updates {
+        assert!(state.fast_overview.apply(OverviewEvent {
+            epoch: ScanEpoch(1),
+            update,
+        }));
+    }
+    state
 }
 
 fn path_display(path: &str) -> String {
@@ -4124,6 +4505,31 @@ fn build_cleaner_tree_panel(
 ) -> f32 {
     let p = b.p;
     let unknown_files = state.file_candidates_require_full_analysis();
+    #[cfg(any(windows, test))]
+    let evidence_scope = (!state.cleaner_busy
+        && !state.tree_loading
+        && state.pending_clean.is_none()
+        && state.tab == ActiveTab::Cleaner
+        && state.cleaner_subtab == CleanerSubTab::Tree
+        && state.summary.is_some()
+        && state.completed_clean_scan == Some(state.clean_scan_id)
+        && state
+            .inventory
+            .as_ref()
+            .is_some_and(|i| i.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+        && state
+            .drives
+            .iter()
+            .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive)))
+    .then(|| {
+        Arc::new(TreeEvidenceScope {
+            drive: state.cleaner_drive.clone(),
+            scan_id: state.clean_scan_id,
+            projection_revision: state.tree_projection_revision(),
+            stack: state.tree_stack.clone(),
+            folders_only: unknown_files,
+        })
+    });
     let count = state
         .tree_nodes
         .iter()
@@ -4344,6 +4750,21 @@ fn build_cleaner_tree_panel(
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
+        #[cfg(any(windows, test))]
+        if let Some(scope) = evidence_scope.as_ref() {
+            b.tree_evidence_rows.push(TreeEvidenceRow {
+                key: TreeEvidenceKey {
+                    scope: Arc::clone(scope),
+                    ordinal: idx,
+                    frn: node.frn,
+                    parent_frn: node.parent_frn,
+                    is_dir: node.is_dir,
+                    name: node.name.clone(),
+                    path: node.full_path.as_os_str().to_os_string(),
+                },
+                rect: row_rect,
+            });
+        }
         let drill_act = UiAction::DrillTreeNode(node.frn, node.name.clone());
         let can_drill = node.is_dir && node.frn > 0;
         if can_drill && b.is_hovered(&drill_act) {
@@ -7813,6 +8234,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Show evidence already carried in the scan result, never open the source file.
+    let mut preview_close_target = None;
     if let Some(pid) = state
         .undelete_preview_id
         .as_ref()
@@ -7849,16 +8271,26 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
+            let close_rect = Rect::new(pcard.x + 12.0, pcard.y + 6.0, 74.0, 26.0);
+            let close_action = UiAction::ToggleUndeletePreview(entry.id.clone());
             b.button(
-                Rect::new(pcard.x + 12.0, pcard.y + 6.0, 74.0, 26.0),
+                close_rect,
                 "إغلاق",
                 p.ghost_bg,
                 p.ghost_hover,
                 p.ink,
                 Some(p.border),
                 true,
-                UiAction::ToggleUndeletePreview(entry.id.clone()),
+                close_action.clone(),
             );
+            preview_close_target = Some(RecoveryPreviewTarget {
+                hit: HitRegion {
+                    rect: close_rect,
+                    action: close_action,
+                },
+                evidence: pcard,
+                close: true,
+            });
             if let Some(binding) = recorded_text {
                 let command = if reading {
                     RecoveryTextCommand::Back
@@ -8289,6 +8721,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 b.recovery_preview_openers.push((file.id.clone(), opener));
                 let preview_open = !state.undelete_busy()
                     && state.undelete_preview_id.as_deref() == Some(file.id.as_str());
+                let preview_action = UiAction::ToggleUndeletePreview(file.id.clone());
                 b.button(
                     opener,
                     if preview_open {
@@ -8305,8 +8738,27 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     if preview_open { Color::WHITE } else { p.accent },
                     if preview_open { None } else { Some(p.border) },
                     true,
-                    UiAction::ToggleUndeletePreview(file.id.clone()),
+                    preview_action.clone(),
                 );
+                if !state.undelete_busy() {
+                    let target = if preview_open {
+                        preview_close_target
+                            .take()
+                            .filter(|target| target.hit.action == preview_action)
+                    } else {
+                        Some(RecoveryPreviewTarget {
+                            hit: HitRegion {
+                                rect: opener,
+                                action: preview_action,
+                            },
+                            evidence: row_rect,
+                            close: false,
+                        })
+                    };
+                    if let Some(target) = target {
+                        b.recovery_preview_targets.push(target);
+                    }
+                }
 
                 // Size next to Preview
                 let size_box = if compact {
@@ -15030,6 +15482,119 @@ mod tests {
     }
 
     #[test]
+    fn overview_compact_scope_banner_keeps_exact_counts_and_downstream_actions() {
+        use OverviewBannerFixture::*;
+
+        for case in [
+            BusyMixed,
+            CancelledMixed,
+            IncompleteMixed,
+            Complete,
+            UnclassifiedOnly,
+            NoCounts,
+        ] {
+            let state = overview_banner_fixture(case);
+            let before = state.fast_overview.progress_summary();
+            let counts = before.map(|p| {
+                (
+                    p.confirmed,
+                    p.scanning,
+                    p.waiting,
+                    p.unconfirmed,
+                    p.duplicate_letters,
+                    p.unclassified_letters,
+                )
+            });
+            assert_eq!(
+                counts,
+                match case {
+                    BusyMixed => Some((1, 1, 1, 1, 1, 1)),
+                    CancelledMixed | IncompleteMixed => Some((1, 0, 0, 3, 1, 1)),
+                    Complete => Some((1, 0, 0, 0, 1, 0)),
+                    UnclassifiedOnly => Some((0, 0, 0, 0, 0, 1)),
+                    NoCounts => None,
+                }
+            );
+            let rows: Vec<_> = state
+                .fast_overview
+                .rows()
+                .map(|row| (row.letter, row.label.clone(), row.status))
+                .collect();
+            let end = state.fast_overview.end();
+            let busy = state.fast_overview.busy();
+            for width in [352.0, 599.0, 600.0, 740.0] {
+                let compact = width < 600.0;
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    let mut b = Builder::new(Palette::for_theme(theme), None, None);
+                    build_overview_tab(&mut b, &state, 0.0, 0.0, width);
+                    let expected = case.expected(compact);
+                    let height = case.height(compact);
+                    let mut banner_texts = b.cmds.iter().filter_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            rtl: true,
+                            wrap: true,
+                            ..
+                        } if text == &expected => Some(*rect),
+                        _ => None,
+                    });
+                    let text_rect = banner_texts.next().expect("exact scope banner");
+                    assert!(banner_texts.next().is_none());
+                    let banner_top = text_rect.y - 4.0;
+                    assert_eq!(
+                        text_rect,
+                        Rect::new(14.0, banner_top + 4.0, width - 28.0, height - 8.0)
+                    );
+                    let first_row_y = banner_top + height + 12.0;
+                    for (index, (letter, _, _)) in rows.iter().enumerate() {
+                        let badge = format!("{}:", char::from(*letter));
+                        assert!(b.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == &badge && *rect == Rect::new(
+                                    width - 52.0,
+                                    first_row_y + index as f32 * 72.0 + 14.0,
+                                    39.0,
+                                    33.0,
+                                )
+                        )));
+                    }
+                    let advisory_y = first_row_y + rows.len() as f32 * 72.0 + 10.0;
+                    assert_eq!(
+                        b.advisory_controls,
+                        Some(Rect::new(0.0, advisory_y + 82.0, width, 34.0))
+                    );
+                    let action = if busy {
+                        UiAction::CancelFastOverview
+                    } else {
+                        UiAction::RunFastOverview
+                    };
+                    let actions: Vec<_> = b.hits.iter().map(|hit| &hit.action).collect();
+                    assert_eq!(actions, vec![&action, &UiAction::PickAdvisoryProfile]);
+                    assert_eq!(
+                        b.keyboard_targets
+                            .iter()
+                            .map(|hit| &hit.action)
+                            .collect::<Vec<_>>(),
+                        actions
+                    );
+                    assert_eq!(state.fast_overview.progress_summary(), before);
+                    assert_eq!(
+                        state
+                            .fast_overview
+                            .rows()
+                            .map(|row| (row.letter, row.label.clone(), row.status))
+                            .collect::<Vec<_>>(),
+                        rows
+                    );
+                    assert_eq!(state.fast_overview.end(), end);
+                    assert_eq!(state.fast_overview.busy(), busy);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overview_scope_replacement_clamps_visual_and_pointer_geometry_in_one_frame() {
         use crate::profile_advisory::{AdvisoryCompletion, AdvisoryReport, ProfileObservation};
 
@@ -18359,9 +18924,13 @@ mod tests {
                     let back = st.recovery_text_action(Back).unwrap();
                     let back_key = UiAction::RecoveryRecordedText(back.clone());
                     assert!(reader.keyboard_target(&back_key).is_some());
-                    assert!(reader
-                        .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
-                        .is_none());
+                    assert_eq!(
+                        reader
+                            .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
+                            .unwrap()
+                            .rect,
+                        Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0)
+                    );
                     assert!(reader
                         .keyboard_target(&UiAction::RunUndeleteRecover)
                         .is_none());
@@ -18468,9 +19037,26 @@ mod tests {
                 DrawCmd::FillRoundedRect { rect, color, .. }
                     if *rect == opener && *color == fill
             )));
+            let action = UiAction::ToggleUndeletePreview(id.into());
+            let expected = if open {
+                let card = scene.recovery_preview_card.unwrap();
+                Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0)
+            } else {
+                opener
+            };
+            assert_eq!(scene.keyboard_target(&action).unwrap().rect, expected);
+            assert_eq!(
+                scene
+                    .recovery_preview_targets
+                    .iter()
+                    .filter(|target| target.hit.action == action)
+                    .count(),
+                1
+            );
             assert!(scene
-                .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
-                .is_none());
+                .keyboard_targets
+                .iter()
+                .all(|target| target.action != action));
             opener
         };
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
