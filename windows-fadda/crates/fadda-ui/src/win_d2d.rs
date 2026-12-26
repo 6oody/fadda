@@ -2242,17 +2242,27 @@ impl WindowHost {
         }
         if keyboard_origin {
             let scene = self.cleaner_keyboard_scene();
-            let preferred = match action.command {
-                RecoveryTextCommand::Open => RecoveryTextCommand::Back,
-                RecoveryTextCommand::Back => RecoveryTextCommand::Open,
-                other => other,
+            use RecoveryTextCommand::*;
+            // At a page boundary, stay within the reading controls. Back is
+            // only a fallback when no current paging control is available.
+            let candidates: &[RecoveryTextCommand] = match action.command {
+                Open => &[Back],
+                Back => &[Open],
+                Next => &[Next, Previous, First, Last, Back],
+                Last => &[Last, Previous, First, Next, Back],
+                Previous => &[Previous, Next, Last, First, Back],
+                First => &[First, Next, Last, Previous, Back],
             };
-            let target = self
-                .state
-                .recovery_text_action(preferred)
-                .or_else(|| self.state.recovery_text_action(RecoveryTextCommand::Back))
-                .map(UiAction::RecoveryRecordedText);
-            if let Some(target) = target.filter(|target| scene.keyboard_target(target).is_some()) {
+            let target = candidates
+                .iter()
+                .copied()
+                .filter_map(|command| {
+                    self.state
+                        .recovery_text_action(command)
+                        .map(UiAction::RecoveryRecordedText)
+                })
+                .find(|target| scene.keyboard_target(target).is_some());
+            if let Some(target) = target {
                 self.focus_cleaner_target(&scene, &target);
             } else {
                 self.keyboard_focus = None;
@@ -9140,6 +9150,46 @@ mod tests {
             let focus = host.keyboard_focus.clone();
             host.handle_action(next); // same page action can no longer activate
             assert_eq!(host.keyboard_focus, focus);
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            assert_eq!(host.state.selected_undelete_ids, selected);
+
+            // Page boundaries retain a fresh, reachable page control instead
+            // of focusing the exit. These transitions never change selection.
+            let activate_page = |host: &mut WindowHost,
+                                 command: RecoveryTextCommand,
+                                 expected: RecoveryTextCommand| {
+                let action =
+                    UiAction::RecoveryRecordedText(host.state.recovery_text_action(command).unwrap());
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &action);
+                host.activate_cleaner_keyboard_focus(false);
+                let Some(UiAction::RecoveryRecordedText(focus)) = host.keyboard_focus.as_ref()
+                else {
+                    panic!("expected current local page focus");
+                };
+                assert_eq!(focus.command, expected);
+                assert!(host.state.can_recovery_text_action(focus));
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&UiAction::RecoveryRecordedText(focus.clone()))
+                    .is_some());
+                action
+            };
+            let stale_last = activate_page(&mut host, Last, Previous);
+            assert!(host.state.recovery_text_action(Next).is_none());
+            let focus = host.keyboard_focus.clone();
+            host.handle_action(stale_last);
+            assert_eq!(host.keyboard_focus, focus);
+
+            activate_page(&mut host, Previous, Previous);
+            activate_page(&mut host, Next, Previous);
+            assert!(host.state.recovery_text_action(Next).is_none());
+
+            activate_page(&mut host, First, Next);
+            assert!(host.state.recovery_text_action(Previous).is_none());
+            activate_page(&mut host, Next, Next);
+            activate_page(&mut host, Previous, Next);
+            assert!(host.state.recovery_text_action(Previous).is_none());
             assert_eq!(host.state.undelete_preview_return, anchor);
             assert_eq!(host.state.selected_undelete_ids, selected);
             unsafe {
