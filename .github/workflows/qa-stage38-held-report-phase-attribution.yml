@@ -19,15 +19,16 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage38 base and test-only module hook
         run: |
-          if ((git rev-parse HEAD^) -ne '871209075e53a336d242a4e25db6c5a956f9d914') { throw 'Unexpected QA parent' }
-          if ((git rev-parse HEAD^^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
-          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
+          if ((git rev-parse HEAD^) -ne '4d5c66cbad93f53e92051cc8a25bf1934ed2513f') { throw 'Unexpected QA parent' }
+          if ((git rev-parse HEAD^^) -ne '871209075e53a336d242a4e25db6c5a956f9d914') { throw 'Unexpected original QA parent' }
+          if ((git rev-parse HEAD^^^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
+          $paths = @(git -C .. diff --name-only HEAD^^^ HEAD)
           if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_report_phase_attribution_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage38-held-report-phase-attribution.yml') { throw 'Unexpected changed paths' }
-          $delta = @(git -C .. diff --unified=0 HEAD^^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $delta = @(git -C .. diff --unified=0 HEAD^^^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
           $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
           $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
           if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_report_phase_attribution_qa.rs"]' -or $added -cnotcontains '+mod smart_report_phase_attribution_qa;') { throw 'Unexpected non-test changes' }
-          git -C .. diff --stat HEAD^^ HEAD
+          git -C .. diff --stat HEAD^^^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy

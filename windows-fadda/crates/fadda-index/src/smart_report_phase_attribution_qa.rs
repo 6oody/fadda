@@ -627,7 +627,7 @@ fn median_share(samples: &[(u128, u128)]) -> f64 {
 #[test]
 #[ignore = "release-only pure 100k/1M metadata phase attribution; explicit selector"]
 fn pure_report_phase_attribution_100k_1m() {
-    assert!(!cfg!(debug_assertions), "release required");
+    assert!(!black_box(cfg!(debug_assertions)), "release required");
     let mut attribution_cases = 0;
     let mut exact_cases = 0;
     for scenario in SCENARIOS {
