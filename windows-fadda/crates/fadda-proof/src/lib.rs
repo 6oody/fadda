@@ -33,6 +33,8 @@ mod epic_retired_proof_regression;
 #[cfg(test)]
 mod gpucache_review_regression;
 #[cfg(test)]
+mod pip_path_only_v3_regression;
+#[cfg(test)]
 mod producer_path_only_proof_regression;
 #[cfg(test)]
 mod rdp_bitmap_review_regression;
@@ -825,6 +827,7 @@ fn is_restricted_path_only_proof(rule: &RebuildRule) -> bool {
             | "spotify_cache"
             | "spotify_browser_cache"
             | "javacpp_cache"
+            | "pip_cache"
     )
 }
 
@@ -846,17 +849,19 @@ const RESTRICTED_PATH_ONLY_HINTS: &[&str] = &[
     "\\appdata\\local\\spotify\\data",
     "\\appdata\\local\\spotify\\browser\\cache",
     "\\.javacpp\\cache",
+    "\\appdata\\local\\pip\\cache",
 ];
 
 // Even documented producer cache shapes do not establish current ownership,
 // activity, retention needs, or availability of a local regeneration source.
-// Only the conventional NuGet HTTP and JavaCPP cache roots have a supported
-// mapping for a ruleless informational observation. Never offer raw paths
+// Conventional NuGet HTTP, JavaCPP and pip cache roots alone have a supported
+// lexical shape for a ruleless informational observation. Never offer raw paths
 // with an outer backup lookalike, embedded root, malformed component or nonconventional root.
 fn documented_cache_observation_shape(norm: &str, rule: &RebuildRule) -> bool {
     let expected: &[&str] = match rule.id {
         "nuget_cache" => &["appdata", "local", "nuget", "v3-cache"],
         "javacpp_cache" => &[".javacpp", "cache"],
+        "pip_cache" => &["appdata", "local", "pip", "cache"],
         _ => return false,
     };
     let mut parts = norm.split('\\');
