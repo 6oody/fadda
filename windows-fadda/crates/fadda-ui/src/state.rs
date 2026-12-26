@@ -23,8 +23,8 @@ use crate::recovery_recorded_text::RecoveryTextBinding;
 pub use crate::recovery_recorded_text::{RecoveryTextAction, RecoveryTextCommand};
 use crate::UiSummary;
 use fadda_core::{
-    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
-    SmartFinding, TreeChildrenProjection, TreeNodeSummary, VerdictTier,
+    drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings, SmartFinding,
+    TreeChildrenProjection, TreeNodeSummary, VerdictTier,
 };
 use fadda_mover::{
     AppUsageStatus, ArchiveRestoreError, ArchiveRestorePreLeafStopEvidence,
@@ -2672,7 +2672,9 @@ impl AppState {
         if self.completed_clean_scan != Some(self.clean_scan_id)
             || self.summary.is_none()
             || !self.inventory.as_ref().is_some_and(|inventory| {
-                inventory.drive_letter.eq_ignore_ascii_case(&self.cleaner_drive)
+                inventory
+                    .drive_letter
+                    .eq_ignore_ascii_case(&self.cleaner_drive)
             })
             || !self
                 .drives
@@ -6767,7 +6769,9 @@ mod tests {
                 smart_selection_fixture_finding("first", 11),
                 smart_selection_fixture_finding("second", 13),
             ]);
-            state.selected_smart_ids.extend(["second".into(), "third".into()]);
+            state
+                .selected_smart_ids
+                .extend(["second".into(), "third".into()]);
             state
         };
         let mut state = fixture();
@@ -6776,7 +6780,8 @@ mod tests {
         let SmartSelectionProjection::Current {
             rows,
             logical_bytes,
-        } = selection else {
+        } = selection
+        else {
             panic!("current selection");
         };
         assert_eq!(logical_bytes, 20);
@@ -6817,14 +6822,20 @@ mod tests {
                 _ => state.inventory.as_mut().unwrap().smart_findings[2].size_bytes = u64::MAX,
             }
             let selection = state.smart_selection_projection();
-            assert!(matches!(selection, SmartSelectionProjection::Invalid), "{case}");
+            assert!(
+                matches!(selection, SmartSelectionProjection::Invalid),
+                "{case}"
+            );
             assert!(!state.can_submit_smart_selection(&selection), "{case}");
         }
         let mut state = fixture();
         state.cleaner_busy = true;
         assert!(matches!(
             state.smart_selection_projection(),
-            SmartSelectionProjection::Current { logical_bytes: 20, .. }
+            SmartSelectionProjection::Current {
+                logical_bytes: 20,
+                ..
+            }
         ));
         assert!(!state.can_submit_smart_selection(&state.smart_selection_projection()));
         state.cleaner_busy = false;
@@ -6844,7 +6855,10 @@ mod tests {
         state.selected_smart_ids.insert("row-149".into());
         assert!(matches!(
             state.smart_selection_projection(),
-            SmartSelectionProjection::Current { logical_bytes: 1, .. }
+            SmartSelectionProjection::Current {
+                logical_bytes: 1,
+                ..
+            }
         ));
         state.selected_smart_ids.insert("row-150".into());
         assert!(matches!(
@@ -6863,7 +6877,10 @@ mod tests {
         state.selected_smart_ids.insert("folder".into());
         assert!(matches!(
             state.smart_selection_projection(),
-            SmartSelectionProjection::Current { logical_bytes: 9, .. }
+            SmartSelectionProjection::Current {
+                logical_bytes: 9,
+                ..
+            }
         ));
         state.selected_smart_ids.insert("old-file".into());
         assert!(matches!(
