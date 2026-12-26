@@ -9282,7 +9282,12 @@ mod tests {
             })
         };
 
-        for (width, height) in [(640.0, 460.0), (821.0, 560.0), (822.0, 560.0), (1060.0, 620.0)] {
+        for (width, height) in [
+            (640.0, 460.0),
+            (821.0, 560.0),
+            (822.0, 560.0),
+            (1060.0, 620.0),
+        ] {
             let wrapped = width < 822.0;
             let extra = if wrapped { 48.0 } else { 0.0 };
             let col_w = width - 288.0;
@@ -9328,7 +9333,10 @@ mod tests {
                 ] {
                     let before = text_rect(&prior, label).unwrap();
                     let after = text_rect(&scene, label).unwrap();
-                    assert_eq!(after, Rect::new(before.x, before.y + extra, before.w, before.h));
+                    assert_eq!(
+                        after,
+                        Rect::new(before.x, before.y + extra, before.w, before.h)
+                    );
                 }
                 for (action, rect) in [
                     (&scan, scan_rect),
@@ -9360,8 +9368,12 @@ mod tests {
                 assert_eq!(without_undo.content_height, with_undo.content_height);
                 for confirm in [UiAction::ConfirmClean, UiAction::CancelConfirmClean] {
                     assert_eq!(
-                        without_undo.keyboard_target(&confirm).map(|target| target.rect),
-                        with_undo.keyboard_target(&confirm).map(|target| target.rect)
+                        without_undo
+                            .keyboard_target(&confirm)
+                            .map(|target| target.rect),
+                        with_undo
+                            .keyboard_target(&confirm)
+                            .map(|target| target.rect)
                     );
                 }
                 assert_eq!(
