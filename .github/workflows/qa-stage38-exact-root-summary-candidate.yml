@@ -19,14 +19,15 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage38 base and test-only module hook
         run: |
-          if ((git rev-parse HEAD^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
-          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ((git rev-parse HEAD^^) -ne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected Stage38 base' }
+          if ((git rev-parse HEAD^) -ne 'aefe21d037073169e40cee6c33848ba15892de82') { throw 'Unexpected R1 parent' }
+          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
           if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_root_summary_candidate_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage38-exact-root-summary-candidate.yml') { throw 'Unexpected changed paths' }
-          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $delta = @(git -C .. diff --unified=0 HEAD^^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
           $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
           $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
           if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_root_summary_candidate_qa.rs"]' -or $added -cnotcontains '+mod smart_root_summary_candidate_qa;') { throw 'Unexpected non-test changes' }
-          git -C .. diff --stat HEAD^ HEAD
+          git -C .. diff --stat HEAD^^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy

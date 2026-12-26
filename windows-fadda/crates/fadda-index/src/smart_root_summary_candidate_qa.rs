@@ -302,8 +302,6 @@ fn assert_report(a: &DriveInventoryReport, b: &DriveInventoryReport) {
     assert!(a.duplicate_groups.is_empty());
 }
 
-
-
 #[derive(Clone, Copy, Default, Debug)]
 struct LookupCounts {
     visits_root: usize,
@@ -491,7 +489,9 @@ fn root_summary_exhaustive_inert_malformed_maps_exact() {
                     for order in [[0, 1, 2], [2, 1, 0]] {
                         let mut index = PersistentIndex::new(0, 0, 0);
                         for i in order {
-                            index.nodes.insert(keys[i], model_variant(keys, i, codes[i]));
+                            index
+                                .nodes
+                                .insert(keys[i], model_variant(keys, i, codes[i]));
                         }
                         assert_summary_exact(&index, false);
                         cases += 1;
@@ -551,7 +551,11 @@ fn fallback_fixture(kind: usize) -> Fixture {
     let mut index = PersistentIndex::new(0, 0, 0);
     index.nodes.reserve(N);
     for i in 0..N {
-        let key = if kind != 0 && i == 0 { 5 } else { 1000 + i as u64 };
+        let key = if kind != 0 && i == 0 {
+            5
+        } else {
+            1000 + i as u64
+        };
         let next_key = if kind != 0 && i + 1 == N {
             5
         } else {
@@ -704,16 +708,14 @@ fn report_with_summary(
         };
 
         let maybe_reason: Option<(SmartFileCategory, String)> = match f.category {
-            SmartFileCategory::OldInstaller if f.size_bytes >= 5 * 1024 * 1024 => {
-                Some((
-                    SmartFileCategory::OldInstaller,
-                    if age_days >= 14 {
-                        format!("ملف تثبيت لم يُعدّل منذ {age_days} يوماً؛ مش دليل إنه اتثبت أو مش مطلوب.")
-                    } else {
-                        "ملف تثبيت/صورة قرص للمراجعة؛ مش دليل إنه زائد.".into()
-                    },
-                ))
-            }
+            SmartFileCategory::OldInstaller if f.size_bytes >= 5 * 1024 * 1024 => Some((
+                SmartFileCategory::OldInstaller,
+                if age_days >= 14 {
+                    format!("ملف تثبيت لم يُعدّل منذ {age_days} يوماً؛ مش دليل إنه اتثبت أو مش مطلوب.")
+                } else {
+                    "ملف تثبيت/صورة قرص للمراجعة؛ مش دليل إنه زائد.".into()
+                },
+            )),
             SmartFileCategory::LogOrDump if f.size_bytes >= 1024 * 1024 => Some((
                 SmartFileCategory::LogOrDump,
                 "ملف تشخيص للمراجعة؛ ممكن يحتوي بيانات شخصية.".into(),
@@ -822,12 +824,7 @@ fn no_tail_regression(old: u128, new: u128) -> bool {
     !(new * 100 > old * 105 && new.saturating_sub(old) > 200_000)
 }
 
-fn measure_case(
-    label: &str,
-    f: Fixture,
-    expect_gain: bool,
-    expect_prune: bool,
-) -> (bool, bool) {
+fn measure_case(label: &str, f: Fixture, expect_gain: bool, expect_prune: bool) -> (bool, bool) {
     let (baseline_counts, candidate_counts) = assert_summary_exact(&f.index, expect_prune);
     println!(
         "ROOT_SUMMARY_COUNTS case={label} nodes={} analyzed={} known={} root={:?} \
@@ -927,12 +924,7 @@ fn pure_root_summary_candidate_abba_exact() {
 
     for scenario in SCENARIOS {
         let gain = scenario.dirs == 1_000_000 && scenario.root_fanout != 999_999;
-        let (passed, attribution) = measure_case(
-            scenario.name,
-            fixture(scenario, 0),
-            gain,
-            true,
-        );
+        let (passed, attribution) = measure_case(scenario.name, fixture(scenario, 0), gain, true);
         attribution_passed += attribution as usize;
         if passed {
             if gain {
@@ -989,5 +981,8 @@ fn pure_root_summary_candidate_abba_exact() {
          gain={gain_passed}/4 no_regression={no_regression_passed}/12 \
          attribution={attribution_passed}/16 no_acquisition_worker_or_scan=true"
     );
-    assert!(failure.is_empty(), "predeclared root-summary gate failed: {failure:?}");
+    assert!(
+        failure.is_empty(),
+        "predeclared root-summary gate failed: {failure:?}"
+    );
 }
