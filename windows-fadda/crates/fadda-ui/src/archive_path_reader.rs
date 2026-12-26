@@ -37,10 +37,12 @@ pub enum ArchivePathCommand {
     Close,
 }
 
-// Keep the existing path_display convention: never visually interpret control
-// or directional format characters as part of a misleading path drawing.
+// Keep Archive observations display-only. Escape controls and explicit bidi
+// formatting marks without altering the original path or pager ranges.
 fn escaped(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}')
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn token_units(c: char) -> usize {
@@ -244,9 +246,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_path_reader_escapes_direction_marks_locally() {
+        for (mark, token) in [
+            ('\u{061c}', r"\u{61c}"),
+            ('\u{200e}', r"\u{200e}"),
+            ('\u{200f}', r"\u{200f}"),
+        ] {
+            let short = format!(r"D:\ع{mark}ب");
+            assert_eq!(display_fragment(&short), format!(r"D:\ع{token}ب"));
+            assert!(!is_long(&short));
+            let boundary = format!(
+                r"D:\{}{mark}",
+                "x".repeat(SHORT_DISPLAY_UNITS - 3 - token.len())
+            );
+            assert!(!is_long(&boundary));
+            assert!(is_long(&format!("{boundary}x")));
+
+            let raw = format!(
+                r"D:\{}{mark}end",
+                "x".repeat(PAGE_DISPLAY_UNITS - token.len() + 1)
+            );
+            let reader = PathReader::new(&raw).unwrap();
+            let mark_start = raw.find(mark).unwrap();
+            let piece = reader
+                .pages
+                .iter()
+                .flat_map(|page| &page.pieces)
+                .find(|piece| piece.start <= mark_start && mark_start < piece.end)
+                .unwrap();
+            assert_eq!(piece.start, mark_start);
+            assert_eq!(&raw[piece.start..piece.end], format!("{mark}end"));
+            assert_eq!(
+                display_fragment(&raw[piece.start..piece.end]),
+                format!("{token}end")
+            );
+            assert_eq!(piece.display_units, token.len() + 3);
+
+            let summarized = format!(r"D:\{}\{mark}صور", "x".repeat(100));
+            assert_eq!(
+                compact_summary(&summarized).unwrap().last_name,
+                format!("{token}صور")
+            );
+        }
+    }
+
+    #[test]
     fn archive_path_reader_roundtrip_preserves_every_original_unit_and_escape_token() {
         let ordinary = format!(r"D:\Synthetic\{}مستندات", "folder\\".repeat(200));
-        let escaped_and_supplementary = format!(r"E:\{}\آخر", "ع\u{202e}🙂e\u{301}".repeat(120));
+        let escaped_and_supplementary = format!(
+            r"E:\{}\آخر",
+            "ع\u{202e}\u{061c}\u{200e}\u{200f}🙂e\u{301}".repeat(120)
+        );
         let mut maximum = String::from(r"G:\");
         while maximum.len() + 129 < 32_767 {
             maximum.push_str(&"x".repeat(128));
