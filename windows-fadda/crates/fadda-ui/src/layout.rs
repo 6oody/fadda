@@ -8701,8 +8701,22 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     }
 
     // Results card
+    let recovery_pending = match state.undelete_activity.as_ref() {
+        Some(UndeleteActivity::Scan { source_drive }) => Some((
+            "طلب فحص القرص للقراءة فقط قيد المعالجة",
+            format!("{source_drive}:"),
+        )),
+        Some(UndeleteActivity::Save { destination }) => Some((
+            "طلب حفظ الملفات المختارة قيد المعالجة",
+            path_display(&destination.to_string_lossy()),
+        )),
+        _ => None,
+    };
     let header_h = 58.0;
-    let save_h = if scoped_report.is_some() {
+    // The old report may remain while an accepted scan/save is pending.
+    // Its disabled destination/selection panel is not the frozen request.
+    // Only show the existing pending body in those two typed activities.
+    let save_h = if scoped_report.is_some() && recovery_pending.is_none() {
         let warnings =
             usize::from(dest_check.is_err()) + usize::from(state.undelete_picker_notice.is_some());
         124.0
@@ -8716,17 +8730,6 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         0.0
     };
     let row_h = if w < 480.0 { 78.0 } else { 58.0 };
-    let recovery_pending = match state.undelete_activity.as_ref() {
-        Some(UndeleteActivity::Scan { source_drive }) => Some((
-            "طلب فحص القرص للقراءة فقط قيد المعالجة",
-            format!("{source_drive}:"),
-        )),
-        Some(UndeleteActivity::Save { destination }) => Some((
-            "طلب حفظ الملفات المختارة قيد المعالجة",
-            path_display(&destination.to_string_lossy()),
-        )),
-        _ => None,
-    };
     let compact_pending = w < 480.0 && recovery_pending.is_some();
     let body_h = if compact_pending {
         // Separate wrapping runs keep the queued operation and its frozen scope legible.
@@ -20489,8 +20492,15 @@ mod tests {
             destination: PathBuf::from(r"G:\Submitted"),
         });
         let save = build_scene(&st, 1060.0, 720.0, None, None);
-        assert!(draws(&save, "طلب الحفظ قيد المعالجة"));
         assert!(draws(&save, "طلب حفظ الملفات المختارة"));
+        assert!(!draws(&save, "طلب الحفظ قيد المعالجة"));
+        assert!([&scan, &save].into_iter().all(|scene| {
+            !draws(scene, "٣. اختار مجلد على قرص تاني")
+                && !draws(scene, "اختيار مجلد…")
+                && !draws(scene, r"D:\Changed")
+                && !draws(scene, "٤. المعاينة مش حفظ. حدّد المتاح.")
+                && !draws(scene, "٤. الحفظ بيقرأ من المصدر بس.")
+        }));
         assert!(save.cmds.iter().any(
             |cmd| matches!(cmd, DrawCmd::Text { text, rtl: false, .. } if text == r"G:\Submitted"),
         ));
@@ -20514,6 +20524,158 @@ mod tests {
         let protection = build_scene(&st, 1060.0, 720.0, None, None);
         assert!(!draws(&protection, "جارٍ التأمين"));
         assert!(!draws(&protection, "جارٍ النسخ"));
+    }
+
+    #[test]
+    fn recovery_pending_report_exposes_only_frozen_operation_not_disabled_save_panel() {
+        use crate::state::WorkerEvent;
+
+        const EDITED: &str = r"D:\Edited";
+        const SUBMITTED: &str = r"G:\Submitted";
+        const PANEL: &str = "٣. اختار مجلد على قرص تاني";
+        const GUIDE: &str = "٤. المعاينة مش حفظ. حدّد المتاح.";
+        const SCAN: &str = "طلب فحص القرص للقراءة فقط قيد المعالجة";
+        const SAVE: &str = "طلب حفظ الملفات المختارة قيد المعالجة";
+        let draws = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == expected
+            ))
+        };
+        let no_save_hits = |scene: &Scene| {
+            assert!(!scene.hits.iter().any(|hit| matches!(
+                hit.action,
+                UiAction::PickUndeleteFolder
+                    | UiAction::QuickSetUndeleteDestDrive(_)
+                    | UiAction::RunUndeleteRecover
+            )));
+            assert!(scene.keyboard_target(&UiAction::PickUndeleteFolder).is_none());
+            assert!(scene.keyboard_target(&UiAction::RunUndeleteRecover).is_none());
+        };
+        let pending = |scene: &Scene, label: &str, has_report: bool| {
+            assert!(draws(scene, label));
+            for stale in [
+                PANEL,
+                "اختيار مجلد…",
+                EDITED,
+                GUIDE,
+                "٤. الحفظ بيقرأ من المصدر بس.\nلو وقف، ممكن تفضل نسخ ناقصة.",
+                "طلب الحفظ قيد المعالجة",
+            ] {
+                assert!(!draws(scene, stale));
+            }
+            no_save_hits(scene);
+            assert_eq!(
+                scene
+                    .hits
+                    .iter()
+                    .filter(|hit| matches!(hit.action, UiAction::SetUndeleteFilter(_)))
+                    .count(),
+                if has_report { UndeleteCategoryFilter::ALL.len() } else { 0 }
+            );
+        };
+
+        for width in [640.0, 820.0] {
+            let scene = |state: &AppState| build_scene(state, width, 2400.0, None, None);
+            let mut st = AppState::demo_preview("synthetic".into(), true);
+            st.tab = ActiveTab::Undelete;
+            st.undelete_subtab = UndeleteSubTab::Recovery;
+            st.undelete_filter = UndeleteCategoryFilter::All;
+            st.undelete_dest_dir = EDITED.into();
+            let report = st.undelete_report.as_ref().unwrap().clone();
+            let selected = st.selected_undelete_ids.clone();
+            assert!(!selected.is_empty());
+            let idle = scene(&st);
+            assert!(draws(&idle, PANEL));
+            assert!(draws(&idle, EDITED));
+            assert!(idle.hits.iter().any(|hit| hit.action == UiAction::PickUndeleteFolder));
+            assert!(idle.hits.iter().any(|hit| hit.action == UiAction::RunUndeleteRecover));
+
+            // Prior scoped report stays held during the accepted typed scan.
+            st.note_undelete_enqueue(
+                UndeleteActivity::Scan { source_drive: "C".into() },
+                true,
+            );
+            assert!(st.scoped_undelete_report().is_some());
+            assert_eq!(st.selected_undelete_ids, selected);
+            let scanning = scene(&st);
+            pending(&scanning, SCAN, true);
+            assert!(scanning.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, rtl: false, .. } if text == "C:"
+            )));
+            assert!(!draws(&scanning, SAVE));
+            st.apply_event(WorkerEvent::UndeleteScanned(Ok(report)));
+            let scanned = scene(&st);
+            assert!(draws(&scanned, PANEL));
+            assert!(draws(&scanned, EDITED));
+            assert!(draws(&scanned, GUIDE));
+            assert!(!draws(&scanned, SCAN));
+
+            let id = st.visible_undelete_entries().next().unwrap().id.clone();
+            st.toggle_undelete_entry(id);
+            let selected = st.selected_undelete_ids.clone();
+            st.note_undelete_enqueue(
+                UndeleteActivity::Save { destination: SUBMITTED.into() },
+                true,
+            );
+            assert!(st.scoped_undelete_report().is_some());
+            assert_eq!(st.selected_undelete_ids, selected);
+            let saving = scene(&st);
+            pending(&saving, SAVE, true);
+            assert!(draws(&saving, SUBMITTED));
+            assert!(!draws(&saving, SCAN));
+
+            // Existing category changes can retire checked IDs, but do not
+            // turn the pending typed request into an editable selection panel.
+            st.set_undelete_filter(UndeleteCategoryFilter::Images);
+            assert!(st.selected_undelete_ids.is_empty());
+            assert!(matches!(
+                st.undelete_activity.as_ref(),
+                Some(UndeleteActivity::Save { destination })
+                    if destination.as_path() == Path::new(SUBMITTED)
+            ));
+            let changed = scene(&st);
+            pending(&changed, SAVE, true);
+            assert!(draws(&changed, SUBMITTED));
+            assert_eq!(st.undelete_dest_dir, EDITED);
+
+            st.apply_event(WorkerEvent::UndeleteRecovered {
+                ok_cnt: 0,
+                uncertain_cnt: 0,
+                fail_cnt: 1,
+                first_error: Some("synthetic save failure".into()),
+                single_saved_name: None,
+            });
+            let failed = scene(&st);
+            assert!(draws(&failed, PANEL));
+            assert!(draws(&failed, EDITED));
+            assert!(draws(&failed, GUIDE));
+            assert!(!draws(&failed, SAVE));
+            assert!(st.visible_recovery_save_details().is_some());
+
+            // Other busy views retain their pre-existing disabled panel.
+            st.undelete_activity = Some(UndeleteActivity::DiskHealth);
+            let other = scene(&st);
+            assert!(draws(&other, PANEL));
+            assert!(draws(&other, EDITED));
+            assert!(!draws(&other, SCAN) && !draws(&other, SAVE));
+            no_save_hits(&other);
+
+            st.undelete_activity = None;
+            st.undelete_report = None;
+            st.note_undelete_enqueue(
+                UndeleteActivity::Scan { source_drive: "C".into() },
+                true,
+            );
+            pending(&scene(&st), SCAN, false);
+            st.undelete_activity = None;
+            st.note_undelete_enqueue(
+                UndeleteActivity::Save { destination: SUBMITTED.into() },
+                true,
+            );
+            let no_report = scene(&st);
+            pending(&no_report, SAVE, false);
+            assert!(draws(&no_report, SUBMITTED));
+        }
     }
 
     #[test]
