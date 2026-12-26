@@ -194,7 +194,9 @@ mod tests {
         assert!(page.len <= PAGE_ROWS);
         assert_eq!(page.ordinals.len(), PAGE_ROWS);
         assert!(page.ordinals().iter().all(|ordinal| *ordinal > 0));
-        assert!(page.ordinals[page.len..].iter().all(|ordinal| *ordinal == 0));
+        assert!(page.ordinals[page.len..]
+            .iter()
+            .all(|ordinal| *ordinal == 0));
         assert!(page.ordinals().windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -207,7 +209,10 @@ mod tests {
         let mut current = raw_page(report, source, filter, PageRequest::First).unwrap();
         let mut traversed = Vec::new();
         assert!(!current.has_previous);
-        assert_eq!(current.ordinals(), &expected[..expected.len().min(PAGE_ROWS)]);
+        assert_eq!(
+            current.ordinals(),
+            &expected[..expected.len().min(PAGE_ROWS)]
+        );
         loop {
             assert_bounded(&current);
             traversed.extend_from_slice(current.ordinals());
@@ -217,8 +222,8 @@ mod tests {
             };
             let next = raw_page(report, source, filter, next_request).unwrap();
             assert!(current.ordinals().last() < next.ordinals().first());
-            let previous = raw_page(report, source, filter, next.previous_request().unwrap())
-                .unwrap();
+            let previous =
+                raw_page(report, source, filter, next.previous_request().unwrap()).unwrap();
             assert_eq!(previous, current);
             current = next;
         }
@@ -269,18 +274,31 @@ mod tests {
         }
         let report = held(rows);
         let expected: Vec<_> = (1..=250).collect();
-        let first = raw_page(&report, "C", UndeleteCategoryFilter::Images, PageRequest::First)
-            .unwrap();
+        let first = raw_page(
+            &report,
+            "C",
+            UndeleteCategoryFilter::Images,
+            PageRequest::First,
+        )
+        .unwrap();
         assert_eq!(first.ordinals(), &expected[..PAGE_ROWS]);
         assert_eq!(report.files[0].id, report.files[1].id);
         assert_ne!(report.files[0].name, report.files[1].name);
-        assert_eq!(report.files[0].recoverability, Recoverability::Unrecoverable);
+        assert_eq!(
+            report.files[0].recoverability,
+            Recoverability::Unrecoverable
+        );
         assert_complete_walk(&report, "C", UndeleteCategoryFilter::Images, &expected);
         // No fabricated rows from the held report's large aggregate count.
         assert_eq!(
-            raw_page(&held(Vec::new()), "C", UndeleteCategoryFilter::All, PageRequest::First)
-                .unwrap()
-                .ordinals(),
+            raw_page(
+                &held(Vec::new()),
+                "C",
+                UndeleteCategoryFilter::All,
+                PageRequest::First
+            )
+            .unwrap()
+            .ordinals(),
             &[]
         );
     }
@@ -377,7 +395,10 @@ mod tests {
         // resolves only positions in the supplied report, not a cached row.
         assert_eq!(old.files.len(), replacement.files.len());
         assert_eq!(old.files[0].id, replacement.files[0].id);
-        assert_ne!(old.files[0].original_path, replacement.files[0].original_path);
+        assert_ne!(
+            old.files[0].original_path,
+            replacement.files[0].original_path
+        );
         assert_eq!(prior.ordinals(), &[1, 2]);
         let current = raw_page(&replacement, "C", filter, PageRequest::First).unwrap();
         assert_eq!(current.ordinals(), &[1]);
