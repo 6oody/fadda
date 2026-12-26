@@ -10,7 +10,8 @@
 use crate::duplicate_review::MAX_PICKED_FILES;
 use crate::fast_overview::OverviewState;
 use crate::layout::{
-    build_scene, Color, DrawCmd, IconKind, Rect, Scene, TextAlign, TextWeight, UiAction, VAlign,
+    build_scene, Color, DrawCmd, IconKind, Rect, Scene, SmartEvidenceKey, TextAlign, TextWeight,
+    UiAction, VAlign,
 };
 use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryReport, ObservationRule, ProfileObservation,
@@ -1013,6 +1014,7 @@ struct WindowHost {
     hovered: Option<UiAction>,
     pressed: Option<UiAction>,
     keyboard_focus: Option<UiAction>,
+    smart_evidence_focus: Option<SmartEvidenceKey>,
     #[cfg(test)]
     mock_undelete_picker: Option<MockUndeletePicker>,
     #[cfg(test)]
@@ -1134,11 +1136,13 @@ impl WindowHost {
             self.scroll_continuation = None;
             self.last_scene = Some(scene);
         } else {
+            self.smart_evidence_focus = None;
             self.retire_pointer_scene();
         }
     }
 
     fn begin_scrollbar_drag(&mut self, y: f32, max_scroll: f32, travel: f32) {
+        self.smart_evidence_focus = None;
         self.retire_pointer_scene();
         self.dragging_scrollbar = true;
         self.drag_start_y = y;
@@ -1196,11 +1200,18 @@ impl WindowHost {
                 );
             }
         }
-        if let Some(overlay) = self
-            .keyboard_focus
-            .as_ref()
-            .and_then(|focus| scene.keyboard_focus_overlay(focus, self.state.theme))
-        {
+        let overlay = if let Some(key) = self.smart_evidence_focus.as_ref() {
+            let overlay = scene.smart_evidence_overlay(key, self.state.theme);
+            if overlay.is_none() {
+                self.smart_evidence_focus = None;
+            }
+            overlay
+        } else {
+            self.keyboard_focus
+                .as_ref()
+                .and_then(|focus| scene.keyboard_focus_overlay(focus, self.state.theme))
+        };
+        if let Some(overlay) = overlay {
             scene.cmds.push(DrawCmd::PushClip(scene.content_viewport));
             scene.cmds.push(overlay);
             scene.cmds.push(DrawCmd::PopClip);
@@ -1291,6 +1302,7 @@ impl WindowHost {
     }
 
     fn on_resize(&mut self, px_w: u32, px_h: u32) {
+        self.smart_evidence_focus = None;
         self.retire_pointer_scene();
         let w = px_w.max(1);
         let h = px_h.max(1);
@@ -1440,6 +1452,7 @@ impl WindowHost {
             changed |= self.state.handle_archive_refresh_disconnect();
             changed |= self.state.note_transfer_hub_disconnect();
             changed |= self.state.note_archive_source_review_disconnect();
+            changed |= self.smart_evidence_focus.take().is_some();
         }
         if self
             .state
@@ -1455,6 +1468,8 @@ impl WindowHost {
             changed = true;
         }
         if changed {
+            // A same-ID replacement report may contain different evidence.
+            self.smart_evidence_focus = None;
             self.retire_stale_archive_reader_focus();
             self.retire_pointer_scene();
             self.sync_busy_timer();
@@ -1469,6 +1484,7 @@ impl WindowHost {
     }
 
     fn handle_action(&mut self, action: UiAction) {
+        self.smart_evidence_focus = None;
         self.retire_pointer_scene();
         match action {
             UiAction::OpenHomeGoal(goal) => {
@@ -2337,19 +2353,79 @@ impl WindowHost {
         if next != self.state.current_scroll() {
             self.retire_pointer_scene();
         }
+        self.smart_evidence_focus = None;
         self.keyboard_focus = Some(action.clone());
         self.state.set_current_scroll(next);
         self.invalidate();
     }
 
+    fn focus_smart_evidence(&mut self, scene: &Scene, key: &SmartEvidenceKey) {
+        let Some(next) = scene.reveal_smart_evidence(key) else {
+            return;
+        };
+        if next != self.state.current_scroll() || self.smart_evidence_focus.is_none() {
+            self.retire_pointer_scene();
+        }
+        self.keyboard_focus = None;
+        self.smart_evidence_focus = Some(key.clone());
+        self.state.set_current_scroll(next);
+        self.invalidate();
+    }
+
+    // Up/down remain ordinary scroll keys outside this reading position.
+    // Even an edge or retired position consumes the key without dispatch.
+    fn step_smart_evidence_focus(&mut self, backward: bool) -> bool {
+        let Some(current) = self.smart_evidence_focus.clone() else {
+            return false;
+        };
+        let scene = self.cleaner_keyboard_scene();
+        if let Some(next) = scene.step_smart_evidence(&current, backward) {
+            if next != &current {
+                self.focus_smart_evidence(&scene, next);
+            }
+        } else {
+            self.smart_evidence_focus = None;
+            self.invalidate();
+        }
+        true
+    }
+
     fn move_cleaner_keyboard_focus(&mut self, backward: bool) {
         let scene = self.cleaner_keyboard_scene();
+        if self.smart_evidence_focus.take().is_some() {
+            // A single Tab leaves the whole reading group, even if stale.
+            if let Some(target) = scene.next_keyboard_target(None, backward) {
+                self.focus_cleaner_target(&scene, &target.action);
+            } else {
+                self.invalidate();
+            }
+            return;
+        }
+        // Only insert the group at the existing ordinary cycle's wrap.
+        let at_wrap = self.keyboard_focus.as_ref().is_some_and(|current| {
+            scene
+                .next_keyboard_target(None, !backward)
+                .is_some_and(|edge| &edge.action == current)
+        });
+        if let Some(key) = scene.smart_evidence_edge(backward).filter(|_| at_wrap) {
+            self.focus_smart_evidence(&scene, key);
+            return;
+        }
         if let Some(target) = scene.next_keyboard_target(self.keyboard_focus.as_ref(), backward) {
             self.focus_cleaner_target(&scene, &target.action);
         }
     }
 
     fn activate_cleaner_keyboard_focus(&mut self, repeat: bool) {
+        if let Some(key) = self.smart_evidence_focus.as_ref() {
+            let scene = self.cleaner_keyboard_scene();
+            if scene.smart_evidence_rect(key).is_none() {
+                self.smart_evidence_focus = None;
+                self.invalidate();
+            }
+            // Reading focus never becomes an action, even on repeated keys.
+            return;
+        }
         if repeat {
             return;
         }
@@ -2406,6 +2482,7 @@ impl WindowHost {
         };
         let next = (self.state.current_scroll() + delta_dip).clamp(0.0, max_scroll);
         if (next - self.state.current_scroll()).abs() > 0.1 {
+            self.smart_evidence_focus = None;
             self.state.set_current_scroll(next);
             self.retire_pointer_hits();
             if !self.dragging_scrollbar {
@@ -2487,6 +2564,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DPICHANGED => {
+            host.smart_evidence_focus = None;
             host.retire_pointer_scene();
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             host.dpi = new_dpi.max(96);
@@ -2575,6 +2653,9 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
+            if host.smart_evidence_focus.take().is_some() {
+                host.invalidate();
+            }
             if host.last_scene.is_none() {
                 return LRESULT(0);
             }
@@ -2678,9 +2759,13 @@ unsafe extern "system" fn wnd_proc(
                 }
                 host.invalidate();
             } else if vk == VK_DOWN.0 {
-                host.scroll_by(48.0);
+                if !host.step_smart_evidence_focus(false) {
+                    host.scroll_by(48.0);
+                }
             } else if vk == VK_UP.0 {
-                host.scroll_by(-48.0);
+                if !host.step_smart_evidence_focus(true) {
+                    host.scroll_by(-48.0);
+                }
             } else if vk == VK_NEXT.0 {
                 host.scroll_by(240.0);
             } else if vk == VK_PRIOR.0 {
@@ -2689,6 +2774,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_KILLFOCUS => {
+            host.smart_evidence_focus = None;
             host.keyboard_focus = None;
             host.invalidate();
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2851,6 +2937,7 @@ unsafe fn run_window_loop(mut backend: Box<dyn DesktopGuiBackend>) -> Result<(),
         hovered: None,
         pressed: None,
         keyboard_focus: None,
+        smart_evidence_focus: None,
         #[cfg(test)]
         mock_undelete_picker: None,
         #[cfg(test)]
@@ -3458,6 +3545,7 @@ mod tests {
             hovered: None,
             pressed: None,
             keyboard_focus: None,
+            smart_evidence_focus: None,
             mock_undelete_picker: None,
             invalidation_requests: std::cell::Cell::new(0),
             tracking_mouse: false,
@@ -4865,6 +4953,414 @@ mod tests {
         }
         assert_eq!(cases, 4);
         println!("CLEANER_SMART_TREE_KEY_NAV cases={cases} exact_focus_reveal_no_commands_cached_state=true");
+    }
+
+    #[test]
+    fn native_smart_evidence_reading_focus_is_noncommand_and_retires_scope() {
+        use crate::state::{archive_test_drive, CleanupSelection};
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                let (evt_tx, evt_rx) = mpsc::channel();
+                let mut state = stale_pointer_selected_cleaner_state();
+                state.apply_drives(
+                    ["C", "D", "E", "F", "G", "H"]
+                        .into_iter()
+                        .map(archive_test_drive)
+                        .collect(),
+                    false,
+                );
+                state.theme = theme;
+                state.cleaner_subtab = CleanerSubTab::Smart;
+                let shared_id = "shared-review-id".to_owned();
+                let report = DriveInventoryReport {
+                    drive_letter: state.cleaner_drive.clone(),
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
+                        retained: 151,
+                    },
+                    smart_findings: (0..151)
+                        .map(|i| SmartFinding {
+                            id: if i < 2 {
+                                shared_id.clone()
+                            } else {
+                                format!("row-{i}")
+                            },
+                            path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                            name: "مراجعة".into(),
+                            size_bytes: (151 - i) as u64,
+                            file_count: 1,
+                            age_days: 1,
+                            category: match i {
+                                1 => SmartFileCategory::ObservationOnly,
+                                2 => SmartFileCategory::DuplicateCopy,
+                                _ => SmartFileCategory::OldInstaller,
+                            },
+                            reason_ar: "دليل تجريبي".into(),
+                            review_origin: SmartReviewOrigin::Unavailable,
+                            is_dir: false,
+                            selected: false,
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                state.inventory = Some(report.clone());
+                state.selected_smart_ids.insert(shared_id.clone());
+                let original_safe = state.selected_safe_paths.clone();
+                let original_smart = state.selected_smart_ids.clone();
+
+                let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+                host.width_dip = width;
+                host.height_dip = height;
+                let (window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+                let initial = host.cleaner_keyboard_scene();
+                let first = initial.smart_evidence_edge(false).unwrap().clone();
+                let last = initial.smart_evidence_edge(true).unwrap().clone();
+                let second = initial.step_smart_evidence(&first, false).unwrap().clone();
+                assert_ne!(first, second, "row ordinal distinguishes the duplicate ID");
+                let mut count = 1;
+                let mut current = &first;
+                while let Some(next) = initial.step_smart_evidence(current, false) {
+                    if next == current {
+                        break;
+                    }
+                    count += 1;
+                    current = next;
+                }
+                assert_eq!(count, 150);
+                assert_eq!(current, &last);
+                assert_eq!(initial.step_smart_evidence(&first, true), Some(&first));
+                assert_eq!(initial.step_smart_evidence(&last, false), Some(&last));
+
+                let ordinary_first = initial
+                    .next_keyboard_target(None, false)
+                    .unwrap()
+                    .action
+                    .clone();
+                let ordinary_last = initial
+                    .next_keyboard_target(None, true)
+                    .unwrap()
+                    .action
+                    .clone();
+                host.keyboard_focus = Some(ordinary_last.clone());
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.smart_evidence_focus.as_ref(), Some(&first));
+                assert!(host.keyboard_focus.is_none());
+                let base = host.cleaner_keyboard_scene();
+                let row = base.smart_evidence_rect(&first).unwrap();
+                assert_eq!(base.content_viewport.intersect(row), Some(row));
+                let select = UiAction::ToggleSmartFinding(shared_id.clone());
+                assert_eq!(base.hit_test(row.x + 10.0, row.y + 10.0), Some(&select));
+                assert!(base.keyboard_target(&select).is_none());
+                let painted = host.prepare_paint_scene();
+                let hit_map = |scene: &Scene| {
+                    scene
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(hit_map(&base), hit_map(&painted));
+                assert_eq!(base.content_height, painted.content_height);
+                assert_eq!(base.cmds.len() + 3, painted.cmds.len());
+                assert!(matches!(
+                    painted.cmds.get(painted.cmds.len() - 2),
+                    Some(DrawCmd::StrokeRoundedRect { rect, width, .. })
+                        if *rect == Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0)
+                            && *width == 2.0
+                ));
+                host.activate_cleaner_keyboard_focus(false);
+                host.activate_cleaner_keyboard_focus(true);
+                assert!(host.step_smart_evidence_focus(true));
+                assert_eq!(host.smart_evidence_focus.as_ref(), Some(&first));
+                assert!(host.step_smart_evidence_focus(false));
+                assert_eq!(host.smart_evidence_focus.as_ref(), Some(&second));
+                let current = host.cleaner_keyboard_scene();
+                let row = current.smart_evidence_rect(&second).unwrap();
+                assert_eq!(current.content_viewport.intersect(row), Some(row));
+                assert_eq!(current.hit_test(row.x + 10.0, row.y + 10.0), None);
+                host.activate_cleaner_keyboard_focus(false);
+                host.activate_cleaner_keyboard_focus(true);
+                assert_eq!(host.state.selected_smart_ids, original_smart);
+                assert_eq!(host.state.selected_safe_paths, original_safe);
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary_first));
+                assert!(host.smart_evidence_focus.is_none());
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.smart_evidence_focus.as_ref(), Some(&last));
+                assert!(host.step_smart_evidence_focus(false));
+                assert_eq!(host.smart_evidence_focus.as_ref(), Some(&last));
+                let bottom = host.cleaner_keyboard_scene();
+                let row = bottom.smart_evidence_rect(&last).unwrap();
+                assert_eq!(bottom.content_viewport.intersect(row), Some(row));
+                host.move_cleaner_keyboard_focus(true);
+                assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary_last));
+                assert!(host.smart_evidence_focus.is_none());
+
+                // Retirement does not require different IDs or a different scan ID.
+                host.move_cleaner_keyboard_focus(false);
+                assert_eq!(host.smart_evidence_focus.as_ref(), Some(&first));
+                let scan_id = host.state.clean_scan_id;
+                let drive = host.state.cleaner_drive.clone();
+                let summary = host.state.summary.clone().unwrap();
+                let items = host.state.analyzed_items.clone();
+                let mut replacement = report.clone();
+                replacement.smart_findings[0].reason_ar = "مراجعة جديدة".into();
+                evt_tx
+                    .send(DesktopWorkerMessage::Event {
+                        event: Box::new(WorkerEvent::Analyzed {
+                            drive: drive.clone(),
+                            scan_id,
+                            summary,
+                            items,
+                            inventory: Some(replacement),
+                            has_quarantine: false,
+                        }),
+                        archive_written_prefix: None,
+                        archive_stop_evidence: None,
+                        analyze_ready_at: None,
+                    })
+                    .unwrap();
+                host.poll_worker();
+                assert!(host.smart_evidence_focus.is_none());
+                assert!(host.keyboard_focus.is_none());
+                let fresh = host.cleaner_keyboard_scene();
+                assert_eq!(fresh.smart_evidence_edge(false), Some(&first));
+                host.activate_cleaner_keyboard_focus(false);
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+                // All reset paths are local; no worker commands are generated.
+                host.focus_smart_evidence(&fresh, &first);
+                host.publish_pointer_scene(None);
+                assert!(host.smart_evidence_focus.is_none());
+                let fresh = host.cleaner_keyboard_scene();
+                host.focus_smart_evidence(&fresh, &first);
+                let drawn = host.prepare_paint_scene();
+                host.publish_pointer_scene(Some(drawn));
+                host.scroll_by(48.0);
+                assert!(host.smart_evidence_focus.is_none());
+                let fresh = host.cleaner_keyboard_scene();
+                host.focus_smart_evidence(&fresh, &first);
+                host.on_resize(width as u32, height as u32);
+                assert!(host.smart_evidence_focus.is_none());
+                let fresh = host.cleaner_keyboard_scene();
+                host.focus_smart_evidence(&fresh, &first);
+                assert_eq!(
+                    unsafe { wnd_proc(window.0, WM_KILLFOCUS, WPARAM(0), LPARAM(0)) }.0,
+                    0
+                );
+                assert!(host.smart_evidence_focus.is_none());
+                let fresh = host.cleaner_keyboard_scene();
+                host.focus_smart_evidence(&fresh, &first);
+                assert_eq!(
+                    unsafe { wnd_proc(window.0, WM_LBUTTONDOWN, WPARAM(0), LPARAM(0)) }.0,
+                    0
+                );
+                assert!(host.smart_evidence_focus.is_none());
+
+                let fresh = host.cleaner_keyboard_scene();
+                host.focus_smart_evidence(&fresh, &first);
+                let has_evidence = |host: &WindowHost| {
+                    host.cleaner_keyboard_scene()
+                        .smart_evidence_edge(false)
+                        .is_some()
+                };
+                host.state.pending_clean = Some(CleanupSelection {
+                    scan_id,
+                    drive: drive.clone(),
+                    paths: vec![],
+                    estimated_bytes: 0,
+                });
+                assert!(!has_evidence(&host));
+                host.activate_cleaner_keyboard_focus(false);
+                assert!(host.smart_evidence_focus.is_none());
+                host.state.pending_clean = None;
+                host.state.cleaner_busy = true;
+                assert!(!has_evidence(&host));
+                host.state.cleaner_busy = false;
+                host.state.completed_clean_scan = None;
+                assert!(!has_evidence(&host));
+                host.state.completed_clean_scan = Some(scan_id);
+                host.state.inventory.as_mut().unwrap().drive_letter = "Z".into();
+                assert!(!has_evidence(&host));
+                host.state.inventory.as_mut().unwrap().drive_letter = drive;
+                host.state.cleaner_subtab = CleanerSubTab::Tree;
+                assert!(!has_evidence(&host));
+                host.state.cleaner_subtab = CleanerSubTab::Smart;
+                host.state
+                    .inventory
+                    .as_mut()
+                    .unwrap()
+                    .file_candidate_coverage = FileCandidateCoverage::RequiresFullAnalysis;
+                assert!(!has_evidence(&host));
+                let inventory = host.state.inventory.as_mut().unwrap();
+                inventory.file_candidate_coverage =
+                    FileCandidateCoverage::RecordedBounded { retained: 151 };
+                inventory.smart_findings.truncate(1);
+                let single = host.cleaner_keyboard_scene();
+                assert_eq!(
+                    single.smart_evidence_edge(false),
+                    single.smart_evidence_edge(true)
+                );
+                assert_eq!(single.smart_evidence_edge(false), Some(&first));
+                host.state
+                    .inventory
+                    .as_mut()
+                    .unwrap()
+                    .smart_findings
+                    .clear();
+                assert!(!has_evidence(&host));
+                assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+            }
+        }
+    }
+
+    #[test]
+    fn native_smart_evidence_and_archive_reader_focus_cannot_cross_routes() {
+        use crate::state::{
+            archive_test_drive, ArchiveSourcePathIssue, ArchiveSourcePathObservation,
+        };
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = stale_pointer_selected_cleaner_state();
+        state.apply_drives(
+            ["C", "D", "E", "F", "G", "H"]
+                .into_iter()
+                .map(archive_test_drive)
+                .collect(),
+            false,
+        );
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        // The fixture has a loaded hub: navigation itself requires no request.
+        state.transfer_loaded = true;
+        state.transfer_subtab = crate::state::TransferSubTab::BackupRestore;
+        let id = "cross-route-evidence".to_owned();
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: state.cleaner_drive.clone(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+            smart_findings: vec![SmartFinding {
+                id: id.clone(),
+                path: PathBuf::from(format!(r"{}:\Fixture\review.bin", state.cleaner_drive)),
+                name: "review.bin".into(),
+                size_bytes: 1024,
+                file_count: 1,
+                age_days: 1,
+                category: SmartFileCategory::OldInstaller,
+                reason_ar: "مراجعة تجريبية".into(),
+                review_origin: SmartReviewOrigin::Unavailable,
+                is_dir: false,
+                selected: false,
+            }],
+            ..Default::default()
+        });
+        state.selected_smart_ids.insert(id);
+        let safe = state.selected_safe_paths.clone();
+        let smart = state.selected_smart_ids.clone();
+
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let scene = host.cleaner_keyboard_scene();
+        let evidence = scene.smart_evidence_edge(false).unwrap().clone();
+        host.focus_smart_evidence(&scene, &evidence);
+        assert_eq!(host.smart_evidence_focus.as_ref(), Some(&evidence));
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer));
+        assert!(host.smart_evidence_focus.is_none());
+        assert!(host.keyboard_focus.is_none());
+        assert!(!host.step_smart_evidence_focus(false));
+        let scene = host.cleaner_keyboard_scene();
+        assert!(scene.smart_evidence_edge(false).is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // An explicit synthetic review is the only command allowed here.
+        let review = UiAction::ReviewArchiveSourcePaths;
+        host.focus_cleaner_target(&scene, &review);
+        host.activate_cleaner_keyboard_focus(false);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = cmd_rx.try_recv() else {
+            panic!("expected the explicit read-only review request");
+        };
+        let long = format!(r"D:\Synthetic\{}مستندات", "nested\\".repeat(160));
+        evt_tx
+            .send(DesktopWorkerMessage::Event {
+                event: Box::new(WorkerEvent::ArchiveSourcePathsReviewed {
+                    request_id,
+                    rows: [
+                        ArchiveSourcePathObservation::ResolvedPathOnly(long),
+                        ArchiveSourcePathObservation::Unresolved(
+                            ArchiveSourcePathIssue::LookupFailed,
+                        ),
+                        ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
+                    ],
+                }),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                analyze_ready_at: None,
+            })
+            .unwrap();
+        host.poll_worker();
+        assert!(host.smart_evidence_focus.is_none());
+        let row = ArchivePathRow::Documents;
+        let open = UiAction::ArchiveSourcePathReader {
+            request_id,
+            row,
+            page: None,
+            command: ArchivePathCommand::Open,
+        };
+        let scene = host.cleaner_keyboard_scene();
+        host.focus_cleaner_target(&scene, &open);
+        host.activate_cleaner_keyboard_focus(false);
+        let close = UiAction::ArchiveSourcePathReader {
+            request_id,
+            row,
+            page: Some(0),
+            command: ArchivePathCommand::Close,
+        };
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&close));
+        assert!(host.state.archive_path_viewer().is_some());
+        assert!(host.smart_evidence_focus.is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner));
+        assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Smart);
+        assert!(host.state.archive_path_viewer().is_none());
+        assert!(host.keyboard_focus.is_none());
+        assert!(host.smart_evidence_focus.is_none());
+        let scene = host.cleaner_keyboard_scene();
+        assert!(scene.keyboard_target(&close).is_none());
+        assert_eq!(scene.smart_evidence_edge(false), Some(&evidence));
+        // A coincident old reader action must not become a data action.
+        host.keyboard_focus = Some(close);
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.state.archive_path_viewer().is_none());
+        assert!(host.smart_evidence_focus.is_none());
+        host.keyboard_focus = Some(
+            scene
+                .next_keyboard_target(None, true)
+                .unwrap()
+                .action
+                .clone(),
+        );
+        host.move_cleaner_keyboard_focus(false);
+        assert_eq!(host.smart_evidence_focus.as_ref(), Some(&evidence));
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.selected_safe_paths, safe);
+        assert_eq!(host.state.selected_smart_ids, smart);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]
@@ -7697,6 +8193,67 @@ mod tests {
                     rect.w,
                     rect.h,
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_recovery_preview_identity_fits_and_remains_read_only_in_directwrite() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        report.files = (0..UNDELETE_VISIBLE_CAP)
+            .map(|i| {
+                let mut entry = seed.clone();
+                entry.id = format!("review-{i}");
+                entry.size_bytes = u64::MAX;
+                entry
+            })
+            .collect();
+        let id = format!("review-{}", UNDELETE_VISIBLE_CAP - 1);
+        state.undelete_preview_id = Some(id.clone());
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                for selected in [false, true] {
+                    state.selected_undelete_ids.clear();
+                    if selected {
+                        state.selected_undelete_ids.insert(id.clone());
+                    }
+                    let snapshot = state.selected_undelete_ids.clone();
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, w, h, None, None);
+                    state.set_current_scroll(initial.reveal_recovery_preview_card().unwrap());
+                    let scene = build_scene(&state, w, h, None, None);
+                    let selection = if selected {
+                        "ضمن الاختيار الحالي"
+                    } else {
+                        "مش ضمن الاختيار الحالي"
+                    };
+                    assert_ordered_text_fits(
+                        &scene,
+                        "Recovery preview identity labels",
+                        &[
+                            ("الموضع ضمن المعروض", true),
+                            ("الحجم المسجّل (بايت)", true),
+                            (selection, true),
+                        ],
+                        false,
+                    );
+                    assert_ordered_text_fits(
+                        &scene,
+                        "Recovery preview identity exact values",
+                        &[("250/250", false), ("18446744073709551615", false)],
+                        false,
+                    );
+                    assert_eq!(state.selected_undelete_ids, snapshot);
+                }
             }
         }
     }
