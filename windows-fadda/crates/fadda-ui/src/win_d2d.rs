@@ -8454,6 +8454,142 @@ mod tests {
     }
 
     #[test]
+    fn native_appmove_destination_caption_distinguishes_recorded_choice_from_policy() {
+        use crate::state::{archive_test_drive, AppSubTab};
+
+        const CHOSEN: &str = "الوجهة المختارة";
+        const UNLISTED: &str = "الوجهة مش ظاهرة";
+        const NOT_ALLOWED: &str = "وجهة غير مسموحة";
+        let scenarios: &[(&str, &[&str], &str)] = &[
+            ("G", &["C", "G"], CHOSEN),
+            ("g", &["C", "G"], CHOSEN),
+            ("G", &["C", "H"], UNLISTED),
+            ("g", &[], UNLISTED),
+            ("H", &["C", "G", "H"], NOT_ALLOWED),
+            ("h", &["C", "H"], NOT_ALLOWED),
+            ("Z", &["C", "G"], NOT_ALLOWED),
+        ];
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        let mut app = state.apps[0].clone();
+        app.id = "synthetic-app".into();
+        app.name = "Fixture".into();
+        app.drive_letter = "C".into();
+        app.is_moved = false;
+        app.install_path = PathBuf::from(r"C:\Fixture\Tool");
+        state.apps = vec![app];
+        let confirm = UiAction::ConfirmMoveApp(0);
+        let cancel = UiAction::CancelMoveApp;
+        state.pending_move_idx = Some(0);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for width in [640.0, 820.0, 1060.0] {
+                for &(selected, letters, caption) in scenarios {
+                    state.appmove_target_drive = selected.into();
+                    state.drives = letters.iter().copied().map(archive_test_drive).collect();
+                    for busy in [false, true] {
+                        state.apps_busy = busy;
+                        let scene = build_scene(&state, width, 720.0, None, None);
+                        let find = |expected: &str| {
+                            scene.cmds.iter().find_map(|cmd| match cmd {
+                                DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                                _ => None,
+                            })
+                        };
+                        let heading = find("٣. اتأكد من البرنامج والوجهة")
+                            .expect("actual selected review heading");
+                        let x = heading.x - 14.0;
+                        let y = heading.y - 8.0;
+                        let half = (heading.w + 28.0 - 38.0) / 2.0;
+                        let chosen_caption = Rect::new(x + 14.0, y + 60.0, half, 18.0);
+                        let chosen_letter = Rect::new(x + 14.0, y + 78.0, half, 20.0);
+                        let raw_letter = format!("{selected}:");
+                        assert_eq!(find(caption), Some(chosen_caption));
+                        for other in [CHOSEN, UNLISTED, NOT_ALLOWED] {
+                            if other != caption {
+                                assert!(find(other).is_none());
+                            }
+                        }
+                        assert_eq!(
+                            find("القرص الحالي"),
+                            Some(Rect::new(x + heading.w + 14.0 - half, y + 60.0, half, 18.0))
+                        );
+                        for (expected, rect, rtl) in [
+                            (caption, chosen_caption, true),
+                            (raw_letter.as_str(), chosen_letter, false),
+                        ] {
+                            let cmd = scene
+                                .cmds
+                                .iter()
+                                .find(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Text { text, rect: actual, .. }
+                                            if text == expected && *actual == rect
+                                    )
+                                })
+                                .expect("actual exact selected caption or letter, not policy pill");
+                            assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+                            let mut one = scene.clone();
+                            one.cmds = vec![cmd.clone()];
+                            let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                                unreachable!("only text");
+                            };
+                            const EDGE_EPS: f32 = 0.001;
+                            let vp = scene.content_viewport;
+                            assert!(
+                                rect.x >= vp.x - EDGE_EPS
+                                    && rect.y >= vp.y - EDGE_EPS
+                                    && rect.right() <= vp.right() + EDGE_EPS
+                                    && rect.bottom() <= vp.bottom() + EDGE_EPS
+                            );
+                            rect.x = 0.0;
+                            rect.y = 0.0;
+                            one.content_viewport = *rect;
+                            assert_ordered_text_fits(
+                                &one,
+                                "AppMove recorded choice caption",
+                                &[(expected, rtl)],
+                                false,
+                            );
+                        }
+                        // Caption-only change: preserve existing pointer gates,
+                        // raw index, labels, button widths and relative placement.
+                        let confirm_text = find("ابدأ النقل").expect("existing CTA");
+                        let cancel_text = find("إلغاء").expect("existing cancellation");
+                        assert_eq!(
+                            confirm_text,
+                            Rect::new(x + 22.0, confirm_text.y, 92.0, 34.0)
+                        );
+                        assert_eq!(
+                            cancel_text,
+                            Rect::new(x + 138.0, confirm_text.y, 66.0, 34.0)
+                        );
+                        assert!(confirm_text.y > chosen_letter.bottom());
+                        assert_eq!(
+                            scene.hit_test(confirm_text.x + 2.0, confirm_text.y + 2.0),
+                            (!busy).then_some(&confirm)
+                        );
+                        assert_eq!(
+                            scene.hit_test(cancel_text.x + 2.0, cancel_text.y + 2.0),
+                            Some(&cancel)
+                        );
+                        assert_eq!(
+                            scene.hits.iter().filter(|hit| hit.action == confirm).count(),
+                            usize::from(!busy)
+                        );
+                        assert!(scene.keyboard_target(&confirm).is_none());
+                        assert_eq!(state.pending_move_idx, Some(0));
+                        assert_eq!(state.appmove_target_drive, selected);
+                        assert_eq!(state.apps[0].name, "Fixture");
+                        assert_eq!(state.apps[0].install_path, PathBuf::from(r"C:\Fixture\Tool"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_appmove_destination_free_basis_fits_directwrite() {
         use crate::state::AppSubTab;
         use fadda_core::drives::NativeDriveInfo;
