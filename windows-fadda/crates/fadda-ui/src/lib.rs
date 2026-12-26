@@ -129,17 +129,21 @@ impl UiSummary {
 
 pub trait UiCallbacks {
     fn on_analyze(&mut self) -> (UiSummary, Vec<AnalyzedItem>);
+    /// Compatibility hook; the legacy window no longer dispatches cleanup.
     fn on_delete(&mut self) -> String;
     fn on_undo(&mut self) -> String;
     fn settings(&mut self) -> &mut FaddaSettings;
 }
 
 #[cfg(any(windows, test))]
-fn legacy_cleanup_confirmation_ar(count: usize, logical_bytes: u64) -> String {
-    format!(
-        "تأكيد التنظيف:\nالتحليل سجّل {count} مرشح وفق القواعد (حجم منطقي تقريبي {:.1} ميجا).\nالقائمة بتعرض لحد 250 نتيجة؛ طلب التنظيف مش محدود بالمعروض.\nالترشيح مش ضمان. نكمل؟",
-        logical_bytes as f64 / 1_048_576.0
-    )
+const LEGACY_CLEANUP_GUIDANCE_ID: usize = 102;
+
+#[cfg(any(windows, test))]
+fn legacy_cleanup_notice_for_command(id: usize) -> Option<(&'static str, &'static str)> {
+    (id == LEGACY_CLEANUP_GUIDANCE_ID).then_some((
+        "التنظيف من الواجهة القديمة متوقف. افتح الواجهة الحديثة لفضّي وراجع العناصر المختارة قبل الحجر. لم ينفّذ هذا الطلب أي نقل أو حذف.",
+        "فضّي — إرشادات التنظيف",
+    ))
 }
 
 #[cfg(windows)]
@@ -171,12 +175,8 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
     const WM_SETFONT: u32 = 0x0030;
     const LB_ADDSTRING: u32 = 0x0180;
     const LB_RESETCONTENT: u32 = 0x0184;
-    const MB_YESNO: u32 = 0x0004;
-    const MB_ICONQUESTION: u32 = 0x0020;
     const MB_ICONINFORMATION: u32 = 0x0040;
-    const IDYES: i32 = 6;
     const ID_BTN_ANALYZE: usize = 101;
-    const ID_BTN_DELETE: usize = 102;
     const ID_BTN_UNDO: usize = 103;
     const ID_BTN_SETTINGS: usize = 104;
 
@@ -268,8 +268,6 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
         lbl_cards: HWND,
         lbl_notice: HWND,
         list_items: HWND,
-        last_safe_count: usize,
-        last_safe_bytes: u64,
     }
 
     extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -283,12 +281,10 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                         let id = wp & 0xFFFF;
                         if id == ID_BTN_ANALYZE {
                             let (sum, items) = st.cb.on_analyze();
-                            st.last_safe_count = sum.safe_count;
-                            st.last_safe_bytes = sum.safe_bytes;
                             let hl = wide(&sum.headline_ar());
                             SetWindowTextW(st.lbl_headline, hl.as_ptr());
                             let cards = format!(
-                                "آمن ({} عنصر: {:.1} ميجا)  |  للمراجعة ({} عنصر: {:.1} ميجا)  |  لقاها الذكاء ({} عنصر: {:.1} ميجا)",
+                                "مرشحات ({} عنصر: {:.1} ميجا)  |  للمراجعة ({} عنصر: {:.1} ميجا)  |  لقاها الذكاء ({} عنصر: {:.1} ميجا)",
                                 sum.safe_count,
                                 sum.safe_bytes as f64 / 1_048_576.0,
                                 sum.review_count,
@@ -303,8 +299,8 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                             if let Some(ref c) = sum.completeness_notice_ar {
                                 parts.push(c.clone());
                             }
-                            if let Some(ref a) = sum.low_disk_notice_ar {
-                                parts.push(a.clone());
+                            if sum.low_disk_notice_ar.is_some() {
+                                parts.push("المساحة منخفضة؛ استخدم الواجهة الحديثة للمراجعة.".into());
                             }
                             if let Some(ref b) = sum.fallback_notice_ar {
                                 parts.push(b.clone());
@@ -312,9 +308,9 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                             let notice_txt = if !parts.is_empty() {
                                 parts.join(" — ")
                             } else if sum.warm_path {
-                                "فحص سريع جاهز — العناصر الآمنة فقط محددة للمسح.".into()
+                                "نتيجة الفحص المحدّث — التنظيف من الواجهة الحديثة.".into()
                             } else {
-                                "تم بناء الفهرس — الفحوصات القادمة هتكون في أقل من ثانية.".into()
+                                "تم بناء الفهرس — التنظيف من الواجهة الحديثة.".into()
                             };
                             let nw = wide(&notice_txt);
                             SetWindowTextW(st.lbl_notice, nw.as_ptr());
@@ -322,7 +318,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                             SendMessageW(st.list_items, LB_RESETCONTENT, 0, 0);
                             for it in items.iter().take(250) {
                                 let badge = match it.tier {
-                                    VerdictTier::Safe => "[آمن ✓]",
+                                    VerdictTier::Safe => "[ترشيح]",
                                     VerdictTier::Review => "[مراجعة]",
                                     VerdictTier::FoundByAi => "[ذكاء]",
                                     VerdictTier::ProtectedOrUnknown => continue,
@@ -337,39 +333,12 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                                 let rw = wide(&row);
                                 SendMessageW(st.list_items, LB_ADDSTRING, 0, rw.as_ptr() as isize);
                             }
-                        } else if id == ID_BTN_DELETE {
-                            if st.last_safe_count == 0 {
-                                let mw = wide("اضغط «حلّل» الأول عشان نحدد الملفات الآمنة للمسح.");
-                                let cap = wide("فضّي");
-                                MessageBoxW(hwnd, mw.as_ptr(), cap.as_ptr(), MB_ICONINFORMATION);
-                            } else {
-                                let confirm = legacy_cleanup_confirmation_ar(
-                                    st.last_safe_count,
-                                    st.last_safe_bytes,
-                                );
-                                let cw = wide(&confirm);
-                                let cap = wide("فضّي — تأكيد التنظيف");
-                                if MessageBoxW(
-                                    hwnd,
-                                    cw.as_ptr(),
-                                    cap.as_ptr(),
-                                    MB_YESNO | MB_ICONQUESTION,
-                                ) == IDYES
-                                {
-                                    let msg_txt = st.cb.on_delete();
-                                    st.last_safe_count = 0;
-                                    st.last_safe_bytes = 0;
-                                    let mw = wide(&msg_txt);
-                                    let cap_done = wide("فضّي — نتيجة التنظيف");
-                                    SetWindowTextW(st.lbl_headline, mw.as_ptr());
-                                    MessageBoxW(
-                                        hwnd,
-                                        mw.as_ptr(),
-                                        cap_done.as_ptr(),
-                                        MB_ICONINFORMATION,
-                                    );
-                                }
-                            }
+                        } else if let Some((notice, caption)) =
+                            legacy_cleanup_notice_for_command(id)
+                        {
+                            let mw = wide(notice);
+                            let cap = wide(caption);
+                            MessageBoxW(hwnd, mw.as_ptr(), cap.as_ptr(), MB_ICONINFORMATION);
                         } else if id == ID_BTN_UNDO {
                             let msg_txt = st.cb.on_undo();
                             let mw = wide(&msg_txt);
@@ -412,7 +381,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
         };
         RegisterClassExW(&wc);
 
-        let title = wide("فضّي — نضّف جهازك بأمان");
+        let title = wide("فضّي — الواجهة القديمة للفحص والمراجعة");
         let hwnd = CreateWindowExW(
             WS_EX_LAYOUTRTL,
             cls.as_ptr(),
@@ -469,7 +438,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
         let btn_cls = wide("BUTTON");
         let lb_cls = wide("LISTBOX");
 
-        let hl_txt = wide("اضغط «حلّل»، اضغط «امسح» — المساحة ترجع، وولا برنامج بيتأثر.");
+        let hl_txt = wide("حلّل واعرض النتائج هنا؛ التنظيف من الواجهة الحديثة.");
         let lbl_headline = CreateWindowExW(
             0,
             static_cls.as_ptr(),
@@ -503,7 +472,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
         );
         SendMessageW(btn_a, WM_SETFONT, font_big as usize, 1);
 
-        let btn_d_txt = wide("امسح");
+        let btn_d_txt = wide("إرشادات التنظيف");
         let btn_d = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
@@ -514,7 +483,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
             240,
             56,
             hwnd,
-            ID_BTN_DELETE as isize,
+            LEGACY_CLEANUP_GUIDANCE_ID as isize,
             hinst,
             core::ptr::null_mut(),
         );
@@ -554,7 +523,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
         );
         SendMessageW(btn_s, WM_SETFONT, font_ui as usize, 1);
 
-        let cards_init = wide("آمن: —  |  للمراجعة: —  |  لقاها الذكاء: —");
+        let cards_init = wide("مرشحات: —  |  للمراجعة: —  |  لقاها الذكاء: —");
         let lbl_cards = CreateWindowExW(
             0,
             static_cls.as_ptr(),
@@ -571,7 +540,7 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
         );
         SendMessageW(lbl_cards, WM_SETFONT, font_ui as usize, 1);
 
-        let notice_init = wide("جاهز للفحص — لا يتم مسح أي ملف إلا بعد ضغط «امسح».");
+        let notice_init = wide("جاهز للفحص؛ زر إرشادات التنظيف لا ينقل أو يحذف ملفات.");
         let lbl_notice = CreateWindowExW(
             0,
             static_cls.as_ptr(),
@@ -610,8 +579,6 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
             lbl_cards,
             lbl_notice,
             list_items,
-            last_safe_count: 0,
-            last_safe_bytes: 0,
         });
         SetWindowLongPtrW(hwnd, -21, Box::into_raw(state) as isize);
 
@@ -650,15 +617,22 @@ mod ui_summary_headline_tests {
         }
     }
 
+    // Supersedes the legacy confirmation copy test in Stage39 (117e7391).
+    // The old confirmation is now historical; this control cannot dispatch.
     #[test]
-    fn legacy_cleanup_confirmation_describes_unshown_candidates_without_guaranteeing_safety() {
-        let actual = legacy_cleanup_confirmation_ar(251, 8_388_608);
+    fn legacy_cleanup_command_offers_information_only() {
+        let notice: fn(usize) -> Option<(&'static str, &'static str)> =
+            legacy_cleanup_notice_for_command;
         assert_eq!(
-            actual,
-            "تأكيد التنظيف:\nالتحليل سجّل 251 مرشح وفق القواعد (حجم منطقي تقريبي 8.0 ميجا).\nالقائمة بتعرض لحد 250 نتيجة؛ طلب التنظيف مش محدود بالمعروض.\nالترشيح مش ضمان. نكمل؟"
+            notice(102),
+            Some((
+                "التنظيف من الواجهة القديمة متوقف. افتح الواجهة الحديثة لفضّي وراجع العناصر المختارة قبل الحجر. لم ينفّذ هذا الطلب أي نقل أو حذف.",
+                "فضّي — إرشادات التنظيف",
+            ))
         );
-        assert!(!actual.contains("ولا برنامج أو ملف شخصي بيتأثر"));
-        assert!(!actual.contains("مساحة مضمونة"));
+        for other in [0, 101, 103, 104, usize::MAX] {
+            assert_eq!(notice(other), None);
+        }
     }
 
     #[test]
