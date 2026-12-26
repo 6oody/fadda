@@ -1254,7 +1254,7 @@ impl Engine {
 
     fn delete_safe_outcome(&self, dry_run: bool) -> ActionResult {
         if self.last_tokens.is_empty() {
-            return ActionResult::Info("لا توجد عناصر آمنة محددة للحذف — شغّل الفحص أولاً".into());
+            return ActionResult::Info("لا توجد مرشحات محددة للتنظيف — شغّل الفحص أولاً".into());
         }
         let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
         if !dry_run {
@@ -1262,10 +1262,10 @@ impl Engine {
         }
         let rep = exec.execute_safe(&self.last_tokens, &self.target_root, dry_run);
         if dry_run {
-            let estimated_mib = rep.estimated_bytes as f64 / 1_048_576.0;
-            ActionResult::Info(format!(
-                "تجربة آمنة (لم يُمسح شيء): {} عنصر آمن — حجم الملفات التقريبي {estimated_mib:.1} MiB (تم تخطي {} عنصر)",
-                rep.deleted_items, rep.skipped_items
+            ActionResult::Info(cleanup_dry_run_receipt_ar(
+                rep.estimated_bytes,
+                rep.deleted_items,
+                rep.skipped_items,
             ))
         } else if rep.deleted_items == 0 && rep.skipped_items > 0 {
             let reason = rep
@@ -2336,6 +2336,17 @@ fn current_manual_review_selection(
     })
 }
 
+fn cleanup_dry_run_receipt_ar(
+    estimated_bytes: u64,
+    candidate_count: usize,
+    skipped_count: usize,
+) -> String {
+    let estimated_mib = estimated_bytes as f64 / 1_048_576.0;
+    format!(
+        "تقدير فقط (لم يُمسح شيء): {candidate_count} مرشح وفق القواعد — حجم الملفات التقريبي {estimated_mib:.1} MiB (تم تخطي {skipped_count} عنصر)"
+    )
+}
+
 fn smart_quarantine_receipt(requested: usize, report: &fadda_exec::DeleteReport) -> ActionResult {
     let moved = report.deleted_items;
     let Some(not_moved) = requested.checked_sub(moved) else {
@@ -2371,6 +2382,35 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_dry_run_copy_reports_estimate_not_a_safety_guarantee() {
+        for (bytes, candidates, skipped, expected) in [
+            (
+                0,
+                0,
+                0,
+                "تقدير فقط (لم يُمسح شيء): 0 مرشح وفق القواعد — حجم الملفات التقريبي 0.0 MiB (تم تخطي 0 عنصر)",
+            ),
+            (
+                1_572_864,
+                9,
+                2,
+                "تقدير فقط (لم يُمسح شيء): 9 مرشح وفق القواعد — حجم الملفات التقريبي 1.5 MiB (تم تخطي 2 عنصر)",
+            ),
+            (
+                8_589_934_592,
+                12_345,
+                9,
+                "تقدير فقط (لم يُمسح شيء): 12345 مرشح وفق القواعد — حجم الملفات التقريبي 8192.0 MiB (تم تخطي 9 عنصر)",
+            ),
+        ] {
+            let actual = cleanup_dry_run_receipt_ar(bytes, candidates, skipped);
+            assert_eq!(actual, expected);
+            assert!(!actual.contains("آمن"));
+            assert!(!actual.contains("مساحة متحررة"));
+        }
+    }
 
     #[test]
     fn archive_target_request_refuses_invalid_or_c_without_default() {
