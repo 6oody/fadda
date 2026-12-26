@@ -393,7 +393,6 @@ fn fixture(s: Scenario, seed_bias: u64) -> Fixture {
     Fixture { index, analyzed }
 }
 
-
 fn inert_node(frn: u64, parent_frn: u64, label: usize, size: u64) -> DirAggregate {
     DirAggregate {
         frn,
@@ -413,7 +412,6 @@ fn inert_node(frn: u64, parent_frn: u64, label: usize, size: u64) -> DirAggregat
         cached_ai: None,
     }
 }
-
 
 const MIN_UNUSED_BYTES: usize = 1_048_576;
 
@@ -497,7 +495,10 @@ fn dense_fixture(analyzed_count: usize, files: usize, known: bool, ties: bool) -
         // Deliberately stale and not admitted under existing coverage.
         index.indexed_files = entries;
         assert!(index.recorded_file_candidates().is_empty());
-        assert_eq!(index.file_candidate_coverage(), FileCandidateCoverage::RequiresFullAnalysis);
+        assert_eq!(
+            index.file_candidate_coverage(),
+            FileCandidateCoverage::RequiresFullAnalysis
+        );
     }
     let mut analyzed: Vec<AnalyzedItem> = Vec::with_capacity(analyzed_count);
     for i in 0..analyzed_count {
@@ -564,7 +565,12 @@ fn fabricated_lossy_path(i: usize) -> PathBuf {
     {
         use std::os::windows::ffi::OsStringExt;
         PathBuf::from(std::ffi::OsString::from_wide(&[
-            0x51, 0x3a, 0x5c, 0xd800, 0x41, (0x30 + i % 10) as u16,
+            0x51,
+            0x3a,
+            0x5c,
+            0xd800,
+            0x41,
+            (0x30 + i % 10) as u16,
         ]))
     }
     #[cfg(not(windows))]
@@ -574,8 +580,16 @@ fn fabricated_lossy_path(i: usize) -> PathBuf {
 }
 
 fn visit_cases(mut visit: impl FnMut(&'static str, Fixture, Expect)) {
-    visit(SCENARIOS[2].name, fixture(SCENARIOS[2], 0), Expect::RequirePack);
-    visit(SCENARIOS[5].name, fixture(SCENARIOS[5], 0), Expect::RequirePack);
+    visit(
+        SCENARIOS[2].name,
+        fixture(SCENARIOS[2], 0),
+        Expect::RequirePack,
+    );
+    visit(
+        SCENARIOS[5].name,
+        fixture(SCENARIOS[5], 0),
+        Expect::RequirePack,
+    );
     visit(SCENARIOS[0].name, fixture(SCENARIOS[0], 0), Expect::Observe);
     visit(
         "fresh-dense-known",
@@ -615,7 +629,11 @@ fn assert_rows(a: &[SmartFinding], b: &[SmartFinding]) {
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
-            assert!(x.path.as_os_str().encode_wide().eq(y.path.as_os_str().encode_wide()));
+            assert!(x
+                .path
+                .as_os_str()
+                .encode_wide()
+                .eq(y.path.as_os_str().encode_wide()));
         }
     }
 }
@@ -630,7 +648,10 @@ fn assert_report_values(a: &DriveInventoryReport, b: &DriveInventoryReport) {
     assert_eq!(a.top_dirs, b.top_dirs);
     for (x, y) in a.top_dirs.iter().zip(&b.top_dirs) {
         assert_eq!(x.full_path.as_os_str(), y.full_path.as_os_str());
-        assert_eq!(x.pct_of_drive.map(f32::to_bits), y.pct_of_drive.map(f32::to_bits));
+        assert_eq!(
+            x.pct_of_drive.map(f32::to_bits),
+            y.pct_of_drive.map(f32::to_bits)
+        );
     }
     assert_eq!(a.top_dirs_tracked_count, b.top_dirs_tracked_count);
     assert_eq!(a.file_candidate_coverage, b.file_candidate_coverage);
@@ -706,7 +727,11 @@ fn assert_compaction(
     let (got, events) = count_allocations(fail_size, || compact_smart_rows(rows));
     assert_eq!(got, expected);
     assert_rows(&snapshot, rows);
-    assert_eq!(before_owners, owners(rows), "all nested owners must move, not clone");
+    assert_eq!(
+        before_owners,
+        owners(rows),
+        "all nested owners must move, not clone"
+    );
     assert_eq!(events.realloc_calls, 0);
     match expected {
         PackResult::BelowFloor => {
@@ -765,8 +790,14 @@ fn pure_smart_report_retained_backing_witness_exact() {
             }
         }
         match expectation {
-            Expect::RequirePack => assert!(old_unused >= MIN_UNUSED_BYTES, "dense slack below floor: {label}"),
-            Expect::RequireBelow => assert!(old_unused < MIN_UNUSED_BYTES, "small control above floor: {label}"),
+            Expect::RequirePack => assert!(
+                old_unused >= MIN_UNUSED_BYTES,
+                "dense slack below floor: {label}"
+            ),
+            Expect::RequireBelow => assert!(
+                old_unused < MIN_UNUSED_BYTES,
+                "small control above floor: {label}"
+            ),
             Expect::Observe => {}
         }
         if label == "fresh-dense-known" {

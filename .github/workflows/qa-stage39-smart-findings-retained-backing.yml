@@ -19,16 +19,17 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage39 base and test-only hook
         run: |
-          if ((git rev-parse HEAD^) -ne '117e7391218e3e7095a4881cf8640dc17625c275') { throw 'Unexpected Stage39 base' }
-          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ((git rev-parse HEAD^^) -ne '117e7391218e3e7095a4881cf8640dc17625c275') { throw 'Unexpected Stage39 base' }
+          if ((git rev-parse HEAD^) -ne '241f7885aa2bf6dc1eee43650b7cd182411e8fb6') { throw 'Unexpected formatter parent' }
+          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
           if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_findings_retention_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage39-smart-findings-retained-backing.yml') { throw 'Unexpected changed paths' }
           if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart.rs") -ne '546dc6ddf206c6569b2ad269457454ed9e0548d0') { throw 'Unexpected QA hook' }
-          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_findings_retention_qa.rs") -ne 'e92b8bd00ee93140b455d53638bf3be7cac0d2ce') { throw 'Unexpected QA witness' }
-          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-index/src/smart_findings_retention_qa.rs") -ne 'd5eeb39f1e1f6c99e9bd3733303f52d2cc7f3450') { throw 'Unexpected QA witness' }
+          $delta = @(git -C .. diff --unified=0 HEAD^^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
           $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
           $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
           if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_findings_retention_qa.rs"]' -or $added -cnotcontains '+mod smart_findings_retention_qa;') { throw 'Unexpected non-test source change' }
-          git -C .. diff --stat HEAD^ HEAD
+          git -C .. diff --stat HEAD^^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
