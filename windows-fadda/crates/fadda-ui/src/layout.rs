@@ -4062,7 +4062,7 @@ fn build_cleaner_tree_panel(
 
     let crumb = match state.tree_stack.as_slice() {
         [] => format!("{}:\\", state.cleaner_drive),
-        [(_, name)] => format!("{}:\\{}\\", state.cleaner_drive, name),
+        [(_, name)] => format!("{}:\\{}\\", state.cleaner_drive, display_fragment(name)),
         _ => format!("{}:\\…\\", state.cleaner_drive),
     };
 
@@ -4126,10 +4126,11 @@ fn build_cleaner_tree_panel(
             VAlign::Center,
             false,
         );
+        let shown_leaf = display_fragment(leaf);
         let (label, rtl, ink, align) = if leaf.is_empty() {
             ("اسم المجلد غير متاح", true, p.muted, TextAlign::Right)
         } else {
-            (leaf.as_str(), false, p.ink, TextAlign::Left)
+            (shown_leaf.as_str(), false, p.ink, TextAlign::Left)
         };
         b.text(
             label,
@@ -4321,12 +4322,11 @@ fn build_cleaner_tree_panel(
         // Middle proportional size bar + name
         let mid_x = row_rect.x + 188.0;
         let mid_w = (icon_rect.x - 10.0 - mid_x).max(100.0);
+        // Present recorded names only; all drill/quarantine actions above
+        // retain the original values. Keep the generated Arabic count in its
+        // own run so it cannot be reordered by a mixed-script name.
         b.text(
-            if node.is_dir {
-                format!("{}  ({} ملف)", node.name, node.file_count)
-            } else {
-                node.name.clone()
-            },
+            display_fragment(&node.name),
             Rect::new(mid_x, ry + 6.0, mid_w, 22.0),
             12.5,
             TextWeight::SemiBold,
@@ -4336,7 +4336,21 @@ fn build_cleaner_tree_panel(
             VAlign::Center,
             false,
         );
-        let bar_rect = Rect::new(mid_x, ry + 34.0, mid_w, 7.0);
+        if node.is_dir {
+            b.text(
+                format!("({} ملف)", node.file_count),
+                Rect::new(mid_x, ry + 28.0, mid_w, 14.0),
+                10.5,
+                TextWeight::Regular,
+                p.muted,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
+        let bar_y = if node.is_dir { 43.0 } else { 34.0 };
+        let bar_rect = Rect::new(mid_x, ry + bar_y, mid_w, 7.0);
         b.fill_rounded(bar_rect, 3.5, p.track);
         if let Some(fraction) = share_fraction.filter(|fraction| *fraction > 0.0) {
             // No minimum fill: a tiny share may be below a display pixel.
@@ -6371,11 +6385,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             } else {
                 capacity_y + 24.0
             };
-            let visibility_caveat = state.displayed_archive_list_visibility_caveat();
+            let visibility_lines = state.displayed_archive_list_visibility_lines();
+            let visibility_count = visibility_lines.iter().flatten().count();
             let caveat_row_h = if w < 480.0 { 48.0 } else { 36.0 };
             let rows_bottom = heading_h + count as f32 * row_h;
-            let caveat_h = if visibility_caveat.is_some() {
-                2.0 * caveat_row_h + 12.0
+            let caveat_h = if visibility_count > 0 {
+                visibility_count as f32 * caveat_row_h + 12.0
             } else {
                 0.0
             };
@@ -6584,32 +6599,30 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     ry += row_h;
                 }
             }
-            if let Some(note) = visibility_caveat {
+            if visibility_count > 0 {
                 // Appended after all list rows; existing receipt, paths,
                 // Restore buttons and their first-page geometry are unchanged.
                 b.hairline(card.x + 16.0, card.right() - 16.0, card.y + rows_bottom);
-                b.text(
-                    note,
-                    right_line(rows_bottom + 6.0, caveat_row_h),
-                    12.0,
-                    TextWeight::SemiBold,
-                    p.ink,
-                    true,
-                    TextAlign::Right,
-                    VAlign::Top,
-                    true,
-                );
-                b.text(
-                    "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.",
-                    right_line(rows_bottom + 6.0 + caveat_row_h, caveat_row_h),
-                    12.0,
-                    TextWeight::Regular,
-                    p.muted,
-                    true,
-                    TextAlign::Right,
-                    VAlign::Top,
-                    true,
-                );
+                for (index, note) in visibility_lines.into_iter().flatten().enumerate() {
+                    b.text(
+                        note,
+                        right_line(
+                            rows_bottom + 6.0 + index as f32 * caveat_row_h,
+                            caveat_row_h,
+                        ),
+                        12.0,
+                        if index == 0 {
+                            TextWeight::SemiBold
+                        } else {
+                            TextWeight::Regular
+                        },
+                        if index == 0 { p.ink } else { p.muted },
+                        true,
+                        TextAlign::Right,
+                        VAlign::Top,
+                        true,
+                    );
+                }
             }
             y += card.h + 12.0;
             if let Some((generation, ordinal, row)) = state.displayed_archive_list_detail() {
@@ -13563,6 +13576,139 @@ mod tests {
         let mut b = Builder::new(Palette::for_theme(state.theme), None, None);
         build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, 352.0);
         assert!(draws(&b, "المعروض: 0 من 0"));
+    }
+
+    #[test]
+    fn cleaner_tree_escapes_recorded_names_without_changing_raw_hits() {
+        use fadda_core::TreeNodeSummary;
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.cleaner_drive = "G".into();
+        let shallow = "أ\u{200f}ب";
+        let deep = "x\u{202e}y";
+        let dir = "ع\u{061c}b";
+        let file = "a\u{200e}ب";
+        state.tree_nodes = [(dir, 10, true), (file, 11, false)]
+            .into_iter()
+            .map(|(name, frn, is_dir)| TreeNodeSummary {
+                frn,
+                parent_frn: 5,
+                name: name.into(),
+                full_path: PathBuf::from(format!("fixture-{name}")),
+                size_bytes: 8192,
+                pct_of_drive: None,
+                file_count: 3,
+                is_dir,
+                mtime_secs: 0,
+            })
+            .collect();
+        state.tree_tracked_count = Some(2);
+        let drill = UiAction::DrillTreeNode(10, dir.into());
+        let back = UiAction::TreeGoUp;
+        const RAW_MARKS: [char; 4] = ['\u{061c}', '\u{200e}', '\u{200f}', '\u{202e}'];
+        let shown_dir = r"ع\u{61c}b";
+        let shown_file = r"a\u{200e}ب";
+        for (w, first_y) in [(352.0, 126.0), (532.0, 108.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let palette = Palette::for_theme(theme);
+                let text_rect = |commands: &[DrawCmd], expected: &str, direction| {
+                    commands.iter().find_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text, rect, rtl, ..
+                        } if text == expected && *rtl == direction => Some(*rect),
+                        _ => None,
+                    })
+                };
+                state.tree_stack = vec![(5, shallow.into())];
+                let mut b = Builder::new(palette, None, None);
+                build_cleaner_tree_panel(&mut b, &state, 0.0, 0.0, w);
+                assert!(text_rect(&b.cmds, r"G:\أ\u{200f}ب\", false).is_some());
+                let mid_w = w - 242.0;
+                assert_eq!(
+                    text_rect(&b.cmds, shown_dir, false),
+                    Some(Rect::new(190.0, first_y + 6.0, mid_w, 22.0))
+                );
+                assert_eq!(
+                    text_rect(&b.cmds, "(3 ملف)", true),
+                    Some(Rect::new(190.0, first_y + 28.0, mid_w, 14.0))
+                );
+                assert_eq!(
+                    text_rect(&b.cmds, shown_file, false),
+                    Some(Rect::new(190.0, first_y + 60.0, mid_w, 22.0))
+                );
+                for y in [first_y + 43.0, first_y + 88.0] {
+                    let track = Rect::new(190.0, y, mid_w, 7.0);
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, color, .. }
+                            if *rect == track && *color == palette.track
+                    )));
+                }
+                let expected_drill = Rect::new(190.0, first_y, w - 192.0, 54.0);
+                assert_eq!(
+                    b.hits
+                        .iter()
+                        .find(|hit| hit.action == drill)
+                        .map(|hit| hit.rect),
+                    Some(expected_drill)
+                );
+                assert!(!b
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::DrillTreeNode(10, shown_dir.into())));
+                let detail_y = if w < 400.0 { 45.0 } else { 27.0 };
+                assert_eq!(
+                    b.hits
+                        .iter()
+                        .find(|hit| hit.action == back)
+                        .map(|hit| hit.rect),
+                    Some(Rect::new(12.0, detail_y + 2.0, 110.0, 34.0))
+                );
+                for (index, node) in state.tree_nodes.iter().enumerate() {
+                    let raw_action = UiAction::QuarantineTreePath(node.full_path.clone());
+                    assert_eq!(
+                        b.hits
+                            .iter()
+                            .find(|hit| hit.action == raw_action)
+                            .map(|hit| hit.rect),
+                        Some(Rect::new(
+                            14.0,
+                            first_y + index as f32 * 54.0 + 12.0,
+                            74.0,
+                            30.0
+                        ))
+                    );
+                }
+                assert!(b.cmds.iter().all(|cmd| !matches!(
+                    cmd,
+                    DrawCmd::Text { text, .. } if text.contains(RAW_MARKS)
+                )));
+
+                state.tree_stack.push((6, deep.into()));
+                let mut nested = Builder::new(palette, None, None);
+                build_cleaner_tree_panel(&mut nested, &state, 0.0, 0.0, w);
+                assert!(text_rect(&nested.cmds, r"G:\…\", false).is_some());
+                assert!(text_rect(&nested.cmds, r"x\u{202e}y", false).is_some());
+                assert!(nested.cmds.iter().all(|cmd| !matches!(
+                    cmd,
+                    DrawCmd::Text { text, .. } if text.contains(RAW_MARKS)
+                )));
+                assert_eq!(
+                    nested
+                        .hits
+                        .iter()
+                        .map(|h| (&h.action, h.rect))
+                        .collect::<Vec<_>>(),
+                    b.hits
+                        .iter()
+                        .map(|h| (&h.action, h.rect))
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(state.tree_stack[0].1, shallow);
+                assert_eq!(state.tree_stack[1].1, deep);
+                assert_eq!(state.tree_nodes[0].name, dir);
+                assert_eq!(state.tree_nodes[1].name, file);
+            }
+        }
     }
 
     #[test]

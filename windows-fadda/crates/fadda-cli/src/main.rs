@@ -1730,6 +1730,10 @@ impl DesktopGuiBackend for Engine {
         fadda_mover::list_backups(&self.storage)
     }
 
+    fn list_backups_observed(&mut self) -> fadda_mover::BackupListReport {
+        fadda_mover::list_backups_observed(&self.storage)
+    }
+
     fn create_personal_backup(
         &mut self,
         target_drive: &str,

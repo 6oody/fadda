@@ -26,9 +26,9 @@ use fadda_core::{
 };
 use fadda_mover::{
     AppUsageStatus, ArchiveRestoreError, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
-    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary, BackupOutcome,
-    DetectedApp, DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry,
-    PersonalFolderInfo, RescueOutcome,
+    ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary,
+    BackupListObservation, BackupListReport, BackupOutcome, DetectedApp, DiscoveredProductKey,
+    LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -184,6 +184,11 @@ pub trait DesktopGuiBackend: Send {
     // Phase 2: PCTrans Pro capabilities (Backup/Restore, Data Rescue, Product Keys)
     fn list_backups(&mut self) -> Vec<BackupArchiveSummary> {
         Vec::new()
+    }
+    /// Existing backends can supply rows only; an empty legacy vector is not
+    /// evidence of an empty/readable directory.
+    fn list_backups_observed(&mut self) -> BackupListReport {
+        BackupListReport::legacy(self.list_backups())
     }
     fn create_personal_backup(&mut self, _target_drive: &str) -> Result<BackupOutcome, String> {
         Err("النسخ الاحتياطي غير مدعوم في هذا المحرك".into())
@@ -797,7 +802,14 @@ pub fn spawn_worker<F>(
 where
     F: Fn() + Send + 'static,
 {
-    spawn_worker_with(backend, notify_ui, false, |event, _, _| event, None, None)
+    spawn_worker_with(
+        backend,
+        notify_ui,
+        false,
+        |event, _, _, _| event,
+        None,
+        None,
+    )
 }
 
 // Counted restore details stay coupled to their exact event without changing
@@ -809,6 +821,14 @@ pub(crate) enum DesktopWorkerMessage {
         archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
         archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
         analyze_ready_at: Option<std::time::Instant>,
+    },
+    // Coupled list evidence, not a detached state update. Keep the original
+    // internal Event shape for old fixtures that have no observation.
+    ArchiveListEvent {
+        event: Box<WorkerEvent>,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        observation: BackupListObservation,
     },
     InventoryReturned(InventoryReturnedNotice),
 }
@@ -826,7 +846,15 @@ where
         backend,
         notify_ui,
         true,
-        move |event, archive_written_prefix, archive_stop_evidence| {
+        move |event, archive_written_prefix, archive_stop_evidence, archive_list_observation| {
+            if let Some(observation) = archive_list_observation {
+                return DesktopWorkerMessage::ArchiveListEvent {
+                    event: Box::new(event),
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    observation,
+                };
+            }
             let analyze_ready_at = (capture_review_timing
                 && matches!(&event, WorkerEvent::Analyzed { .. }))
             .then(std::time::Instant::now);
@@ -853,7 +881,12 @@ fn spawn_worker_with<F, T, Pack>(
 where
     F: Fn() + Send + 'static,
     T: Send + 'static,
-    Pack: Fn(WorkerEvent, Option<ArchiveRestoreWritePrefix>, Option<ArchiveRestoreStopEvidence>) -> T
+    Pack: Fn(
+            WorkerEvent,
+            Option<ArchiveRestoreWritePrefix>,
+            Option<ArchiveRestoreStopEvidence>,
+            Option<BackupListObservation>,
+        ) -> T
         + Send
         + 'static,
 {
@@ -865,6 +898,7 @@ where
         while let Ok(cmd) = cmd_rx.recv() {
             let mut archive_written_prefix = None;
             let mut archive_stop_evidence = None;
+            let mut archive_list_observation = None;
             let evt = match cmd {
                 WorkerCmd::Init => {
                     let drives = backend.list_drives();
@@ -880,7 +914,7 @@ where
                 WorkerCmd::RunFastOverview(job) => {
                     fast_overview::run(job, |event| {
                         if evt_tx
-                            .send(pack(WorkerEvent::FastOverview(event), None, None))
+                            .send(pack(WorkerEvent::FastOverview(event), None, None, None))
                             .is_ok()
                         {
                             notify_ui();
@@ -1101,7 +1135,8 @@ where
                     None
                 }
                 WorkerCmd::LoadTransferHub => {
-                    let backups = backend.list_backups();
+                    let (backups, observation) = backend.list_backups_observed().into_parts();
+                    archive_list_observation = Some(observation);
                     let keys = backend.discover_product_keys();
                     Some(WorkerEvent::TransferHubLoaded { backups, keys })
                 }
@@ -1114,7 +1149,8 @@ where
                 }
                 WorkerCmd::CreatePersonalBackup(target_drive) => {
                     let result = backend.create_personal_backup(&target_drive);
-                    let backups = backend.list_backups();
+                    let (backups, observation) = backend.list_backups_observed().into_parts();
+                    archive_list_observation = Some(observation);
                     Some(WorkerEvent::BackupDone { result, backups })
                 }
                 WorkerCmd::RestoreBackup {
@@ -1128,7 +1164,8 @@ where
                             .restore_backup_reported(&archive_path, &target_drive)
                             .map_err(ArchiveRestoreWriteFailure::from)
                     };
-                    let backups = backend.list_backups();
+                    let (backups, observation) = backend.list_backups_observed().into_parts();
+                    archive_list_observation = Some(observation);
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
                         Err(failure) => {
@@ -1175,7 +1212,12 @@ where
                 )),
             };
             if let Some(ev) = evt {
-                let _ = evt_tx.send(pack(ev, archive_written_prefix, archive_stop_evidence));
+                let _ = evt_tx.send(pack(
+                    ev,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    archive_list_observation,
+                ));
                 notify_ui();
             }
         }
@@ -1339,6 +1381,7 @@ pub struct AppState {
     archive_refresh_notice: Option<StatusBanner>,
     // A list-bearing reply was received. An empty vector does not prove folder readability.
     archive_list_received: bool,
+    archive_list_observation: BackupListObservation,
     archive_list_request: ArchiveListRequest,
     archive_list_detail_epoch: Option<u64>,
     archive_list_detail: Option<ListedArchiveDetail>,
@@ -1439,6 +1482,7 @@ impl AppState {
             archive_refresh_in_flight: false,
             archive_refresh_notice: None,
             archive_list_received: false,
+            archive_list_observation: BackupListObservation::UnknownLegacy,
             archive_list_request: ArchiveListRequest::Idle,
             archive_list_detail_epoch: Some(0),
             archive_list_detail: None,
@@ -1802,25 +1846,112 @@ impl AppState {
         }
     }
 
-    /// Explains the scope of a settled list-bearing reply only. An empty
-    /// vector does not establish that the search folder is readable or empty,
-    /// and a visible header is not proof of the full archive's integrity.
-    pub(crate) fn displayed_archive_list_visibility_caveat(&self) -> Option<&'static str> {
-        if self.tab != ActiveTab::Transfer
-            || self.transfer_subtab != TransferSubTab::BackupRestore
-            || self.transfer_busy
-            || self.archive_refresh_pending()
-            || self.archive_list_request != ArchiveListRequest::Idle
-            || self.displayed_archive_refresh_notice().is_some()
-            || !(self.archive_list_received || self.transfer_loaded)
+    /// A list-bearing reply is eligible for presentation only in its existing
+    /// current, settled Archive view. The reply says nothing about later disk state.
+    fn archive_list_is_settled(&self) -> bool {
+        self.tab == ActiveTab::Transfer
+            && self.transfer_subtab == TransferSubTab::BackupRestore
+            && !self.transfer_busy
+            && !self.archive_refresh_pending()
+            && self.archive_list_request == ArchiveListRequest::Idle
+            && self.displayed_archive_refresh_notice().is_none()
+            && (self.archive_list_received || self.transfer_loaded)
+    }
+
+    fn current_typed_archive_list_observation(&self) -> Option<&BackupListObservation> {
+        let observation = &self.archive_list_observation;
+        let directory = observation.directory()?;
+        // The observed path must still agree textually with the configured
+        // search directory we display. Lossy spelling is not exact evidence.
+        // This comparison is not a filesystem identity or authority check.
+        if !observation.agrees_with_row_count(self.backups.len())
+            || directory.to_str().is_none()
+            || directory
+                != Path::new(&self.storage_root_display)
+                    .join("backups")
+                    .as_path()
         {
             return None;
         }
-        Some(if self.backups.is_empty() {
-            "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء."
-        } else {
-            "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود."
-        })
+        Some(observation)
+    }
+
+    /// Fixed-size, read-only footer messages. Preserve the exact legacy
+    /// caveat when no matching typed receipt exists; do not infer absence.
+    pub(crate) fn displayed_archive_list_visibility_lines(&self) -> [Option<&'static str>; 6] {
+        let mut lines = [None; 6];
+        if !self.archive_list_is_settled() {
+            return lines;
+        }
+        match self.current_typed_archive_list_observation() {
+            Some(BackupListObservation::DirectoryUnavailable { kind, .. }) => {
+                lines[0] = Some("مجلد البحث ما اتفتحش في المحاولة دي.");
+                lines[1] = Some(match kind {
+                    std::io::ErrorKind::NotFound => "رد النظام: المسار غير موجود. القائمة لم تُفحص.",
+                    std::io::ErrorKind::PermissionDenied => {
+                        "رد النظام: الصلاحية مرفوضة. القائمة لم تُفحص."
+                    }
+                    _ => "القائمة لم تُفحص؛ راجع المجلد والصلاحيات.",
+                });
+            }
+            Some(BackupListObservation::Enumerated {
+                accepted_rows,
+                nonmatching_entries,
+                iterator_errors,
+                unread_headers,
+                unsupported_versions,
+                rejected_headers,
+                ..
+            }) => {
+                let skips = [
+                    (*iterator_errors > 0, "في مدخلات بالمجلد ما اتقرتش."),
+                    (*unread_headers > 0, "في ترويسات ملفات ما اتقرتش."),
+                    (*unsupported_versions > 0, "في ترويسات بإصدار غير مدعوم."),
+                    (*rejected_headers > 0, "في ترويسات ما اتقبلتش."),
+                ];
+                if skips.iter().any(|(present, _)| *present) {
+                    lines[0] = Some("القائمة ما اكتملتش في القراءة دي.");
+                    let mut next = 1;
+                    for (present, message) in skips {
+                        if present {
+                            lines[next] = Some(message);
+                            next += 1;
+                        }
+                    }
+                    lines[next] = Some(if *accepted_rows == 0 {
+                        "مفيش ترويسات ظاهرة؛ ده مش دليل إن الملف مش موجود."
+                    } else {
+                        "دي نتائج الترويسات اللي اتقرت؛ المحتوى ما اتفحصش."
+                    });
+                } else if *accepted_rows == 0 {
+                    lines[0] = Some(if *nonmatching_entries == 0 {
+                        "المجلد ما رجّعش مدخلات في القراءة دي."
+                    } else {
+                        "ما ظهرش ملف بامتداد faddabak في القراءة دي."
+                    });
+                    lines[1] = Some("ده وصف للقراءة دي فقط؛ النسخة ممكن تكون في مكان تاني.");
+                } else {
+                    lines[0] = Some("اتقرت ترويسات النسخ الظاهرة في القراءة دي.");
+                    lines[1] = Some("المحتوى ما اتفحصش؛ ده مش ضمان لإمكانية الاستعادة.");
+                }
+            }
+            _ => {
+                lines[0] = Some(if self.backups.is_empty() {
+                    "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء."
+                } else {
+                    "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود."
+                });
+                lines[1] = Some(
+                    "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.",
+                );
+            }
+        }
+        lines
+    }
+
+    #[cfg(test)]
+    pub(crate) fn displayed_archive_list_visibility_caveat(&self) -> Option<&'static str> {
+        self.displayed_archive_list_visibility_lines()[0]
     }
 
     fn retire_archive_list_detail(&mut self) {
@@ -1833,8 +1964,7 @@ impl AppState {
     pub(crate) fn archive_list_detail_generation(&self, ordinal: usize) -> Option<u64> {
         // A demo row, in-memory list without a reply, or partial refresh does
         // not make a current list-detail token available.
-        if !self.archive_list_received || self.displayed_archive_list_visibility_caveat().is_none()
-        {
+        if !self.archive_list_received || !self.archive_list_is_settled() {
             return None;
         }
         let row = self.backups.get(ordinal)?;
@@ -2385,6 +2515,21 @@ impl AppState {
         archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
         archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
     ) {
+        self.apply_event_with_archive_list_observation(
+            ev,
+            archive_written_prefix,
+            archive_stop_evidence,
+            None,
+        );
+    }
+
+    pub(crate) fn apply_event_with_archive_list_observation(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        archive_list_observation: Option<BackupListObservation>,
+    ) {
         match ev {
             WorkerEvent::ProfileAdvisory(completion) => {
                 self.profile_advisory.finish(completion);
@@ -2724,6 +2869,9 @@ impl AppState {
                 self.archive_list_received = true;
                 self.retire_archive_list_detail();
                 self.archive_list_request = ArchiveListRequest::Idle;
+                self.archive_list_observation = archive_list_observation
+                    .filter(|observation| observation.agrees_with_row_count(backups.len()))
+                    .unwrap_or(BackupListObservation::UnknownLegacy);
                 self.backups = backups;
                 self.product_keys = keys;
             }
@@ -2738,6 +2886,9 @@ impl AppState {
                 if self.archive_list_request != ArchiveListRequest::Pending {
                     self.archive_list_request = ArchiveListRequest::Idle;
                 }
+                self.archive_list_observation = archive_list_observation
+                    .filter(|observation| observation.agrees_with_row_count(backups.len()))
+                    .unwrap_or(BackupListObservation::UnknownLegacy);
                 self.backups = backups;
                 self.transfer_archive_logical_bytes =
                     result.as_ref().ok().map(|out| out.total_bytes);
@@ -2763,6 +2914,9 @@ impl AppState {
                 if self.archive_list_request != ArchiveListRequest::Pending {
                     self.archive_list_request = ArchiveListRequest::Idle;
                 }
+                self.archive_list_observation = archive_list_observation
+                    .filter(|observation| observation.agrees_with_row_count(backups.len()))
+                    .unwrap_or(BackupListObservation::UnknownLegacy);
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = Some(outcome.total_bytes);
                 self.transfer_archive_outcome =
@@ -2780,6 +2934,9 @@ impl AppState {
                 if self.archive_list_request != ArchiveListRequest::Pending {
                     self.archive_list_request = ArchiveListRequest::Idle;
                 }
+                self.archive_list_observation = archive_list_observation
+                    .filter(|observation| observation.agrees_with_row_count(backups.len()))
+                    .unwrap_or(BackupListObservation::UnknownLegacy);
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = None;
                 self.transfer_archive_outcome = Some(match error {
@@ -3639,7 +3796,7 @@ mod tests {
             Box::new(ArchiveOnly),
             || {},
             false,
-            |event, _, _| event,
+            |event, _, _, _| event,
             None,
             Some(fake_source_paths),
         );
@@ -3885,6 +4042,290 @@ mod tests {
         st.transfer_loaded = false;
         assert_eq!(st.backups.len(), 1);
         assert!(st.displayed_archive_list_visibility_caveat().is_none());
+    }
+
+    #[test]
+    fn archive_list_observation_is_coupled_to_current_rows_and_preserves_legacy_unknown() {
+        use std::io::ErrorKind;
+        const LEGACY: &str = "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
+        const PARTIAL: &str = "القائمة ما اكتملتش في القراءة دي.";
+        let mut state = AppState::new("synthetic-root".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let directory = Path::new("synthetic-root").join("backups");
+        let row = || BackupArchiveSummary {
+            archive_path: directory.join("listed.faddabak"),
+            label: "نسخة صناعية".into(),
+            created_unix: 1,
+            entry_count: 2,
+            archive_bytes: 123,
+        };
+        let observed = |rows, nonmatching, iter, unread, unsupported, rejected| {
+            BackupListObservation::Enumerated {
+                directory: directory.clone(),
+                accepted_rows: rows,
+                nonmatching_entries: nonmatching,
+                iterator_errors: iter,
+                unread_headers: unread,
+                unsupported_versions: unsupported,
+                rejected_headers: rejected,
+            }
+        };
+        let apply_hub = |state: &mut AppState, backups, observation| {
+            state.apply_event_with_archive_list_observation(
+                WorkerEvent::TransferHubLoaded {
+                    backups,
+                    keys: vec![],
+                },
+                None,
+                None,
+                Some(observation),
+            );
+        };
+        assert!(state.displayed_archive_list_visibility_caveat().is_none());
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            apply_hub(
+                &mut state,
+                vec![],
+                BackupListObservation::DirectoryUnavailable {
+                    directory: directory.clone(),
+                    kind,
+                },
+            );
+            let lines = state.displayed_archive_list_visibility_lines();
+            assert_eq!(lines[0], Some("مجلد البحث ما اتفتحش في المحاولة دي."));
+            assert!(lines[1].unwrap().contains(if kind == ErrorKind::NotFound {
+                "المسار غير موجود"
+            } else {
+                "الصلاحية مرفوضة"
+            }));
+        }
+        apply_hub(&mut state, vec![], observed(0, 0, 0, 0, 0, 0));
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some("المجلد ما رجّعش مدخلات في القراءة دي.")
+        );
+        apply_hub(&mut state, vec![], observed(0, 3, 0, 0, 0, 0));
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some("ما ظهرش ملف بامتداد faddabak في القراءة دي.")
+        );
+
+        for (obs, detail) in [
+            (observed(0, 0, 1, 0, 0, 0), "في مدخلات بالمجلد ما اتقرتش."),
+            (observed(0, 0, 0, 1, 0, 0), "في ترويسات ملفات ما اتقرتش."),
+            (observed(0, 0, 0, 0, 1, 0), "في ترويسات بإصدار غير مدعوم."),
+            (observed(0, 0, 0, 0, 0, 1), "في ترويسات ما اتقبلتش."),
+        ] {
+            apply_hub(&mut state, vec![], obs);
+            let lines = state.displayed_archive_list_visibility_lines();
+            assert_eq!(lines[0], Some(PARTIAL));
+            assert_eq!(lines[1], Some(detail));
+            assert_eq!(lines[3], None);
+        }
+        apply_hub(&mut state, vec![row()], observed(1, 4, 1, 2, 3, 4));
+        let lines = state.displayed_archive_list_visibility_lines();
+        assert_eq!(lines.iter().flatten().count(), 6);
+        assert_eq!(lines[0], Some(PARTIAL));
+        assert_eq!(state.backups[0].archive_path, row().archive_path);
+        assert!(state.archive_list_detail_generation(0).is_some());
+        assert!(state.archive_reviewed_target().is_none());
+
+        // An unrelated event cannot transplant list evidence.
+        state.apply_event_with_archive_list_observation(
+            WorkerEvent::ArchiveSourcePathsReviewed {
+                request_id: 99,
+                rows: unresolved_rows(ArchiveSourcePathIssue::LookupFailed),
+            },
+            None,
+            None,
+            Some(observed(0, 0, 0, 0, 0, 0)),
+        );
+        assert_eq!(state.displayed_archive_list_visibility_lines(), lines);
+        let outcome = || BackupOutcome {
+            archive_path: PathBuf::from("synthetic-receipt"),
+            files_processed: 1,
+            total_bytes: 77,
+            message_ar: "إيصال صناعي".into(),
+        };
+        for (index, event) in [
+            WorkerEvent::BackupDone {
+                result: Ok(outcome()),
+                backups: vec![row()],
+            },
+            WorkerEvent::BackupRestored {
+                outcome: outcome(),
+                backups: vec![row()],
+            },
+            WorkerEvent::BackupRestoreFailed {
+                error: ArchiveRestoreError::Other("رفض صناعي".into()),
+                backups: vec![row()],
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            state.apply_event_with_archive_list_observation(
+                event,
+                None,
+                None,
+                Some(observed(1, 0, 0, 0, 0, 0)),
+            );
+            assert_eq!(
+                state.displayed_archive_list_visibility_caveat(),
+                Some("اتقرت ترويسات النسخ الظاهرة في القراءة دي.")
+            );
+            assert!(state.archive_reviewed_target().is_none());
+            match index {
+                0 => {
+                    assert_eq!(
+                        state.displayed_created_archive_path(),
+                        Some(Path::new("synthetic-receipt"))
+                    );
+                    assert_eq!(state.displayed_archive_logical_bytes(), Some(77));
+                }
+                1 => {
+                    assert_eq!(
+                        state.displayed_archive_restore().unwrap().destination,
+                        PathBuf::from("synthetic-receipt")
+                    );
+                    assert_eq!(state.displayed_archive_logical_bytes(), Some(77));
+                }
+                _ => assert!(state.displayed_archive_logical_bytes().is_none()),
+            }
+        }
+        let receipt_bytes = state.displayed_archive_logical_bytes();
+        state.note_transfer_hub_send(true);
+        state.apply_event_with_archive_list_observation(
+            WorkerEvent::BackupDone {
+                result: Err("تجربة رفض".into()),
+                backups: vec![],
+            },
+            None,
+            None,
+            Some(observed(0, 0, 0, 0, 0, 0)),
+        );
+        assert!(state.displayed_archive_list_visibility_caveat().is_none());
+        assert!(state.note_transfer_hub_disconnect());
+        assert!(state.displayed_archive_list_visibility_caveat().is_none());
+
+        apply_hub(&mut state, vec![], observed(0, 0, 0, 0, 0, 0));
+        state.transfer_busy = true;
+        assert!(state.displayed_archive_list_visibility_caveat().is_none());
+        state.transfer_busy = false;
+        state.set_navigation_view(ActiveTab::Cleaner, TransferSubTab::BackupRestore);
+        assert!(state.displayed_archive_list_visibility_caveat().is_none());
+        state.set_navigation_view(ActiveTab::Transfer, TransferSubTab::BackupRestore);
+        assert!(state.displayed_archive_list_visibility_caveat().is_some());
+        assert_eq!(state.displayed_archive_logical_bytes(), receipt_bytes);
+
+        // Count and displayed-directory inconsistencies fail closed to the
+        // generic legacy explanation, never to an observed-empty assertion.
+        apply_hub(&mut state, vec![], observed(1, 0, 0, 0, 0, 0));
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
+        apply_hub(&mut state, vec![], observed(0, 0, 0, 0, 0, 0));
+        state.storage_root_display = "different-synthetic-root".into();
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
+        state.storage_root_display = "synthetic-root".into();
+        assert_ne!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![],
+            keys: vec![],
+        });
+        assert_eq!(
+            state.displayed_archive_list_visibility_caveat(),
+            Some(LEGACY)
+        );
+        state.note_transfer_hub_send(false);
+        assert!(state.displayed_archive_list_visibility_caveat().is_none());
+    }
+
+    #[test]
+    fn legacy_archive_list_worker_observation_calls_rows_backend_once_per_request() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        struct LegacyList(Arc<AtomicUsize>);
+        impl DesktopGuiBackend for LegacyList {
+            fn list_drives(&mut self) -> Vec<NativeDriveInfo> {
+                unreachable!()
+            }
+            fn storage_root_display(&self) -> String {
+                unreachable!()
+            }
+            fn has_quarantine_items(&self) -> bool {
+                unreachable!()
+            }
+            fn on_analyze(&mut self, _: &str) -> (UiSummary, Vec<AnalyzedItem>) {
+                unreachable!()
+            }
+            fn on_delete_safe(&mut self, _: &CleanupSelection) -> ActionResult {
+                unreachable!()
+            }
+            fn on_undo(&mut self) -> ActionResult {
+                unreachable!()
+            }
+            fn settings(&mut self) -> &mut FaddaSettings {
+                unreachable!()
+            }
+            fn discover_apps(&mut self, _: Option<&str>) -> Vec<DetectedApp> {
+                unreachable!()
+            }
+            fn move_app(&mut self, _: &Path, _: &str, _: &str) -> Result<MoveOutcome, String> {
+                unreachable!()
+            }
+            fn restore_app(&mut self, _: &str) -> Result<MoveOutcome, String> {
+                unreachable!()
+            }
+            fn undelete_quick_scan(&mut self, _: &str) -> Result<UndeleteScanReport, String> {
+                unreachable!()
+            }
+            fn undelete_deep_scan(&mut self, _: &str) -> Result<UndeleteScanReport, String> {
+                unreachable!()
+            }
+            fn undelete_recover(
+                &mut self,
+                _: &DeletedFileEntry,
+                _: &Path,
+            ) -> Result<RecoveryOutcome, String> {
+                unreachable!()
+            }
+            fn list_backups(&mut self) -> Vec<BackupArchiveSummary> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                vec![]
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = spawn_worker_with(
+            Box::new(LegacyList(calls.clone())),
+            || {},
+            false,
+            |event, _, _, observation| (event, observation),
+            None,
+            None,
+        );
+        tx.send(WorkerCmd::LoadTransferHub).unwrap();
+        let (event, observation) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(event, WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty())
+        );
+        assert_eq!(observation, Some(BackupListObservation::UnknownLegacy));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (tx, rx) = spawn_worker(Box::new(LegacyList(calls.clone())), || {});
+        tx.send(WorkerCmd::LoadTransferHub).unwrap();
+        assert!(
+            matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

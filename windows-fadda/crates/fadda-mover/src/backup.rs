@@ -36,6 +36,66 @@ pub struct BackupArchiveSummary {
     pub archive_bytes: u64,
 }
 
+/// Observation of one listing pass only; not proof of an atomic snapshot,
+/// a readable directory now, header authenticity, or archive integrity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupListObservation {
+    UnknownLegacy,
+    DirectoryUnavailable {
+        directory: PathBuf,
+        kind: io::ErrorKind,
+    },
+    Enumerated {
+        directory: PathBuf,
+        accepted_rows: usize,
+        nonmatching_entries: u64,
+        iterator_errors: u64,
+        unread_headers: u64,
+        unsupported_versions: u64,
+        rejected_headers: u64,
+    },
+}
+
+impl BackupListObservation {
+    pub fn directory(&self) -> Option<&Path> {
+        match self {
+            Self::UnknownLegacy => None,
+            Self::DirectoryUnavailable { directory, .. } | Self::Enumerated { directory, .. } => {
+                Some(directory)
+            }
+        }
+    }
+
+    /// A consistency check for presentation, not identity or authority.
+    pub fn agrees_with_row_count(&self, count: usize) -> bool {
+        match self {
+            Self::UnknownLegacy => true,
+            Self::DirectoryUnavailable { .. } => count == 0,
+            Self::Enumerated { accepted_rows, .. } => *accepted_rows == count,
+        }
+    }
+}
+
+/// Same rows and the observation from their existing listing pass.
+#[derive(Debug, Clone)]
+pub struct BackupListReport {
+    rows: Vec<BackupArchiveSummary>,
+    observation: BackupListObservation,
+}
+
+impl BackupListReport {
+    pub fn legacy(rows: Vec<BackupArchiveSummary>) -> Self {
+        Self {
+            rows,
+            observation: BackupListObservation::UnknownLegacy,
+        }
+    }
+
+    pub fn into_parts(self) -> (Vec<BackupArchiveSummary>, BackupListObservation) {
+        (self.rows, self.observation)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BackupOutcome {
     pub archive_path: PathBuf,
@@ -176,57 +236,178 @@ pub fn backups_dir(storage: &StorageRoot) -> PathBuf {
     storage.root.join("backups")
 }
 
-/// Lists existing `.faddabak` archives in `<StorageRoot>\backups` by reading their lightweight headers.
+/// Lists existing `.faddabak` archives with the legacy rows-only API.
 pub fn list_backups(storage: &StorageRoot) -> Vec<BackupArchiveSummary> {
-    let dir = backups_dir(storage);
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("faddabak"))
-        {
-            if let Ok(sum) = inspect_backup_archive(&p) {
-                out.push(sum);
+    list_backups_observed(storage).into_parts().0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderRejectionKind {
+    Unread,
+    Unsupported,
+    Rejected,
+}
+
+#[derive(Debug)]
+struct HeaderRejection {
+    kind: HeaderRejectionKind,
+    message: String,
+}
+
+impl HeaderRejection {
+    fn new(kind: HeaderRejectionKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    fn unread(message: impl Into<String>) -> Self {
+        Self::new(HeaderRejectionKind::Unread, message)
+    }
+}
+
+enum BackupListEntry {
+    Nonmatching,
+    IteratorError,
+    Header(Result<BackupArchiveSummary, HeaderRejection>),
+}
+
+fn collect_backup_list(
+    directory: PathBuf,
+    entries: impl IntoIterator<Item = BackupListEntry>,
+) -> BackupListReport {
+    let mut rows = Vec::new();
+    let mut nonmatching_entries = 0u64;
+    let mut iterator_errors = 0u64;
+    let mut unread_headers = 0u64;
+    let mut unsupported_versions = 0u64;
+    let mut rejected_headers = 0u64;
+    for entry in entries {
+        match entry {
+            BackupListEntry::Nonmatching => {
+                nonmatching_entries = nonmatching_entries.saturating_add(1);
+            }
+            BackupListEntry::IteratorError => {
+                iterator_errors = iterator_errors.saturating_add(1);
+            }
+            BackupListEntry::Header(Ok(summary)) => rows.push(summary),
+            BackupListEntry::Header(Err(error)) => {
+                let count = match error.kind {
+                    HeaderRejectionKind::Unread => &mut unread_headers,
+                    HeaderRejectionKind::Unsupported => &mut unsupported_versions,
+                    HeaderRejectionKind::Rejected => &mut rejected_headers,
+                };
+                *count = (*count).saturating_add(1);
             }
         }
     }
-    out.sort_by_key(|a| std::cmp::Reverse(a.created_unix));
-    out
+    // Preserve the exact legacy sort and tie order.
+    rows.sort_by_key(|row| std::cmp::Reverse(row.created_unix));
+    let accepted_rows = rows.len();
+    BackupListReport {
+        rows,
+        observation: BackupListObservation::Enumerated {
+            directory,
+            accepted_rows,
+            nonmatching_entries,
+            iterator_errors,
+            unread_headers,
+            unsupported_versions,
+            rejected_headers,
+        },
+    }
+}
+
+/// One existing directory traversal and header inspection per matching entry.
+/// No additional traversal, metadata probe, retry, or payload read.
+pub fn list_backups_observed(storage: &StorageRoot) -> BackupListReport {
+    let directory = backups_dir(storage);
+    match fs::read_dir(&directory) {
+        Err(error) => BackupListReport {
+            rows: Vec::new(),
+            observation: BackupListObservation::DirectoryUnavailable {
+                directory,
+                kind: error.kind(),
+            },
+        },
+        Ok(rd) => collect_backup_list(
+            directory,
+            rd.map(|entry| match entry {
+                Err(_) => BackupListEntry::IteratorError,
+                Ok(entry) => {
+                    let path = entry.path();
+                    if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("faddabak"))
+                    {
+                        BackupListEntry::Header(inspect_backup_archive_observed(&path))
+                    } else {
+                        BackupListEntry::Nonmatching
+                    }
+                }
+            }),
+        ),
+    }
 }
 
 /// Reads only the header of a `.faddabak` file without scanning payload bytes.
 pub fn inspect_backup_archive(archive_path: &Path) -> Result<BackupArchiveSummary, String> {
-    let meta = fs::metadata(archive_path).map_err(|e| format!("تعذّر قراءة ملف النسخة: {e}"))?;
-    let mut f = File::open(archive_path).map_err(|e| format!("تعذّر فتح ملف النسخة: {e}"))?;
+    inspect_backup_archive_observed(archive_path).map_err(|failure| failure.message)
+}
+
+fn inspect_backup_archive_observed(
+    archive_path: &Path,
+) -> Result<BackupArchiveSummary, HeaderRejection> {
+    let meta = fs::metadata(archive_path)
+        .map_err(|e| HeaderRejection::unread(format!("تعذّر قراءة ملف النسخة: {e}")))?;
+    let mut f = File::open(archive_path)
+        .map_err(|e| HeaderRejection::unread(format!("تعذّر فتح ملف النسخة: {e}")))?;
+    read_backup_header(&mut f, archive_path, meta.len())
+}
+
+/// Existing header reads, split out for in-memory evidence. Keep legacy
+/// acceptance, error wording and read order exactly as before.
+fn read_backup_header(
+    f: &mut impl Read,
+    archive_path: &Path,
+    archive_bytes: u64,
+) -> Result<BackupArchiveSummary, HeaderRejection> {
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic)
-        .map_err(|_| "ملف النسخة الاحتياطية غير مكتمل".to_string())?;
+        .map_err(|_| HeaderRejection::unread("ملف النسخة الاحتياطية غير مكتمل"))?;
     if &magic != BACKUP_MAGIC {
-        return Err("هذا الملف ليس نسخة احتياطية صالحة من فضّي (.faddabak)".into());
+        return Err(HeaderRejection::new(
+            HeaderRejectionKind::Rejected,
+            "هذا الملف ليس نسخة احتياطية صالحة من فضّي (.faddabak)",
+        ));
     }
-    let ver = read_u32(&mut f)?;
+    let ver = read_u32(f).map_err(HeaderRejection::unread)?;
     if ver != BACKUP_VERSION {
-        return Err(format!("إصدار نسخة غير مدعوم: {ver}"));
+        return Err(HeaderRejection::new(
+            HeaderRejectionKind::Unsupported,
+            format!("إصدار نسخة غير مدعوم: {ver}"),
+        ));
     }
-    let created_unix = read_u64(&mut f)?;
-    let label_len = read_u32(&mut f)? as usize;
+    let created_unix = read_u64(f).map_err(HeaderRejection::unread)?;
+    let label_len = read_u32(f).map_err(HeaderRejection::unread)? as usize;
     if label_len > 4096 {
-        return Err("ترويسة ملف النسخة تالفة".into());
+        return Err(HeaderRejection::new(
+            HeaderRejectionKind::Rejected,
+            "ترويسة ملف النسخة تالفة",
+        ));
     }
     let mut label_buf = vec![0u8; label_len];
     f.read_exact(&mut label_buf)
-        .map_err(|_| "تعذّر قراءة اسم النسخة".to_string())?;
+        .map_err(|_| HeaderRejection::unread("تعذّر قراءة اسم النسخة"))?;
     let label = String::from_utf8_lossy(&label_buf).into_owned();
-    let entry_count = read_u64(&mut f)?;
+    let entry_count = read_u64(f).map_err(HeaderRejection::unread)?;
     Ok(BackupArchiveSummary {
         archive_path: archive_path.to_path_buf(),
         label,
         created_unix,
         entry_count,
-        archive_bytes: meta.len(),
+        archive_bytes,
     })
 }
 
@@ -883,6 +1064,140 @@ fn read_u64(r: &mut impl Read) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_list_header_categories_preserve_existing_messages_and_read_boundary() {
+        let header = |version: u32, declared_label_len: u32, label: &[u8]| {
+            let mut bytes = BACKUP_MAGIC.to_vec();
+            bytes.extend(version.to_le_bytes());
+            bytes.extend(12u64.to_le_bytes());
+            bytes.extend(declared_label_len.to_le_bytes());
+            bytes.extend(label);
+            bytes.extend(3u64.to_le_bytes());
+            bytes
+        };
+        let path = Path::new("synthetic.faddabak");
+        let parse = |bytes: &[u8]| read_backup_header(&mut io::Cursor::new(bytes), path, 777);
+        let exact = header(BACKUP_VERSION, 2, &[0xff, b'a']);
+        let mut trailing = exact.clone();
+        trailing.extend(b"unread synthetic payload");
+        let mut reader = io::Cursor::new(trailing.as_slice());
+        let row = read_backup_header(&mut reader, path, 777).unwrap();
+        assert_eq!(reader.position(), exact.len() as u64);
+        assert_eq!(
+            row.label,
+            String::from_utf8_lossy(&[0xff, b'a']).into_owned()
+        );
+        assert_eq!(
+            (row.created_unix, row.entry_count, row.archive_bytes),
+            (12, 3, 777)
+        );
+        assert_eq!(parse(&header(BACKUP_VERSION, 0, &[])).unwrap().label, "");
+
+        let short = parse(b"x").unwrap_err();
+        assert_eq!(short.kind, HeaderRejectionKind::Unread);
+        assert_eq!(short.message, "ملف النسخة الاحتياطية غير مكتمل");
+        let wrong = parse(b"NOTFDBAK").unwrap_err();
+        assert_eq!(wrong.kind, HeaderRejectionKind::Rejected);
+        assert_eq!(
+            wrong.message,
+            "هذا الملف ليس نسخة احتياطية صالحة من فضّي (.faddabak)"
+        );
+        let missing_version = parse(BACKUP_MAGIC).unwrap_err();
+        assert_eq!(missing_version.kind, HeaderRejectionKind::Unread);
+        assert_eq!(
+            missing_version.message,
+            read_u32(&mut io::Cursor::new(&[] as &[u8])).unwrap_err()
+        );
+        let unsupported = parse(&header(9, 0, &[])).unwrap_err();
+        assert_eq!(unsupported.kind, HeaderRejectionKind::Unsupported);
+        assert_eq!(unsupported.message, "إصدار نسخة غير مدعوم: 9");
+        let long = parse(&header(BACKUP_VERSION, 4097, &[])).unwrap_err();
+        assert_eq!(long.kind, HeaderRejectionKind::Rejected);
+        assert_eq!(long.message, "ترويسة ملف النسخة تالفة");
+        let truncated_label = parse(&header(BACKUP_VERSION, 20, b"x")).unwrap_err();
+        assert_eq!(truncated_label.kind, HeaderRejectionKind::Unread);
+        assert_eq!(truncated_label.message, "تعذّر قراءة اسم النسخة");
+        let missing_count = parse(&exact[..exact.len() - 8]).unwrap_err();
+        assert_eq!(missing_count.kind, HeaderRejectionKind::Unread);
+        assert_eq!(
+            missing_count.message,
+            read_u64(&mut io::Cursor::new(&[] as &[u8])).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn archive_list_observation_keeps_sort_ties_rows_and_skip_categories_independent() {
+        let dir = PathBuf::from("synthetic-search");
+        let row = |name: &str, created_unix| BackupArchiveSummary {
+            archive_path: PathBuf::from(name),
+            label: name.into(),
+            created_unix,
+            entry_count: 1,
+            archive_bytes: 2,
+        };
+        let failure =
+            |kind| BackupListEntry::Header(Err(HeaderRejection::new(kind, "synthetic message")));
+        let entries = [
+            BackupListEntry::Header(Ok(row("first-tie", 2))),
+            BackupListEntry::Nonmatching,
+            BackupListEntry::IteratorError,
+            failure(HeaderRejectionKind::Unread),
+            BackupListEntry::Header(Ok(row("newer", 3))),
+            failure(HeaderRejectionKind::Unsupported),
+            BackupListEntry::Header(Ok(row("second-tie", 2))),
+            failure(HeaderRejectionKind::Rejected),
+            BackupListEntry::Nonmatching,
+        ];
+        let (rows, observation) = collect_backup_list(dir.clone(), entries).into_parts();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["newer", "first-tie", "second-tie"]
+        );
+        assert_eq!(
+            observation,
+            BackupListObservation::Enumerated {
+                directory: dir.clone(),
+                accepted_rows: 3,
+                nonmatching_entries: 2,
+                iterator_errors: 1,
+                unread_headers: 1,
+                unsupported_versions: 1,
+                rejected_headers: 1,
+            }
+        );
+        assert!(observation.agrees_with_row_count(3));
+        assert!(!observation.agrees_with_row_count(0));
+        let (legacy, unknown) = BackupListReport::legacy(rows).into_parts();
+        assert_eq!(legacy.len(), 3);
+        assert_eq!(unknown, BackupListObservation::UnknownLegacy);
+
+        let (empty, observed_empty) = collect_backup_list(dir.clone(), []).into_parts();
+        assert!(empty.is_empty());
+        assert_eq!(
+            observed_empty,
+            BackupListObservation::Enumerated {
+                directory: dir.clone(),
+                accepted_rows: 0,
+                nonmatching_entries: 0,
+                iterator_errors: 0,
+                unread_headers: 0,
+                unsupported_versions: 0,
+                rejected_headers: 0,
+            }
+        );
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            let failed = BackupListObservation::DirectoryUnavailable {
+                directory: dir.clone(),
+                kind,
+            };
+            assert_ne!(failed, observed_empty);
+            assert!(failed.agrees_with_row_count(0));
+            assert!(!failed.agrees_with_row_count(1));
+        }
+    }
 
     #[test]
     fn archive_publication_stop_evidence_keeps_attempt_and_residue_distinct() {
