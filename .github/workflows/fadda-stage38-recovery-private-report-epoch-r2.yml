@@ -1,0 +1,96 @@
+name: Private checked Recovery report epoch prerequisite
+on:
+  push:
+    branches: [dot/fadda-stage38-recovery-private-report-epoch-r2-20261226]
+permissions:
+  contents: read
+jobs:
+  private-recovery-report-epoch-qa:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify hosted checkout, exact base and private epoch state-only change
+        run: |
+          $base = 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '7cf1937a3c57bb6aaf142e544a6d6d722129d7cf') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage38 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '8ba36763e35926293ae3f018d9c82e4ae6c199c7') { throw 'Native source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '97f5e634bc1b107d6bfe3136c4f7cc97504e0726') { throw 'Layout source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'caf8a2cc933ccc414a17bd5d97886024bd1be22d') { throw 'State source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne 'e3e74ebb3c102c30f2d27255123a332041266199') { throw 'Recovery recorded text source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Shared opaque range engine changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aca65724aab2c39531cac938855993b60c18435a') { throw 'Public library source changed' }
+          $expected = @('.github/workflows/fadda-stage38-recovery-private-report-epoch-r2.yml', 'windows-fadda/crates/fadda-ui/src/state.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected source changes' }
+      - name: Use pinned Stage38 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Run exact private epoch replacement and current state guards
+        id: tests
+        continue-on-error: true
+        run: |
+          $tests = @(
+            'state::tests::recovery_report_view_epoch_tracks_only_native_held_report_replacements',
+            'state::tests::recovery_report_view_epoch_unchanged_by_save_and_retires_on_source_loss',
+            'state::tests::recovery_report_view_epoch_exhaustion_never_wraps_or_blocks_replacement',
+            'state::tests::undelete_discards_a_stale_source_or_mismatched_scan_response',
+            'state::tests::undelete_save_reply_cannot_replace_an_unbound_or_other_typed_activity',
+            'state::tests::undelete_unbound_save_reply_preserves_a_prior_bound_receipt',
+            'state::tests::recovery_recorded_text_observed_same_id_change_retires_local_binding',
+            'state::tests::undelete_dispatch_is_exactly_the_rendered_filter_projection_and_not_the_report',
+            'layout::tests::recovery_pending_skips_projection_without_changing_any_scene_or_control',
+            'layout::tests::recovery_bound_save_failure_retains_current_report_disclosures',
+            'state::tests::created_archive_spelling_relation_requires_current_typed_list_and_never_infers_identity',
+            'state::tests::archive_list_observation_is_coupled_to_current_rows_and_preserves_legacy_unknown'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { $failed += $name }
+          }
+          if ($failed.Count -gt 0) { throw "Exact UI selectors failed: $($failed -join ', ')" }
+          Write-Output 'PRIVATE_REPORT_EPOCH_GUARDS=12; HOST_UIACTION_SAVE_ADMISSION=unchanged; NO_WORKER_DEVICE_OR_RELEASE'
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
