@@ -11,7 +11,9 @@ use crate::archive_source_review::{ArchivePathViewer, ARCHIVE_SOURCE_LABELS};
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
-use crate::recovery_recorded_text::{RecoveryTextBinding, RECORDED_TEXT_BYTE_BUDGET};
+use crate::recovery_recorded_text::{
+    recorded_path_summary, RecoveryTextBinding, RECORDED_TEXT_BYTE_BUDGET,
+};
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal,
     RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode, TransferSubTab,
@@ -8409,7 +8411,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     );
                 } else if let Some(path) = recorded_path {
                     b.text(
-                        path_display(path),
+                        recorded_path_summary(path),
                         value,
                         11.5,
                         TextWeight::Regular,
@@ -8853,7 +8855,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
-                let orig = file.original_path.as_deref().unwrap_or(&file.note_ar);
+                let orig = file
+                    .original_path
+                    .as_deref()
+                    .map(recorded_path_summary)
+                    .unwrap_or_else(|| file.note_ar.clone());
                 b.text(
                     orig,
                     Rect::new(fx, ry + 32.0, fw, 18.0),
