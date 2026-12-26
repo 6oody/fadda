@@ -12084,7 +12084,9 @@ mod tests {
             .cmds
             .iter()
             .find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, .. } if text == "استعادة النسخة" => Some(*rect),
+                DrawCmd::Text { text, rect, .. } if text == "استعادة النسخة" => {
+                    Some(*rect)
+                }
                 _ => None,
             })
             .unwrap();
