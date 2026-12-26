@@ -8233,6 +8233,7 @@ mod tests {
                         .hits
                         .iter()
                         .filter(|hit| hit.action == UiAction::ElevateAdmin)
+                        .filter(|hit| vp.intersect(hit.rect).is_some())
                         .map(|hit| hit.rect)
                         .collect();
                     if elevated {
@@ -8268,8 +8269,9 @@ mod tests {
                             .find(|cmd| {
                                 matches!(
                                     cmd,
-                                    DrawCmd::Text { text, rtl: direction, wrap: actual, .. }
+                                    DrawCmd::Text { text, rect, rtl: direction, wrap: actual, .. }
                                         if text == expected && *direction == rtl && *actual == wrap
+                                            && card.intersect(*rect).is_some()
                                 )
                             })
                             .expect("actual visible Settings status text");
