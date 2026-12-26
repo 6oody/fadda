@@ -624,8 +624,8 @@ impl Scene {
         if row.intersect(self.content_viewport) != Some(row) {
             return None;
         }
-        // The existing origin captions occupy y+2..18 and y+44..60.
-        // Keep the 2-DIP stroke in the existing 62-DIP row's perimeter.
+        // Origin captions occupy y+2..18 and y+44..60; compact text ends at y+120.
+        // Keep the 2-DIP stroke in either the 62- or 124-DIP row's perimeter.
         Some(DrawCmd::StrokeRoundedRect {
             rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
             radius: 6.0,
@@ -3688,8 +3688,9 @@ fn build_cleaner_smart_panel(
         .count();
 
     // Summary & quarantine action bar; no disabled-looking actions on an observation-only result.
+    let compact = w < 500.0;
     let files_notice_h = if unknown_files {
-        if w < 400.0 {
+        if compact {
             40.0
         } else {
             24.0
@@ -3697,7 +3698,40 @@ fn build_cleaner_smart_panel(
     } else {
         0.0
     };
-    let bar = Rect::new(x, y, w, 82.0 + files_notice_h);
+    let action_y = if compact { 56.0 } else { 14.0 };
+    // Keep the original dynamic selected count and logical total visible.
+    // The compact action can use the otherwise empty width of the stacked band.
+    let quarantine_w = if compact {
+        (w - 112.0).min(240.0)
+    } else {
+        174.0
+    };
+    let select_all_x = if compact {
+        14.0 + quarantine_w + 8.0
+    } else {
+        196.0
+    };
+    let coverage_y = if compact && selectable_count > 0 {
+        94.0
+    } else {
+        56.0
+    };
+    let coverage_h = if compact { 64.0 } else { 20.0 };
+    let files_notice_y = if compact {
+        coverage_y + coverage_h + 4.0
+    } else {
+        78.0
+    };
+    let bar_h = if compact {
+        if unknown_files {
+            files_notice_y + files_notice_h + 8.0
+        } else {
+            coverage_y + coverage_h + 8.0
+        }
+    } else {
+        82.0 + files_notice_h
+    };
+    let bar = Rect::new(x, y, w, bar_h);
     b.card(bar);
     let observation_count = findings.len() - selectable_count;
     let (heading, guidance) = if state.inventory.is_none() {
@@ -3730,8 +3764,16 @@ fn build_cleaner_smart_panel(
             "اختار العناصر اللي عايز تنقلها للحجر.",
         )
     };
-    let text_offset = if selectable_count > 0 { 280.0 } else { 14.0 };
-    let text_width = (bar.w - text_offset - 16.0).max(120.0);
+    let text_offset = if selectable_count > 0 && !compact {
+        280.0
+    } else {
+        14.0
+    };
+    let text_width = if compact {
+        bar.w - 28.0
+    } else {
+        (bar.w - text_offset - 16.0).max(120.0)
+    };
     b.text(
         heading,
         Rect::new(bar.x + text_offset, bar.y + 8.0, text_width, 22.0),
@@ -3756,7 +3798,7 @@ fn build_cleaner_smart_panel(
     );
     if selectable_count > 0 {
         b.button(
-            Rect::new(bar.x + 14.0, bar.y + 14.0, 174.0, 34.0),
+            Rect::new(bar.x + 14.0, bar.y + action_y, quarantine_w, 34.0),
             &if sel_cnt > 0 {
                 format!(
                     "حجر المختار ({sel_cnt} • {})",
@@ -3773,7 +3815,7 @@ fn build_cleaner_smart_panel(
             UiAction::QuarantineSelectedSmart,
         );
         b.button(
-            Rect::new(bar.x + 196.0, bar.y + 14.0, 76.0, 34.0),
+            Rect::new(bar.x + select_all_x, bar.y + action_y, 76.0, 34.0),
             if sel_cnt == selectable_count {
                 "إلغاء"
             } else {
@@ -3789,19 +3831,24 @@ fn build_cleaner_smart_panel(
     }
     b.text(
         coverage_notice,
-        Rect::new(bar.x + 14.0, bar.y + 56.0, bar.w - 28.0, 20.0),
+        Rect::new(bar.x + 14.0, bar.y + coverage_y, bar.w - 28.0, coverage_h),
         11.0,
         TextWeight::Regular,
         p.muted,
         true,
         TextAlign::Right,
         VAlign::Center,
-        false,
+        compact,
     );
     if unknown_files {
         b.text(
             "ترشيحات الملفات تحتاج فحص كامل؛ نتائج المجلدات فقط معروضة.",
-            Rect::new(bar.x + 14.0, bar.y + 78.0, bar.w - 28.0, files_notice_h),
+            Rect::new(
+                bar.x + 14.0,
+                bar.y + files_notice_y,
+                bar.w - 28.0,
+                files_notice_h,
+            ),
             11.0,
             TextWeight::SemiBold,
             p.muted,
@@ -3811,14 +3858,14 @@ fn build_cleaner_smart_panel(
             true,
         );
     }
-    y += 94.0 + files_notice_h;
+    y += bar.h + 12.0;
 
     let count = findings.len().min(150);
     if count == 0 {
         return y;
     }
     // The source is still size-descending with its existing cap, never a
-    // priority for deletion. Keep the original rows and controls untouched.
+    // priority for deletion. The compact row only reflows its existing text.
     let basis_h = if w < 540.0 { 48.0 } else { 36.0 };
     b.text(
         SMART_REVIEW_ORDER_AR,
@@ -3832,7 +3879,7 @@ fn build_cleaner_smart_panel(
         true,
     );
     y += basis_h + 4.0;
-    let row_h = 62.0;
+    let row_h = if compact { 124.0 } else { 62.0 };
     let card = Rect::new(x, y, w, count as f32 * row_h);
     b.card(card);
 
@@ -3943,11 +3990,24 @@ fn build_cleaner_smart_panel(
             }
         }
 
-        let tx = row_rect.x + 230.0;
-        let tw = (cb.x - 10.0 - tx).max(100.0);
+        // A separate full-width band prevents the compact name and reason
+        // from entering the checkbox's metadata band. Wide geometry is unchanged.
+        let (name_rect, reason_rect) = if compact {
+            (
+                Rect::new(row_rect.x + 14.0, ry + 64.0, row_rect.w - 28.0, 22.0),
+                Rect::new(row_rect.x + 14.0, ry + 90.0, row_rect.w - 28.0, 30.0),
+            )
+        } else {
+            let tx = row_rect.x + 230.0;
+            let tw = (cb.x - 10.0 - tx).max(100.0);
+            (
+                Rect::new(tx, ry + 8.0, tw, 22.0),
+                Rect::new(tx, ry + 32.0, tw, 20.0),
+            )
+        };
         b.text(
             &f.name,
-            Rect::new(tx, ry + 8.0, tw, 22.0),
+            name_rect,
             13.0,
             TextWeight::SemiBold,
             p.ink,
@@ -3958,14 +4018,14 @@ fn build_cleaner_smart_panel(
         );
         b.text(
             &f.reason_ar,
-            Rect::new(tx, ry + 32.0, tw, 20.0),
+            reason_rect,
             11.0,
             TextWeight::Regular,
             p.muted,
             true,
             TextAlign::Right,
             VAlign::Center,
-            false,
+            compact,
         );
 
         if can_quarantine && !state.cleaner_busy {
