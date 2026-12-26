@@ -300,7 +300,9 @@ pub fn run_native_rtl_window(cb: Box<dyn UiCallbacks>) -> Result<(), String> {
                                 parts.push(c.clone());
                             }
                             if sum.low_disk_notice_ar.is_some() {
-                                parts.push("المساحة منخفضة؛ استخدم الواجهة الحديثة للمراجعة.".into());
+                                parts.push(
+                                    "المساحة منخفضة؛ استخدم الواجهة الحديثة للمراجعة.".into(),
+                                );
                             }
                             if let Some(ref b) = sum.fallback_notice_ar {
                                 parts.push(b.clone());
