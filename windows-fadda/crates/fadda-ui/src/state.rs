@@ -1598,6 +1598,20 @@ fn compact_accepted_tree_rows(rows: &mut Vec<TreeNodeSummary>) {
     *rows = packed;
 }
 
+/// Release only substantial backing of already-retired, empty analyzed rows.
+/// Live rows and all existing retirement decisions remain untouched.
+fn release_retired_analyzed_backing(rows: &mut Vec<AnalyzedItem>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    if rows.is_empty()
+        && rows
+            .capacity()
+            .saturating_mul(std::mem::size_of::<AnalyzedItem>())
+            >= MIN_UNUSED_BYTES
+    {
+        drop(std::mem::take(rows));
+    }
+}
+
 impl AppState {
     pub fn new(
         storage_root_display: String,
@@ -2724,6 +2738,7 @@ impl AppState {
             self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
+            release_retired_analyzed_backing(&mut self.analyzed_items);
             self.clear_undelete_results();
             self.undelete_status = None;
             self.protection_notice = None;
@@ -2750,6 +2765,7 @@ impl AppState {
             self.duplicate_review.invalidate();
             self.summary = None;
             self.analyzed_items.clear();
+            release_retired_analyzed_backing(&mut self.analyzed_items);
             self.cleaner_drive = sys_letter.clone();
         }
         if reset_undelete {
@@ -7935,3 +7951,7 @@ mod tests {
         println!("TREE_RETAINED_PRODUCT_GATE cases={passed}/5 exact_filter_order_coverage=true moved_owners=true stale_ignored=true no_worker=true");
     }
 }
+
+#[cfg(test)]
+#[path = "state_analyzed_empty_retention_product_qa.rs"]
+mod state_analyzed_empty_retention_product_qa;

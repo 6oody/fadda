@@ -1,0 +1,41 @@
+name: QA Stage45 local analyzed empty backing product
+on:
+  push:
+    branches: [ 'qa/stage45-analyzed-empty-retention-product-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-local-analyzed-empty-product:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage45 base and narrow source pins
+        run: |
+          if ((git rev-parse HEAD^) -ne 'b892c7a41e8c238ca5c8d40421f1ae7b28568674') { throw 'Unexpected Stage45 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_product_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage45-analyzed-empty-retention-product.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-ui/src/state.rs") -ne '2cc56fc76c421c15a81e1dd90cdce0093768fd20') { throw 'Unexpected previous state source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state.rs") -ne '9c40033c7b6a56cc4d2321a0a04fcd2c1c62f7f1') { throw 'Unexpected product candidate source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_product_qa.rs") -ne '3ac7a58d87e54f7ac9ae8dae76e997705212bbff') { throw 'Unexpected pure QA source' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before witness
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-ui --all-targets
+      - name: Strict native all-target Clippy before witness
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Actual local reset product versus exact previous state
+        run: cargo test --locked -p fadda-ui --release --lib local_drive_retirement_empty_analyzed_product_exact -- --nocapture --test-threads=1
