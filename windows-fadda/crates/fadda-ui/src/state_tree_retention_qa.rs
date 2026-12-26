@@ -340,11 +340,18 @@ fn same_rows(a: &[TreeNodeSummary], b: &[TreeNodeSummary]) {
     assert_eq!(a, b);
     for (x, y) in a.iter().zip(b) {
         assert_eq!(x.full_path.as_os_str(), y.full_path.as_os_str());
-        assert_eq!(x.pct_of_drive.map(f32::to_bits), y.pct_of_drive.map(f32::to_bits));
+        assert_eq!(
+            x.pct_of_drive.map(f32::to_bits),
+            y.pct_of_drive.map(f32::to_bits)
+        );
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
-            assert!(x.full_path.as_os_str().encode_wide().eq(y.full_path.as_os_str().encode_wide()));
+            assert!(x
+                .full_path
+                .as_os_str()
+                .encode_wide()
+                .eq(y.full_path.as_os_str().encode_wide()));
         }
     }
 }
@@ -383,7 +390,10 @@ fn assert_compaction(
     let ptr = rows.as_ptr();
     let len = rows.len();
     let unit = std::mem::size_of::<TreeNodeSummary>();
-    assert_eq!(unused_bytes(rows) >= MIN_UNUSED_BYTES, expected != PackResult::BelowFloor);
+    assert_eq!(
+        unused_bytes(rows) >= MIN_UNUSED_BYTES,
+        expected != PackResult::BelowFloor
+    );
     let fail_size = (expected == PackResult::ReserveRefused).then_some(len * unit);
     let (got, events) = count_allocations(fail_size, || compact_held_tree_rows(rows));
     assert_eq!(got, expected);
@@ -482,7 +492,10 @@ fn actual_tree_event_retained_backing_witness_exact() {
         });
         same_rows(&expected, &state.tree_nodes);
         assert_eq!(owners(&state.tree_nodes), expected_owners);
-        assert_eq!(state.tree_tracked_count, if case.known { case.tracked_count } else { None });
+        assert_eq!(
+            state.tree_tracked_count,
+            if case.known { case.tracked_count } else { None }
+        );
         assert_eq!(state.tree_request_id, id);
         assert!(!state.tree_loading);
         assert_eq!(state.tree_stack, stack);
@@ -494,7 +507,12 @@ fn actual_tree_event_retained_backing_witness_exact() {
         let old_unused = unused_bytes(&state.tree_nodes);
         // Predeclared high slack and below-floor controls. No fixture tuning
         // if native accept does not retain the expected substantial backing.
-        assert_eq!(old_unused >= MIN_UNUSED_BYTES, case.expect_pack, "actual accepted slack gate: {}", case.label);
+        assert_eq!(
+            old_unused >= MIN_UNUSED_BYTES,
+            case.expect_pack,
+            "actual accepted slack gate: {}",
+            case.label
+        );
 
         // Nonloading/duplicate request is unchanged before and after model.
         duplicate_reply_ignored(&mut state, id);
@@ -526,7 +544,10 @@ fn actual_tree_event_retained_backing_witness_exact() {
         assert_eq!(owners(&state.tree_nodes), expected_owners);
         assert_eq!(state.tree_stack, stack);
         assert_eq!(state.selected_smart_ids, selected);
-        assert_eq!(state.tree_tracked_count, if case.known { case.tracked_count } else { None });
+        assert_eq!(
+            state.tree_tracked_count,
+            if case.known { case.tracked_count } else { None }
+        );
         assert_eq!(state.tree_request_id, id);
         assert!(!state.tree_loading);
         assert_inventory_shape(&state, case.known);
