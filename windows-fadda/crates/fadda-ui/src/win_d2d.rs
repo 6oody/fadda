@@ -12032,9 +12032,9 @@ mod tests {
                             .cmds
                             .iter()
                             .find_map(|cmd| match cmd {
-                                DrawCmd::Text { text: actual, rect, .. } if actual == text => {
-                                    Some(*rect)
-                                }
+                                DrawCmd::Text {
+                                    text: actual, rect, ..
+                                } if actual == text => Some(*rect),
                                 _ => None,
                             })
                             .unwrap();
@@ -12056,18 +12056,20 @@ mod tests {
         state.appmove_target_drive = "H".into();
         state.set_current_scroll(0.0);
         let unreviewed = build_scene(&state, 820.0, 560.0, None, None);
-        assert!(unreviewed.hits.iter().any(
-            |hit| hit.action == UiAction::ConfirmArchiveTarget("H".into())
-        ));
+        assert!(unreviewed
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::ConfirmArchiveTarget("H".into())));
         assert!(!unreviewed.hits.iter().any(|hit| matches!(
             &hit.action,
             UiAction::CreatePersonalBackup(_) | UiAction::RestoreBackup(_, _)
         )));
         state.confirm_archive_destination("H");
         let reviewed = build_scene(&state, 820.0, 560.0, None, None);
-        assert!(reviewed.hits.iter().any(
-            |hit| hit.action == UiAction::CreatePersonalBackup("H".into())
-        ));
+        assert!(reviewed
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::CreatePersonalBackup("H".into())));
         let restore = UiAction::RestoreBackup(row.archive_path, "H".into());
         assert!(reviewed.hits.iter().any(|hit| hit.action == restore));
     }

@@ -6860,7 +6860,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             b.text(
                 preview_dirs.as_ref().map_or_else(
-                    || unavailable_copy.map_or("مفيش وجهة محددة", |(_, hint)| hint).into(),
+                    || {
+                        unavailable_copy
+                            .map_or("مفيش وجهة محددة", |(_, hint)| hint)
+                            .into()
+                    },
                     |(save_dir, _)| save_dir.to_string_lossy(),
                 ),
                 destination_path_rect,
