@@ -19891,46 +19891,90 @@ mod tests {
         report.files = vec![hidden, row(0), row(0)];
         report.files.extend((1..=UNDELETE_VISIBLE_CAP).map(row));
         state.selected_undelete_ids.clear();
-        state.selected_undelete_ids.insert("page-preview-000".into());
+        state
+            .selected_undelete_ids
+            .insert("page-preview-000".into());
         let selected = state.selected_undelete_ids.clone();
         let action = |i: usize| UiAction::ToggleUndeletePreview(format!("page-preview-{i:03}"));
         let first = action(0);
         let last = action(UNDELETE_VISIBLE_CAP - 1);
 
-        for (width, height, row_h, step) in [
-            (640.0, 460.0, 78.0, 5usize),
-            (820.0, 560.0, 58.0, 9usize),
-        ] {
+        for (width, height, row_h, step) in
+            [(640.0, 460.0, 78.0, 5usize), (820.0, 560.0, 58.0, 9usize)]
+        {
             state.clear_undelete_preview();
             let scene = build_scene(&state, width, height, None, None);
             assert_eq!(scene.recovery_preview_targets.len(), UNDELETE_VISIBLE_CAP);
-            assert_eq!(scene.recovery_preview_keyboard_target(&first).unwrap().evidence.h, row_h);
-            assert_eq!(scene.page_recovery_preview_target(&first, false).unwrap().action, action(step));
-            assert_eq!(scene.page_recovery_preview_target(&first, true).unwrap().action, first);
-            assert_eq!(scene.page_recovery_preview_target(&last, false).unwrap().action, last);
             assert_eq!(
-                scene.page_recovery_preview_target(&last, true).unwrap().action,
+                scene
+                    .recovery_preview_keyboard_target(&first)
+                    .unwrap()
+                    .evidence
+                    .h,
+                row_h
+            );
+            assert_eq!(
+                scene
+                    .page_recovery_preview_target(&first, false)
+                    .unwrap()
+                    .action,
+                action(step)
+            );
+            assert_eq!(
+                scene
+                    .page_recovery_preview_target(&first, true)
+                    .unwrap()
+                    .action,
+                first
+            );
+            assert_eq!(
+                scene
+                    .page_recovery_preview_target(&last, false)
+                    .unwrap()
+                    .action,
+                last
+            );
+            assert_eq!(
+                scene
+                    .page_recovery_preview_target(&last, true)
+                    .unwrap()
+                    .action,
                 action(UNDELETE_VISIBLE_CAP - 1 - step)
             );
-            assert!(scene.page_recovery_preview_target(&action(UNDELETE_VISIBLE_CAP), false).is_none());
-            assert!(scene.page_recovery_preview_target(&action(UNDELETE_VISIBLE_CAP + 1), false).is_none());
+            assert!(scene
+                .page_recovery_preview_target(&action(UNDELETE_VISIBLE_CAP), false)
+                .is_none());
+            assert!(scene
+                .page_recovery_preview_target(&action(UNDELETE_VISIBLE_CAP + 1), false)
+                .is_none());
 
             // Card Close is the same ordinal, but its taller geometry must not
             // shrink the page step or create an extra stop.
             assert!(state.toggle_undelete_preview("page-preview-120".into()));
             let opened = build_scene(&state, width, height, None, None);
-            let close = opened.recovery_preview_keyboard_target(&action(120)).unwrap();
+            let close = opened
+                .recovery_preview_keyboard_target(&action(120))
+                .unwrap();
             assert!(close.close);
             assert_eq!(close.evidence.h, 254.0);
             assert_eq!(
-                opened.page_recovery_preview_target(&action(120), false).unwrap().action,
+                opened
+                    .page_recovery_preview_target(&action(120), false)
+                    .unwrap()
+                    .action,
                 action(120 + step)
             );
             assert_eq!(
-                opened.page_recovery_preview_target(&action(120), true).unwrap().action,
+                opened
+                    .page_recovery_preview_target(&action(120), true)
+                    .unwrap()
+                    .action,
                 action(120 - step)
             );
-            assert_eq!(state.undelete_preview_id.as_deref(), Some("page-preview-120"));
+            assert_eq!(
+                state.undelete_preview_id.as_deref(),
+                Some("page-preview-120")
+            );
             assert_eq!(state.selected_undelete_ids, selected);
         }
 
@@ -19945,7 +19989,10 @@ mod tests {
         assert_eq!(single.recovery_preview_targets.len(), 1);
         for backward in [false, true] {
             assert_eq!(
-                single.page_recovery_preview_target(&first, backward).unwrap().action,
+                single
+                    .page_recovery_preview_target(&first, backward)
+                    .unwrap()
+                    .action,
                 first
             );
         }
