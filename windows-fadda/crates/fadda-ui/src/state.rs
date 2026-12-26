@@ -6807,7 +6807,10 @@ mod tests {
         assert_eq!(state.recovery_report_view_epoch, Some(3));
         let current = state.undelete_report.as_ref().unwrap();
         assert_eq!(current.files[0].id, report.files[0].id);
-        assert_eq!(current.files[0].original_path, report.files[0].original_path);
+        assert_eq!(
+            current.files[0].original_path,
+            report.files[0].original_path
+        );
         assert!(state.selected_undelete_ids.is_empty());
 
         // These existing presentation changes do not replace the report.
@@ -6856,7 +6859,9 @@ mod tests {
             },
             true,
         );
-        state.apply_event(WorkerEvent::UndeleteScanned(Err("synthetic failure".into())));
+        state.apply_event(WorkerEvent::UndeleteScanned(
+            Err("synthetic failure".into()),
+        ));
         assert!(state.undelete_report.is_none());
         assert_eq!(state.recovery_report_view_epoch, Some(6));
 
