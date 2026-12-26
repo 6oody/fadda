@@ -4428,6 +4428,203 @@ mod tests {
     }
 
     #[test]
+    fn native_archive_handoff_survives_late_receipt_without_reviving_retired_reader() {
+        use crate::state::{
+            archive_test_drive, ArchiveSourcePathIssue, ArchiveSourcePathObservation,
+        };
+        use fadda_mover::{BackupArchiveSummary, BackupOutcome};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        const TITLE: &str = "لو هتنقل النسخة لجهاز تاني";
+        const SAVED: &str = r"K:\SenderFixture\new.faddabak";
+        const OLD: &str = r"G:\ReceiverFixture\backups\old.faddabak";
+        const LISTED: &str = r"G:\ReceiverFixture\backups\listed.faddabak";
+        const SEARCH: &str = "مجلد البحث عن النسخ (على الجهاز ده)";
+        const RESTORE: &str = "مكان الحفظ المقترح للاستعادة";
+        const NOTE: &str = "لو نسختك مش ظاهرة،\nده مش دليل إن الملف مش موجود.";
+        const FILTER: &str =
+            "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.";
+        let row_for = |path: &str| BackupArchiveSummary {
+            archive_path: PathBuf::from(path),
+            label: "نسخة تجريبية".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 128,
+        };
+        let has_text = |scene: &Scene, needle: &str| {
+            scene
+                .cmds
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == needle))
+        };
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![row_for(OLD)],
+            keys: vec![],
+        });
+        assert!(state.archive_reviewed_target().is_none());
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 820.0;
+        host.height_dip = 560.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let initial = host.cleaner_keyboard_scene();
+        assert!(!has_text(&initial, TITLE));
+        assert!(has_text(&initial, OLD) && has_text(&initial, NOTE));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.handle_action(UiAction::ReviewArchiveSourcePaths);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = cmd_rx.try_recv() else {
+            panic!("expected one explicit read-only review");
+        };
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        let rows = [
+            ArchiveSourcePathObservation::ResolvedPathOnly(format!(
+                r"D:\Synthetic\{}مستندات",
+                "nested\\".repeat(160)
+            )),
+            ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+            ArchiveSourcePathObservation::ResolvedPathOnly(r"E:\Synthetic\صور".into()),
+        ];
+        let send = |event| {
+            evt_tx
+                .send(DesktopWorkerMessage::Event {
+                    event: Box::new(event),
+                    archive_written_prefix: None,
+                    archive_stop_evidence: None,
+                    analyze_ready_at: None,
+                })
+                .unwrap();
+        };
+        send(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id,
+            rows: rows.clone(),
+        });
+        host.poll_worker();
+        let row = ArchivePathRow::Documents;
+        let action = |page, command| UiAction::ArchiveSourcePathReader {
+            request_id,
+            row,
+            page,
+            command,
+        };
+        let open = action(None, ArchivePathCommand::Open);
+        let scene = host.cleaner_keyboard_scene();
+        assert!(scene.keyboard_target(&open).is_some());
+        host.focus_cleaner_target(&scene, &open);
+        host.activate_cleaner_keyboard_focus(false);
+        let next = action(Some(0), ArchivePathCommand::Next);
+        let scene = host.cleaner_keyboard_scene();
+        host.focus_cleaner_target(&scene, &next);
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(
+            host.state.archive_path_viewer().unwrap().reader.current(),
+            1
+        );
+        let stale = action(Some(1), ArchivePathCommand::Close);
+        let scene = host.cleaner_keyboard_scene();
+        host.focus_cleaner_target(&scene, &stale);
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &stale);
+        host.pressed = Some(stale.clone());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // Model pending Archive work without creating or restoring any files.
+        host.state.transfer_busy = true;
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner));
+        assert!(host.keyboard_focus.is_none());
+        assert!(host.last_scene.is_none());
+        assert!(host.pressed.is_none());
+        assert_eq!(
+            host.matching_pointer_release(Some(stale.clone()), x, y),
+            None
+        );
+        assert!(host.state.archive_path_viewer().is_none());
+        let smart = UiAction::SetCleanerSubTab(CleanerSubTab::Smart);
+        let scene = host.cleaner_keyboard_scene();
+        assert!(scene.keyboard_target(&smart).is_some());
+        host.focus_cleaner_target(&scene, &smart);
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.state.cleaner_subtab, CleanerSubTab::Smart);
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&smart));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // Queue only fabricated worker receipts, without spawning a worker.
+        send(WorkerEvent::ArchiveSourcePathsReviewed { request_id, rows });
+        send(WorkerEvent::BackupDone {
+            result: Ok(BackupOutcome {
+                archive_path: PathBuf::from(SAVED),
+                files_processed: 1,
+                total_bytes: 128,
+                message_ar: "اتحفظت نسخة تجريبية.".into(),
+            }),
+            backups: vec![row_for(LISTED)],
+        });
+        host.poll_worker();
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&smart));
+        let other = host.cleaner_keyboard_scene();
+        assert!(!has_text(&other, TITLE));
+        assert!(!has_text(&other, SAVED));
+        assert!(!has_text(&other, SEARCH));
+        assert!(host.state.archive_path_viewer().is_none());
+        assert!(host.state.archive_source_path_rows().is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer));
+        host.state.set_current_scroll(0.0);
+        assert!(host.keyboard_focus.is_none());
+        assert_eq!(
+            host.state.displayed_created_archive_path(),
+            Some(std::path::Path::new(SAVED))
+        );
+        assert_eq!(host.state.displayed_archive_logical_bytes(), Some(128));
+        assert_eq!(host.state.backups.len(), 1);
+        assert_eq!(host.state.backups[0].archive_path, PathBuf::from(LISTED));
+        assert!(host.state.archive_reviewed_target().is_none());
+        let shown = host.cleaner_keyboard_scene();
+        for needle in [
+            TITLE,
+            SAVED,
+            LISTED,
+            SEARCH,
+            r"G:\ReceiverFixture\backups",
+            RESTORE,
+            r"H:\FaddaRestored",
+            NOTE,
+            FILTER,
+        ] {
+            assert!(
+                has_text(&shown, needle),
+                "missing current Archive text: {needle}"
+            );
+        }
+        assert!(!has_text(&shown, OLD));
+        assert!(shown.keyboard_target(&stale).is_none());
+        assert!(!crate::layout::first_screen_read_only_key(
+            &host.state,
+            &stale
+        ));
+        assert!(shown.hits.iter().all(|hit| {
+            !matches!(
+                &hit.action,
+                UiAction::ArchiveSourcePathReader { .. }
+                    | UiAction::CreatePersonalBackup(_)
+                    | UiAction::RestoreBackup(..)
+            )
+        }));
+        host.handle_action(stale);
+        assert!(host.state.archive_path_viewer().is_none());
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
     fn native_pointer_sync_scroll_burst_keeps_only_inert_extent_until_paint() {
         use std::sync::mpsc::{self, TryRecvError};
 
