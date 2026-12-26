@@ -37,15 +37,8 @@ fn classified(
     ai: Option<&AiSuggestion>,
     label: NetRefLabel,
 ) -> (VerdictTier, Option<&'static str>) {
-    let (tier, rule) = RebuildProof::classify_path_rules_fast(
-        norm,
-        supplied,
-        tag,
-        1,
-        86_400,
-        ai,
-        &net(label),
-    );
+    let (tier, rule) =
+        RebuildProof::classify_path_rules_fast(norm, supplied, tag, 1, 86_400, ai, &net(label));
     (tier, rule.map(|r| r.id))
 }
 
@@ -99,9 +92,7 @@ fn pip_v3_only_conventional_valid_components_have_ruleless_review() {
         r"h:\users\guard-beta\appdata\local\pip\cache\payload-😀",
     ] {
         assert_eq!(
-            RebuildProof::match_rule_norm_with_retired(norm)
-                .unwrap()
-                .id,
+            RebuildProof::match_rule_norm_with_retired(norm).unwrap().id,
             "pip_cache"
         );
         assert!(RebuildProof::match_rule_norm(norm).is_none());
@@ -150,9 +141,7 @@ fn pip_v3_only_conventional_valid_components_have_ruleless_review() {
         r"g:\users\guard-alpha\appdata\local\pip\cache\�",
     ] {
         assert_eq!(
-            RebuildProof::match_rule_norm_with_retired(norm)
-                .unwrap()
-                .id,
+            RebuildProof::match_rule_norm_with_retired(norm).unwrap().id,
             "pip_cache",
             "{norm}"
         );
@@ -176,7 +165,9 @@ fn pip_v3_only_conventional_valid_components_have_ruleless_review() {
             );
         }
     }
-    println!("PIP_V3_SHAPES conventional=3 withheld=12 variants=75 no_public_or_returned_pip_rule=true");
+    println!(
+        "PIP_V3_SHAPES conventional=3 withheld=12 variants=75 no_public_or_returned_pip_rule=true"
+    );
 }
 
 #[test]
@@ -209,7 +200,13 @@ fn pip_v3_earlier_broad_review_fence_and_later_no_substitution_are_preserved() {
             (VerdictTier::Review, Some(id))
         );
         assert_eq!(
-            classified(norm, Some(winner), false, Some(&high), NetRefLabel::KnownUserData),
+            classified(
+                norm,
+                Some(winner),
+                false,
+                Some(&high),
+                NetRefLabel::KnownUserData
+            ),
             (VerdictTier::ProtectedOrUnknown, None)
         );
     }
@@ -224,9 +221,7 @@ fn pip_v3_earlier_broad_review_fence_and_later_no_substitution_are_preserved() {
         ),
     ] {
         assert_eq!(
-            RebuildProof::match_rule_norm_with_retired(norm)
-                .unwrap()
-                .id,
+            RebuildProof::match_rule_norm_with_retired(norm).unwrap().id,
             "pip_cache"
         );
         assert!(RebuildProof::match_rule_norm(norm).is_none());
@@ -246,7 +241,13 @@ fn pip_v3_stale_and_mismatched_evidence_refuse_before_callbacks() {
     let other = RebuildProof::match_rule_norm(UNRELATED).unwrap();
     for (norm, supplied) in [(ROOT, old), (UNRELATED, old), (ROOT, other)] {
         assert_eq!(
-            classified(norm, Some(supplied), true, Some(&high), NetRefLabel::KnownCache),
+            classified(
+                norm,
+                Some(supplied),
+                true,
+                Some(&high),
+                NetRefLabel::KnownCache
+            ),
             (VerdictTier::ProtectedOrUnknown, None)
         );
         assert!(!RebuildEvidence::Rule(supplied).matches_current_at(
