@@ -8244,10 +8244,60 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y = build_recovery_receipt_detail(b, x, y, w, "نطاق الفحص", &report.scope_note_ar, true);
     }
 
-    // Category filter bar (Images / Documents / Video / Audio / Archives)
+    // Category filter bar. The current selection is scoped to the same
+    // capped projection as the rows and save controls, never the report total.
     if scoped_report.is_some() {
-        let fbar = Rect::new(x, y, w, 44.0);
+        let scope_h = if report_disclosures_current { 40.0 } else { 20.0 };
+        let fbar = Rect::new(x, y, w, 44.0 + scope_h);
         b.card(fbar);
+        if report_disclosures_current {
+            let ratio = Rect::new(fbar.x + 12.0, fbar.y + 3.0, 84.0, 18.0);
+            b.text(
+                format!("{sel_count}/{files_count}"),
+                ratio,
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                "المحدد من المعروض فقط",
+                Rect::new(
+                    ratio.right() + 8.0,
+                    ratio.y,
+                    fbar.right() - 12.0 - ratio.right() - 8.0,
+                    ratio.h,
+                ),
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
+        // Changing, not reselecting, a category clears checked IDs and
+        // the local evidence card through the existing state transition.
+        b.text(
+            "تغيير التصنيف يلغي التحديد والمعاينة.",
+            Rect::new(
+                fbar.x + 12.0,
+                fbar.y + if report_disclosures_current { 23.0 } else { 3.0 },
+                fbar.w - 24.0,
+                18.0,
+            ),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
         let mut fx = fbar.right() - 12.0;
         let fw =
             ((fbar.w - 24.0 - 6.0 * (UndeleteCategoryFilter::ALL.len().saturating_sub(1)) as f32)
@@ -8257,7 +8307,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             fx -= fw;
             let active = state.undelete_filter == fcat;
             b.button(
-                Rect::new(fx, fbar.y + 7.0, fw, 30.0),
+                Rect::new(fx, fbar.y + scope_h + 7.0, fw, 30.0),
                 fcat.label_ar(),
                 if active { p.accent } else { p.ghost_bg },
                 if active {
@@ -8272,7 +8322,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             fx -= 6.0;
         }
-        y += 54.0;
+        y += fbar.h + 10.0;
     }
 
     // Show evidence already carried in the scan result, never open the source file.
@@ -17610,6 +17660,170 @@ mod tests {
         assert!(busy
             .keyboard_focus_overlay(&selected, state.theme)
             .is_none());
+    }
+
+    #[test]
+    fn recovery_filter_scope_discloses_displayed_selection_without_new_actions() {
+        use crate::state::WorkerEvent;
+
+        const LABEL: &str = "المحدد من المعروض فقط";
+        const WARNING: &str = "تغيير التصنيف يلغي التحديد والمعاينة.";
+        let rect_for = |scene: &Scene, expected: &str, expected_rtl: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl, wrap: false, .. }
+                    if text == expected && *rtl == expected_rtl =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+        };
+        let check = |state: &AppState, ratio: Option<&str>, category_bar: bool| {
+            let scene = build_scene(state, 640.0, 2400.0, None, None);
+            let filters: Vec<_> = scene
+                .hits
+                .iter()
+                .filter_map(|hit| match &hit.action {
+                    UiAction::SetUndeleteFilter(filter) => Some((*filter, hit.rect)),
+                    _ => None,
+                })
+                .collect();
+            if !category_bar {
+                assert!(filters.is_empty());
+                assert!(rect_for(&scene, LABEL, true).is_none());
+                assert!(rect_for(&scene, WARNING, true).is_none());
+                return;
+            }
+            assert_eq!(
+                filters.iter().map(|(filter, _)| *filter).collect::<Vec<_>>(),
+                UndeleteCategoryFilter::ALL
+            );
+            let warning = rect_for(&scene, WARNING, true).unwrap();
+            let mut evidence = vec![warning];
+            if let Some(ratio) = ratio {
+                let label = rect_for(&scene, LABEL, true).unwrap();
+                let value = rect_for(&scene, ratio, false).unwrap();
+                assert_eq!(label.y, value.y);
+                assert!(value.right() < label.x);
+                assert!(label.bottom() < warning.y);
+                evidence.extend([label, value]);
+            } else {
+                assert!(rect_for(&scene, LABEL, true).is_none());
+            }
+            for (filter, button) in filters {
+                assert_eq!(button.h, 30.0);
+                assert!(warning.bottom() < button.y);
+                assert!(scene
+                    .keyboard_target(&UiAction::SetUndeleteFilter(filter))
+                    .is_none());
+            }
+            for rect in evidence {
+                assert!(scene.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(
+                    scene
+                        .hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+                        .is_none()
+                );
+            }
+        };
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.drive_letter = "C".into();
+        let seed = report.files[0].clone();
+        let row = |i: usize| {
+            let mut entry = seed.clone();
+            entry.id = format!("selection-scope-{i:03}");
+            entry.source_drive = "C".into();
+            entry.category = if i % 2 == 0 { "Images" } else { "Documents" }.into();
+            entry.recoverability = Recoverability::Recoverable;
+            entry
+        };
+        let mut foreign = row(UNDELETE_VISIBLE_CAP + 1);
+        foreign.source_drive = "Z".into();
+        let mut hidden = row(UNDELETE_VISIBLE_CAP + 2);
+        hidden.recoverability = Recoverability::Unrecoverable;
+        report.files = vec![foreign, hidden, row(0), row(0)];
+        report.files.extend((1..=UNDELETE_VISIBLE_CAP).map(row));
+        report.recoverable_count = 251;
+        report.partial_count = 0;
+        report.unrecoverable_count = 1;
+        state.selected_undelete_ids.clear();
+        state.toggle_visible_undelete_entries();
+        // An out-of-projection checked identifier is not part of the ratio.
+        state.selected_undelete_ids.insert("synthetic-hidden-check".into());
+        let selected = state.selected_undelete_ids.clone();
+        assert_eq!(state.undelete_entries_to_recover().len(), UNDELETE_VISIBLE_CAP);
+        let id = "selection-scope-000";
+        assert!(state.toggle_undelete_preview(id.into()));
+        check(&state, Some("250/250"), true);
+        assert_eq!(state.selected_undelete_ids, selected);
+        assert_eq!(state.undelete_preview_id.as_deref(), Some(id));
+
+        state.set_undelete_filter(UndeleteCategoryFilter::All);
+        assert_eq!(state.selected_undelete_ids, selected);
+        assert_eq!(state.undelete_preview_id.as_deref(), Some(id));
+        check(&state, Some("250/250"), true);
+
+        // A different category clears the checked IDs and preview, but can
+        // reveal a different capped projection of the already-current report.
+        state.set_undelete_filter(UndeleteCategoryFilter::Images);
+        assert!(state.selected_undelete_ids.is_empty());
+        assert!(state.undelete_preview_id.is_none());
+        assert!(state.undelete_preview_return.is_none());
+        assert_eq!(state.visible_undelete_entries().count(), 126);
+        check(&state, Some("0/126"), true);
+        state.toggle_undelete_entry(id.into());
+        assert!(state.toggle_undelete_preview(id.into()));
+        check(&state, Some("1/126"), true);
+
+        state.set_navigation_view(ActiveTab::Settings, state.transfer_subtab);
+        check(&state, None, false);
+        assert!(state.undelete_preview_id.is_none());
+        assert!(state.selected_undelete_ids.contains(id));
+        state.set_navigation_view(ActiveTab::Undelete, state.transfer_subtab);
+        check(&state, Some("1/126"), true);
+
+        // Inert activities and typed receipt only; no worker, scan or save.
+        state.note_undelete_enqueue(
+            UndeleteActivity::Save { destination: PathBuf::from(r"G:\Synthetic") },
+            true,
+        );
+        check(&state, None, true);
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 0,
+            uncertain_cnt: 0,
+            fail_cnt: 1,
+            first_error: Some("synthetic save failure".into()),
+            single_saved_name: None,
+        });
+        assert!(state.visible_recovery_save_details().is_some());
+        assert!(state.selected_undelete_ids.contains(id));
+        check(&state, Some("1/126"), true);
+
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan { source_drive: "C".into() },
+            false,
+        );
+        assert!(state.visible_recovery_save_details().is_none());
+        check(&state, None, true);
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan { source_drive: "C".into() },
+            true,
+        );
+        check(&state, None, true);
+        state.undelete_activity = None;
+        state.undelete_report.as_mut().unwrap().drive_letter = "Z".into();
+        check(&state, None, false);
+        state.undelete_report.as_mut().unwrap().drive_letter = "C".into();
+        state.set_undelete_source_drive("Z".into());
+        assert!(state.undelete_report.is_none());
+        assert!(state.selected_undelete_ids.is_empty());
+        check(&state, None, false);
     }
 
     #[test]
