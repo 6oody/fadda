@@ -19,14 +19,15 @@ jobs:
           persist-credentials: false
       - name: Verify exact Stage37 base and test-only module hook
         run: |
-          if ((git rev-parse HEAD^) -ne '734e95c264c007a2557eb4bb6f52c8809beb7d01') { throw 'Unexpected Stage37 base' }
-          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ((git rev-parse HEAD^) -ne 'cda3b1abad5b356696cf497496f7225d81cfcc9f') { throw 'Unexpected QA parent' }
+          if ((git rev-parse HEAD^^) -ne '734e95c264c007a2557eb4bb6f52c8809beb7d01') { throw 'Unexpected Stage37 base' }
+          $paths = @(git -C .. diff --name-only HEAD^^ HEAD)
           if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart_root_report_retention_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage37-root-report-retained-backing.yml') { throw 'Unexpected changed paths' }
-          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $delta = @(git -C .. diff --unified=0 HEAD^^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
           $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
           $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
           if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "smart_root_report_retention_qa.rs"]' -or $added -cnotcontains '+mod smart_root_report_retention_qa;') { throw 'Unexpected non-test changes' }
-          git -C .. diff --stat HEAD^ HEAD
+          git -C .. diff --stat HEAD^^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy

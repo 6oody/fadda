@@ -129,7 +129,10 @@ fn count_allocations<T>(
     let value = black_box(work());
     let events = ACTIVE.with(|active| active.replace(None).expect("active region"));
     let remaining_failure = FAIL_SIZE.with(|slot| slot.replace(None));
-    assert!(remaining_failure.is_none(), "requested synthetic refusal was not consumed");
+    assert!(
+        remaining_failure.is_none(),
+        "requested synthetic refusal was not consumed"
+    );
     (value, events)
 }
 
@@ -496,7 +499,11 @@ fn assert_compaction(
     let (actual, events) = count_allocations(fail_size, || compact_report_root_rows(rows));
     assert_eq!(actual, expected);
     assert_rows_exact(rows, &old_rows);
-    assert_eq!(row_owners(rows), owners, "nested owned buffers must not be cloned");
+    assert_eq!(
+        row_owners(rows),
+        owners,
+        "nested owned buffers must not be cloned"
+    );
     assert_eq!(events.realloc_calls, 0);
     match expected {
         PackResult::BelowFloor => {
@@ -624,7 +631,10 @@ fn pure_root_report_retained_backing_compaction_witness() {
         );
         boundary_cases += 1;
     }
-    assert_eq!((packed_cases, below_cases, refusal_cases, boundary_cases), (3, 4, 1, 3));
+    assert_eq!(
+        (packed_cases, below_cases, refusal_cases, boundary_cases),
+        (3, 4, 1, 3)
+    );
     println!(
         "ROOT_PACK_GATE report_cases=7/7 packed={packed_cases}/3 below={below_cases}/4 \
          refusal={refusal_cases}/1 boundary={boundary_cases}/3 \
