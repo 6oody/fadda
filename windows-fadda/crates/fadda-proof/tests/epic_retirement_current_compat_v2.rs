@@ -574,7 +574,6 @@ fn observe(case: Case, signal: Signal) -> ResultSignature {
     }
 }
 
-
 const LEGACY_ROWS: &str = r#"EPIC_FRESH_ROW A01 A Neutral None ProtectedOrUnknown None
 EPIC_FRESH_ROW A01 A KnownCache None Review None
 EPIC_FRESH_ROW A01 A StrongCache None FoundByAi None
@@ -893,7 +892,11 @@ fn versioned_epic_legacy_signatures_only_restricted_deltas() {
                 assert_eq!(result.tier, VerdictTier::ProtectedOrUnknown, "{}", case.id);
                 assert_eq!(result.returned_rule, None, "{}", case.id);
                 assert_eq!(actual, format!("{prefix}None ProtectedOrUnknown None"));
-                assert_ne!(actual, prior, "explicit proof exposure retirement {}", case.id);
+                assert_ne!(
+                    actual, prior,
+                    "explicit proof exposure retirement {}",
+                    case.id
+                );
                 changed += 1;
             } else {
                 assert_eq!(actual, prior, "unrelated exact signature {}", case.id);

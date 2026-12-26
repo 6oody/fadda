@@ -66,7 +66,10 @@ fn check_group(
     }
     assert_eq!(controls.len(), expected_rows, "{group}");
     assert_eq!(changed, expected_changed, "{group}");
-    println!("V2_CONTROL_GROUP {group} rows={expected_rows} changed={changed} unchanged={}", expected_rows - changed);
+    println!(
+        "V2_CONTROL_GROUP {group} rows={expected_rows} changed={changed} unchanged={}",
+        expected_rows - changed
+    );
 }
 
 #[test]
@@ -75,18 +78,66 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "cargo_cache",
         1_706_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\yarn\cache", Some("yarn_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\yarn\cache\ordinary\.cargo\registry\cache", Some("yarn_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\nuget\v3-cache", Some("nuget_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\.javacpp\cache", Some("javacpp_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\rendererapp\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\.cargo\registry\src", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\.cargo\registry\index", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\.cargo\bin", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\work\cargo-home\registry\cache", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\work\local-registry\cache", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\yarn\cache",
+                Some("yarn_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\yarn\cache\ordinary\.cargo\registry\cache",
+                Some("yarn_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\nuget\v3-cache",
+                Some("nuget_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\.javacpp\cache",
+                Some("javacpp_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\rendererapp\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\.cargo\registry\src",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\.cargo\registry\index",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\.cargo\bin",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\work\cargo-home\registry\cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\work\local-registry\cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         12,
         4,
@@ -95,15 +146,51 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "cloud_storage",
         1_703_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\code\cache\cache_data", Some("chromium_cache_data"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\code\service worker\scriptcache", Some("chromium_sw_scriptcache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\unlistedtestapp\service worker\cachestorage", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\roaming\code\indexeddb\cachestorage", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\roaming\code\local storage\cachestorage", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\cache\cache_data",
+                Some("chromium_cache_data"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\service worker\scriptcache",
+                Some("chromium_sw_scriptcache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\unlistedtestapp\service worker\cachestorage",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\indexeddb\cachestorage",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\local storage\cachestorage",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         9,
         2,
@@ -112,18 +199,66 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "component_crx",
         1_706_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\opera software\opera gx stable\default\service worker\scriptcache", Some("chromium_sw_scriptcache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\chromium\user data\default\shared dictionary\cache", Some("chromium_shared_dict_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content\ordinary\appdata\local\sceneapp\component_crx_cache", Some("win_cryptnet_urlcache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\component_crx_cache", Some("win_rdp_bitmap_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\code\cache\cache_data\component_crx_cache", Some("chromium_cache_data"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\temp\ordinary\component_crx_cache", Some("user_temp"), VerdictTier::Review),
-            (r"g:\users\fixture\.cargo\registry\cache", Some("cargo_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\sceneapp\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\work\component_crx_cache", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\sceneapp\component_cache", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\opera software\opera gx stable\default\service worker\scriptcache",
+                Some("chromium_sw_scriptcache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\chromium\user data\default\shared dictionary\cache",
+                Some("chromium_shared_dict_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content\ordinary\appdata\local\sceneapp\component_crx_cache",
+                Some("win_cryptnet_urlcache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\microsoft\terminal server client\cache\component_crx_cache",
+                Some("win_rdp_bitmap_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\cache\cache_data\component_crx_cache",
+                Some("chromium_cache_data"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\temp\ordinary\component_crx_cache",
+                Some("user_temp"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\.cargo\registry\cache",
+                Some("cargo_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\sceneapp\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\work\component_crx_cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\sceneapp\component_cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         12,
         2,
@@ -132,18 +267,66 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "electron_cacheddata",
         1_706_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\opera software\opera gx stable\default\service worker\scriptcache", Some("chromium_sw_scriptcache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\code\cacheddata", Some("vscode_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\cursor\cache\cache_data\cacheddata", Some("chromium_cache_data"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\cacheddata", Some("cloud_app_cachestorage"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\cursor\component_crx_cache\cacheddata", Some("chromium_component_crx_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\temp\ordinary\appdata\roaming\cursor\cacheddata", Some("user_temp"), VerdictTier::Review),
-            (r"g:\users\fixture\.cargo\registry\cache", Some("cargo_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\sceneapp\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\sceneapp\cacheddata", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\roaming\code\code cache", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\opera software\opera gx stable\default\service worker\scriptcache",
+                Some("chromium_sw_scriptcache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\cacheddata",
+                Some("vscode_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\cursor\cache\cache_data\cacheddata",
+                Some("chromium_cache_data"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage\cacheddata",
+                Some("cloud_app_cachestorage"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\cursor\component_crx_cache\cacheddata",
+                Some("chromium_component_crx_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\temp\ordinary\appdata\roaming\cursor\cacheddata",
+                Some("user_temp"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\.cargo\registry\cache",
+                Some("cargo_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\sceneapp\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\sceneapp\cacheddata",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\code cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         12,
         2,
@@ -152,14 +335,42 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "firefox",
         1_702_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
             (r"g:\windows\temp", Some("win_temp"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\mozilla\firefox\profiles\review.default\cache2", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\review.default\cache2-backup", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\review.default\cache2\unreviewed", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\roaming\mozilla\firefox\profiles\review.default\cache2",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\review.default\cache2-backup",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\review.default\cache2\unreviewed",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         8,
         1,
@@ -168,16 +379,56 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "gpucache",
         1_706_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\rendererapp\dawnwebgpucache", Some("chromium_dawn_webgpu"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\rendererapp\grshadercache", Some("chromium_grshadercache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\rendererapp\grshadercache\gpucache", Some("chromium_grshadercache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\code\cache\cache_data", Some("chromium_cache_data"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage", Some("cloud_app_cachestorage"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
-            (r"g:\fixture\unknown-cache", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\sceneapp\indexeddb\gpucache", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\rendererapp\dawnwebgpucache",
+                Some("chromium_dawn_webgpu"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\rendererapp\grshadercache",
+                Some("chromium_grshadercache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\rendererapp\grshadercache\gpucache",
+                Some("chromium_grshadercache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\cache\cache_data",
+                Some("chromium_cache_data"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage",
+                Some("cloud_app_cachestorage"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\fixture\unknown-cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\sceneapp\indexeddb\gpucache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         10,
         1,
@@ -186,15 +437,51 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "grshader",
         1_705_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\rendererapp\dawnwebgpucache", Some("chromium_dawn_webgpu"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage", Some("cloud_app_cachestorage"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\roaming\code\cache\cache_data", Some("chromium_cache_data"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
-            (r"g:\fixture\unknown-render-cache", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\renderclient\indexeddb\grshadercache", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\rendererapp\dawnwebgpucache",
+                Some("chromium_dawn_webgpu"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage",
+                Some("cloud_app_cachestorage"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\cache\cache_data",
+                Some("chromium_cache_data"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\fixture\unknown-render-cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\renderclient\indexeddb\grshadercache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         9,
         1,
@@ -203,14 +490,46 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "http_cache_data",
         1_704_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\rendererapp\grshadercache", Some("chromium_grshadercache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage", Some("cloud_app_cachestorage"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
-            (r"g:\fixture\unknown-cache", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\readerapp\indexeddb\cache\cache_data", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\rendererapp\grshadercache",
+                Some("chromium_grshadercache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\roaming\code\service worker\cachestorage",
+                Some("cloud_app_cachestorage"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\fixture\unknown-cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\readerapp\indexeddb\cache\cache_data",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
         ],
         8,
         1,
@@ -219,17 +538,61 @@ fn versioned_legacy_control_rows_keep_exact_unrelated_outcomes() {
         "rdp_bitmap",
         1_706_000_000,
         &[
-            (r"g:\users\fixture\appdata\local\d3dscache", Some("d3d_shadercache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache", Some("chrome_cache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content", Some("win_cryptnet_urlcache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content\ordinary\appdata\local\microsoft\terminal server client\cache", Some("win_cryptnet_urlcache"), VerdictTier::Safe),
-            (r"g:\users\fixture\appdata\local\temp\ordinary\appdata\local\microsoft\terminal server client\cache", Some("user_temp"), VerdictTier::Review),
-            (r"g:\users\fixture\.cargo\registry\cache", Some("cargo_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\rendererapp\gpucache", Some("chromium_gpucache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\pip\cache", Some("pip_cache"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\abc.default\cache2", Some("firefox_cache2"), VerdictTier::Review),
-            (r"g:\users\fixture\appdata\local\microsoft\terminal server client", None, VerdictTier::ProtectedOrUnknown),
-            (r"g:\users\fixture\appdata\local\microsoft\remote desktop client\cache", None, VerdictTier::ProtectedOrUnknown),
+            (
+                r"g:\users\fixture\appdata\local\d3dscache",
+                Some("d3d_shadercache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\google\chrome\user data\default\cache",
+                Some("chrome_cache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content",
+                Some("win_cryptnet_urlcache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\locallow\microsoft\cryptneturlcache\content\ordinary\appdata\local\microsoft\terminal server client\cache",
+                Some("win_cryptnet_urlcache"),
+                VerdictTier::Safe,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\temp\ordinary\appdata\local\microsoft\terminal server client\cache",
+                Some("user_temp"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\.cargo\registry\cache",
+                Some("cargo_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\rendererapp\gpucache",
+                Some("chromium_gpucache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\pip\cache",
+                Some("pip_cache"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\mozilla\firefox\profiles\abc.default\cache2",
+                Some("firefox_cache2"),
+                VerdictTier::Review,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\microsoft\terminal server client",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
+            (
+                r"g:\users\fixture\appdata\local\microsoft\remote desktop client\cache",
+                None,
+                VerdictTier::ProtectedOrUnknown,
+            ),
             (r"g:\work\rdp-cache", None, VerdictTier::ProtectedOrUnknown),
         ],
         12,
@@ -272,11 +635,13 @@ fn versioned_legacy_browser_rule_control_only_withholds_chrome() {
             Some("chromium_dawn_webgpu"),
         ),
     ] {
-        let path = format!(
-            r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}"
-        );
+        let path =
+            format!(r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default\{directory}");
         let (tier, rule) = RebuildProof::classify_path_rules(Path::new(&path), None, &netref);
-        assert_eq!((tier, rule.map(|rule| rule.id)), (expected_tier, expected_rule));
+        assert_eq!(
+            (tier, rule.map(|rule| rule.id)),
+            (expected_tier, expected_rule)
+        );
     }
 }
 
@@ -714,4 +1079,3 @@ fn versioned_prior_calibration_keeps_frozen_truth_and_explicit_chrome_delta() {
         "v2 only the historical Chrome Remove fixture is newly withheld; original truth and v1 result [2, 4, 0, 2] remain historical"
     );
 }
-

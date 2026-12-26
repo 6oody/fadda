@@ -315,8 +315,7 @@ fn versioned_legacy_same_rule_reverification_refuses_retired_competitor() {
         RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\d3dscache").unwrap();
     let changed_path = r"g:\users\alice\appdata\local\google\chrome\user data\default\cache";
     let changed = RebuildProof::match_rule_norm_with_retired(changed_path).unwrap();
-    let aged =
-        RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\crashdumps").unwrap();
+    let aged = RebuildProof::match_rule_norm(r"g:\users\alice\appdata\local\crashdumps").unwrap();
 
     assert_ne!(original.id, changed.id);
     assert_eq!(changed.id, "chrome_cache");

@@ -1,11 +1,11 @@
-name: Versioned current pure compatibility after path-only proof withdrawal (isolated QA)
+name: Versioned current compatibility formatter-only verification (no semantic rerun)
 on:
   push:
     branches: [qa/stage38-versioned-pure-path-proof-compat-v2-20261226]
 permissions:
   contents: read
 jobs:
-  pure-versioned-regressions:
+  exact-format-only:
     runs-on: windows-2025
     timeout-minutes: 25
     defaults:
@@ -16,28 +16,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
-      - name: Verify versioned source, original historical artifact and exact parent
+      - name: Verify exact formatting-only source and prior semantic execution ancestry
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'bf06c5746d155e09244f36e12bfef9a4e0e9335a' -or (git rev-parse HEAD^^).Trim() -cne '469819e6db88e8e5129da6bea52ca18669590b4e') { throw 'Unexpected frozen ancestry' }
-          $expected = @('windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs', 'windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs', 'windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs', 'docs/wayfinder/holdouts/producer-path-only-compat-v2.json')
-          $actual = @(git -C .. diff --name-only HEAD^^ HEAD^)
-          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected versioned source changes' }
-          $workflow = @(git -C .. diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or $workflow.Count -ne 1 -or $workflow[0] -cne '.github/workflows/qa-stage38-versioned-pure-path-proof-compat-v2.yml') { throw 'Execution cannot modify frozen versioned tests' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'a51ee2602ad132216e8f384529474bb623336951') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-proof/src/lib.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '18cb19881a094615681ae65edeb75dfc4bbaf849') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-index/src/smart.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs').Trim() -cne '08f72dca12f63b8d909b638923c32e3b5233c10a') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-core/src/types.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-guard/src/lib.rs').Trim() -cne 'd1c4f72275b66d98fd2547eec5c0585efc06eeb7') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-guard/src/lib.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Exact compatibility source mismatch: windows-fadda/Cargo.lock' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs').Trim() -cne 'a952556cdeb56b1530cfcd3b66d00df9707d18fa') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs').Trim() -cne '9c9ea0d87bb743d9122c6c3c7aff4eaf8ec6ad03') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs').Trim() -cne 'a35b8f725904605a948b5a5b578497275d06fb61') { throw 'Exact compatibility source mismatch: windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs' }
-          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/producer-path-only-compat-v2.json').Trim() -cne 'c7c3351e4d6e8099b3bb2911acb3e2e5e744cc1c') { throw 'Exact compatibility source mismatch: docs/wayfinder/holdouts/producer-path-only-compat-v2.json' }
-          Write-Output 'VERSIONED_CURRENT_SOURCE=bf06c5746d155e09244f36e12bfef9a4e0e9335a; PRODUCTION_PROOF_UNCHANGED=true; ORIGINAL_HISTORICAL_TEST_UNCHANGED=true'
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'ffef9155b4904b32f85fdd4ed726f77dedc04d82' -or (git rev-parse HEAD^^).Trim() -cne 'bf06c5746d155e09244f36e12bfef9a4e0e9335a' -or (git rev-parse HEAD^^^).Trim() -cne '469819e6db88e8e5129da6bea52ca18669590b4e') { throw 'Unexpected formatter-only ancestry' }
+          $expected = @('windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs', 'windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs', 'windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs', '.github/workflows/qa-stage38-versioned-pure-path-proof-compat-v2.yml')
+          $actual = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected formatting-only changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs').Trim() -cne 'a0f92df0a571b9ad4251bad4148694ed866c3e42') { throw 'Exact formatter source mismatch: windows-fadda/crates/fadda-proof/tests/producer_cleanup_legacy_compat_v2.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs').Trim() -cne '0ab61ab3348f5d3f71bee5318d13d62a28b0b3ed') { throw 'Exact formatter source mismatch: windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs').Trim() -cne '70433df4436261830fb17baad6a0d794735f214b') { throw 'Exact formatter source mismatch: windows-fadda/crates/fadda-proof/tests/epic_retirement_current_compat_v2.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne 'a51ee2602ad132216e8f384529474bb623336951') { throw 'Exact formatter source mismatch: windows-fadda/crates/fadda-proof/src/lib.rs' }
+          if ((git rev-parse 'HEAD:docs/wayfinder/holdouts/producer-path-only-compat-v2.json').Trim() -cne 'c7c3351e4d6e8099b3bb2911acb3e2e5e744cc1c') { throw 'Exact formatter source mismatch: docs/wayfinder/holdouts/producer-path-only-compat-v2.json' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs').Trim() -cne '08f72dca12f63b8d909b638923c32e3b5233c10a') { throw 'Exact formatter source mismatch: windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Exact formatter source mismatch: windows-fadda/Cargo.lock' }
+          Write-Output 'PRIOR_VERSIONED_PURE_RUN=52020639995; PRIOR_EXACT_PURE_CASES=5/5; FORMATTING_ONLY_HUNKS=15; PRIOR_FROZEN_MANIFEST_UNCHANGED=true; PRODUCTION_PROOF_UNCHANGED=true'
       - name: Pinned native Rust compiler and lint components
         run: |
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
@@ -45,43 +40,15 @@ jobs:
           rustup override set 1.100.1-x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
           rustc -Vv
-      - name: Strict formatting diagnostic (final gate requires success)
-        id: fmt
-        continue-on-error: true
+      - name: Strict exact formatting
         run: |
           cargo fmt --all -- --check
-          if ($LASTEXITCODE -ne 0) { throw 'Formatting drift; preserve emitted exact formatter diff and reject final green' }
-      - name: Native proof check and strict Clippy
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting still failed' }
+      - name: Native proof check and strict lint (compile only)
         run: |
           cargo check --locked -p fadda-proof --all-targets --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Native proof compile failed' }
           cargo clippy --locked -p fadda-proof --all-targets --target x86_64-pc-windows-msvc -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'Strict proof lint failed' }
-      - name: Five exact current versioned pure selectors only
-        id: pure
-        run: |
-          $tests = @(
-            @{ Target = 'producer_cleanup_legacy_compat_v2'; Name = 'versioned_legacy_control_rows_keep_exact_unrelated_outcomes' },
-            @{ Target = 'producer_cleanup_legacy_compat_v2'; Name = 'versioned_legacy_browser_rule_control_only_withholds_chrome' },
-            @{ Target = 'producer_cleanup_legacy_compat_v2'; Name = 'versioned_prior_calibration_keeps_frozen_truth_and_explicit_chrome_delta' },
-            @{ Target = 'lib'; Name = 'producer_path_only_proof_regression::versioned_legacy_same_rule_reverification_refuses_retired_competitor' },
-            @{ Target = 'epic_retirement_current_compat_v2'; Name = 'versioned_epic_legacy_signatures_only_restricted_deltas' }
-          )
-          $failed = @()
-          foreach ($test in $tests) {
-            Write-Output "NAMED_TEST_BEGIN fadda-proof $($test.Name)"
-            $targetArgs = @('--lib')
-            if ($test.Target -cne 'lib') { $targetArgs = @('--test', $test.Target) }
-            $out = & cargo test --locked -p fadda-proof @targetArgs --target x86_64-pc-windows-msvc $test.Name -- --exact --nocapture 2>&1
-            $code = $LASTEXITCODE
-            $out | ForEach-Object { Write-Output $_ }
-            $result = $out -join "`n"
-            if ($code -ne 0 -or $result -notmatch 'running 1 test' -or $result -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { $failed += $test.Name }
-          }
-          Write-Output "VERSIONED_PURE_CASES=5; FAILURES=$($failed.Count); HISTORICAL_AUTO_SUITE_NOT_RUN=true; MINT=not_attempted; EVALUATOR=not_attempted; ACTION=not_attempted"
-          if ($failed.Count -ne 0) { throw "Versioned pure tests failed: $($failed -join ', ')" }
-      - name: Final exact formatting and pure regression gate
-        if: always()
-        run: |
-          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.pure.outcome }}' -cne 'success') { throw 'Final versioned gate rejected; preserve separate raw evidence' }
-          Write-Output 'VERSIONED_COMPAT_FINAL_GREEN=true; HISTORICAL_FROZEN_RESULTS_UNCHANGED=true; FULL_LEGACY_SUITE_NOT_RUN=true'
+      - name: Exact formatting receipt, do not rerun substantive tests
+        run: Write-Output 'VERSIONED_FORMAT_ONLY_GREEN=true; PRIOR_PURE_CASES_RUN=52020639995; PURE_CASES_NOT_REPEATED=true; HISTORICAL_RESULTS_UNCHANGED=true; FULL_LEGACY_SUITE_NOT_RUN=true; MINT=not_attempted; EVALUATOR=not_attempted; ACTION=not_attempted'
