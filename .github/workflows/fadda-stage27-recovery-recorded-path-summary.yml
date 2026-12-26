@@ -1,0 +1,100 @@
+name: Isolated Recovery bounded recorded-path summary (local UI QA)
+on:
+  push:
+    branches: [dot/fadda-stage27-recovery-recorded-path-summary-20261226]
+permissions:
+  contents: read
+jobs:
+  recovery-recorded-path-summary-qa:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify hosted checkout, exact base and native UI-only change
+        run: |
+          $base = 'dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '8711c0c921999e4ba9d3b2075420cb771194002b') { throw 'Unexpected snapshot or parent' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Exact Stage27 base unavailable' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '3e7d317a84ec7496bd9f0f56784c0ad2284d4582') { throw 'Native source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '5d53f37ed75666cd6046b23812878f9337d8b8ec') { throw 'Layout source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'aadc30a3fb783c93366cb59419ef6553f3d75759') { throw 'State source changed' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne '0f23dca6f633ae01085abea0ce4dc40a6fba94d3') { throw 'Recovery recorded text source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne 'f30cfb92038ab656adf8b54a386649e26bea9c8e') { throw 'Shared opaque range engine changed' }
+          $expected = @('.github/workflows/fadda-stage27-recovery-recorded-path-summary.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if (($actual -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected source changes' }
+      - name: Use pinned Stage27 Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+      - name: Require exact checked-in formatting
+        id: fmt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'FMT_DIFF_BEGIN'
+            cargo fmt --all
+            git diff --no-ext-diff --color=never
+            git restore --worktree -- crates/fadda-ui/src
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native UI check and lint
+        id: check
+        continue-on-error: true
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native UI Clippy failed' }
+      - name: Run only exact opaque summary, local reader and native presentation regressions
+        id: tests
+        continue-on-error: true
+        run: |
+          $tests = @(
+            'recovery_recorded_text::tests::recorded_path_summary_uses_bounded_escaped_original_prefix',
+            'win_d2d::tests::recovery_recorded_path_summary_bounds_rows_and_preserves_reader_return',
+            'win_d2d::tests::compact_recorded_text_pages_fit_actual_preview_body_in_directwrite',
+            'win_d2d::tests::compact_recovery_recorded_unavailable_and_sample_ceiling_copy_fit_in_directwrite',
+            'layout::tests::recorded_preview_states_why_full_text_is_unavailable_without_rebinding',
+            'layout::tests::recorded_reader_keeps_compact_preview_geometry_and_distinguishes_opaque_tails',
+            'layout::tests::recovery_preview_shows_only_the_current_recorded_location_or_unknown',
+            'layout::tests::recovery_preview_opener_marks_the_open_id_independently_of_selection',
+            'win_d2d::tests::recovery_recorded_reader_local_keyboard_exit_preserves_original_preview_return',
+            'win_d2d::tests::recovery_visible_pointer_preview_hands_first_forward_tab_to_local_open',
+            'win_d2d::tests::recovery_preview_roving_group_uses_current_local_hits_and_retires_scope',
+            'recovery_recorded_text::tests::recorded_text_binding_rejects_old_page_revisions_and_changed_exact_raw',
+            'recovery_recorded_text::tests::recorded_text_binding_budget_is_presentation_only',
+            'state::tests::recovery_recorded_text_observed_same_id_change_retires_local_binding',
+            'layout::tests::recovery_bound_save_failure_retains_current_report_disclosures',
+            'archive_path_reader::tests::opaque_recorded_ranges_preserve_original_order_visible_budget_and_marks',
+            'archive_path_reader::tests::opaque_recorded_range_visit_reports_only_delivered_prefix'
+          )
+          $failed = @()
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { $failed += $name }
+          }
+          if ($failed.Count -gt 0) { throw "Exact UI selectors failed: $($failed -join ', ')" }
+          Write-Output 'RECOVERY_RECORDED_SUMMARY_EXPECTED_NAMED_CASES=17'
+      - name: Require every independent gate
+        if: always()
+        run: |
+          if ('${{ steps.fmt.outcome }}' -cne 'success' -or '${{ steps.check.outcome }}' -cne 'success' -or '${{ steps.tests.outcome }}' -cne 'success') { throw 'One or more independent gates failed' }
