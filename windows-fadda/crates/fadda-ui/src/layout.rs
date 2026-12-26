@@ -1802,18 +1802,18 @@ fn build_scene_at_scroll(
     }
 }
 
-// This is advice based only on the held native Recovery context. It does
-// not inhibit any operation or establish physical source protection.
+// A pending request blocks new specified Cleaner requests only. A held
+// report remains an advisory. Neither establishes physical protection.
 fn cleaner_recovery_warning_title(state: &AppState) -> Option<&'static str> {
     if state.tab != ActiveTab::Cleaner {
         return None;
     }
-    match state.undelete_activity.as_ref() {
-        Some(UndeleteActivity::Scan { .. } | UndeleteActivity::Save { .. }) => {
-            Some("طلب استرجاع • أجّل التنظيف")
-        }
-        _ if state.scoped_undelete_report().is_some() => Some("تقرير استرجاع • أجّل التنظيف"),
-        _ => None,
+    if state.pending_recovery_request() {
+        Some("طلبات الحجر والتراجع الجديدة متوقفة")
+    } else if state.scoped_undelete_report().is_some() {
+        Some("تقرير استرجاع • أجّل التنظيف")
+    } else {
+        None
     }
 }
 
@@ -3410,6 +3410,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             Color::WHITE,
             None,
             !state.cleaner_busy
+                && !state.pending_recovery_request()
                 && state.completed_clean_scan.is_some()
                 && !state.selected_safe_paths.is_empty(),
             UiAction::RequestConfirmClean,
@@ -3430,7 +3431,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             p.ghost_hover,
             p.ink,
             Some(p.border),
-            !state.cleaner_busy,
+            !state.cleaner_busy && !state.pending_recovery_request(),
             UiAction::RunUndo,
         );
     }
@@ -3484,7 +3485,7 @@ fn build_cleaner_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             Color::rgb(12, 102, 52),
             Color::WHITE,
             None,
-            !state.cleaner_busy,
+            !state.cleaner_busy && !state.pending_recovery_request(),
             UiAction::ConfirmClean,
         );
         b.button(
@@ -4529,7 +4530,7 @@ fn build_cleaner_smart_panel(
             Color::rgb(12, 102, 52),
             Color::WHITE,
             None,
-            sel_cnt > 0 && !state.cleaner_busy,
+            sel_cnt > 0 && !state.cleaner_busy && !state.pending_recovery_request(),
             UiAction::QuarantineSelectedSmart,
         );
         b.button(
@@ -5303,7 +5304,7 @@ fn build_cleaner_tree_panel(
                 p.ghost_hover,
                 p.danger_fg,
                 Some(p.border),
-                !state.cleaner_busy,
+                !state.cleaner_busy && !state.pending_recovery_request(),
                 UiAction::QuarantineTreePath(node.full_path.clone()),
             );
         }
@@ -17300,7 +17301,7 @@ mod tests {
     fn cleaner_recovery_warning_requires_accepted_activity_or_scoped_held_report() {
         use crate::state::WorkerEvent;
 
-        const ACTIVE: &str = "طلب استرجاع • أجّل التنظيف";
+        const ACTIVE: &str = "طلبات الحجر والتراجع الجديدة متوقفة";
         const HELD: &str = "تقرير استرجاع • أجّل التنظيف";
         let mut state = AppState::demo_preview("synthetic".into(), false);
         state.tab = ActiveTab::Cleaner;
@@ -17382,9 +17383,140 @@ mod tests {
         assert_eq!(cleaner_recovery_warning_title(&state), None);
     }
 
+    fn cleaner_pending_recovery_fixture_action(action: &UiAction) -> bool {
+        matches!(
+            action,
+            UiAction::RequestConfirmClean
+                | UiAction::ConfirmClean
+                | UiAction::RunUndo
+                | UiAction::QuarantineSelectedSmart
+                | UiAction::QuarantineTreePath(_)
+        )
+    }
+
+    #[test]
+    fn cleaner_pending_recovery_denies_only_five_fresh_mutation_controls() {
+        use crate::state::CleanupSelection;
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage, TreeNodeSummary};
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for width in [352.0, 532.0] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Cleaner;
+                state.theme = theme;
+                state.cleaner_drive = "G".into();
+                state.completed_clean_scan = Some(73);
+                let safe = PathBuf::from(r"G:\Fixture\safe-review");
+                state.analyzed_items[0].path = safe.clone();
+                state.selected_safe_paths.clear();
+                state.selected_safe_paths.insert(safe.clone());
+                let smart =
+                    smart_layout_finding("eligible-review", SmartFileCategory::OldInstaller, 2);
+                assert!(smart.offers_manual_quarantine());
+                state.selected_smart_ids.insert(smart.id.clone());
+                state.inventory = Some(DriveInventoryReport {
+                    drive_letter: "G".into(),
+                    total_files: 1,
+                    total_dirs: 1,
+                    total_bytes: 4 * 1024 * 1024,
+                    file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 1 },
+                    smart_findings: vec![smart],
+                    ..Default::default()
+                });
+                let tree = PathBuf::from("fixture-cleaner-tree-review");
+                assert!(fadda_core::tree_path_offers_manual_quarantine(&tree));
+                state.tree_nodes = vec![TreeNodeSummary {
+                    frn: 10,
+                    parent_frn: 5,
+                    name: "fixture-folder".into(),
+                    full_path: tree.clone(),
+                    size_bytes: 8192,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir: true,
+                    mtime_secs: 0,
+                }];
+                state.can_undo = true;
+                let selected_safe = state.selected_safe_paths.clone();
+                let selected_smart = state.selected_smart_ids.clone();
+                for (subtab, action) in [
+                    (CleanerSubTab::Safe, UiAction::RequestConfirmClean),
+                    (CleanerSubTab::Safe, UiAction::ConfirmClean),
+                    (CleanerSubTab::Smart, UiAction::QuarantineSelectedSmart),
+                    (
+                        CleanerSubTab::Tree,
+                        UiAction::QuarantineTreePath(tree.clone()),
+                    ),
+                ] {
+                    state.cleaner_subtab = subtab;
+                    state.pending_clean =
+                        (action == UiAction::ConfirmClean).then(|| CleanupSelection {
+                            scan_id: 73,
+                            drive: "G".into(),
+                            paths: vec![safe.clone()],
+                            estimated_bytes: 8192,
+                        });
+                    state.undelete_activity = None;
+                    let pending = state.pending_clean.clone();
+                    let mut idle = Builder::new(Palette::for_theme(theme), None, None);
+                    let idle_height = build_cleaner_tab(&mut idle, &state, 0.0, 0.0, width);
+                    for target in [&action, &UiAction::RunUndo, &UiAction::RunAnalyze] {
+                        assert!(
+                            idle.hits.iter().any(|hit| &hit.action == target),
+                            "idle fixture missing {target:?}"
+                        );
+                    }
+                    let hits = |regions: &[HitRegion], remove_blocked: bool| {
+                        regions
+                            .iter()
+                            .filter(|hit| {
+                                !remove_blocked
+                                    || !cleaner_pending_recovery_fixture_action(&hit.action)
+                            })
+                            .map(|hit| (hit.action.clone(), hit.rect))
+                            .collect::<Vec<_>>()
+                    };
+                    for activity in [
+                        UndeleteActivity::Scan {
+                            source_drive: "C".into(),
+                        },
+                        UndeleteActivity::Save {
+                            destination: PathBuf::from("synthetic-destination"),
+                        },
+                    ] {
+                        state.undelete_activity = Some(activity);
+                        let mut busy = Builder::new(Palette::for_theme(theme), None, None);
+                        assert_eq!(
+                            build_cleaner_tab(&mut busy, &state, 0.0, 0.0, width),
+                            idle_height
+                        );
+                        assert_eq!(hits(&busy.hits, false), hits(&idle.hits, true));
+                        assert_eq!(
+                            hits(&busy.keyboard_targets, false),
+                            hits(&idle.keyboard_targets, true)
+                        );
+                        assert!(busy.hits.iter().all(|hit| {
+                            !cleaner_pending_recovery_fixture_action(&hit.action)
+                        }));
+                        assert!(busy.hits.iter().any(|hit| hit.action == UiAction::RunAnalyze));
+                        if pending.is_some() {
+                            assert!(busy
+                                .hits
+                                .iter()
+                                .any(|hit| hit.action == UiAction::CancelConfirmClean));
+                        }
+                        assert_eq!(state.pending_clean, pending);
+                        assert_eq!(state.selected_safe_paths, selected_safe);
+                        assert_eq!(state.selected_smart_ids, selected_smart);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn cleaner_recovery_warning_is_fixed_advice_with_exact_scene_authority_parity() {
-        const ACTIVE: &str = "طلب استرجاع • أجّل التنظيف";
+        const ACTIVE: &str = "طلبات الحجر والتراجع الجديدة متوقفة";
         const HELD: &str = "تقرير استرجاع • أجّل التنظيف";
         const RISK: &str = "الكتابة قد تقلل فرص الاسترجاع";
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
@@ -17422,9 +17554,9 @@ mod tests {
                             let palette = neutral_shell_palette(theme);
                             assert!(text_contrast(palette.warning_fg, palette.warning_bg) >= 4.5);
 
-                            // Exactly one fill and two text runs distinguish the
-                            // warning scene. Preserve the rest byte-for-byte in
-                            // DrawCmd terms, including all scroll geometry.
+                            // One advisory fill and two text runs. Held-report
+                            // scenes retain exact parity; active-request scenes
+                            // differ otherwise only in the five disabled controls.
                             let advice: Vec<_> = scene
                                 .cmds
                                 .iter()
@@ -17446,17 +17578,78 @@ mod tests {
                             assert_eq!(advice.len(), 3);
                             let mut ordinary = scene.cmds.clone();
                             ordinary.retain(|cmd| !advice.contains(cmd));
-                            assert_eq!(ordinary, baseline.cmds);
-                            let hits = |regions: &[HitRegion]| {
+                            let mut expected = baseline.cmds.clone();
+                            if mode != 0 {
+                                let blocked_label = |text: &str| {
+                                    text.starts_with("مراجعة المختار (")
+                                        || text == "استرجاع آخر تنظيف"
+                                        || text == "تأكيد الحجر"
+                                        || text == "حدد عناصر للحجر"
+                                        || text.starts_with("حجر المختار")
+                                        || text == "نقل للحجر"
+                                };
+                                let feature = Palette::for_theme(theme);
+                                let button_rects: Vec<_> = baseline
+                                    .cmds
+                                    .iter()
+                                    .filter_map(|cmd| match cmd {
+                                        DrawCmd::FillRoundedRect { rect, .. }
+                                            if baseline.cmds.iter().any(|label| matches!(
+                                                label,
+                                                DrawCmd::Text { text, rect: text_rect, .. }
+                                                    if blocked_label(text)
+                                                        && *text_rect == Rect::new(
+                                                            rect.x + 8.0, rect.y,
+                                                            (rect.w - 16.0).max(8.0), rect.h
+                                                        )
+                                            )) => Some(*rect),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                for cmd in &mut expected {
+                                    match cmd {
+                                        DrawCmd::FillRoundedRect { rect, color, .. }
+                                            if button_rects.contains(rect) =>
+                                        {
+                                            *color = feature.track;
+                                        }
+                                        DrawCmd::StrokeRoundedRect { rect, color, .. }
+                                            if button_rects.contains(rect) =>
+                                        {
+                                            *color = feature.border;
+                                        }
+                                        DrawCmd::Text { text, rect, color, .. }
+                                            if blocked_label(text)
+                                                && button_rects.iter().any(|button| {
+                                                    *rect == Rect::new(
+                                                        button.x + 8.0,
+                                                        button.y,
+                                                        (button.w - 16.0).max(8.0),
+                                                        button.h,
+                                                    )
+                                                }) =>
+                                        {
+                                            *color = feature.muted;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            assert_eq!(ordinary, expected);
+                            let hits = |regions: &[HitRegion], remove_blocked: bool| {
                                 regions
                                     .iter()
+                                    .filter(|hit| {
+                                        !remove_blocked
+                                            || !cleaner_pending_recovery_fixture_action(&hit.action)
+                                    })
                                     .map(|hit| (hit.action.clone(), hit.rect))
                                     .collect::<Vec<_>>()
                             };
-                            assert_eq!(hits(&scene.hits), hits(&baseline.hits));
+                            assert_eq!(hits(&scene.hits, false), hits(&baseline.hits, mode != 0));
                             assert_eq!(
-                                hits(&scene.keyboard_targets),
-                                hits(&baseline.keyboard_targets)
+                                hits(&scene.keyboard_targets, false),
+                                hits(&baseline.keyboard_targets, mode != 0)
                             );
                             assert!(scene
                                 .hits
