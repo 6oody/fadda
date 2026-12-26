@@ -16,15 +16,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact hosted snapshot and 53 source pins
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected exact snapshot or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'af85d6fdb09c7607b278798fb37e5ffebe35d4ff' -or (git rev-parse HEAD^^).Trim() -cne 'ced0e0e2a95f8541491c8e72bc3e4910e3c37208') { throw 'Unexpected exact snapshot or parents' }
           $expected = @('.github/workflows/qa-stage38-retire-path-only-proof.yml', 'windows-fadda/crates/fadda-proof/src/lib.rs', 'windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs')
-          $actual = @(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          $actual = @(git -C .. diff --name-only HEAD^^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected cumulative changed paths' }
+          $fmtExpected = @('.github/workflows/qa-stage38-retire-path-only-proof.yml', 'windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs')
+          $fmtActual = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $fmtExpected -DifferenceObject $fmtActual)) { throw 'Correction must be test formatting and workflow only' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/lib.rs').Trim() -cne 'cd1ed8356d44a72ae90260e4397728b3c51449ee') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-undelete/src/mft_stream.rs').Trim() -cne '1763fce3981e8fa32d1f207ef4807af6fe323e62') { throw 'Unverified source blob: windows-fadda/crates/fadda-undelete/src/mft_stream.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs').Trim() -cne '403606db208c2340a39bc0513d336f6cc8ca1768') { throw 'Unverified source blob: windows-fadda/crates/fadda-mover/src/appmove_stream_admission.rs' }
@@ -77,7 +80,7 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/epic_retired_proof_regression.rs').Trim() -cne '642794872c47e78fc5fcfc423e806d4bc1db4906') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/src/epic_retired_proof_regression.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_metadata_semantics.rs').Trim() -cne '57d6a60ed46db4040e74186afe5884e51e42b575') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/tests/epic_metadata_semantics.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs').Trim() -cne '08f72dca12f63b8d909b638923c32e3b5233c10a') { throw 'Unverified source blob: windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs').Trim() -cne 'bbd7b0e229e67caa5202c7dd78ec42de0ee5fb89') { throw 'Unverified corrective pure regression' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/producer_path_only_proof_regression.rs').Trim() -cne '484675634e97544f1b6840291be1d40e4c45e7e0') { throw 'Unverified corrective pure regression' }
           Write-Output "NEGATIVE_PROOF_EXACT_COMMIT=$env:GITHUB_SHA; NEGATIVE_PROOF_SOURCE_PINS=53"
       - name: Official pinned Rust toolchain
         run: |

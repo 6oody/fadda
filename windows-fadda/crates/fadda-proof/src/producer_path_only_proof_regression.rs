@@ -221,7 +221,13 @@ fn restricted_path_only_stale_and_mismatched_evidence_refuse_before_callbacks() 
         assert!(rule_requires_review(old));
         for (current, supplied) in [(norm, old), (unrelated, old), (norm, other)] {
             assert_eq!(
-                classified(current, Some(supplied), true, Some(&high), NetRefLabel::KnownCache),
+                classified(
+                    current,
+                    Some(supplied),
+                    true,
+                    Some(&high),
+                    NetRefLabel::KnownCache
+                ),
                 (VerdictTier::ProtectedOrUnknown, None),
                 "{current} {}",
                 supplied.id
@@ -289,7 +295,13 @@ fn restricted_path_only_preserves_original_earlier_unrelated_winners() {
     );
     assert!(RebuildProof::match_rule_norm(earlier_restricted).is_none());
     assert_eq!(
-        classified(earlier_restricted, None, true, Some(&strong), NetRefLabel::KnownCache),
+        classified(
+            earlier_restricted,
+            None,
+            true,
+            Some(&strong),
+            NetRefLabel::KnownCache
+        ),
         (VerdictTier::ProtectedOrUnknown, None)
     );
 }
