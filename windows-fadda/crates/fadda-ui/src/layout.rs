@@ -4500,6 +4500,7 @@ fn indexed_share_display(
 // does not establish installation ownership, launcher version/closure,
 // retention or rebuild availability, and grants no cleanup authority.
 const EPIC_GUIDANCE_H: f32 = 156.0;
+const EPIC_GUIDANCE_MIN_W: f32 = 352.0; // Native witness: 324 DIP inner text.
 const EPIC_GUIDANCE_TITLE: &str = "مطابقة شكلية لتوثيق Epic • مش ترشيح حذف";
 const EPIC_GUIDANCE_LEGACY: &str =
     "التوثيق للقديم ويشترط إغلاق المشغّل؛ الملكية والإصدار والإغلاق غير مؤكدة.";
@@ -4556,7 +4557,9 @@ fn epic_documented_tree_name_bit(
         || !drive[0].is_ascii_alphabetic()
         || drive[1] != b':'
         || !drive[0].eq_ignore_ascii_case(&selected[0])
-        || !parts.next().is_some_and(|part| part.eq_ignore_ascii_case("users"))
+        || !parts
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case("users"))
     {
         return 0;
     }
@@ -4568,7 +4571,10 @@ fn epic_documented_tree_name_bit(
         return 0;
     }
     for expected in ["appdata", "local", "epicgameslauncher", "saved"] {
-        if !parts.next().is_some_and(|part| part.eq_ignore_ascii_case(expected)) {
+        if !parts
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(expected))
+        {
             return 0;
         }
     }
@@ -4870,12 +4876,10 @@ fn build_cleaner_tree_panel(
         );
     }
     y += bar.h + 12.0;
-    if let Some(names) = epic_guidance_names(epic_guidance_visible_name_mask(
-        state,
-        accepted,
-        unknown_files,
-        count,
-    )) {
+    if let Some(names) = (w >= EPIC_GUIDANCE_MIN_W)
+        .then(|| epic_guidance_visible_name_mask(state, accepted, unknown_files, count))
+        .and_then(epic_guidance_names)
+    {
         build_epic_owner_guidance_card(b, Rect::new(x, y, w, EPIC_GUIDANCE_H), names);
         y += EPIC_GUIDANCE_H + 12.0;
     }
@@ -20498,7 +20502,9 @@ mod tests {
         ];
         state.tree_tracked_count = Some(rows.len());
         state.tree_nodes = rows;
-        state.selected_smart_ids.insert("synthetic-observation".into());
+        state
+            .selected_smart_ids
+            .insert("synthetic-observation".into());
         state
             .selected_safe_paths
             .insert(PathBuf::from(r"G:\qa-only-selection"));
@@ -20521,11 +20527,15 @@ mod tests {
         ];
         let mut admitted = 0;
         for (i, (drive, profile, leaf, bit)) in twins.into_iter().enumerate() {
-            let path = format!(r"{drive}:\uSeRs\{profile}\AppData\Local\EpicGamesLauncher\Saved\{leaf}");
+            let path =
+                format!(r"{drive}:\uSeRs\{profile}\AppData\Local\EpicGamesLauncher\Saved\{leaf}");
             let row = epic_guidance_fixture_row(leaf, &path, i as u64 + 11);
             for hypothetical in ["legacy closed hypothetical", "Preview/retention unknown"] {
                 assert!(!hypothetical.is_empty());
-                assert_eq!(epic_documented_tree_name_bit(&row, drive, Some(&parent)), bit);
+                assert_eq!(
+                    epic_documented_tree_name_bit(&row, drive, Some(&parent)),
+                    bit
+                );
                 admitted += 1;
             }
         }
@@ -20546,7 +20556,12 @@ mod tests {
         let mut wrong_parent = base.clone();
         wrong_parent.parent_frn = 8;
         rejects.push(("parent-mismatch", wrong_parent, "G", Some(parent.clone())));
-        rejects.push(("wrong-parent-name", base.clone(), "G", Some((7, "qa".into()))));
+        rejects.push((
+            "wrong-parent-name",
+            base.clone(),
+            "G",
+            Some((7, "qa".into())),
+        ));
         let mut self_parent = base.clone();
         self_parent.frn = 7;
         rejects.push(("self-parent", self_parent, "G", Some(parent.clone())));
@@ -20591,7 +20606,11 @@ mod tests {
         }
         assert_eq!(rejects.len(), 12);
         for (id, row, drive, parent) in rejects {
-            assert_eq!(epic_documented_tree_name_bit(&row, drive, parent.as_ref()), 0, "{id}");
+            assert_eq!(
+                epic_documented_tree_name_bit(&row, drive, parent.as_ref()),
+                0,
+                "{id}"
+            );
         }
         // Additional ambiguity controls, not independent corpus records.
         for path in [
@@ -20605,7 +20624,10 @@ mod tests {
             assert_eq!(epic_documented_tree_name_bit(&row, "G", Some(&parent)), 0);
         }
         assert_eq!(epic_documented_tree_name_bit(&base, "G", None), 0);
-        assert_eq!(epic_documented_tree_name_bit(&base, "G", Some(&(0, "Saved".into()))), 0);
+        assert_eq!(
+            epic_documented_tree_name_bit(&base, "G", Some(&(0, "Saved".into()))),
+            0
+        );
     }
 
     fn epic_fixture_mask(state: &AppState) -> u8 {
@@ -20775,9 +20797,9 @@ mod tests {
                 let with_end = build_cleaner_tree_panel(&mut with, &state, 28.0, 12.0, w);
                 let without_end = build_cleaner_tree_panel(&mut without, &retired, 28.0, 12.0, w);
                 let mut normalized = with.cmds.clone();
-                let title = with.cmds.iter().position(|cmd| {
-                    matches!(cmd, DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_TITLE)
-                });
+                let title = with.cmds.iter().position(
+                    |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_TITLE),
+                );
                 let mut card_rect = None;
                 let delta = if let Some(expected_names) = expected_names {
                     let start = title.expect("one card title") - 2;
@@ -20786,10 +20808,19 @@ mod tests {
                     };
                     let rect = *rect;
                     assert_eq!(rect.h, 156.0);
-                    assert!(matches!(with.cmds[start + 1], DrawCmd::StrokeRoundedRect { .. }));
-                    assert!(matches!(&with.cmds[start + 3], DrawCmd::Text { text, rtl: false, .. } if text == expected_names));
-                    assert!(matches!(&with.cmds[start + 4], DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_LEGACY));
-                    assert!(matches!(&with.cmds[start + 5], DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_PREVIEW));
+                    assert!(matches!(
+                        with.cmds[start + 1],
+                        DrawCmd::StrokeRoundedRect { .. }
+                    ));
+                    assert!(
+                        matches!(&with.cmds[start + 3], DrawCmd::Text { text, rtl: false, .. } if text == expected_names)
+                    );
+                    assert!(
+                        matches!(&with.cmds[start + 4], DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_LEGACY)
+                    );
+                    assert!(
+                        matches!(&with.cmds[start + 5], DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_PREVIEW)
+                    );
                     assert_eq!(with.cmds.iter().filter(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_TITLE)).count(), 1);
                     normalized.drain(start..start + 6);
                     for cmd in &mut normalized[start..] {
@@ -20820,7 +20851,9 @@ mod tests {
                 }
                 assert_eq!(with.tree_evidence_rows.len(), rows.len());
                 assert!(without.tree_evidence_rows.is_empty());
-                for (ordinal, (evidence, row)) in with.tree_evidence_rows.iter().zip(&rows).enumerate() {
+                for (ordinal, (evidence, row)) in
+                    with.tree_evidence_rows.iter().zip(&rows).enumerate()
+                {
                     assert_eq!(evidence.key.ordinal, ordinal);
                     assert_eq!(evidence.key.frn, row.frn);
                     assert_eq!(evidence.key.parent_frn, row.parent_frn);
@@ -20829,7 +20862,10 @@ mod tests {
                     assert_eq!(evidence.key.is_dir, row.is_dir);
                     assert_eq!(evidence.key.scope.drive, state.cleaner_drive);
                     assert_eq!(evidence.key.scope.scan_id, state.clean_scan_id);
-                    assert_eq!(evidence.key.scope.projection_revision, state.tree_projection_revision());
+                    assert_eq!(
+                        evidence.key.scope.projection_revision,
+                        state.tree_projection_revision()
+                    );
                     assert_eq!(evidence.key.scope.stack, state.tree_stack);
                     assert!(card_rect.is_none_or(|card| card.intersect(evidence.rect).is_none()));
                 }
@@ -20840,5 +20876,23 @@ mod tests {
             }
         }
         assert_eq!(tested, 12);
+
+        // Outside the independently measured inner width, keep the exact old
+        // panel rather than display any incomplete guidance.
+        let state = epic_guidance_fixture_state(vec![epic_guidance_fixture_row(
+            "webcache",
+            r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            900,
+        )]);
+        let mut retired = state.clone();
+        retired.completed_clean_scan = None;
+        let p = Palette::for_theme(state.theme);
+        let mut narrow = Builder::new(p, None, None);
+        let mut baseline = Builder::new(p, None, None);
+        assert_eq!(
+            build_cleaner_tree_panel(&mut narrow, &state, 28.0, 12.0, 351.0),
+            build_cleaner_tree_panel(&mut baseline, &retired, 28.0, 12.0, 351.0),
+        );
+        assert_eq!(narrow.cmds, baseline.cmds);
     }
 }

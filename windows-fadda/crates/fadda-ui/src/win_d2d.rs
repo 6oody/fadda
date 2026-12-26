@@ -12828,8 +12828,12 @@ mod tests {
         ];
         state.tree_nodes = rows;
         state.tree_tracked_count = Some(state.tree_nodes.len());
-        state.selected_safe_paths.insert(PathBuf::from(r"G:\qa-only-selection"));
-        state.selected_smart_ids.insert("qa-recorded-observation".into());
+        state
+            .selected_safe_paths
+            .insert(PathBuf::from(r"G:\qa-only-selection"));
+        state
+            .selected_smart_ids
+            .insert("qa-recorded-observation".into());
         state
     }
 
@@ -12897,13 +12901,51 @@ mod tests {
                         let card = Rect::new(title.x - 14.0, title.y - 10.0, card_w, 156.0);
                         assert_eq!(scene.content_viewport.intersect(card), Some(card));
                         assert!(scene.hits.iter().all(|h| card.intersect(h.rect).is_none()));
-                        assert!(scene.hit_test(card.x + card.w / 2.0, card.y + card.h / 2.0).is_none());
+                        assert!(scene
+                            .hit_test(card.x + card.w / 2.0, card.y + card.h / 2.0)
+                            .is_none());
 
                         let expected = [
-                            (TITLE, 10.0, 22.0, 13.0, TextWeight::SemiBold, p.ink, true, false),
-                            (names, 35.0, 20.0, 12.0, TextWeight::Regular, p.ink, false, false),
-                            (LEGACY, 58.0, 40.0, 12.0, TextWeight::Regular, p.muted, true, true),
-                            (PREVIEW, 101.0, 40.0, 12.0, TextWeight::Regular, p.muted, true, true),
+                            (
+                                TITLE,
+                                10.0,
+                                22.0,
+                                13.0,
+                                TextWeight::SemiBold,
+                                p.ink,
+                                true,
+                                false,
+                            ),
+                            (
+                                names,
+                                35.0,
+                                20.0,
+                                12.0,
+                                TextWeight::Regular,
+                                p.ink,
+                                false,
+                                false,
+                            ),
+                            (
+                                LEGACY,
+                                58.0,
+                                40.0,
+                                12.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                true,
+                            ),
+                            (
+                                PREVIEW,
+                                101.0,
+                                40.0,
+                                12.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                true,
+                            ),
                         ];
                         let mut previous_bottom = card.y;
                         for (text, y, h, size, weight, color, rtl, wrap) in expected {
@@ -12930,7 +12972,11 @@ mod tests {
                                     size_tenths: (size * 10.0_f32).round() as u32,
                                     weight,
                                     rtl,
-                                    align: if rtl { TextAlign::Right } else { TextAlign::Left },
+                                    align: if rtl {
+                                        TextAlign::Right
+                                    } else {
+                                        TextAlign::Left
+                                    },
                                     valign: VAlign::Center,
                                     wrap,
                                 })
@@ -12943,20 +12989,27 @@ mod tests {
                                     .expect("native production run layout");
                                 let mut m = DWRITE_TEXT_METRICS::default();
                                 layout.GetMetrics(&mut m).unwrap();
-                                let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                                let mut lines =
+                                    vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
                                 let mut count = 0;
                                 layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
                                 let ink = layout.GetOverhangMetrics().unwrap();
                                 assert!(
-                                    (if wrap { (1..=2).contains(&count) } else { count == 1 })
-                                        && count == m.lineCount
-                                        && lines.iter().map(|l| l.length as usize).sum::<usize>() == utf16.len()
+                                    (if wrap {
+                                        (1..=2).contains(&count)
+                                    } else {
+                                        count == 1
+                                    }) && count == m.lineCount
+                                        && lines.iter().map(|l| l.length as usize).sum::<usize>()
+                                            == utf16.len()
                                         && lines.iter().all(|l| !l.isTrimmed.as_bool())
                                         && m.top >= -EPS
                                         && m.top + m.height <= rect.h + EPS
                                         && m.left >= -EPS
                                         && m.left + m.width <= rect.w + EPS
-                                        && [ink.left, ink.top, ink.right, ink.bottom].iter().all(|v| *v <= EPS),
+                                        && [ink.left, ink.top, ink.right, ink.bottom]
+                                            .iter()
+                                            .all(|v| *v <= EPS),
                                     "guidance run clipped client {width}x{height}, mask {}, {text}",
                                     i + 1
                                 );
@@ -12966,7 +13019,9 @@ mod tests {
                         let mut key = scene.tree_evidence_edge(false).expect("first existing row");
                         let mut n = 0;
                         loop {
-                            let rect = scene.tree_evidence_rect(key).expect("existing evidence row");
+                            let rect = scene
+                                .tree_evidence_rect(key)
+                                .expect("existing evidence row");
                             assert!(card.intersect(rect).is_none());
                             n += 1;
                             let Some(next) = scene.step_tree_evidence(key, false) else {
@@ -13055,7 +13110,9 @@ mod tests {
         assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_none());
         assert!(host.last_scene.is_none());
         assert!(host.pressed.is_none());
-        assert!(host.matching_pointer_release(Some(press.action.clone()), x, y).is_none());
+        assert!(host
+            .matching_pointer_release(Some(press.action.clone()), x, y)
+            .is_none());
         assert!(host.tree_evidence_focus.is_none());
         send_rows(request_id);
         host.poll_worker();
