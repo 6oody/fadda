@@ -10326,6 +10326,111 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_filter_scope_count_and_warning_fit_in_directwrite() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
+        use fadda_undelete::Recoverability;
+
+        const LABEL: &str = "المحدد من المعروض فقط";
+        const WARNING: &str = "تغيير التصنيف يلغي التحديد والمعاينة.";
+        const RATIO: &str = "250/250";
+        let rect_for = |scene: &Scene, expected: &str, expected_rtl: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, rtl, wrap: false, .. }
+                    if text == expected && *rtl == expected_rtl =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_source_drive = "C".into();
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.undelete_filter = UndeleteCategoryFilter::All;
+                state.theme = theme;
+                let report = state.undelete_report.as_mut().unwrap();
+                let seed = report.files[0].clone();
+                report.files = (0..=UNDELETE_VISIBLE_CAP)
+                    .map(|i| {
+                        let mut entry = seed.clone();
+                        entry.id = format!("filter-scope-fit-{i:03}");
+                        entry.recoverability = Recoverability::Recoverable;
+                        entry.source_drive = "C".into();
+                        entry
+                    })
+                    .collect();
+                state.selected_undelete_ids.clear();
+                state.toggle_visible_undelete_entries();
+                let selected = state.selected_undelete_ids.clone();
+                assert_eq!(selected.len(), UNDELETE_VISIBLE_CAP);
+
+                let top = build_scene(&state, width, height, None, None);
+                let label = rect_for(&top, LABEL, true).unwrap();
+                state.set_current_scroll((label.y - 8.0).clamp(0.0, top.max_scroll));
+                let shown = build_scene(&state, width, height, None, None);
+                for (text, rtl) in [(LABEL, true), (RATIO, false), (WARNING, true)] {
+                    assert_ordered_text_fits(
+                        &shown,
+                        "Recovery category selection scope",
+                        &[(text, rtl)],
+                        false,
+                    );
+                    let rect = rect_for(&shown, text, rtl).unwrap();
+                    assert!(shown.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
+                }
+                let filters: Vec<_> = shown
+                    .hits
+                    .iter()
+                    .filter_map(|hit| match &hit.action {
+                        UiAction::SetUndeleteFilter(filter) => Some((*filter, hit.rect)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    filters.iter().map(|(filter, _)| *filter).collect::<Vec<_>>(),
+                    UndeleteCategoryFilter::ALL
+                );
+                let warning = rect_for(&shown, WARNING, true).unwrap();
+                for (filter, rect) in filters {
+                    assert!(warning.bottom() < rect.y);
+                    assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
+                    assert_eq!(
+                        shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+                        Some(&UiAction::SetUndeleteFilter(filter))
+                    );
+                    assert!(shown.keyboard_target(&UiAction::SetUndeleteFilter(filter)).is_none());
+                }
+                assert_eq!(state.selected_undelete_ids, selected);
+
+                // An unbound failed new scan is not a current disclosure.
+                // The existing category controls still carry their warning.
+                state.note_undelete_enqueue(
+                    UndeleteActivity::Scan { source_drive: "C".into() },
+                    false,
+                );
+                state.set_current_scroll(0.0);
+                let top = build_scene(&state, width, height, None, None);
+                assert!(rect_for(&top, LABEL, true).is_none());
+                assert!(rect_for(&top, RATIO, false).is_none());
+                let warning = rect_for(&top, WARNING, true).unwrap();
+                state.set_current_scroll((warning.y - 8.0).clamp(0.0, top.max_scroll));
+                let shown = build_scene(&state, width, height, None, None);
+                assert_ordered_text_fits(
+                    &shown,
+                    "Recovery category warning without current numeric scope",
+                    &[(WARNING, true)],
+                    false,
+                );
+                assert_eq!(state.selected_undelete_ids, selected);
+            }
+        }
+    }
+
+    #[test]
     fn compact_recovery_recorded_unavailable_and_sample_ceiling_copy_fit_in_directwrite() {
         use crate::recovery_recorded_text::RECORDED_TEXT_BYTE_BUDGET;
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
