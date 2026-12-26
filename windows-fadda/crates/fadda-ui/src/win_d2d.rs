@@ -8480,7 +8480,15 @@ mod tests {
                             .iter()
                             .find_map(|cmd| match cmd {
                                 DrawCmd::Text {
-                                    text, rect, size, weight, rtl, align, valign, wrap, ..
+                                    text,
+                                    rect,
+                                    size,
+                                    weight,
+                                    rtl,
+                                    align,
+                                    valign,
+                                    wrap,
+                                    ..
                                 } if text == caption => Some((
                                     *rect,
                                     TextFormatKey {
@@ -8510,11 +8518,17 @@ mod tests {
                         let marker_rect = Rect::new(x + 16.0, y + 6.0, 26.0, 16.0);
                         let label_rect = Rect::new(x + 46.0, y + 6.0, 82.0, 16.0);
                         let check_exact = |rect: Rect, expected: &str, expected_rtl: bool| {
-                            let cmd = scene.cmds.iter().find(|cmd| matches!(
-                                cmd,
-                                DrawCmd::Text { text, rect: actual, .. }
-                                    if text == expected && *actual == rect
-                            )).expect("distinct actual target-card run");
+                            let cmd = scene
+                                .cmds
+                                .iter()
+                                .find(|cmd| {
+                                    matches!(
+                                        cmd,
+                                        DrawCmd::Text { text, rect: actual, .. }
+                                            if text == expected && *actual == rect
+                                    )
+                                })
+                                .expect("distinct actual target-card run");
                             let mut one = scene.clone();
                             one.cmds = vec![cmd.clone()];
                             let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
@@ -8557,7 +8571,11 @@ mod tests {
                                     true,
                                 );
                             } else {
-                                let value = if selected == "G" { "30.00 GB" } else { "7.00 GB" };
+                                let value = if selected == "G" {
+                                    "30.00 GB"
+                                } else {
+                                    "7.00 GB"
+                                };
                                 check_exact(
                                     Rect::new(x + 16.0, y + 23.0, 102.0, 19.0),
                                     value,
@@ -8571,7 +8589,8 @@ mod tests {
                             }
                             // The old full-width heading rectangle overlaps the left
                             // band, so check actual measured heading ink as well as fit.
-                            let format = d2d.text_format(heading_key).expect("target heading format");
+                            let format =
+                                d2d.text_format(heading_key).expect("target heading format");
                             unsafe {
                                 let text = to_utf16(caption);
                                 let layout = d2d
