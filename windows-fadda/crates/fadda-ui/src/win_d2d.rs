@@ -7536,6 +7536,67 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_preview_identity_fits_and_remains_read_only_in_directwrite() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        report.files = (0..UNDELETE_VISIBLE_CAP)
+            .map(|i| {
+                let mut entry = seed.clone();
+                entry.id = format!("review-{i}");
+                entry.size_bytes = u64::MAX;
+                entry
+            })
+            .collect();
+        let id = format!("review-{}", UNDELETE_VISIBLE_CAP - 1);
+        state.undelete_preview_id = Some(id.clone());
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                for selected in [false, true] {
+                    state.selected_undelete_ids.clear();
+                    if selected {
+                        state.selected_undelete_ids.insert(id.clone());
+                    }
+                    let snapshot = state.selected_undelete_ids.clone();
+                    state.set_current_scroll(0.0);
+                    let initial = build_scene(&state, w, h, None, None);
+                    state.set_current_scroll(initial.reveal_recovery_preview_card().unwrap());
+                    let scene = build_scene(&state, w, h, None, None);
+                    let selection = if selected {
+                        "ضمن الاختيار الحالي"
+                    } else {
+                        "مش ضمن الاختيار الحالي"
+                    };
+                    assert_ordered_text_fits(
+                        &scene,
+                        "Recovery preview identity labels",
+                        &[
+                            ("الموضع ضمن المعروض", true),
+                            ("الحجم المسجّل (بايت)", true),
+                            (selection, true),
+                        ],
+                        false,
+                    );
+                    assert_ordered_text_fits(
+                        &scene,
+                        "Recovery preview identity exact values",
+                        &[("250/250", false), ("18446744073709551615", false)],
+                        false,
+                    );
+                    assert_eq!(state.selected_undelete_ids, snapshot);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_data_rescue_source_title_fits_one_untrimmed_rtl_line() {
         use crate::state::TransferSubTab;
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
