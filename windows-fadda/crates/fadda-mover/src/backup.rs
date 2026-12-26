@@ -705,6 +705,7 @@ enum ArchiveSourceWalkPhase {
     Metadata,
     OpenDirectory,
     DirectoryEntry,
+    MemberText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -786,15 +787,66 @@ fn archive_source_stop_message(
         ArchiveSourceWalkPhase::Metadata => "تعذّرت قراءة بيانات ملف أو مجلد",
         ArchiveSourceWalkPhase::OpenDirectory => "تعذّر فتح مجلد للحصر",
         ArchiveSourceWalkPhase::DirectoryEntry => "تعذّرت قراءة عنصر أثناء الحصر",
+        ArchiveSourceWalkPhase::MemberText => "تعذّر تمثيل مسار ملف في النسخة من غير تغيير اسمه",
     };
-    let reason = match failure.kind {
-        io::ErrorKind::NotFound => "المسار مش موجود وقت الحصر",
-        io::ErrorKind::PermissionDenied => "الصلاحيات ما سمحتش بالقراءة",
+    let reason = match (failure.phase, failure.kind) {
+        (ArchiveSourceWalkPhase::MemberText, _) => "صيغة الاسم أو المسار مش مدعومة",
+        (_, io::ErrorKind::NotFound) => "المسار مش موجود وقت الحصر",
+        (_, io::ErrorKind::PermissionDenied) => "الصلاحيات ما سمحتش بالقراءة",
         _ => "القراءة ما اكتملتش",
     };
     format!(
         "حصر ملفات {source} (المصدر رقم {source_number}) ما اكتملش.\n{step}: {reason}.\nإنشاء النسخة ما بدأش."
     )
+}
+
+// Match the existing v1 header and member readers' UTF-8 byte limits.
+// This is a serialization check, not validation of Windows path identity.
+const ARCHIVE_V1_SERIALIZED_TEXT_LIMIT: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveSerializationLengthFailure {
+    Label { bytes: usize },
+    Member { ordinal: usize, bytes: usize },
+}
+
+impl ArchiveSerializationLengthFailure {
+    fn into_message_ar(self) -> String {
+        match self {
+            Self::Label { bytes } => format!(
+                "اسم النسخة أطول من الحد.\n{bytes} بايت؛ الحد {ARCHIVE_V1_SERIALIZED_TEXT_LIMIT} بايت.\nإنشاء النسخة ما بدأش."
+            ),
+            Self::Member { ordinal, bytes: 0 } => format!(
+                "مسار الملف رقم {ordinal} فارغ.\nإنشاء النسخة ما بدأش."
+            ),
+            Self::Member { ordinal, bytes } => format!(
+                "مسار الملف رقم {ordinal} أطول من الحد.\n{bytes} بايت؛ الحد {ARCHIVE_V1_SERIALIZED_TEXT_LIMIT} بايت.\nإنشاء النسخة ما بدأش."
+            ),
+        }
+    }
+}
+
+/// Reject a plan the current v1 reader cannot consume by length. Inspect only
+/// the already-collected strings; no source payload, path probe, truncation,
+/// renaming, or claim of complete path/format compatibility.
+fn validate_archive_serialization_lengths<'a>(
+    label: &str,
+    rel_paths: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ArchiveSerializationLengthFailure> {
+    let bytes = label.len();
+    if bytes > ARCHIVE_V1_SERIALIZED_TEXT_LIMIT {
+        return Err(ArchiveSerializationLengthFailure::Label { bytes });
+    }
+    for (index, rel_path) in rel_paths.into_iter().enumerate() {
+        let bytes = rel_path.len();
+        if !(1..=ARCHIVE_V1_SERIALIZED_TEXT_LIMIT).contains(&bytes) {
+            return Err(ArchiveSerializationLengthFailure::Member {
+                ordinal: index + 1,
+                bytes,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Creates an unencrypted `.faddabak` archive with per-file checksums into a non-`C:` archive path.
@@ -825,6 +877,14 @@ pub fn create_backup_archive(
         } => archive_source_stop_message(&sources[source_index].0, source_index + 1, error),
         ArchiveSourcePreflightFailure::NoEligibleFiles => ARCHIVE_NO_ELIGIBLE_FILES_AR.to_owned(),
     })?;
+
+    // The source observation succeeded. Refuse any reader-incompatible byte
+    // length before a destination/stage mutation or source payload read.
+    validate_archive_serialization_lengths(
+        label,
+        files.iter().map(|(rel_path, _, _)| rel_path.as_str()),
+    )
+    .map_err(ArchiveSerializationLengthFailure::into_message_ar)?;
 
     if let Some(parent) = dest_archive_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("تعذّر إنشاء مجلد النسخ: {e}"))?;
@@ -1130,6 +1190,32 @@ fn sanitize_relative_path(rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Serialize only an already-observed member path, without replacing an
+/// unrepresentable name or inventing a basename. This is not path identity
+/// or authorization, and it does not inspect the filesystem.
+fn archive_member_serialized_text(
+    base: &Path,
+    cur: &Path,
+    root_tag: &str,
+) -> Result<String, ArchiveSourceWalkFailure> {
+    let rejected = ArchiveSourceWalkFailure {
+        phase: ArchiveSourceWalkPhase::MemberText,
+        kind: io::ErrorKind::InvalidData,
+    };
+    let relative = cur.strip_prefix(base).map_err(|_| rejected)?;
+    if relative.as_os_str().is_empty() {
+        // The explicitly supplied source can itself be an ordinary file.
+        let name = cur
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .ok_or(rejected)?;
+        return Ok(format!("{root_tag}/{name}"));
+    }
+    let rel = relative.to_str().ok_or(rejected)?;
+    Ok(format!("{root_tag}/{}", rel.replace('\\', "/")))
+}
+
 fn collect_files_recursive(
     base: &Path,
     cur: &Path,
@@ -1142,19 +1228,7 @@ fn collect_files_recursive(
         return Ok(());
     }
     if meta.is_file() {
-        let rel = cur
-            .strip_prefix(base)
-            .ok()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
-        let entry_rel = if rel.is_empty() {
-            format!(
-                "{root_tag}/{}",
-                cur.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-            )
-        } else {
-            format!("{root_tag}/{rel}")
-        };
+        let entry_rel = archive_member_serialized_text(base, cur, root_tag)?;
         out.push((entry_rel, cur.to_path_buf(), meta.len()));
         return Ok(());
     }
@@ -1502,6 +1576,115 @@ mod tests {
     }
 
     #[test]
+    fn archive_serialization_preflight_checks_utf8_byte_boundaries_in_existing_plan() {
+        fn arabic_bytes(n: usize) -> String {
+            format!("{}{}", "ع".repeat(n / 2), "a".repeat(n % 2))
+        }
+        fn emoji_bytes(n: usize) -> String {
+            format!(
+                "{}{}{}",
+                "🙂".repeat(n / 4),
+                "ع".repeat((n % 4) / 2),
+                "a".repeat(n % 2)
+            )
+        }
+        let make_values: [fn(usize) -> String; 2] = [arabic_bytes, emoji_bytes];
+        for make in make_values {
+            for bytes in [4095usize, 4096, 4097] {
+                let label = make(bytes);
+                // A relative member includes its existing source-tag prefix.
+                let rel = format!("tag/{}", make(bytes - 4));
+                assert_eq!(label.len(), bytes);
+                assert_eq!(rel.len(), bytes);
+                assert!(label.chars().count() < bytes);
+                assert!(rel.chars().count() < bytes);
+                if bytes <= 4096 {
+                    assert_eq!(
+                        validate_archive_serialization_lengths(&label, [rel.as_str()]),
+                        Ok(())
+                    );
+                } else {
+                    assert_eq!(
+                        validate_archive_serialization_lengths(&label, ["a"]),
+                        Err(ArchiveSerializationLengthFailure::Label { bytes })
+                    );
+                    assert_eq!(
+                        validate_archive_serialization_lengths("", [rel.as_str()]),
+                        Err(ArchiveSerializationLengthFailure::Member { ordinal: 1, bytes })
+                    );
+                }
+            }
+        }
+        // Empty header labels are supported; empty member paths are not.
+        assert_eq!(validate_archive_serialization_lengths("", ["a"]), Ok(()));
+        assert_eq!(
+            validate_archive_serialization_lengths("", ["", "tag/ok"]),
+            Err(ArchiveSerializationLengthFailure::Member {
+                ordinal: 1,
+                bytes: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn archive_serialization_preflight_refuses_later_member_and_preserves_explicit_no_start_note() {
+        use std::cell::Cell;
+        // Inert strings only. A valid first member cannot turn a partially
+        // validated plan into an allowed plan when a later member is oversized.
+        let oversized = format!("tag/{}a", "🙂".repeat(1023));
+        assert_eq!(oversized.len(), 4097);
+        let visited = Cell::new(0);
+        let result = validate_archive_serialization_lengths(
+            "اسم صالح",
+            ["tag/first", oversized.as_str(), "tag/third"]
+                .into_iter()
+                .inspect(|_| visited.set(visited.get() + 1)),
+        );
+        assert_eq!(visited.get(), 2);
+        let failure = result.unwrap_err();
+        assert_eq!(
+            failure,
+            ArchiveSerializationLengthFailure::Member {
+                ordinal: 2,
+                bytes: 4097,
+            }
+        );
+        let message = failure.into_message_ar();
+        assert_eq!(
+            message,
+            "مسار الملف رقم 2 أطول من الحد.\n4097 بايت؛ الحد 4096 بايت.\nإنشاء النسخة ما بدأش."
+        );
+        assert!(!message.contains(&oversized));
+
+        let visited = Cell::new(0);
+        let label = "ع".repeat(2049);
+        let failure = validate_archive_serialization_lengths(
+            &label,
+            ["tag/first"]
+                .into_iter()
+                .inspect(|_| visited.set(visited.get() + 1)),
+        )
+        .unwrap_err();
+        assert_eq!(visited.get(), 0);
+        assert_eq!(
+            failure,
+            ArchiveSerializationLengthFailure::Label { bytes: 4098 }
+        );
+        assert_eq!(
+            failure.into_message_ar(),
+            "اسم النسخة أطول من الحد.\n4098 بايت؛ الحد 4096 بايت.\nإنشاء النسخة ما بدأش."
+        );
+        assert_eq!(
+            ArchiveSerializationLengthFailure::Member {
+                ordinal: 1,
+                bytes: 0
+            }
+            .into_message_ar(),
+            "مسار الملف رقم 1 فارغ.\nإنشاء النسخة ما بدأش."
+        );
+    }
+
+    #[test]
     fn archive_publication_stop_evidence_keeps_attempt_and_residue_distinct() {
         let occupied = io::Error::from(io::ErrorKind::AlreadyExists);
         let unknown = io::Error::from(io::ErrorKind::PermissionDenied);
@@ -1741,6 +1924,90 @@ mod tests {
             Ok(())
         );
         assert_eq!(visited, vec![2, 4]);
+    }
+
+    #[test]
+    fn archive_member_serialization_preserves_valid_names_and_refuses_fabricated_fallback() {
+        let base = Path::new("synthetic-root");
+        for leaf in ["plain.txt", "عربي.txt", "ملف😀.txt", "literal�.txt"] {
+            let nested = base.join("فرعي").join(leaf);
+            assert_eq!(
+                archive_member_serialized_text(base, &nested, "documents"),
+                Ok(format!("documents/فرعي/{leaf}"))
+            );
+            assert_eq!(
+                archive_member_serialized_text(&nested, &nested, "documents"),
+                Ok(format!("documents/{leaf}"))
+            );
+        }
+        let rejected = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::MemberText,
+            kind: io::ErrorKind::InvalidData,
+        };
+        let unrelated = Path::new("synthetic-other/valid.txt");
+        assert_eq!(
+            archive_member_serialized_text(base, unrelated, "documents"),
+            Err(rejected)
+        );
+        let no_name = Path::new("");
+        assert_eq!(
+            archive_member_serialized_text(no_name, no_name, "documents"),
+            Err(rejected)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn archive_member_serialization_rejects_invalid_utf16_and_consumes_partial_plan() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let base = Path::new("synthetic-root");
+        let rejected = ArchiveSourceWalkFailure {
+            phase: ArchiveSourceWalkPhase::MemberText,
+            kind: io::ErrorKind::InvalidData,
+        };
+        for lone in [0xd800u16, 0xdc00u16] {
+            let invalid = OsString::from_wide(&[u16::from(b'a'), lone, u16::from(b'b')]);
+            let bad_leaf = base.join(&invalid);
+            let bad_parent = bad_leaf.join("valid.txt");
+            for (observed_base, observed_member) in [
+                (base, bad_leaf.as_path()),
+                (base, bad_parent.as_path()),
+                (bad_leaf.as_path(), bad_leaf.as_path()),
+            ] {
+                assert_eq!(
+                    archive_member_serialized_text(observed_base, observed_member, "documents"),
+                    Err(rejected)
+                );
+            }
+
+            let good = base.join("literal�.txt");
+            let not_visited = base.join("later.txt");
+            let selected = [good, bad_parent, not_visited];
+            let mut visited = 0;
+            let mut reached_next_step = false;
+            let result = collect_archive_source_plan(&selected, |member, files| {
+                visited += 1;
+                files.push(archive_member_serialized_text(base, member, "documents")?);
+                Ok(())
+            })
+            .inspect(|_| reached_next_step = true);
+            assert_eq!(
+                result,
+                Err(ArchiveSourcePreflightFailure::Observation {
+                    source_index: 1,
+                    error: rejected,
+                })
+            );
+            assert_eq!(visited, 2);
+            assert!(!reached_next_step);
+            let receipt = archive_source_stop_message("documents", 2, rejected);
+            assert_eq!(
+                receipt,
+                "حصر ملفات المستندات (المصدر رقم 2) ما اكتملش.\nتعذّر تمثيل مسار ملف في النسخة من غير تغيير اسمه: صيغة الاسم أو المسار مش مدعومة.\nإنشاء النسخة ما بدأش."
+            );
+        }
     }
 
     #[test]

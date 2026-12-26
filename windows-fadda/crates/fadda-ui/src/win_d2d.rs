@@ -2260,17 +2260,27 @@ impl WindowHost {
         }
         if keyboard_origin {
             let scene = self.cleaner_keyboard_scene();
-            let preferred = match action.command {
-                RecoveryTextCommand::Open => RecoveryTextCommand::Back,
-                RecoveryTextCommand::Back => RecoveryTextCommand::Open,
-                other => other,
+            use RecoveryTextCommand::*;
+            // At a page boundary, stay within the reading controls. Back is
+            // only a fallback when no current paging control is available.
+            let candidates: &[RecoveryTextCommand] = match action.command {
+                Open => &[Back],
+                Back => &[Open],
+                Next => &[Next, Previous, First, Last, Back],
+                Last => &[Last, Previous, First, Next, Back],
+                Previous => &[Previous, Next, Last, First, Back],
+                First => &[First, Next, Last, Previous, Back],
             };
-            let target = self
-                .state
-                .recovery_text_action(preferred)
-                .or_else(|| self.state.recovery_text_action(RecoveryTextCommand::Back))
-                .map(UiAction::RecoveryRecordedText);
-            if let Some(target) = target.filter(|target| scene.keyboard_target(target).is_some()) {
+            let target = candidates
+                .iter()
+                .copied()
+                .filter_map(|command| {
+                    self.state
+                        .recovery_text_action(command)
+                        .map(UiAction::RecoveryRecordedText)
+                })
+                .find(|target| scene.keyboard_target(target).is_some());
+            if let Some(target) = target {
                 self.focus_cleaner_target(&scene, &target);
             } else {
                 self.keyboard_focus = None;
@@ -2552,6 +2562,29 @@ impl WindowHost {
         });
         if let Some(key) = scene.smart_evidence_edge(backward).filter(|_| at_wrap) {
             self.focus_smart_evidence(&scene, key);
+            return;
+        }
+        // A pointer-opened preview already revealed its local recorded-text
+        // card. First forward Tab can enter its current visible Open control
+        // instead of scrolling back to the first scan control. This is focus
+        // only; an offscreen, stale or already-open reader keeps the old cycle.
+        let preview_handoff = if !backward && self.keyboard_focus.is_none() {
+            self.state
+                .recovery_text_action(RecoveryTextCommand::Open)
+                .map(UiAction::RecoveryRecordedText)
+                .filter(|action| {
+                    let visible = scene.keyboard_target(action).is_some_and(|target| {
+                        target.rect.intersect(scene.content_viewport) == Some(target.rect)
+                    });
+                    let same_scroll =
+                        scene.reveal_keyboard_target(action) == Some(self.state.current_scroll());
+                    visible && same_scroll
+                })
+        } else {
+            None
+        };
+        if let Some(action) = preview_handoff {
+            self.focus_cleaner_target(&scene, &action);
             return;
         }
         if let Some(target) = scene.next_keyboard_target(self.keyboard_focus.as_ref(), backward) {
@@ -8071,6 +8104,81 @@ mod tests {
     }
 
     #[test]
+    fn native_cleaner_initial_configured_retention_label_fits() {
+        const EDGE_EPS: f32 = 0.001;
+
+        for (width, height) in [(640.0, 460.0), (1060.0, 620.0)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = AppState::new("synthetic".into(), false, false, false);
+                state.tab = ActiveTab::Cleaner;
+                state.theme = theme;
+                state.cleaner_drive = "G".into();
+                state.drives = vec![crate::state::archive_test_drive("G")];
+                state.drives_loaded = true;
+                state.drives_busy = false;
+                for days in [7u32, 14, 30, 60] {
+                    state.quarantine_days = days;
+                    state.set_current_scroll(0.0);
+                    let expected = format!("مدة الاحتفاظ المحددة للحجر: {days} يوم");
+                    let initial = build_scene(&state, width, height, None, None);
+                    let rect = initial
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == &expected => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("actual configured Cleaner retention");
+                    state.set_current_scroll(
+                        (rect.bottom() + 8.0 - initial.content_viewport.bottom())
+                            .clamp(0.0, initial.max_scroll),
+                    );
+                    let scene = build_scene(&state, width, height, None, None);
+                    assert!(!scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. }
+                            if text.contains("إمكانية الاسترجاع لمدة")
+                    )));
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::Text { text, rtl: true, wrap: false, .. }
+                                    if text == &expected
+                            )
+                        })
+                        .expect("visible configured retention");
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched Cleaner retention text");
+                    };
+                    let vp = scene.content_viewport;
+                    assert!(
+                        rect.x >= vp.x - EDGE_EPS
+                            && rect.y >= vp.y - EDGE_EPS
+                            && rect.right() <= vp.right() + EDGE_EPS
+                            && rect.bottom() <= vp.bottom() + EDGE_EPS
+                    );
+                    assert_eq!(rect.h, 22.0);
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "initial configured retention",
+                        &[(expected.as_str(), true)],
+                        false,
+                    );
+                    assert!(scene.keyboard_target(&UiAction::RunAnalyze).is_some());
+                    assert_eq!(state.quarantine_days, days);
+                    assert!(state.summary.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_cleaner_unmeasured_usage_caption_fits_without_trimming() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
@@ -9509,6 +9617,143 @@ mod tests {
     }
 
     #[test]
+    fn recovery_visible_pointer_preview_hands_first_forward_tab_to_local_open() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
+        use std::sync::mpsc::{self, TryRecvError};
+        use RecoveryTextCommand::*;
+
+        let _com = init_com();
+        for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+            let (cmd_tx, cmd_rx) = mpsc::channel();
+            let (_evt_tx, evt_rx) = mpsc::channel();
+            let mut state = AppState::demo_preview("synthetic".into(), false);
+            state.tab = ActiveTab::Undelete;
+            state.undelete_subtab = UndeleteSubTab::Recovery;
+            state.undelete_filter = UndeleteCategoryFilter::All;
+            let report = state.undelete_report.as_mut().unwrap();
+            let seed = report.files[0].clone();
+            report.files = (0..40)
+                .map(|i| {
+                    let mut row = seed.clone();
+                    row.id = format!("handoff-{i}");
+                    row.name = "same-name.txt".into();
+                    row.original_path = Some(format!("relative\\{}TAIL-{i}", "x".repeat(260)));
+                    row
+                })
+                .collect();
+            state.selected_undelete_ids.clear();
+            state.selected_undelete_ids.insert("handoff-1".into());
+            let selected = state.selected_undelete_ids.clone();
+            let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+            host.width_dip = w;
+            host.height_dip = h;
+            let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+            let id = "handoff-35";
+            let initial = host.cleaner_keyboard_scene();
+            host.state
+                .set_current_scroll(initial.restore_recovery_preview_row(id, 120.0).unwrap());
+            let preview = UiAction::ToggleUndeletePreview(id.into());
+            assert!(initial.keyboard_target(&preview).is_none());
+            let (x, y) = stale_pointer_fixture_hit(&mut host, &preview);
+            let clicked = host
+                .matching_pointer_release(Some(preview), x, y)
+                .expect("same current pointer opener");
+            host.handle_action(clicked);
+            assert!(host.keyboard_focus.is_none());
+            let anchor = host.state.undelete_preview_return.clone();
+            let preview_scroll = host.state.current_scroll();
+            let open =
+                UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
+            let scene = host.cleaner_keyboard_scene();
+            let target = scene.keyboard_target(&open).unwrap().rect;
+            assert_eq!(target.intersect(scene.content_viewport), Some(target));
+            assert_eq!(scene.reveal_keyboard_target(&open), Some(preview_scroll));
+
+            // Backward Tab retains the old ordinary endpoint even with the
+            // current, visible Open target. Reset to the pointer-opened state.
+            let backward = scene
+                .next_keyboard_target(None, true)
+                .unwrap()
+                .action
+                .clone();
+            host.move_cleaner_keyboard_focus(true);
+            assert_eq!(host.keyboard_focus.as_ref(), Some(&backward));
+            host.keyboard_focus = None;
+            host.state.set_current_scroll(preview_scroll);
+
+            host.move_cleaner_keyboard_focus(false);
+            assert_eq!(host.keyboard_focus.as_ref(), Some(&open));
+            assert_eq!(host.state.current_scroll(), preview_scroll);
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            assert_eq!(host.state.undelete_preview_id.as_deref(), Some(id));
+            assert_eq!(host.state.selected_undelete_ids, selected);
+            assert!(host.state.recovery_text_action(Open).is_some());
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+
+            // Focus is not an activation, nor is a held Enter. A distinct
+            // non-repeated Enter follows the existing local reader authority.
+            host.activate_cleaner_keyboard_focus(true);
+            assert!(host.state.recovery_text_action(Open).is_some());
+            host.activate_cleaner_keyboard_focus(false);
+            assert!(
+                matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back)
+            );
+            assert!(host.state.recovery_text_action(Back).is_some());
+            host.activate_cleaner_keyboard_focus(false);
+            let fresh_open =
+                UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
+            assert_eq!(host.keyboard_focus.as_ref(), Some(&fresh_open));
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            assert_eq!(host.state.selected_undelete_ids, selected);
+
+            // A deliberate distant scroll must not pull the viewport back to
+            // a hidden preview. With no ordinary focus, the old cycle wins.
+            let far = host.cleaner_keyboard_scene().max_scroll;
+            host.state.set_current_scroll(far);
+            host.keyboard_focus = None;
+            let away = host.cleaner_keyboard_scene();
+            let hidden = away.keyboard_target(&fresh_open).unwrap().rect;
+            assert_ne!(hidden.intersect(away.content_viewport), Some(hidden));
+            let ordinary = away
+                .next_keyboard_target(None, false)
+                .unwrap()
+                .action
+                .clone();
+            assert_ne!(ordinary, fresh_open);
+            host.move_cleaner_keyboard_focus(false);
+            assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            assert_eq!(host.state.selected_undelete_ids, selected);
+
+            // A replaced recorded value cannot inherit the old Open target.
+            host.state.set_current_scroll(preview_scroll);
+            host.keyboard_focus = None;
+            host.state
+                .undelete_report
+                .as_mut()
+                .unwrap()
+                .files
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .original_path = Some("changed-preview-value".into());
+            assert!(host.state.recovery_text_action(Open).is_none());
+            let stale = host.cleaner_keyboard_scene();
+            assert!(stale.keyboard_target(&fresh_open).is_none());
+            let ordinary = stale
+                .next_keyboard_target(None, false)
+                .unwrap()
+                .action
+                .clone();
+            host.move_cleaner_keyboard_focus(false);
+            assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary));
+            assert_eq!(host.state.selected_undelete_ids, selected);
+            assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
     fn recovery_recorded_reader_local_keyboard_exit_preserves_original_preview_return() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
         use std::sync::mpsc::{self, TryRecvError};
@@ -9573,6 +9818,47 @@ mod tests {
             let focus = host.keyboard_focus.clone();
             host.handle_action(next); // same page action can no longer activate
             assert_eq!(host.keyboard_focus, focus);
+            assert_eq!(host.state.undelete_preview_return, anchor);
+            assert_eq!(host.state.selected_undelete_ids, selected);
+
+            // Page boundaries retain a fresh, reachable page control instead
+            // of focusing the exit. These transitions never change selection.
+            let activate_page = |host: &mut WindowHost,
+                                 command: RecoveryTextCommand,
+                                 expected: RecoveryTextCommand| {
+                let action = UiAction::RecoveryRecordedText(
+                    host.state.recovery_text_action(command).unwrap(),
+                );
+                let scene = host.cleaner_keyboard_scene();
+                host.focus_cleaner_target(&scene, &action);
+                host.activate_cleaner_keyboard_focus(false);
+                let Some(UiAction::RecoveryRecordedText(focus)) = host.keyboard_focus.as_ref()
+                else {
+                    panic!("expected current local page focus");
+                };
+                assert_eq!(focus.command, expected);
+                assert!(host.state.can_recovery_text_action(focus));
+                assert!(host
+                    .cleaner_keyboard_scene()
+                    .keyboard_target(&UiAction::RecoveryRecordedText(focus.clone()))
+                    .is_some());
+                action
+            };
+            let stale_last = activate_page(&mut host, Last, Previous);
+            assert!(host.state.recovery_text_action(Next).is_none());
+            let focus = host.keyboard_focus.clone();
+            host.handle_action(stale_last);
+            assert_eq!(host.keyboard_focus, focus);
+
+            activate_page(&mut host, Previous, Previous);
+            activate_page(&mut host, Next, Previous);
+            assert!(host.state.recovery_text_action(Next).is_none());
+
+            activate_page(&mut host, First, Next);
+            assert!(host.state.recovery_text_action(Previous).is_none());
+            activate_page(&mut host, Next, Next);
+            activate_page(&mut host, Previous, Next);
+            assert!(host.state.recovery_text_action(Previous).is_none());
             assert_eq!(host.state.undelete_preview_return, anchor);
             assert_eq!(host.state.selected_undelete_ids, selected);
             unsafe {
