@@ -5160,8 +5160,9 @@ mod tests {
                 .cmds
                 .iter()
                 .find_map(|cmd| match cmd {
-                    DrawCmd::Text { text, rect, size, .. }
-                        if text == raw_name && *size == 13.5 => Some(*rect),
+                    DrawCmd::Text {
+                        text, rect, size, ..
+                    } if text == raw_name && *size == 13.5 => Some(*rect),
                     _ => None,
                 })
                 .expect("actual raw indexed row text");
@@ -5180,10 +5181,7 @@ mod tests {
             host.handle_action(fresh);
             assert_eq!(host.state.pending_move_idx, Some(idx));
             assert!(host.last_scene.is_none() && host.pressed.is_none());
-            assert_eq!(
-                host.matching_pointer_release(Some(action), x, y),
-                None
-            );
+            assert_eq!(host.matching_pointer_release(Some(action), x, y), None);
             (x, y)
         }
 
@@ -5206,8 +5204,9 @@ mod tests {
                 .cmds
                 .iter()
                 .find_map(|cmd| match cmd {
-                    DrawCmd::Text { text, rect, .. }
-                        if text == "٣. اتأكد من البرنامج والوجهة" => Some(*rect),
+                    DrawCmd::Text { text, rect, .. } if text == "٣. اتأكد من البرنامج والوجهة" => {
+                        Some(*rect)
+                    }
                     _ => None,
                 })
                 .unwrap();
@@ -5218,7 +5217,10 @@ mod tests {
                     DrawCmd::FillRoundedRect { rect, .. }
                         if rect.x == heading.x - 14.0
                             && rect.y == heading.y - 8.0
-                            && rect.w == heading.w + 28.0 => Some(*rect),
+                            && rect.w == heading.w + 28.0 =>
+                    {
+                        Some(*rect)
+                    }
                     _ => None,
                 })
                 .expect("actual inline confirmation card");
@@ -5303,7 +5305,10 @@ mod tests {
                 let closed = host.cleaner_keyboard_scene();
                 assert_eq!(closed.max_scroll, closed_max);
                 assert_eq!(closed.reveal_appmove_confirmation(late), None);
-                assert!(closed.hits.iter().any(|hit| hit.action == UiAction::RequestMoveApp(late)));
+                assert!(closed
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == UiAction::RequestMoveApp(late)));
                 assert_eq!(
                     host.matching_pointer_release(Some(UiAction::CancelMoveApp), cx, cy),
                     None
@@ -5321,7 +5326,11 @@ mod tests {
                 let confirm = UiAction::ConfirmMoveApp(10);
                 let (x, y) = stale_pointer_fixture_hit(&mut host, &confirm);
                 host.pressed = Some(confirm.clone());
-                let resized = if width == 640.0 { (820, 560) } else { (640, 460) };
+                let resized = if width == 640.0 {
+                    (820, 560)
+                } else {
+                    (640, 460)
+                };
                 host.on_resize(resized.0, resized.1);
                 assert!(host.last_scene.is_none() && host.pressed.is_none());
                 assert_eq!(host.state.pending_move_idx, Some(10));
@@ -5362,7 +5371,10 @@ mod tests {
                 assert_eq!(host.state.current_scroll(), offset);
                 let invalid = host.cleaner_keyboard_scene();
                 assert_eq!(invalid.reveal_appmove_confirmation(usize::MAX), None);
-                assert!(!invalid.hits.iter().any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+                assert!(!invalid
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
                 host.handle_action(UiAction::CancelMoveApp);
                 assert!(host.state.pending_move_idx.is_none());
                 assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
