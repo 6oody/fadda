@@ -1131,7 +1131,7 @@ impl WindowHost {
     }
 
     fn publish_pointer_scene(&mut self, drawn: Option<Scene>) {
-        if let Some(scene) = drawn {
+        if let Some(mut scene) = drawn {
             if self.dragging_scrollbar {
                 if let Some(sb) = &scene.scrollbar {
                     self.scroll_continuation = Some(PointerScrollContinuation::Drag {
@@ -1145,6 +1145,7 @@ impl WindowHost {
                 self.retire_pointer_scene();
             }
             self.scroll_continuation = None;
+            drop(std::mem::take(&mut scene.cmds));
             self.last_scene = Some(scene);
         } else {
             self.retire_evidence_focus();
@@ -2772,12 +2773,12 @@ impl WindowHost {
     }
 
     fn step_appmove_evidence_focus(&mut self, backward: bool) -> bool {
-        let Some(current) = self.appmove_evidence_focus.clone() else {
+        let Some(current) = self.appmove_evidence_focus.as_ref() else {
             return false;
         };
         let scene = self.cleaner_keyboard_scene();
-        if let Some(next) = scene.step_appmove_evidence(&current, backward) {
-            if next != &current {
+        if let Some(next) = scene.step_appmove_evidence(current, backward) {
+            if next != current {
                 self.focus_appmove_evidence(&scene, next);
             }
         } else {
@@ -16055,5 +16056,242 @@ mod tests {
         }
         assert_eq!(cases, 40);
         println!("LARGE_REVIEW_NATIVE_GATE cases=40 exact_other_draws=true hits_unchanged=true no_authority_change=true");
+    }
+
+    fn assert_published_nonpaint_exact(host: &WindowHost, before: &Scene) {
+        assert!(
+            !before.cmds.is_empty(),
+            "synthetic submitted scene carried paint"
+        );
+        let cached = host.last_scene.as_ref().expect("successful publication");
+        assert!(cached.cmds.is_empty());
+        assert_eq!(cached.cmds.capacity(), 0);
+        let mut expected = before.clone();
+        expected.cmds = Vec::new();
+        // Derived Debug covers every private Scene field as well as public
+        // geometry. In particular, all evidence keys and keyboard targets
+        // survive this one paint-payload retirement exactly.
+        assert_eq!(format!("{cached:?}"), format!("{expected:?}"));
+        assert_eq!(cached.hits.len(), before.hits.len());
+        for (a, b) in cached.hits.iter().zip(&before.hits) {
+            assert_eq!(a.rect, b.rect);
+            assert_eq!(a.action, b.action);
+            let target = |scene: &Scene| {
+                scene
+                    .keyboard_target(&a.action)
+                    .map(|h| (h.rect, h.action.clone()))
+            };
+            assert_eq!(target(cached), target(before));
+            let x = a.rect.x + a.rect.w * 0.5;
+            let y = a.rect.y + a.rect.h * 0.5;
+            assert_eq!(cached.hit_test(x, y), before.hit_test(x, y));
+        }
+        for row in 0..=8 {
+            for col in 0..=12 {
+                let x = -1.0 + before.width * col as f32 / 11.0;
+                let y = -1.0 + before.height * row as f32 / 7.0;
+                assert_eq!(cached.hit_test(x, y), before.hit_test(x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn native_published_scene_discards_paint_only_after_successful_publication() {
+        use fadda_core::{
+            DriveInventoryReport, FileCandidateCoverage, SmartFileCategory, SmartFinding,
+            SmartReviewOrigin, TreeNodeSummary,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let mut fixtures = 0;
+        let mut normal_publications = 0;
+        for (subtab, count) in [(CleanerSubTab::Smart, 150), (CleanerSubTab::Tree, 120)] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for known in [true, false] {
+                    for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 780.0)] {
+                        let mut state = AppState::demo_preview("synthetic".into(), false);
+                        state.tab = ActiveTab::Cleaner;
+                        state.cleaner_subtab = subtab;
+                        state.cleaner_drive = "G".into();
+                        state.drives.retain(|drive| drive.letter == "G");
+                        state.theme = theme;
+                        let mut report = DriveInventoryReport {
+                            drive_letter: "G".into(),
+                            file_candidate_coverage: if known {
+                                FileCandidateCoverage::RecordedBounded { retained: count }
+                            } else {
+                                FileCandidateCoverage::RequiresFullAnalysis
+                            },
+                            ..Default::default()
+                        };
+                        if subtab == CleanerSubTab::Smart {
+                            report.smart_findings = (0..count)
+                                .map(|i| SmartFinding {
+                                    id: format!("synthetic-id-{}", i % 37),
+                                    path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                                    name: format!("مراجعة مصطنعة 🗂️ {i}"),
+                                    size_bytes: (count - i) as u64 * 1_048_576,
+                                    file_count: 1 + (i % 43) as u32,
+                                    age_days: 30 + (i % 350) as u32,
+                                    category: if i.is_multiple_of(3) {
+                                        SmartFileCategory::ObservationOnly
+                                    } else {
+                                        SmartFileCategory::OldInstaller
+                                    },
+                                    reason_ar: "بيانات تجريبية فقط".into(),
+                                    review_origin: SmartReviewOrigin::Unavailable,
+                                    is_dir: i.is_multiple_of(2),
+                                    selected: false,
+                                })
+                                .collect();
+                        } else {
+                            report.top_dirs = (0..count)
+                                .map(|i| TreeNodeSummary {
+                                    frn: 10 + i as u64,
+                                    parent_frn: 5,
+                                    name: format!("عنصر تجريبي Δ {i}"),
+                                    full_path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                                    size_bytes: (count - i) as u64 * 1_048_576,
+                                    pct_of_drive: None,
+                                    file_count: 1 + (i % 43) as u32,
+                                    is_dir: i.is_multiple_of(2),
+                                    mtime_secs: 0,
+                                })
+                                .collect();
+                            report.top_dirs_tracked_count = Some(count);
+                        }
+                        let scan_id = state.begin_clean_scan();
+                        state.apply_event(WorkerEvent::Analyzed {
+                            drive: "G".into(),
+                            scan_id,
+                            summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+                            items: Vec::new(),
+                            inventory: Some(report),
+                            has_quarantine: false,
+                        });
+                        assert_eq!(state.completed_clean_scan, Some(scan_id));
+                        let (cmd_tx, cmd_rx) = mpsc::channel();
+                        let (_evt_tx, evt_rx) = mpsc::channel();
+                        let mut host = synthetic_host(state, cmd_tx, evt_rx);
+                        host.width_dip = width;
+                        host.height_dip = height;
+                        // Headless synthetic host: no HWND, render target,
+                        // brush, worker invocation or actual draw/EndDraw.
+                        assert_eq!(host.hwnd, HWND::default());
+                        assert!(host.render_target.is_none() && host.brush.is_none());
+                        let initial = host.prepare_paint_scene();
+                        assert!(initial.max_scroll > 0.0);
+                        if subtab == CleanerSubTab::Smart {
+                            host.smart_evidence_focus = initial.smart_evidence_edge(false).cloned();
+                            assert!(host.smart_evidence_focus.is_some());
+                        } else {
+                            host.tree_evidence_focus = initial.tree_evidence_edge(false).cloned();
+                            assert!(host.tree_evidence_focus.is_some());
+                        }
+
+                        // Inject a normally successful publication only;
+                        // no pointer action is executed. Verify the existing
+                        // pointer latch consumes the exact preserved hits.
+                        let first = host.prepare_paint_scene();
+                        let hit = first
+                            .hits
+                            .iter()
+                            .rev()
+                            .find(|h| {
+                                let x = h.rect.x + h.rect.w * 0.5;
+                                let y = h.rect.y + h.rect.h * 0.5;
+                                first.hit_test(x, y) == Some(&h.action)
+                            })
+                            .expect("visible pointer region");
+                        let x = hit.rect.x + hit.rect.w * 0.5;
+                        let y = hit.rect.y + hit.rect.h * 0.5;
+                        let action = hit.action.clone();
+                        host.pressed = Some(action.clone());
+                        host.hovered = Some(action.clone());
+                        host.scroll_continuation = Some(PointerScrollContinuation::Wheel {
+                            max_scroll: first.max_scroll,
+                        });
+                        let smart_focus = host.smart_evidence_focus.clone();
+                        let tree_focus = host.tree_evidence_focus.clone();
+                        let keyboard_focus = host.keyboard_focus.clone();
+                        let first_before = first.clone();
+                        host.publish_pointer_scene(Some(first));
+                        assert_published_nonpaint_exact(&host, &first_before);
+                        assert_eq!(host.pressed, Some(action.clone()));
+                        assert_eq!(host.hovered, Some(action.clone()));
+                        assert_eq!(host.smart_evidence_focus, smart_focus);
+                        assert_eq!(host.tree_evidence_focus, tree_focus);
+                        assert_eq!(host.keyboard_focus, keyboard_focus);
+                        assert!(host.scroll_continuation.is_none());
+                        assert_eq!(
+                            host.matching_pointer_release(Some(action.clone()), x, y),
+                            Some(action)
+                        );
+                        assert!(host
+                            .matching_pointer_release(host.pressed.clone(), -50.0, -50.0)
+                            .is_none());
+                        normal_publications += 1;
+
+                        host.state
+                            .set_current_scroll(first_before.max_scroll * 0.613);
+                        let second = host.prepare_paint_scene();
+                        let second_before = second.clone();
+                        host.publish_pointer_scene(Some(second));
+                        assert_published_nonpaint_exact(&host, &second_before);
+                        normal_publications += 1;
+
+                        // Existing mid-drag branch discards the complete
+                        // drawn scene and keeps only inert drag extents.
+                        let dragging = host.prepare_paint_scene();
+                        let sb = dragging.scrollbar.as_ref().expect("drag scrollbar");
+                        let expected_drag = PointerScrollContinuation::Drag {
+                            max_scroll: sb.max_scroll,
+                            travel: (sb.track.h - sb.thumb.h).max(1.0),
+                        };
+                        host.dragging_scrollbar = true;
+                        host.publish_pointer_scene(Some(dragging));
+                        assert!(host.last_scene.is_none());
+                        assert!(host.pressed.is_none() && host.hovered.is_none());
+                        assert!(host.dragging_scrollbar);
+                        assert_eq!(host.scroll_continuation, Some(expected_drag));
+
+                        // Failed publication always retires pointer/read
+                        // focus. A success with no drag bar already
+                        // follows the normal existing store path.
+                        host.publish_pointer_scene(None);
+                        assert!(host.last_scene.is_none());
+                        assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
+                        assert!(host.pressed.is_none() && host.hovered.is_none());
+                        assert!(host.smart_evidence_focus.is_none());
+                        assert!(host.tree_evidence_focus.is_none());
+                        assert!(host.rescue_evidence_focus.is_none());
+                        assert!(host.appmove_evidence_focus.is_none());
+
+                        let no_bar_state = AppState::new("synthetic".into(), false, false, false);
+                        let no_bar = build_scene(&no_bar_state, 1060.0, 2000.0, None, None);
+                        assert!(no_bar.scrollbar.is_none());
+                        let no_bar_before = no_bar.clone();
+                        host.dragging_scrollbar = true;
+                        host.publish_pointer_scene(Some(no_bar));
+                        assert!(!host.dragging_scrollbar && host.scroll_continuation.is_none());
+                        assert_published_nonpaint_exact(&host, &no_bar_before);
+                        normal_publications += 1;
+                        host.publish_pointer_scene(None);
+                        assert!(host.last_scene.is_none());
+                        assert!(host.render_target.is_none() && host.brush.is_none());
+                        assert_eq!(host.hwnd, HWND::default());
+                        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+                        fixtures += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((fixtures, normal_publications), (24, 72));
+        println!(
+            "POST_PUBLISH_PAINT_GATE fixtures={fixtures}/24 normal={normal_publications}/72 \
+             retained_cmd_len_cap_zero=true exact_nonpaint=true \
+             drag_discard_failure_retire_preserved=true worker_messages=0 no_hwnd_render"
+        );
     }
 }
