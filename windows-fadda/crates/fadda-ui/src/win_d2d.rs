@@ -11489,7 +11489,10 @@ mod tests {
                     state.set_current_scroll(0.0);
                     let ready = build_scene(&state, width, 460.0, None, None);
                     assert!(find(&ready, SCOPE).is_none() && find(&ready, LIMIT).is_none());
-                    assert!(!ready.hits.iter().any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+                    assert!(!ready
+                        .hits
+                        .iter()
+                        .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
                     // Model the existing review-only selection; never dispatch a move.
                     state.pending_move_idx = Some(1);
                     for busy in [false, true] {
@@ -11497,23 +11500,16 @@ mod tests {
                         state.set_current_scroll(0.0);
                         let unscrolled = build_scene(&state, width, 460.0, None, None);
                         let header = find(&unscrolled, HEADING).expect("selected inline review");
-                        let card = Rect::new(
-                            header.x - 14.0,
-                            header.y - 8.0,
-                            header.w + 28.0,
-                            196.0,
-                        );
-                        let scroll = (card.bottom() + 8.0 - unscrolled.content_viewport.bottom()).max(0.0);
+                        let card =
+                            Rect::new(header.x - 14.0, header.y - 8.0, header.w + 28.0, 196.0);
+                        let scroll =
+                            (card.bottom() + 8.0 - unscrolled.content_viewport.bottom()).max(0.0);
                         assert!(scroll <= unscrolled.max_scroll);
                         state.set_current_scroll(scroll);
                         let scene = build_scene(&state, width, 460.0, None, None);
                         let header = find(&scene, HEADING).unwrap();
-                        let card = Rect::new(
-                            header.x - 14.0,
-                            header.y - 8.0,
-                            header.w + 28.0,
-                            196.0,
-                        );
+                        let card =
+                            Rect::new(header.x - 14.0, header.y - 8.0, header.w + 28.0, 196.0);
                         assert!(scene.cmds.iter().any(|cmd| matches!(
                             cmd, DrawCmd::FillRoundedRect { rect, .. } if *rect == card
                         )));
@@ -11525,15 +11521,22 @@ mod tests {
                                 && rect.bottom() <= outer.bottom() + EDGE_EPS
                         };
                         assert!(within(card, scene.content_viewport));
-                        let name_rect = Rect::new(card.x + 14.0, card.y + 32.0, card.w - 28.0, 22.0);
+                        let name_rect =
+                            Rect::new(card.x + 14.0, card.y + 32.0, card.w - 28.0, 22.0);
                         assert!(scene.cmds.iter().any(|cmd| matches!(
                             cmd, DrawCmd::Text { text, rect, rtl: false, .. }
                                 if text == NAME && *rect == name_rect
                         )));
                         let scope = find(&scene, SCOPE).unwrap();
                         let limit = find(&scene, LIMIT).unwrap();
-                        assert_eq!(scope, Rect::new(card.x + 14.0, card.y + 104.0, card.w - 28.0, 18.0));
-                        assert_eq!(limit, Rect::new(card.x + 14.0, card.y + 124.0, card.w - 28.0, 18.0));
+                        assert_eq!(
+                            scope,
+                            Rect::new(card.x + 14.0, card.y + 104.0, card.w - 28.0, 18.0)
+                        );
+                        assert_eq!(
+                            limit,
+                            Rect::new(card.x + 14.0, card.y + 124.0, card.w - 28.0, 18.0)
+                        );
                         let target = format!("{selected}:");
                         let half = (card.w - 38.0) / 2.0;
                         assert!(scene.cmds.iter().any(|cmd| matches!(
@@ -11565,16 +11568,30 @@ mod tests {
                             assert!(confirm_hits.is_empty());
                         } else {
                             assert_eq!(confirm_hits.len(), 1);
-                            assert_eq!((confirm_hits[0].action.clone(), confirm_hits[0].rect), (confirm_action.clone(), confirm));
+                            assert_eq!(
+                                (confirm_hits[0].action.clone(), confirm_hits[0].rect),
+                                (confirm_action.clone(), confirm)
+                            );
                         }
                         assert!(scene.keyboard_target(&confirm_action).is_none());
                         assert!(scene.keyboard_target(&cancel_action).is_none());
 
-                        for (expected, rtl) in [(SCOPE, true), (LIMIT, true), ("ابدأ النقل", true), ("إلغاء", true)] {
-                            let cmd = scene.cmds.iter().find(|cmd| matches!(
-                                cmd, DrawCmd::Text { text, rect, .. }
-                                    if text == expected && within(*rect, card)
-                            )).expect("actual review-only scope or button");
+                        for (expected, rtl) in [
+                            (SCOPE, true),
+                            (LIMIT, true),
+                            ("ابدأ النقل", true),
+                            ("إلغاء", true),
+                        ] {
+                            let cmd = scene
+                                .cmds
+                                .iter()
+                                .find(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Text { text, rect, .. }
+                                            if text == expected && within(*rect, card)
+                                    )
+                                })
+                                .expect("actual review-only scope or button");
                             let mut one = scene.clone();
                             one.cmds = vec![cmd.clone()];
                             let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
@@ -11599,7 +11616,10 @@ mod tests {
                     state.set_current_scroll(0.0);
                     let cancelled = build_scene(&state, width, 460.0, None, None);
                     assert!(find(&cancelled, SCOPE).is_none() && find(&cancelled, LIMIT).is_none());
-                    assert!(!cancelled.hits.iter().any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_) | UiAction::CancelMoveApp)));
+                    assert!(!cancelled.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        UiAction::ConfirmMoveApp(_) | UiAction::CancelMoveApp
+                    )));
                 }
             }
         }
