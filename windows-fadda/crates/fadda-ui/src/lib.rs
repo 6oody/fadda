@@ -5,6 +5,7 @@
 
 mod archive_path_reader;
 mod archive_source_review;
+mod recovery_recorded_text;
 pub mod batch_scan;
 pub mod duplicate_review;
 pub mod fast_overview;
