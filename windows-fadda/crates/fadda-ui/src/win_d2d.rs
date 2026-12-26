@@ -12260,10 +12260,16 @@ mod tests {
                         state.set_current_scroll(0.0);
                         let initial = build_scene(&state, width, height, None, None);
                         let caption_rect = |scene: &Scene| {
-                            scene.cmds.iter().find_map(|cmd| match cmd {
-                                DrawCmd::Text { text, rect, .. } if text == CAPTION => Some(*rect),
-                                _ => None,
-                            }).expect("selected request source caption")
+                            scene
+                                .cmds
+                                .iter()
+                                .find_map(|cmd| match cmd {
+                                    DrawCmd::Text { text, rect, .. } if text == CAPTION => {
+                                        Some(*rect)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("selected request source caption")
                         };
                         let initial_caption = caption_rect(&initial);
                         state.set_current_scroll(
@@ -12275,39 +12281,50 @@ mod tests {
                         assert_eq!(state.undelete_source_drive, "H");
                         assert_eq!(scene.content_viewport.intersect(caption), Some(caption));
                         for (expected, rtl) in [(CAPTION, true), (value, value_rtl)] {
-                            let (rect, key) = scene.cmds.iter().find_map(|cmd| match cmd {
-                                DrawCmd::Text {
-                                    text,
-                                    rect,
-                                    size,
-                                    weight,
-                                    rtl: direction,
-                                    align,
-                                    valign,
-                                    wrap,
-                                    ..
-                                } if text == expected && rect.y == caption.y && *direction == rtl => {
-                                    Some((
-                                        *rect,
-                                        TextFormatKey {
-                                            size_tenths: (*size * 10.0).round() as u32,
-                                            weight: *weight,
-                                            rtl: *direction,
-                                            align: *align,
-                                            valign: *valign,
-                                            wrap: *wrap,
-                                        },
-                                    ))
-                                }
-                                _ => None,
-                            }).expect("exact source row run, not the current source picker");
+                            let (rect, key) = scene
+                                .cmds
+                                .iter()
+                                .find_map(|cmd| match cmd {
+                                    DrawCmd::Text {
+                                        text,
+                                        rect,
+                                        size,
+                                        weight,
+                                        rtl: direction,
+                                        align,
+                                        valign,
+                                        wrap,
+                                        ..
+                                    } if text == expected
+                                        && rect.y == caption.y
+                                        && *direction == rtl =>
+                                    {
+                                        Some((
+                                            *rect,
+                                            TextFormatKey {
+                                                size_tenths: (*size * 10.0).round() as u32,
+                                                weight: *weight,
+                                                rtl: *direction,
+                                                align: *align,
+                                                valign: *valign,
+                                                wrap: *wrap,
+                                            },
+                                        ))
+                                    }
+                                    _ => None,
+                                })
+                                .expect("exact source row run, not the current source picker");
                             assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
-                            assert!(scene.hits.iter().all(|hit| hit.rect.intersect(rect).is_none()));
+                            assert!(scene
+                                .hits
+                                .iter()
+                                .all(|hit| hit.rect.intersect(rect).is_none()));
                             assert!(!key.wrap);
                             if expected != CAPTION {
                                 assert!(rect.right() < caption.x);
                             }
-                            let format = d2d.text_format(key).expect("production source row format");
+                            let format =
+                                d2d.text_format(key).expect("production source row format");
                             unsafe {
                                 let text = to_utf16(expected);
                                 let layout = d2d
