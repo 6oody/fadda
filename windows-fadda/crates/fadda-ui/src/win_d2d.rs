@@ -10119,6 +10119,213 @@ mod tests {
     }
 
     #[test]
+    fn native_data_rescue_identity_rows_fit_and_keep_copy_targets() {
+        use crate::state::{archive_test_drive, format_bytes_human, TransferSubTab};
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::DataRescue;
+        state.appmove_target_drive = "H".into();
+        state.rescue_source_drive = "E".into();
+        state.drives = ["C", "D", "E", "G", "H"]
+            .into_iter()
+            .map(archive_test_drive)
+            .collect();
+        let text_rect = |scene: &Scene, label: &str| {
+            scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if text == label => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing Data Rescue row text: {label}"))
+        };
+        let current = UiAction::RescueOfflineProfile(1);
+        let stale = UiAction::RescueOfflineProfile(0);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (username, label) in [
+                ("أحمد", "أحمد / المستندات"),
+                ("أحمد عبد الرحمن", "أحمد عبد الرحمن / المستندات"),
+            ] {
+                state.offline_profiles = vec![
+                    fadda_mover::OfflineProfileEntry {
+                        id: "stale".into(),
+                        drive_letter: "D".into(),
+                        username: "ليلى".into(),
+                        folder_label_ar: "ليلى / الصور".into(),
+                        source_path: PathBuf::from(r"D:\Users\ليلى\Pictures"),
+                        size_bytes: 6,
+                        file_count: 1,
+                    },
+                    fadda_mover::OfflineProfileEntry {
+                        id: "current".into(),
+                        drive_letter: "E".into(),
+                        username: username.into(),
+                        folder_label_ar: label.into(),
+                        source_path: PathBuf::from(r"E:\Users").join(username).join("Documents"),
+                        size_bytes: 4096,
+                        file_count: 23,
+                    },
+                ];
+                let target = Path::new(fadda_mover::RESCUE_DESTINATION_ROOT)
+                    .join(username)
+                    .join("Documents");
+                let target_text = target.to_string_lossy();
+                assert_eq!(state.rescue_copy_target(&state.offline_profiles[0]), None);
+                assert_eq!(state.rescue_copy_target(&state.offline_profiles[1]), Some("G"));
+                for (width, inner, row_h) in [
+                    (640.0, 352.0, 116.0),
+                    (787.0, 499.0, 116.0),
+                    (788.0, 500.0, 62.0),
+                ] {
+                    let compact = inner < 500.0;
+                    state.set_current_scroll(0.0);
+                    let scene = build_scene(&state, width, 720.0, None, None);
+                    let summary = |entry: &fadda_mover::OfflineProfileEntry| {
+                        format!(
+                            "{} ({} ملف)",
+                            format_bytes_human(entry.size_bytes),
+                            entry.file_count
+                        )
+                    };
+                    let first = text_rect(&scene, &summary(&state.offline_profiles[0]));
+                    let card = Rect::new(28.0, first.y, inner, 2.0 * row_h + 54.0);
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, .. } if *rect == card
+                    )));
+                    let within = |rect: Rect, outer: Rect| {
+                        const EDGE_EPS: f32 = 0.001;
+                        rect.x >= outer.x - EDGE_EPS
+                            && rect.y >= outer.y - EDGE_EPS
+                            && rect.right() <= outer.right() + EDGE_EPS
+                            && rect.bottom() <= outer.bottom() + EDGE_EPS
+                    };
+                    for (i, entry) in state.offline_profiles.iter().enumerate() {
+                        let ry = card.y + i as f32 * row_h;
+                        let row = Rect::new(card.x, ry, card.w, row_h);
+                        let count = summary(entry);
+                        let raw = entry.source_path.to_string_lossy();
+                        let name_rect = text_rect(&scene, &entry.folder_label_ar);
+                        let source_rect = text_rect(&scene, raw.as_ref());
+                        let expected_name = if compact {
+                            Rect::new(card.x + 14.0, ry + 56.0, card.w - 28.0, 22.0)
+                        } else {
+                            Rect::new(card.x + 288.0, ry + 10.0, card.w - 304.0, 22.0)
+                        };
+                        let expected_source = if compact {
+                            Rect::new(card.x + 14.0, ry + 80.0, card.w - 28.0, 32.0)
+                        } else {
+                            Rect::new(card.x + 288.0, ry + 34.0, card.w - 304.0, 18.0)
+                        };
+                        assert_eq!(name_rect, expected_name);
+                        assert_eq!(source_rect, expected_source);
+                        let button = Rect::new(card.x + 14.0, ry + 15.0, 118.0, 32.0);
+                        let count_rect = text_rect(&scene, &count);
+                        assert_eq!(
+                            count_rect,
+                            Rect::new(card.x + 140.0, ry, 140.0, if compact { 54.0 } else { row_h })
+                        );
+                        let pieces = [button, count_rect, name_rect, source_rect];
+                        for (idx, &rect) in pieces.iter().enumerate() {
+                            assert!(within(rect, row));
+                            assert!(within(rect, scene.content_viewport));
+                            assert!(pieces[..idx].iter().all(|other| rect.intersect(*other).is_none()));
+                        }
+                        assert_eq!(
+                            scene.hit_test(button.x + 2.0, button.y + 2.0),
+                            (i == 1).then_some(&current)
+                        );
+                        for rect in [name_rect, source_rect, count_rect] {
+                            assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+                        }
+
+                        for (expected, rtl, expected_wrap) in [
+                            ("نسخ إلى G:", true, false),
+                            (count.as_str(), true, false),
+                            (entry.folder_label_ar.as_str(), true, false),
+                            (raw.as_ref(), false, compact),
+                        ] {
+                            let cmd = scene.cmds.iter().find(|cmd| matches!(
+                                cmd, DrawCmd::Text { text, rect, .. }
+                                    if text == expected && within(*rect, row)
+                            )).expect("exact emitted row label");
+                            let mut one = scene.clone();
+                            one.cmds = vec![cmd.clone()];
+                            let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                                unreachable!("text only");
+                            };
+                            assert!(within(*rect, scene.content_viewport));
+                            rect.x = 0.0;
+                            rect.y = 0.0;
+                            one.content_viewport = *rect;
+                            assert_ordered_text_fits(
+                                &one,
+                                "Data Rescue recorded identity",
+                                &[(expected, rtl)],
+                                expected_wrap,
+                            );
+                        }
+                    }
+                    let preview = text_rect(&scene, target_text.as_ref());
+                    let title = text_rect(&scene, "مسار الحفظ المقصود:");
+                    assert_eq!(title.y, card.y + 2.0 * row_h);
+                    assert_eq!(preview.y, title.y + 19.0);
+                    assert!(within(preview, card));
+                    assert!(within(preview, scene.content_viewport));
+                    assert_eq!(scene.hit_test(preview.x + 2.0, preview.y + 2.0), None);
+                    for (expected, rtl, wrap) in [
+                        ("مسار الحفظ المقصود:", true, false),
+                        (target_text.as_ref(), false, true),
+                    ] {
+                        let cmd = scene.cmds.iter().find(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. } if text == expected
+                        )).unwrap();
+                        let mut one = scene.clone();
+                        one.cmds = vec![cmd.clone()];
+                        let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                            unreachable!("text only");
+                        };
+                        assert!(within(*rect, scene.content_viewport));
+                        rect.x = 0.0;
+                        rect.y = 0.0;
+                        one.content_viewport = *rect;
+                        assert_ordered_text_fits(
+                            &one, "Data Rescue planned destination", &[(expected, rtl)], wrap,
+                        );
+                    }
+                    assert!(!scene.hits.iter().any(|hit| hit.action == stale));
+                    assert!(scene.keyboard_target(&current).is_none());
+                    assert!(scene.keyboard_target(&stale).is_none());
+                    let unscrolled = build_scene(&state, width, 460.0, None, None);
+                    let unscrolled_target = text_rect(&unscrolled, target_text.as_ref());
+                    let scroll = (unscrolled_target.bottom() + 8.0
+                        - unscrolled.content_viewport.bottom())
+                    .max(0.0);
+                    assert!(scroll <= unscrolled.max_scroll);
+                    state.set_current_scroll(scroll);
+                    let revealed = build_scene(&state, width, 460.0, None, None);
+                    let hit = revealed
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == current)
+                        .expect("exact current profile reachable");
+                    assert_eq!(hit.rect.y, card.y + row_h + 15.0 - scroll);
+                    assert_eq!(revealed.hit_test(hit.rect.x + 2.0, hit.rect.y + 2.0), Some(&current));
+                    let source = text_rect(&revealed, state.offline_profiles[1].source_path.to_string_lossy().as_ref());
+                    let preview = text_rect(&revealed, target_text.as_ref());
+                    assert!(within(source, revealed.content_viewport));
+                    assert!(within(preview, revealed.content_viewport));
+                    assert_eq!(revealed.hit_test(source.x + 2.0, source.y + 2.0), None);
+                    assert_eq!(revealed.hit_test(preview.x + 2.0, preview.y + 2.0), None);
+                    assert!(!revealed.hits.iter().any(|hit| hit.action == stale));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_data_rescue_source_title_fits_one_untrimmed_rtl_line() {
         use crate::state::TransferSubTab;
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
