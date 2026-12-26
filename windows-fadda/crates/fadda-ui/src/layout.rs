@@ -474,12 +474,17 @@ pub struct Scene {
 impl Scene {
     pub fn keyboard_target(&self, action: &UiAction) -> Option<&HitRegion> {
         if matches!(action, UiAction::ToggleUndeletePreview(_)) {
-            return self.recovery_preview_keyboard_target(action).map(|target| &target.hit);
+            return self
+                .recovery_preview_keyboard_target(action)
+                .map(|target| &target.hit);
         }
         self.keyboard_targets.iter().find(|h| &h.action == action)
     }
 
-    fn recovery_preview_keyboard_target(&self, action: &UiAction) -> Option<&RecoveryPreviewTarget> {
+    fn recovery_preview_keyboard_target(
+        &self,
+        action: &UiAction,
+    ) -> Option<&RecoveryPreviewTarget> {
         self.recovery_preview_targets
             .iter()
             .find(|target| &target.hit.action == action)
@@ -495,16 +500,21 @@ impl Scene {
     ) -> Option<&HitRegion> {
         let group = &self.recovery_preview_targets;
         let entry = group.iter().find(|target| target.close).or_else(|| {
-            if backward { group.last() } else { group.first() }
+            if backward {
+                group.last()
+            } else {
+                group.first()
+            }
         })?;
         let ordinary = &self.keyboard_targets;
         let len = ordinary.len();
         if len == 0 {
             return current.is_none().then_some(&entry.hit);
         }
-        let insertion = ordinary.iter().position(|target| {
-            matches!(target.action, UiAction::RecoveryRecordedText(_))
-        }).unwrap_or(len);
+        let insertion = ordinary
+            .iter()
+            .position(|target| matches!(target.action, UiAction::RecoveryRecordedText(_)))
+            .unwrap_or(len);
         let before = (insertion + len - 1) % len;
         let after = insertion % len;
         if current.is_some_and(|action| self.recovery_preview_keyboard_target(action).is_some()) {
@@ -521,7 +531,9 @@ impl Scene {
         backward: bool,
     ) -> Option<&HitRegion> {
         let group = &self.recovery_preview_targets;
-        let index = group.iter().position(|entry| &entry.hit.action == current)?;
+        let index = group
+            .iter()
+            .position(|entry| &entry.hit.action == current)?;
         let next = if backward {
             index.saturating_sub(1)
         } else {
@@ -715,7 +727,9 @@ impl Scene {
     fn keyboard_evidence_rect(&self, action: &UiAction) -> Option<Rect> {
         let button = self.keyboard_target(action)?.rect;
         if matches!(action, UiAction::ToggleUndeletePreview(_)) {
-            return self.recovery_preview_keyboard_target(action).map(|target| target.evidence);
+            return self
+                .recovery_preview_keyboard_target(action)
+                .map(|target| target.evidence);
         }
         if matches!(action, UiAction::SetDuplicateRetentionIntent { .. }) {
             self.retention_focus_rows
@@ -858,9 +872,7 @@ impl Scene {
         }
         if let Some(target) = self.recovery_preview_keyboard_target(focus) {
             let button = target.hit.rect;
-            if self.hit_test(button.x + button.w * 0.5, button.y + button.h * 0.5)
-                != Some(focus)
-            {
+            if self.hit_test(button.x + button.w * 0.5, button.y + button.h * 0.5) != Some(focus) {
                 return None;
             }
         }
@@ -898,7 +910,9 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
         (ActiveTab::Undelete, UiAction::ToggleUndeletePreview(id)) => {
             state.undelete_subtab == UndeleteSubTab::Recovery
                 && !state.undelete_busy()
-                && state.visible_undelete_entries().any(|entry| &entry.id == id)
+                && state
+                    .visible_undelete_entries()
+                    .any(|entry| &entry.id == id)
         }
         (
             ActiveTab::Transfer,
@@ -7938,7 +7952,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 close_action.clone(),
             );
             preview_close_target = Some(RecoveryPreviewTarget {
-                hit: HitRegion { rect: close_rect, action: close_action },
+                hit: HitRegion {
+                    rect: close_rect,
+                    action: close_action,
+                },
                 evidence: pcard,
                 close: true,
             });
@@ -8393,11 +8410,15 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 );
                 if !state.undelete_busy() {
                     let target = if preview_open {
-                        preview_close_target.take()
+                        preview_close_target
+                            .take()
                             .filter(|target| target.hit.action == preview_action)
                     } else {
                         Some(RecoveryPreviewTarget {
-                            hit: HitRegion { rect: opener, action: preview_action },
+                            hit: HitRegion {
+                                rect: opener,
+                                action: preview_action,
+                            },
                             evidence: row_rect,
                             close: false,
                         })
@@ -18296,8 +18317,10 @@ mod tests {
                     let back_key = UiAction::RecoveryRecordedText(back.clone());
                     assert!(reader.keyboard_target(&back_key).is_some());
                     assert_eq!(
-                        reader.keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
-                            .unwrap().rect,
+                        reader
+                            .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
+                            .unwrap()
+                            .rect,
                         Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0)
                     );
                     assert!(reader
@@ -18410,10 +18433,22 @@ mod tests {
             let expected = if open {
                 let card = scene.recovery_preview_card.unwrap();
                 Rect::new(card.x + 12.0, card.y + 6.0, 74.0, 26.0)
-            } else { opener };
+            } else {
+                opener
+            };
             assert_eq!(scene.keyboard_target(&action).unwrap().rect, expected);
-            assert_eq!(scene.recovery_preview_targets.iter().filter(|target| target.hit.action == action).count(), 1);
-            assert!(scene.keyboard_targets.iter().all(|target| target.action != action));
+            assert_eq!(
+                scene
+                    .recovery_preview_targets
+                    .iter()
+                    .filter(|target| target.hit.action == action)
+                    .count(),
+                1
+            );
+            assert!(scene
+                .keyboard_targets
+                .iter()
+                .all(|target| target.action != action));
             opener
         };
         let mut state = AppState::demo_preview(r"G:\FaddaData".into(), true);
