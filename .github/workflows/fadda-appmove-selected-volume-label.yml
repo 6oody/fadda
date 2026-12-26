@@ -18,19 +18,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 7
           persist-credentials: false
       - name: Verify exact isolated source and host
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-selected-volume-label-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '347f7e965bb4b518429ff2937ecd4187abe14035') { throw 'Unexpected snapshot' }
-          if ((git rev-parse HEAD~3).Trim() -cne 'ec5866f9cfbb100b9b6ca896860cf4a8c357b4f5') { throw 'Unexpected verified base' }
+          if ($env:GITHUB_REF -cne 'refs/heads/dot/fadda-appmove-selected-volume-label-20261226' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '809186ec21a029f4b203b400d2e64fafde623d03') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD~6).Trim() -cne 'ec5866f9cfbb100b9b6ca896860cf4a8c357b4f5') { throw 'Unexpected verified base' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne 'f30cfb92038ab656adf8b54a386649e26bea9c8e') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aca65724aab2c39531cac938855993b60c18435a') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_source_review.rs').Trim() -cne '183b89ff173f7baecc3fc984c5a014eba816aa7d') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/archive_source_review.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '6cb404c13769656ee2a1ac9b399650d60e42f2ce') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/state.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '42b9ad48ccc2b18f99437639cd4735ff8d509f75') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '0ae4c098c2672c88ba729ae59ef21225f3969828') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '6e689945b91b93df5937b28f1f2ac70974774c26') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/layout.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '93a2d855e5e0d0ff7153db565258d9354d88a774') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected windows-fadda/Cargo.lock' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs').Trim() -cne '0562e0f0d00640a4f86e44f13d99a10b76f1429f') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/recovery_recorded_text.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/fast_overview.rs').Trim() -cne '818956a9afeb08a1cb922f7f338bf715714a0d0c') { throw 'Unexpected windows-fadda/crates/fadda-ui/src/fast_overview.rs' }
