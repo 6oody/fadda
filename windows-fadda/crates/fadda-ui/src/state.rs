@@ -1405,6 +1405,41 @@ enum ArchiveListRequest {
     ReplyLost,
 }
 
+/// Explanation of a missing displayed Archive candidate, not a disk probe
+/// or a verified writable/ordinary-volume destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveDestinationIssue {
+    InventoryNotReady,
+    InventoryStale,
+    NoListedLetter,
+    SharedChoiceInvalid,
+}
+
+impl ArchiveDestinationIssue {
+    pub(crate) fn caption_and_hint(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InventoryNotReady => ("بيانات الأقراص مش جاهزة", "استنى أو حدّث الأقراص"),
+            Self::InventoryStale => ("تحديث الأقراص ما اكتملش", "حدّث الأقراص"),
+            Self::NoListedLetter => ("مفيش حرف قرص للاعتماد", "حدّث الأقراص"),
+            Self::SharedChoiceInvalid => ("الاختيار الحالي مش صالح", "غيّره في البرامج والمجلدات"),
+        }
+    }
+
+    fn list_guidance(self, can_refresh: bool) -> &'static str {
+        match self {
+            Self::InventoryNotReady => "بيانات الأقراص مش جاهزة. استنى القراءة أو حدّث الأقراص.",
+            Self::InventoryStale => "تحديث الأقراص ما اكتملش. حدّث الأقراص.",
+            Self::NoListedLetter if can_refresh => {
+                "مفيش حرف قرص ظاهر للاعتماد من القائمة. حدّث الأقراص."
+            }
+            Self::NoListedLetter => "مفيش حرف قرص ظاهر للاعتماد من القائمة.",
+            Self::SharedChoiceInvalid => {
+                "اختيارك الحالي مش صالح. في حرف تاني ظاهر؛ غيّره في البرامج والمجلدات."
+            }
+        }
+    }
+}
+
 /// A completed same-computer app relocation is not a launch/license check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LocalAppMoveReceipt {
@@ -1935,12 +1970,8 @@ impl AppState {
         if self.backups.is_empty() {
             // This describes visible rows only, not an empty/readable directory.
             "مفيش نسخ ظاهرة في القائمة. دي بتدور في المجلد ده بس."
-        } else if self.archive_suggested_target().is_none() {
-            if self.can_refresh_transfer_hub() {
-                "مفيش وجهة قابلة للاعتماد دلوقتي. حدّث الأقراص."
-            } else {
-                "مفيش وجهة قابلة للاعتماد دلوقتي."
-            }
+        } else if let Some(issue) = self.archive_destination_issue() {
+            issue.list_guidance(self.can_refresh_transfer_hub())
         } else if self.archive_reviewed_target().is_none() {
             "اعتمد قرص الأرشيف الأول. الملفات الموجودة مش هتتبدّل."
         } else {
@@ -2247,6 +2278,27 @@ impl AppState {
         }
         self.archive_reviewed_target()
             .or_else(|| self.listed_archive_target(&self.appmove_target_drive))
+    }
+
+    pub(crate) fn archive_destination_issue(&self) -> Option<ArchiveDestinationIssue> {
+        if self.archive_suggested_target().is_some() {
+            return None;
+        }
+        Some(if self.archive_refresh_notice.is_some() {
+            ArchiveDestinationIssue::InventoryStale
+        } else if !self.drives_loaded || self.drives_busy {
+            ArchiveDestinationIssue::InventoryNotReady
+        } else if self
+            .drives
+            .iter()
+            .any(|drive| self.listed_archive_target(&drive.letter).is_some())
+        {
+            // The shared current AppMove letter is not a listed candidate,
+            // but another listed letter meets the existing display filter.
+            ArchiveDestinationIssue::SharedChoiceInvalid
+        } else {
+            ArchiveDestinationIssue::NoListedLetter
+        })
     }
 
     #[cfg(any(windows, test))]
@@ -5168,6 +5220,80 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(WorkerCmd::RefreshDrives)));
         assert!(matches!(rx.try_recv(), Ok(WorkerCmd::LoadTransferHub)));
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn archive_destination_issue_distinguishes_shared_choice_from_inventory_and_no_letter() {
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        assert_eq!(
+            state.archive_destination_issue(),
+            Some(ArchiveDestinationIssue::InventoryNotReady)
+        );
+        state.appmove_target_drive = "C".into();
+        let inventory = || vec![archive_test_drive("C"), archive_test_drive("H")];
+        state.apply_drives(inventory(), false);
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![BackupArchiveSummary {
+                archive_path: PathBuf::from("synthetic.faddabak"),
+                label: "نسخة تجريبية".into(),
+                created_unix: 1,
+                entry_count: 1,
+                archive_bytes: 128,
+            }],
+            keys: vec![],
+        });
+        let shared = "اختيارك الحالي مش صالح. في حرف تاني ظاهر؛ غيّره في البرامج والمجلدات.";
+        assert_eq!(
+            state.archive_destination_issue(),
+            Some(ArchiveDestinationIssue::SharedChoiceInvalid)
+        );
+        assert_eq!(state.archive_list_guidance(), shared);
+        assert!(state.archive_suggested_target().is_none());
+        assert!(state.archive_reviewed_target().is_none());
+
+        // Refreshing the same invented inventory retains the shared letter.
+        state.apply_drives(inventory(), false);
+        assert_eq!(state.appmove_target_drive, "C");
+        assert_eq!(state.archive_list_guidance(), shared);
+        assert!(state.archive_suggested_target().is_none());
+        assert!(state.archive_reviewed_target().is_none());
+
+        state.drives_busy = true;
+        assert_eq!(
+            state.archive_destination_issue(),
+            Some(ArchiveDestinationIssue::InventoryNotReady)
+        );
+        state.drives_busy = false;
+        state.archive_refresh_notice = Some(StatusBanner {
+            tone: StatusTone::Error,
+            text: "تحديث تجريبي ناقص".into(),
+        });
+        assert_eq!(
+            state.archive_destination_issue(),
+            Some(ArchiveDestinationIssue::InventoryStale)
+        );
+        state.archive_refresh_notice = None;
+        state.apply_drives(vec![archive_test_drive("C")], false);
+        assert_eq!(
+            state.archive_destination_issue(),
+            Some(ArchiveDestinationIssue::NoListedLetter)
+        );
+        assert_eq!(
+            state.archive_list_guidance(),
+            "مفيش حرف قرص ظاهر للاعتماد من القائمة. حدّث الأقراص."
+        );
+
+        // A different shared choice is a suggestion, never approval.
+        state.apply_drives(inventory(), false);
+        state.appmove_target_drive = "H".into();
+        assert!(state.archive_destination_issue().is_none());
+        assert_eq!(state.archive_suggested_target(), Some("H"));
+        assert!(state.archive_reviewed_target().is_none());
+        state.confirm_archive_destination("H");
+        assert_eq!(state.archive_reviewed_target(), Some("H"));
+        assert!(state.archive_destination_issue().is_none());
     }
 
     #[test]

@@ -11975,6 +11975,104 @@ mod tests {
     }
 
     #[test]
+    fn compact_archive_destination_issue_guidance_fits_without_new_selection_or_write_hits() {
+        use crate::state::archive_test_drive;
+        use fadda_mover::BackupArchiveSummary;
+
+        let _com = init_com();
+        let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "C".into();
+        let inventory = || vec![archive_test_drive("C"), archive_test_drive("H")];
+        state.apply_drives(inventory(), false);
+        let row = BackupArchiveSummary {
+            archive_path: PathBuf::from(r"G:\Fixture\backups\existing.faddabak"),
+            label: "نسخة تجريبية".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 128,
+        };
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![row.clone()],
+            keys: vec![],
+        });
+
+        for mode in 0..3 {
+            match mode {
+                // A refresh of the same fabricated inventory keeps C selected.
+                0 => state.apply_drives(inventory(), false),
+                1 => state.drives_busy = true,
+                _ => {
+                    state.drives_busy = false;
+                    state.apply_drives(vec![archive_test_drive("C")], false);
+                }
+            }
+            let issue = state.archive_destination_issue().unwrap();
+            let (caption, hint) = issue.caption_and_hint();
+            let guidance = state.archive_list_guidance();
+            if mode == 0 {
+                assert_eq!(state.appmove_target_drive, "C");
+                assert!(guidance.contains("البرامج والمجلدات"));
+                assert!(hint.contains("البرامج والمجلدات"));
+            }
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                for (w, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                    for (text, wrap) in [(caption, false), (hint, false), (guidance, true)] {
+                        state.set_current_scroll(0.0);
+                        let top = build_scene(&state, w, height, None, None);
+                        assert!(!top.hits.iter().any(|hit| matches!(
+                            &hit.action,
+                            UiAction::ConfirmArchiveTarget(_)
+                                | UiAction::CreatePersonalBackup(_)
+                                | UiAction::RestoreBackup(_, _)
+                                | UiAction::SelectAppMoveTarget(_)
+                        )));
+                        let rect = top
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text { text: actual, rect, .. } if actual == text => {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .unwrap();
+                        state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                        let shown = build_scene(&state, w, height, None, None);
+                        assert_ordered_text_fits(
+                            &shown,
+                            "Archive destination choice explanation",
+                            &[(text, true)],
+                            wrap,
+                        );
+                    }
+                }
+            }
+        }
+
+        // The existing valid-letter path still requires explicit confirmation.
+        state.apply_drives(inventory(), false);
+        state.appmove_target_drive = "H".into();
+        state.set_current_scroll(0.0);
+        let unreviewed = build_scene(&state, 820.0, 560.0, None, None);
+        assert!(unreviewed.hits.iter().any(
+            |hit| hit.action == UiAction::ConfirmArchiveTarget("H".into())
+        ));
+        assert!(!unreviewed.hits.iter().any(|hit| matches!(
+            &hit.action,
+            UiAction::CreatePersonalBackup(_) | UiAction::RestoreBackup(_, _)
+        )));
+        state.confirm_archive_destination("H");
+        let reviewed = build_scene(&state, 820.0, 560.0, None, None);
+        assert!(reviewed.hits.iter().any(
+            |hit| hit.action == UiAction::CreatePersonalBackup("H".into())
+        ));
+        let restore = UiAction::RestoreBackup(row.archive_path, "H".into());
+        assert!(reviewed.hits.iter().any(|hit| hit.action == restore));
+    }
+
+    #[test]
     fn compact_archive_handoff_and_current_pc_directory_labels_fit_native_text() {
         const TITLE: &str = "لو هتنقل النسخة لجهاز تاني";
         const ROWS: [(&str, bool); 4] = [
