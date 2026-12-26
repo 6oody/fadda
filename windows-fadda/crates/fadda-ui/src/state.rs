@@ -30,8 +30,9 @@ use fadda_mover::{
     AppUsageStatus, ArchiveRestoreError, ArchiveRestorePreLeafStopEvidence,
     ArchiveRestorePreLeafStopPhase, ArchiveRestoreStopEvidence, ArchiveRestoreStopPhase,
     ArchiveRestoreWriteFailure, ArchiveRestoreWritePrefix, BackupArchiveSummary,
-    BackupListObservation, BackupListReport, BackupOutcome, DetectedApp, DiscoveredProductKey,
-    LanTransferSummary, MoveOutcome, OfflineProfileEntry, PersonalFolderInfo, RescueOutcome,
+    BackupHeaderLabelObservation, BackupListObservation, BackupListReport, BackupOutcome,
+    DetectedApp, DiscoveredProductKey, LanTransferSummary, MoveOutcome, OfflineProfileEntry,
+    PersonalFolderInfo, RescueOutcome,
 };
 use fadda_undelete::{
     ByteBackupOutcome, DeletedFileEntry, DiskHealthInfo, DiskHealthStatus, PayloadLocation,
@@ -809,7 +810,7 @@ where
         backend,
         notify_ui,
         false,
-        |event, _, _, _, _| event,
+        |event, _, _, _, _, _| event,
         None,
         None,
     )
@@ -842,6 +843,15 @@ pub(crate) enum DesktopWorkerMessage {
         evidence: ArchiveRestorePreLeafStopEvidence,
         observation: BackupListObservation,
     },
+    // Aggregate label display information from the same list reply only.
+    ArchiveLabelListEvent {
+        event: Box<WorkerEvent>,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        archive_preleaf_stop_evidence: Option<ArchiveRestorePreLeafStopEvidence>,
+        observation: BackupListObservation,
+        label_observation: BackupHeaderLabelObservation,
+    },
     InventoryReturned(InventoryReturnedNotice),
 }
 
@@ -862,8 +872,19 @@ where
               archive_written_prefix,
               archive_stop_evidence,
               archive_preleaf_stop_evidence,
-              archive_list_observation| {
+              archive_list_observation,
+              archive_label_observation| {
             if let Some(observation) = archive_list_observation {
+                if let Some(label_observation) = archive_label_observation {
+                    return DesktopWorkerMessage::ArchiveLabelListEvent {
+                        event: Box::new(event),
+                        archive_written_prefix,
+                        archive_stop_evidence,
+                        archive_preleaf_stop_evidence,
+                        observation,
+                        label_observation,
+                    };
+                }
                 if let Some(evidence) = archive_preleaf_stop_evidence {
                     return DesktopWorkerMessage::ArchivePreLeafListEvent {
                         event: Box::new(event),
@@ -912,6 +933,7 @@ where
             Option<ArchiveRestoreStopEvidence>,
             Option<ArchiveRestorePreLeafStopEvidence>,
             Option<BackupListObservation>,
+            Option<BackupHeaderLabelObservation>,
         ) -> T
         + Send
         + 'static,
@@ -926,6 +948,7 @@ where
             let mut archive_stop_evidence = None;
             let mut archive_preleaf_stop_evidence = None;
             let mut archive_list_observation = None;
+            let mut archive_label_observation = None;
             let evt = match cmd {
                 WorkerCmd::Init => {
                     let drives = backend.list_drives();
@@ -943,6 +966,7 @@ where
                         if evt_tx
                             .send(pack(
                                 WorkerEvent::FastOverview(event),
+                                None,
                                 None,
                                 None,
                                 None,
@@ -1168,8 +1192,11 @@ where
                     None
                 }
                 WorkerCmd::LoadTransferHub => {
-                    let (backups, observation) = backend.list_backups_observed().into_parts();
+                    let (backups, observation, labels) = backend
+                        .list_backups_observed()
+                        .into_parts_with_label_observation();
                     archive_list_observation = Some(observation);
+                    archive_label_observation = labels;
                     let keys = backend.discover_product_keys();
                     Some(WorkerEvent::TransferHubLoaded { backups, keys })
                 }
@@ -1182,8 +1209,11 @@ where
                 }
                 WorkerCmd::CreatePersonalBackup(target_drive) => {
                     let result = backend.create_personal_backup(&target_drive);
-                    let (backups, observation) = backend.list_backups_observed().into_parts();
+                    let (backups, observation, labels) = backend
+                        .list_backups_observed()
+                        .into_parts_with_label_observation();
                     archive_list_observation = Some(observation);
+                    archive_label_observation = labels;
                     Some(WorkerEvent::BackupDone { result, backups })
                 }
                 WorkerCmd::RestoreBackup {
@@ -1197,8 +1227,11 @@ where
                             .restore_backup_reported(&archive_path, &target_drive)
                             .map_err(ArchiveRestoreWriteFailure::from)
                     };
-                    let (backups, observation) = backend.list_backups_observed().into_parts();
+                    let (backups, observation, labels) = backend
+                        .list_backups_observed()
+                        .into_parts_with_label_observation();
                     archive_list_observation = Some(observation);
+                    archive_label_observation = labels;
                     Some(match result {
                         Ok(outcome) => WorkerEvent::BackupRestored { outcome, backups },
                         Err(failure) => {
@@ -1253,6 +1286,7 @@ where
                     archive_stop_evidence,
                     archive_preleaf_stop_evidence,
                     archive_list_observation,
+                    archive_label_observation,
                 ));
                 notify_ui();
             }
@@ -1444,6 +1478,7 @@ pub struct AppState {
     // A list-bearing reply was received. An empty vector does not prove folder readability.
     archive_list_received: bool,
     archive_list_observation: BackupListObservation,
+    archive_label_observation: Option<(usize, usize)>,
     archive_list_request: ArchiveListRequest,
     archive_list_detail_epoch: Option<u64>,
     archive_list_detail: Option<ListedArchiveDetail>,
@@ -1547,6 +1582,7 @@ impl AppState {
             archive_refresh_notice: None,
             archive_list_received: false,
             archive_list_observation: BackupListObservation::UnknownLegacy,
+            archive_label_observation: None,
             archive_list_request: ArchiveListRequest::Idle,
             archive_list_detail_epoch: Some(0),
             archive_list_detail: None,
@@ -1940,6 +1976,28 @@ impl AppState {
             return None;
         }
         Some(observation)
+    }
+
+    /// An aggregate display warning about the settled reply, not about an
+    /// individual row or the current contents of any file.
+    pub(crate) fn displayed_archive_label_warning(&self) -> Option<String> {
+        if !self.archive_list_is_settled() {
+            return None;
+        }
+        let (accepted, replacements) = self.archive_label_observation?;
+        if replacements == 0
+            || replacements > accepted
+            || !matches!(
+                self.current_typed_archive_list_observation(),
+                Some(BackupListObservation::Enumerated { accepted_rows, .. })
+                    if *accepted_rows == accepted
+            )
+        {
+            return None;
+        }
+        Some(format!(
+            "أسماء ظهرت ببدائل في القراءة دي: {replacements}.\nترميز الأسماء دي غير صالح."
+        ))
     }
 
     /// Fixed-size, read-only footer messages. Preserve the exact legacy
@@ -2628,6 +2686,73 @@ impl AppState {
         );
     }
 
+    #[cfg(windows)]
+    pub(crate) fn apply_event_with_archive_label_observation(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        archive_preleaf_stop_evidence: Option<ArchiveRestorePreLeafStopEvidence>,
+        archive_list_observation: Option<BackupListObservation>,
+        labels: Option<BackupHeaderLabelObservation>,
+    ) {
+        self.apply_event_with_archive_label_projection(
+            ev,
+            archive_written_prefix,
+            archive_stop_evidence,
+            archive_preleaf_stop_evidence,
+            archive_list_observation,
+            labels.map(|label| (label.accepted_rows(), label.replacement_display_rows())),
+        );
+    }
+
+    #[cfg(any(windows, test))]
+    fn apply_event_with_archive_label_projection(
+        &mut self,
+        ev: WorkerEvent,
+        archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
+        archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
+        archive_preleaf_stop_evidence: Option<ArchiveRestorePreLeafStopEvidence>,
+        archive_list_observation: Option<BackupListObservation>,
+        labels: Option<(usize, usize)>,
+    ) {
+        let list_reply = matches!(
+            &ev,
+            WorkerEvent::TransferHubLoaded { .. }
+                | WorkerEvent::BackupDone { .. }
+                | WorkerEvent::BackupRestored { .. }
+                | WorkerEvent::BackupRestoreFailed { .. }
+        );
+        self.apply_event_with_archive_preleaf_observation(
+            ev,
+            archive_written_prefix,
+            archive_stop_evidence,
+            archive_preleaf_stop_evidence,
+            archive_list_observation,
+        );
+        if list_reply {
+            self.archive_label_observation = labels.filter(|&(accepted, replacements)| {
+                replacements <= accepted
+                    && accepted == self.backups.len()
+                    && matches!(
+                        self.current_typed_archive_list_observation(),
+                        Some(BackupListObservation::Enumerated { accepted_rows, .. })
+                            if *accepted_rows == accepted
+                    )
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_fabricated_archive_label_list_for_test(
+        &mut self,
+        ev: WorkerEvent,
+        observation: Option<BackupListObservation>,
+        labels: Option<(usize, usize)>,
+    ) {
+        self.apply_event_with_archive_label_projection(ev, None, None, None, observation, labels);
+    }
+
     #[cfg(test)]
     pub(crate) fn apply_fabricated_archive_preleaf_failure_for_test(
         &mut self,
@@ -3001,6 +3126,7 @@ impl AppState {
                 self.archive_list_observation = archive_list_observation
                     .filter(|observation| observation.agrees_with_row_count(backups.len()))
                     .unwrap_or(BackupListObservation::UnknownLegacy);
+                self.archive_label_observation = None;
                 self.backups = backups;
                 self.product_keys = keys;
             }
@@ -3018,6 +3144,7 @@ impl AppState {
                 self.archive_list_observation = archive_list_observation
                     .filter(|observation| observation.agrees_with_row_count(backups.len()))
                     .unwrap_or(BackupListObservation::UnknownLegacy);
+                self.archive_label_observation = None;
                 self.backups = backups;
                 self.transfer_archive_logical_bytes =
                     result.as_ref().ok().map(|out| out.total_bytes);
@@ -3046,6 +3173,7 @@ impl AppState {
                 self.archive_list_observation = archive_list_observation
                     .filter(|observation| observation.agrees_with_row_count(backups.len()))
                     .unwrap_or(BackupListObservation::UnknownLegacy);
+                self.archive_label_observation = None;
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = Some(outcome.total_bytes);
                 self.transfer_archive_outcome =
@@ -3066,6 +3194,7 @@ impl AppState {
                 self.archive_list_observation = archive_list_observation
                     .filter(|observation| observation.agrees_with_row_count(backups.len()))
                     .unwrap_or(BackupListObservation::UnknownLegacy);
+                self.archive_label_observation = None;
                 self.backups = backups;
                 self.transfer_archive_logical_bytes = None;
                 self.transfer_archive_outcome = Some(match error {
@@ -4025,7 +4154,7 @@ mod tests {
             Box::new(ArchiveOnly),
             || {},
             false,
-            |event, _, _, _, _| event,
+            |event, _, _, _, _, _| event,
             None,
             Some(fake_source_paths),
         );
@@ -4413,6 +4542,115 @@ mod tests {
     }
 
     #[test]
+    fn archive_header_label_warning_requires_same_settled_list_and_bounded_counts() {
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        let directory = PathBuf::from(r"G:\ReceiverFixture\backups");
+        let row = BackupArchiveSummary {
+            archive_path: directory.join("synthetic.faddabak"),
+            label: "�a".into(),
+            created_unix: 1,
+            entry_count: 2,
+            archive_bytes: 128,
+        };
+        let reply = || WorkerEvent::TransferHubLoaded {
+            backups: vec![row.clone()],
+            keys: vec![],
+        };
+        let observation = BackupListObservation::Enumerated {
+            directory: directory.clone(),
+            accepted_rows: 1,
+            nonmatching_entries: 0,
+            iterator_errors: 0,
+            unread_headers: 0,
+            unsupported_versions: 0,
+            rejected_headers: 0,
+        };
+        let expected = "أسماء ظهرت ببدائل في القراءة دي: 1.\nترميز الأسماء دي غير صالح.";
+        state.apply_fabricated_archive_label_list_for_test(
+            reply(),
+            Some(observation.clone()),
+            Some((1, 1)),
+        );
+        assert_eq!(
+            state.displayed_archive_label_warning().as_deref(),
+            Some(expected)
+        );
+
+        state.transfer_busy = true;
+        assert!(state.displayed_archive_label_warning().is_none());
+        state.transfer_busy = false;
+        state.tab = ActiveTab::Overview;
+        assert!(state.displayed_archive_label_warning().is_none());
+        state.tab = ActiveTab::Transfer;
+        state.archive_list_request = ArchiveListRequest::Pending;
+        assert!(state.displayed_archive_label_warning().is_none());
+        state.archive_list_request = ArchiveListRequest::Idle;
+        assert_eq!(
+            state.displayed_archive_label_warning().as_deref(),
+            Some(expected)
+        );
+        state.backups.push(row.clone());
+        assert!(state.displayed_archive_label_warning().is_none());
+
+        for counts in [Some((2, 1)), Some((1, 2)), Some((1, 0)), None] {
+            state.apply_fabricated_archive_label_list_for_test(
+                reply(),
+                Some(observation.clone()),
+                counts,
+            );
+            assert!(state.displayed_archive_label_warning().is_none());
+        }
+        let mut wrong_directory = observation.clone();
+        if let BackupListObservation::Enumerated { directory, .. } = &mut wrong_directory {
+            *directory = PathBuf::from(r"Z:\OtherFixture\backups");
+        }
+        state.apply_fabricated_archive_label_list_for_test(
+            reply(),
+            Some(wrong_directory),
+            Some((1, 1)),
+        );
+        assert!(state.displayed_archive_label_warning().is_none());
+        state.apply_fabricated_archive_label_list_for_test(
+            reply(),
+            Some(BackupListObservation::UnknownLegacy),
+            Some((1, 1)),
+        );
+        assert!(state.displayed_archive_label_warning().is_none());
+        state.apply_fabricated_archive_label_list_for_test(
+            WorkerEvent::TransferHubLoaded {
+                backups: vec![],
+                keys: vec![],
+            },
+            Some(BackupListObservation::DirectoryUnavailable {
+                directory,
+                kind: std::io::ErrorKind::PermissionDenied,
+            }),
+            Some((0, 0)),
+        );
+        assert!(state.displayed_archive_label_warning().is_none());
+
+        state.apply_fabricated_archive_label_list_for_test(
+            WorkerEvent::Drives(vec![]),
+            Some(observation.clone()),
+            Some((1, 1)),
+        );
+        assert!(state.displayed_archive_label_warning().is_none());
+        state.apply_fabricated_archive_label_list_for_test(
+            reply(),
+            Some(observation),
+            Some((1, 1)),
+        );
+        assert_eq!(
+            state.displayed_archive_label_warning().as_deref(),
+            Some(expected)
+        );
+        state.apply_event(reply());
+        assert!(state.displayed_archive_label_warning().is_none());
+    }
+
+    #[test]
     fn archive_list_observation_is_coupled_to_current_rows_and_preserves_legacy_unknown() {
         use std::io::ErrorKind;
         const LEGACY: &str = "رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.";
@@ -4677,16 +4915,18 @@ mod tests {
             Box::new(LegacyList(calls.clone())),
             || {},
             false,
-            |event, _, _, _, observation| (event, observation),
+            |event, _, _, _, observation, labels| (event, observation, labels),
             None,
             None,
         );
         tx.send(WorkerCmd::LoadTransferHub).unwrap();
-        let (event, observation) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let (event, observation, labels) =
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert!(
             matches!(event, WorkerEvent::TransferHubLoaded { backups, keys } if backups.is_empty() && keys.is_empty())
         );
         assert_eq!(observation, Some(BackupListObservation::UnknownLegacy));
+        assert!(labels.is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let (tx, rx) = spawn_worker(Box::new(LegacyList(calls.clone())), || {});
         tx.send(WorkerCmd::LoadTransferHub).unwrap();

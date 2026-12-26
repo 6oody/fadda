@@ -6935,10 +6935,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             };
             let visibility_lines = state.displayed_archive_list_visibility_lines();
             let visibility_count = visibility_lines.iter().flatten().count();
+            let label_warning = state.displayed_archive_label_warning();
+            let footer_count = visibility_count + usize::from(label_warning.is_some());
             let caveat_row_h = if w < 480.0 { 48.0 } else { 36.0 };
             let rows_bottom = heading_h + count as f32 * row_h;
-            let caveat_h = if visibility_count > 0 {
-                visibility_count as f32 * caveat_row_h + 12.0
+            let caveat_h = if footer_count > 0 {
+                footer_count as f32 * caveat_row_h + 12.0
             } else {
                 0.0
             };
@@ -7147,7 +7149,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     ry += row_h;
                 }
             }
-            if visibility_count > 0 {
+            if footer_count > 0 {
                 // Appended after all list rows; existing receipt, paths,
                 // Restore buttons and their first-page geometry are unchanged.
                 b.hairline(card.x + 16.0, card.right() - 16.0, card.y + rows_bottom);
@@ -7165,6 +7167,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                             TextWeight::Regular
                         },
                         if index == 0 { p.ink } else { p.muted },
+                        true,
+                        TextAlign::Right,
+                        VAlign::Top,
+                        true,
+                    );
+                }
+                if let Some(note) = label_warning {
+                    b.text(
+                        note,
+                        right_line(
+                            rows_bottom + 6.0 + visibility_count as f32 * caveat_row_h,
+                            caveat_row_h,
+                        ),
+                        12.0,
+                        TextWeight::Regular,
+                        p.muted,
                         true,
                         TextAlign::Right,
                         VAlign::Top,
@@ -7330,7 +7348,8 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             y += bar.h + 12.0;
 
             let count = state.offline_profiles.len();
-            let row_h = 62.0;
+            let compact = w < 500.0;
+            let row_h = if compact { 116.0 } else { 62.0 };
             let preview_h = 54.0;
             let previews: Vec<_> = state
                 .offline_profiles
@@ -7394,7 +7413,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                             format_bytes_human(entry.size_bytes),
                             entry.file_count
                         ),
-                        Rect::new(card.x + 140.0, ry, 140.0, row_h),
+                        Rect::new(
+                            card.x + 140.0,
+                            ry,
+                            140.0,
+                            if compact { 54.0 } else { row_h },
+                        ),
                         12.0,
                         TextWeight::SemiBold,
                         p.ink,
@@ -7403,11 +7427,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         VAlign::Center,
                         false,
                     );
-                    let nx = card.x + 288.0;
-                    let nw = (card.right() - 16.0 - nx).max(100.0);
+                    let (name_rect, source_rect) = if compact {
+                        (
+                            Rect::new(card.x + 14.0, ry + 56.0, card.w - 28.0, 22.0),
+                            Rect::new(card.x + 14.0, ry + 80.0, card.w - 28.0, 32.0),
+                        )
+                    } else {
+                        let nx = card.x + 288.0;
+                        let nw = (card.right() - 16.0 - nx).max(100.0);
+                        (
+                            Rect::new(nx, ry + 10.0, nw, 22.0),
+                            Rect::new(nx, ry + 34.0, nw, 18.0),
+                        )
+                    };
                     b.text(
                         &entry.folder_label_ar,
-                        Rect::new(nx, ry + 10.0, nw, 22.0),
+                        name_rect,
                         13.0,
                         TextWeight::SemiBold,
                         p.ink,
@@ -7418,14 +7453,18 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     );
                     b.text(
                         entry.source_path.to_string_lossy().as_ref(),
-                        Rect::new(nx, ry + 34.0, nw, 18.0),
+                        source_rect,
                         11.0,
                         TextWeight::Regular,
                         p.muted,
                         false,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        false,
+                        if compact {
+                            TextAlign::Left
+                        } else {
+                            TextAlign::Right
+                        },
+                        if compact { VAlign::Top } else { VAlign::Center },
+                        compact,
                     );
                     if let Some(target) = &previews[i] {
                         b.text(
@@ -8141,6 +8180,14 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 )
         });
     let scoped_report = state.scoped_undelete_report();
+    // A bound save failure did not invalidate the current scan report. Keep
+    // its coverage disclosures, but not for an unbound/new-scan Error or busy view.
+    let report_disclosures_current = !state.undelete_busy()
+        && (!state
+            .undelete_status
+            .as_ref()
+            .is_some_and(|status| status.tone == StatusTone::Error)
+            || state.visible_recovery_save_details().is_some());
     if let Some(ref status) = state.undelete_status {
         if let Some(details) = state.visible_recovery_save_details() {
             let summary_h = (status.text.lines().count() as f32 * 18.0 + 8.0).max(42.0);
@@ -8191,14 +8238,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     // Show the producer's scope verbatim for every current idle result, even
     // when no file is visible. QuickMft is also used by the FAT first-root
     // fallback, so neither the scan enum nor a row count proves full coverage.
-    if let Some(report) = scoped_report.filter(|report| {
-        !state.undelete_busy()
-            && !state
-                .undelete_status
-                .as_ref()
-                .is_some_and(|status| status.tone == StatusTone::Error)
-            && !report.scope_note_ar.trim().is_empty()
-    }) {
+    if let Some(report) = scoped_report
+        .filter(|report| report_disclosures_current && !report.scope_note_ar.trim().is_empty())
+    {
         y = build_recovery_receipt_detail(b, x, y, w, "نطاق الفحص", &report.scope_note_ar, true);
     }
 
@@ -8867,14 +8909,9 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     // candidate rows or proof of current on-disk bytes. No row, preview opener
     // or hit target is constructed for these outcomes.
     let mut next_y = y + res_rect.h + 12.0;
-    if let Some(report) = scoped_report.filter(|report| {
-        report.unrecoverable_count > 0
-            && !state.undelete_busy()
-            && !state
-                .undelete_status
-                .as_ref()
-                .is_some_and(|status| status.tone == StatusTone::Error)
-    }) {
+    if let Some(report) =
+        scoped_report.filter(|report| report_disclosures_current && report.unrecoverable_count > 0)
+    {
         let card = Rect::new(x, next_y, w, 94.0);
         b.card(card);
         b.text(
@@ -19535,6 +19572,194 @@ mod tests {
                                 | UiAction::RunUndeleteRecover
                         )));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_bound_save_failure_retains_current_report_disclosures() {
+        use crate::state::WorkerEvent;
+
+        const SCOPE: &str = "نطاق مسجّل محدود؛ اكتمال الفحص مش مؤكّد.";
+        const UNAVAILABLE: &str = "حسب التقرير: 9 نتيجة غير متاحة للحفظ";
+        const SAVE_ERROR: &str = "synthetic save failure";
+        let text_rect = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    wrap: true,
+                    ..
+                } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let hidden = |scene: &Scene| {
+            assert!(text_rect(scene, SCOPE).is_none());
+            assert!(text_rect(scene, UNAVAILABLE).is_none());
+        };
+        let actions = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .map(|hit| hit.action.clone())
+                .collect::<Vec<_>>()
+        };
+        let keys = |scene: &Scene| {
+            scene
+                .keyboard_targets
+                .iter()
+                .map(|hit| hit.action.clone())
+                .collect::<Vec<_>>()
+        };
+
+        for source in [ScanSource::QuickMft, ScanSource::DeepCarve] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for width in [640.0, 820.0] {
+                    let mut state = AppState::demo_preview("synthetic".into(), true);
+                    state.tab = ActiveTab::Undelete;
+                    state.undelete_subtab = UndeleteSubTab::Recovery;
+                    state.undelete_filter = UndeleteCategoryFilter::All;
+                    state.theme = theme;
+                    let mut report = state.undelete_report.take().unwrap();
+                    report.files.truncate(1);
+                    report.files[0].scan_source = source;
+                    report.scan_source = source;
+                    report.scope_note_ar = SCOPE.into();
+                    report.recoverable_count = 1;
+                    report.partial_count = 0;
+                    report.unrecoverable_count = 9;
+                    let id = report.files[0].id.clone();
+                    let drive = report.drive_letter.clone();
+                    state.set_undelete_source_drive(drive.clone());
+                    state.note_undelete_enqueue(
+                        UndeleteActivity::Scan {
+                            source_drive: drive.clone(),
+                        },
+                        true,
+                    );
+                    state.apply_event(WorkerEvent::UndeleteScanned(Ok(report.clone())));
+                    state.toggle_undelete_entry(id.clone());
+                    let selected = state.selected_undelete_ids.clone();
+                    assert_eq!(selected.len(), 1);
+
+                    let before = build_scene(&state, width, 2400.0, None, None);
+                    assert!(text_rect(&before, SCOPE).is_some());
+                    assert!(text_rect(&before, UNAVAILABLE).is_some());
+                    assert!(before
+                        .hits
+                        .iter()
+                        .any(|hit| hit.action == UiAction::ToggleUndeletePreview(id.clone())));
+
+                    // Only an in-memory accepted activity and typed outcome.
+                    // No save/scan command, source file or destination is opened.
+                    state.note_undelete_enqueue(
+                        UndeleteActivity::Save {
+                            destination: PathBuf::from(r"G:\Synthetic"),
+                        },
+                        true,
+                    );
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
+                    state.apply_event(WorkerEvent::UndeleteRecovered {
+                        ok_cnt: 0,
+                        uncertain_cnt: 0,
+                        fail_cnt: 1,
+                        first_error: Some(SAVE_ERROR.into()),
+                        single_saved_name: None,
+                    });
+                    assert!(state
+                        .undelete_status
+                        .as_ref()
+                        .is_some_and(|status| status.tone == StatusTone::Error));
+                    assert!(state.visible_recovery_save_details().is_some());
+                    assert_eq!(state.selected_undelete_ids, selected);
+                    assert_eq!(state.undelete_entries_to_recover()[0].id, id);
+                    let current = state.scoped_undelete_report().unwrap();
+                    assert_eq!(current.scope_note_ar, SCOPE);
+                    assert_eq!(current.unrecoverable_count, 9);
+                    assert_eq!(current.scan_source, source);
+
+                    let after = build_scene(&state, width, 2400.0, None, None);
+                    assert!(text_rect(&after, SCOPE).is_some());
+                    assert!(text_rect(&after, UNAVAILABLE).is_some());
+                    assert!(text_rect(&after, SAVE_ERROR).is_some());
+                    assert_eq!(actions(&after), actions(&before));
+                    assert_eq!(keys(&after), keys(&before));
+
+                    // The same existing disclosures are reachable inside the
+                    // actual compact content viewport, not actionable rows.
+                    for expected in [SCOPE, UNAVAILABLE] {
+                        state.set_current_scroll(0.0);
+                        let top = build_scene(&state, width, 460.0, None, None);
+                        let rect = text_rect(&top, expected).unwrap();
+                        state.set_current_scroll(
+                            (rect.bottom() + 8.0 - top.content_viewport.bottom())
+                                .clamp(0.0, top.max_scroll),
+                        );
+                        let shown = build_scene(&state, width, 460.0, None, None);
+                        let rect = text_rect(&shown, expected).unwrap();
+                        let vp = shown.content_viewport;
+                        assert!(
+                            rect.x >= vp.x
+                                && rect.y >= vp.y
+                                && rect.right() <= vp.right()
+                                && rect.bottom() <= vp.bottom()
+                        );
+                        assert!(shown
+                            .hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+                            .is_none());
+                    }
+                    state.set_current_scroll(0.0);
+
+                    // A still-visible failed-save receipt cannot invent a
+                    // missing, mismatched, blank or zero-count report disclosure.
+                    state.undelete_report.as_mut().unwrap().drive_letter = "Z".into();
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
+                    state.undelete_report.as_mut().unwrap().drive_letter = drive.clone();
+                    let report = state.undelete_report.take().unwrap();
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
+                    state.undelete_report = Some(report);
+                    state
+                        .undelete_report
+                        .as_mut()
+                        .unwrap()
+                        .scope_note_ar
+                        .clear();
+                    let count_only = build_scene(&state, width, 2400.0, None, None);
+                    assert!(text_rect(&count_only, SCOPE).is_none());
+                    assert!(text_rect(&count_only, UNAVAILABLE).is_some());
+                    state.undelete_report.as_mut().unwrap().scope_note_ar = SCOPE.into();
+                    state.undelete_report.as_mut().unwrap().unrecoverable_count = 0;
+                    let scope_only = build_scene(&state, width, 2400.0, None, None);
+                    assert!(text_rect(&scope_only, SCOPE).is_some());
+                    assert!(text_rect(&scope_only, UNAVAILABLE).is_none());
+                    state.undelete_report.as_mut().unwrap().unrecoverable_count = 9;
+                    state.undelete_subtab = UndeleteSubTab::Protection;
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
+                    state.undelete_subtab = UndeleteSubTab::Recovery;
+
+                    state.note_undelete_enqueue(
+                        UndeleteActivity::Scan {
+                            source_drive: drive.clone(),
+                        },
+                        false,
+                    );
+                    assert!(state.visible_recovery_save_details().is_none());
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
+                    state.note_undelete_enqueue(
+                        UndeleteActivity::Scan {
+                            source_drive: drive,
+                        },
+                        true,
+                    );
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
+                    state.apply_event(WorkerEvent::UndeleteScanned(Err(
+                        "synthetic new scan error".into(),
+                    )));
+                    assert!(state.scoped_undelete_report().is_none());
+                    hidden(&build_scene(&state, width, 2400.0, None, None));
                 }
             }
         }
