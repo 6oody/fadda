@@ -149,7 +149,6 @@ struct Engine {
     cached_index_scope: Option<CacheScope>,
     last_gui_cleanup_scope: Option<CacheScope>,
     last_tokens: Vec<ProvenSafeToken>,
-    last_items: Vec<AnalyzedItem>,
     last_inventory: Option<fadda_core::DriveInventoryReport>,
     last_completeness: Option<ScanCompletenessReport>,
     last_cold_completeness: Option<(CacheScope, ScanCompletenessReport)>,
@@ -701,7 +700,6 @@ impl Engine {
             cached_index_scope: None,
             last_gui_cleanup_scope: None,
             last_tokens: Vec::new(),
-            last_items: Vec::new(),
             last_inventory: None,
             last_completeness: None,
             last_cold_completeness: None,
@@ -1159,7 +1157,6 @@ impl Engine {
             completeness_notice_ar,
         );
         self.last_tokens = tokens;
-        self.last_items = items.clone();
         (summary, items)
     }
 

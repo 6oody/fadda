@@ -1,0 +1,46 @@
+name: QA Stage35 exact unread report clone removal
+on:
+  push:
+    branches: [ 'qa/stage35-remove-unused-report-clone-20261226' ]
+permissions:
+  contents: read
+jobs:
+  dead-report-cache-removal:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact base and only three product deletions
+        run: |
+          if ((git rev-parse HEAD^) -ne 'e0503ece8fc5deb80b63895a9f3435a62ca8192c') { throw 'Unexpected Stage35 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-cli/src/main.rs' -or $paths -notcontains '.github/workflows/qa-stage35-remove-unused-report-clone.yml') { throw 'Unexpected changed paths' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-cli/src/main.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          $expected = @('-    last_items: Vec<AnalyzedItem>,', '-            last_items: Vec::new(),', '-        self.last_items = items.clone();')
+          if ($removed.Count -ne 3 -or $added.Count -ne 0) { throw 'Not three deletions only' }
+          for ($i=0; $i -lt 3; $i++) { if ($removed[$i] -cne $expected[$i]) { throw 'Unexpected deleted source line' } }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Native default all-target check
+        run: cargo check --locked -p fadda --all-targets
+      - name: Native conditional all-target check
+        run: cargo check --locked -p fadda --all-targets --features ci-walk-profile
+      - name: Strict native default all-target Clippy
+        run: cargo clippy --locked -p fadda --all-targets -- -D warnings
+      - name: Strict native conditional all-target Clippy
+        run: cargo clippy --locked -p fadda --all-targets --features ci-walk-profile -- -D warnings
