@@ -11,10 +11,12 @@ use crate::archive_source_review::{ArchivePathViewer, ARCHIVE_SOURCE_LABELS};
 use crate::fast_overview::{OverviewEnd, VolumeResult, VolumeStatus};
 use crate::inventory_progress::{InventoryCoverage, InventoryObservation};
 use crate::profile_advisory::{AdvisoryError, ObservationRule};
+use crate::recovery_recorded_text::RecoveryTextBinding;
 use crate::state::{
-    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal, StatusBanner,
-    StatusTone, ThemeMode, TransferSubTab, UndeleteActivity, UndeleteCategoryFilter,
-    UndeleteSubTab, LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
+    format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal,
+    RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode,
+    TransferSubTab, UndeleteActivity, UndeleteCategoryFilter, UndeleteSubTab,
+    LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
 };
 #[cfg(test)]
 use fadda_core::SmartFileCategory;
@@ -383,6 +385,7 @@ pub enum UiAction {
     SetUndeleteSubTab(UndeleteSubTab),
     SetUndeleteFilter(UndeleteCategoryFilter),
     ToggleUndeletePreview(String),
+    RecoveryRecordedText(RecoveryTextAction),
     RefreshDiskHealth,
     RunVaultSnapshot,
     RunByteBackup,
@@ -809,6 +812,9 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
             | UiAction::RunUndeleteDeep
             | UiAction::PickUndeleteFolder,
         ) => state.undelete_subtab == UndeleteSubTab::Recovery && !state.undelete_busy(),
+        (ActiveTab::Undelete, UiAction::RecoveryRecordedText(action)) => {
+            state.can_recovery_text_action(action)
+        }
         (
             ActiveTab::Transfer,
             UiAction::SetTransferSubTab(
@@ -877,6 +883,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::RunUndeleteQuick
             | UiAction::RunUndeleteDeep
             | UiAction::PickUndeleteFolder
+            | UiAction::RecoveryRecordedText(_)
             | UiAction::SetTransferSubTab(
                 TransferSubTab::BackupRestore | TransferSubTab::LanTransfer
             )
@@ -7684,12 +7691,15 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let pcard = Rect::new(x, y, w, 254.0);
             b.recovery_preview_card = Some(pcard);
             b.card(pcard);
+            let recorded_text = state.recovery_recorded_text_for_entry(entry);
+            let reading = recorded_text.is_some_and(|binding| binding.current_page().is_some());
+            let title_left = if recorded_text.is_some() { 194.0 } else { 96.0 };
             b.text(
-                "معاينة دليل الفحص",
+                if reading { "المسار المسجّل" } else { "معاينة دليل الفحص" },
                 Rect::new(
-                    pcard.x + 96.0,
+                    pcard.x + title_left,
                     pcard.y + 8.0,
-                    (pcard.w - 112.0).max(120.0),
+                    (pcard.w - title_left - 16.0).max(120.0),
                     22.0,
                 ),
                 12.5,
@@ -7710,6 +7720,24 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 true,
                 UiAction::ToggleUndeletePreview(entry.id.clone()),
             );
+            if let Some(binding) = recorded_text {
+                let command = if reading {
+                    RecoveryTextCommand::Back
+                } else {
+                    RecoveryTextCommand::Open
+                };
+                let action = binding.action(command);
+                b.button(
+                    Rect::new(pcard.x + 94.0, pcard.y + 6.0, 90.0, 26.0),
+                    if reading { "رجوع" } else { "عرض المسار" },
+                    p.ghost_bg,
+                    p.ghost_hover,
+                    p.ink,
+                    Some(p.border),
+                    binding.can_action(&action),
+                    UiAction::RecoveryRecordedText(action),
+                );
+            }
             b.text(
                 &entry.name,
                 Rect::new(pcard.x + 14.0, pcard.y + 34.0, pcard.w - 28.0, 20.0),
@@ -7721,57 +7749,87 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
-            let recorded_path = entry
-                .original_path
-                .as_deref()
-                .filter(|path| !path.trim().is_empty());
-            b.text(
-                if recorded_path.is_some() {
-                    "المسار المسجّل"
-                } else {
-                    "المسار الأصلي غير معروف"
-                },
-                Rect::new(pcard.x + 14.0, pcard.y + 55.0, pcard.w - 28.0, 16.0),
-                11.5,
-                TextWeight::Regular,
-                p.muted,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            if let Some(path) = recorded_path {
+            if let Some(binding) = recorded_text.filter(|binding| binding.current_page().is_some()) {
+                build_recovery_recorded_text_page(b, binding, pcard);
+            } else {
+                let recorded_path = entry
+                    .original_path
+                    .as_deref()
+                    .filter(|path| !path.trim().is_empty());
                 b.text(
-                    path_display(path),
-                    Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                    if recorded_path.is_some() {
+                        "المسار المسجّل"
+                    } else {
+                        "المسار الأصلي غير معروف"
+                    },
+                    Rect::new(pcard.x + 14.0, pcard.y + 55.0, pcard.w - 28.0, 16.0),
                     11.5,
                     TextWeight::Regular,
-                    p.ink,
-                    false,
-                    TextAlign::Left,
+                    p.muted,
+                    true,
+                    TextAlign::Right,
                     VAlign::Center,
                     false,
                 );
-            }
-            // Identify this existing visible row without touching its selection or payload.
-            // The ordinal describes the capped projection, never the full scan.
-            let identity = Rect::new(pcard.x + 10.0, pcard.y + 92.0, pcard.w - 20.0, 58.0);
-            b.fill_rounded(identity, 7.0, p.card_alt);
-            let value_w = (identity.w - 26.0) / 2.0;
-            let value_x = identity.x + 8.0;
-            let label_x = value_x + value_w + 10.0;
-            for (offset, label, value) in [
-                (
-                    0.0,
-                    "الموضع ضمن المعروض",
-                    format!("{}/{}", index + 1, files_count),
-                ),
-                (18.0, "الحجم المسجّل (بايت)", entry.size_bytes.to_string()),
-            ] {
-                let iy = identity.y + 2.0 + offset;
+                if let Some(path) = recorded_path {
+                    b.text(
+                        path_display(path),
+                        Rect::new(pcard.x + 14.0, pcard.y + 72.0, pcard.w - 28.0, 18.0),
+                        11.5,
+                        TextWeight::Regular,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                }
+                // Identify this existing visible row without touching its selection or payload.
+                // The ordinal describes the capped projection, never the full scan.
+                let identity = Rect::new(pcard.x + 10.0, pcard.y + 92.0, pcard.w - 20.0, 58.0);
+                b.fill_rounded(identity, 7.0, p.card_alt);
+                let value_w = (identity.w - 26.0) / 2.0;
+                let value_x = identity.x + 8.0;
+                let label_x = value_x + value_w + 10.0;
+                for (offset, label, value) in [
+                    (
+                        0.0,
+                        "الموضع ضمن المعروض",
+                        format!("{}/{}", index + 1, files_count),
+                    ),
+                    (18.0, "الحجم المسجّل (بايت)", entry.size_bytes.to_string()),
+                ] {
+                    let iy = identity.y + 2.0 + offset;
+                    b.text(
+                        label,
+                        Rect::new(label_x, iy, value_w, 18.0),
+                        11.5,
+                        TextWeight::Regular,
+                        p.ink,
+                        true,
+                        TextAlign::Right,
+                        VAlign::Center,
+                        false,
+                    );
+                    b.text(
+                        value,
+                        Rect::new(value_x, iy, value_w, 18.0),
+                        11.5,
+                        TextWeight::SemiBold,
+                        p.ink,
+                        false,
+                        TextAlign::Left,
+                        VAlign::Center,
+                        false,
+                    );
+                }
                 b.text(
-                    label,
-                    Rect::new(label_x, iy, value_w, 18.0),
+                    if state.selected_undelete_ids.contains(&entry.id) {
+                        "ضمن الاختيار الحالي"
+                    } else {
+                        "مش ضمن الاختيار الحالي"
+                    },
+                    Rect::new(value_x, identity.y + 38.0, identity.w - 16.0, 18.0),
                     11.5,
                     TextWeight::Regular,
                     p.ink,
@@ -7780,73 +7838,47 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
+                let mut body = Rect::new(pcard.x + 14.0, pcard.y + 154.0, pcard.w - 28.0, 92.0);
+                let (preview_text, rtl) = match &entry.payload {
+                    fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
+                        ("مفيش عيّنة بايتات للعرض.".into(), true)
+                    }
+                    fadda_undelete::PayloadLocation::Resident(bytes) => {
+                        let caption = Rect::new(body.x, body.y, body.w, 24.0);
+                        b.text(
+                            "عيّنة بايتات بس، من غير مقارنة بالأصل.",
+                            caption,
+                            11.5,
+                            TextWeight::Regular,
+                            p.muted,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            true,
+                        );
+                        body.y += caption.h;
+                        body.h -= caption.h;
+                        // Same byte limit as the pre-existing summary.
+                        (fadda_undelete::format_hex_preview(bytes, 160), false)
+                    }
+                    _ => (fadda_undelete::preview_entry_summary(entry), false),
+                };
                 b.text(
-                    value,
-                    Rect::new(value_x, iy, value_w, 18.0),
-                    11.5,
-                    TextWeight::SemiBold,
+                    preview_text,
+                    body,
+                    10.5,
+                    TextWeight::Regular,
                     p.ink,
-                    false,
-                    TextAlign::Left,
-                    VAlign::Center,
-                    false,
+                    rtl,
+                    if rtl {
+                        TextAlign::Right
+                    } else {
+                        TextAlign::Left
+                    },
+                    VAlign::Top,
+                    true,
                 );
             }
-            b.text(
-                if state.selected_undelete_ids.contains(&entry.id) {
-                    "ضمن الاختيار الحالي"
-                } else {
-                    "مش ضمن الاختيار الحالي"
-                },
-                Rect::new(value_x, identity.y + 38.0, identity.w - 16.0, 18.0),
-                11.5,
-                TextWeight::Regular,
-                p.ink,
-                true,
-                TextAlign::Right,
-                VAlign::Center,
-                false,
-            );
-            let mut body = Rect::new(pcard.x + 14.0, pcard.y + 154.0, pcard.w - 28.0, 92.0);
-            let (preview_text, rtl) = match &entry.payload {
-                fadda_undelete::PayloadLocation::Resident(bytes) if bytes.is_empty() => {
-                    ("مفيش عيّنة بايتات للعرض.".into(), true)
-                }
-                fadda_undelete::PayloadLocation::Resident(bytes) => {
-                    let caption = Rect::new(body.x, body.y, body.w, 24.0);
-                    b.text(
-                        "عيّنة بايتات بس، من غير مقارنة بالأصل.",
-                        caption,
-                        11.5,
-                        TextWeight::Regular,
-                        p.muted,
-                        true,
-                        TextAlign::Right,
-                        VAlign::Center,
-                        true,
-                    );
-                    body.y += caption.h;
-                    body.h -= caption.h;
-                    // Same byte limit as the pre-existing summary.
-                    (fadda_undelete::format_hex_preview(bytes, 160), false)
-                }
-                _ => (fadda_undelete::preview_entry_summary(entry), false),
-            };
-            b.text(
-                preview_text,
-                body,
-                10.5,
-                TextWeight::Regular,
-                p.ink,
-                rtl,
-                if rtl {
-                    TextAlign::Right
-                } else {
-                    TextAlign::Left
-                },
-                VAlign::Top,
-                true,
-            );
             y += pcard.h + 12.0;
         }
     }
@@ -8253,6 +8285,126 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         next_y += card.h + 12.0;
     }
     next_y
+}
+
+// A local alternate view inside the existing preview card, never a taller
+// stacked reader. The original preview return anchor remains unchanged.
+fn build_recovery_recorded_text_page(
+    b: &mut Builder<'_>,
+    binding: &RecoveryTextBinding,
+    card: Rect,
+) {
+    let p = b.p;
+    let x = card.x + 14.0;
+    let w = card.w - 28.0;
+    b.text(
+        "نص مسجّل من التقرير، مش متحقق منه.",
+        Rect::new(x, card.y + 55.0, w, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "بعض العلامات ظاهرة بصيغة",
+        Rect::new(x + 80.0, card.y + 73.0, w - 80.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        r"\u{...}",
+        Rect::new(x, card.y + 73.0, 72.0, 18.0),
+        11.5,
+        TextWeight::Regular,
+        p.muted,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    let body = Rect::new(x, card.y + 113.0, w, 97.0);
+    if let Some((page, count, text)) = binding.displayed_page() {
+        b.text(
+            "جزء من النص المسجّل",
+            Rect::new(x + w / 2.0, card.y + 93.0, w / 2.0, 18.0),
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            format!("{page}/{count}"),
+            Rect::new(x, card.y + 93.0, w / 2.0, 18.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Center,
+            false,
+        );
+        b.text(
+            text,
+            body,
+            11.5,
+            TextWeight::Regular,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Top,
+            true,
+        );
+        let button_w = (w - 12.0) / 4.0;
+        for (index, (label, command)) in [
+            ("أول", RecoveryTextCommand::First),
+            ("السابق", RecoveryTextCommand::Previous),
+            ("التالي", RecoveryTextCommand::Next),
+            ("آخر", RecoveryTextCommand::Last),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let action = binding.action(command);
+            b.button(
+                Rect::new(
+                    card.right() - 14.0 - button_w * (index as f32 + 1.0) - 4.0 * index as f32,
+                    card.y + 216.0,
+                    button_w,
+                    32.0,
+                ),
+                label,
+                p.ghost_bg,
+                p.ghost_hover,
+                p.ink,
+                Some(p.border),
+                binding.can_action(&action),
+                UiAction::RecoveryRecordedText(action),
+            );
+        }
+    } else {
+        b.text(
+            "النص مش متاح للعرض.",
+            body,
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+    }
 }
 
 fn build_recovery_receipt_detail(
@@ -16989,6 +17141,76 @@ mod tests {
                 let pending = build(&state);
                 assert!(pending.recovery_preview_card.is_none());
                 state.undelete_activity = None;
+            }
+        }
+    }
+
+    #[test]
+    fn recorded_reader_keeps_compact_preview_geometry_and_distinguishes_opaque_tails() {
+        use RecoveryTextCommand::*;
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.tab = ActiveTab::Undelete;
+        st.undelete_subtab = UndeleteSubTab::Recovery;
+        let report = st.undelete_report.as_mut().unwrap();
+        report.files.truncate(1);
+        report.files[0].id = "reader-a".into();
+        report.files[0].name = "same-name.txt".into();
+        report.files[0].original_path = Some(format!("relative\\{}TAIL-A", "x".repeat(260)));
+        let mut b = report.files[0].clone();
+        b.id = "reader-b".into();
+        b.original_path = Some(format!("relative\\{}TAIL-B", "x".repeat(260)));
+        report.files.push(b);
+        st.selected_undelete_ids.clear();
+        st.selected_undelete_ids.insert("reader-a".into());
+        let selected = st.selected_undelete_ids.clone();
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            st.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                let build = |state: &AppState| build_scene(state, w, h, None, None);
+                for (id, tail, other) in [
+                    ("reader-a", "TAIL-A", "TAIL-B"),
+                    ("reader-b", "TAIL-B", "TAIL-A"),
+                ] {
+                    st.clear_undelete_preview();
+                    st.set_current_scroll(0.0);
+                    assert!(st.toggle_undelete_preview(id.into()));
+                    let before = build(&st);
+                    st.set_current_scroll(before.reveal_recovery_preview_card().unwrap());
+                    let normal = build(&st);
+                    let card = normal.recovery_preview_card.unwrap();
+                    assert_eq!(card.h, 254.0);
+                    assert_eq!(normal.content_viewport.intersect(card), Some(card));
+                    let open = st.recovery_text_action(Open).unwrap();
+                    let target = normal
+                        .keyboard_target(&UiAction::RecoveryRecordedText(open.clone()))
+                        .unwrap()
+                        .rect;
+                    assert_eq!(card.intersect(target), Some(target));
+                    assert!(st.apply_recovery_text_action(&open));
+                    let last = st.recovery_text_action(Last).unwrap();
+                    assert!(st.apply_recovery_text_action(&last));
+                    assert!(!st.apply_recovery_text_action(&last));
+                    let reader = build(&st);
+                    assert_eq!(reader.recovery_preview_card, Some(card));
+                    let body = Rect::new(card.x + 14.0, card.y + 113.0, card.w - 28.0, 97.0);
+                    assert_eq!(reader.content_viewport.intersect(body), Some(body));
+                    assert!(reader.cmds.iter().any(|cmd| matches!(cmd,
+                        DrawCmd::Text { text, rect, rtl: false, wrap: true, .. }
+                            if *rect == body && text.ends_with(tail) && !text.contains(other)
+                    )));
+                    assert!(reader.hit_test(body.x + 1.0, body.y + 1.0).is_none());
+                    let back = st.recovery_text_action(Back).unwrap();
+                    let back_key = UiAction::RecoveryRecordedText(back.clone());
+                    assert!(reader.keyboard_target(&back_key).is_some());
+                    assert!(reader
+                        .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
+                        .is_none());
+                    assert!(reader.keyboard_target(&UiAction::RunUndeleteRecover).is_none());
+                    assert!(st.apply_recovery_text_action(&back));
+                    assert_eq!(build(&st).recovery_preview_card, Some(card));
+                    assert_eq!(st.selected_undelete_ids, selected);
+                }
             }
         }
     }
