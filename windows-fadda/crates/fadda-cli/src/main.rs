@@ -1253,44 +1253,19 @@ impl Engine {
     }
 
     fn delete_safe_outcome(&self, dry_run: bool) -> ActionResult {
+        if !dry_run {
+            return ActionResult::Err(DIRECT_CLEANUP_REFUSAL_AR.into());
+        }
         if self.last_tokens.is_empty() {
             return ActionResult::Info("لا توجد مرشحات محددة للتنظيف — شغّل الفحص أولاً".into());
         }
         let exec = SafeExecutor::new(self.storage.clone(), self.settings.critical_free_mb);
-        if !dry_run {
-            let _ = exec.purge_expired_quarantine(self.settings.quarantine_days);
-        }
-        let rep = exec.execute_safe(&self.last_tokens, &self.target_root, dry_run);
-        if dry_run {
-            ActionResult::Info(cleanup_dry_run_receipt_ar(
-                rep.estimated_bytes,
-                rep.deleted_items,
-                rep.skipped_items,
-            ))
-        } else if rep.deleted_items == 0 && rep.skipped_items > 0 {
-            let reason = rep
-                .skipped_reasons
-                .first()
-                .map(|(_, r)| format!(" ({r})"))
-                .unwrap_or_default();
-            ActionResult::Err(format!(
-                "تعذّر تنظيف {} عنصر بسبب قفل الملفات أو الصلاحيات{reason}",
-                rep.skipped_items
-            ))
-        } else if rep.deleted_items == 0 {
-            ActionResult::Info("لم يتم حذف أي عناصر — ربما تم تنظيفها مسبقاً".into())
-        } else {
-            let observed = match rep.observed_free_space_change_bytes() {
-                Some(bytes) => {
-                    format!("التغيّر المرصود في المساحة المتاحة على قرص المصدر: {bytes:+} بايت")
-                }
-                None => "تعذّر قياس التغيّر في المساحة المتاحة على قرص المصدر".to_owned(),
-            };
-            ActionResult::Ok(format!(
-                "تم تنظيف {} عنصر بنجاح — {observed} (تم تخطي {} عنصر)",
-                rep.deleted_items, rep.skipped_items
-            ))
-        }
+        let rep = exec.execute_safe(&self.last_tokens, &self.target_root, true);
+        ActionResult::Info(cleanup_dry_run_receipt_ar(
+            rep.estimated_bytes,
+            rep.deleted_items,
+            rep.skipped_items,
+        ))
     }
 
     fn delete_safe(&self, dry_run: bool) -> String {
@@ -1956,10 +1931,20 @@ fn admitted_undelete_entry<'a>(
     Ok(Some(entry))
 }
 
+const DIRECT_CLEANUP_REFUSAL_AR: &str = "التنظيف المباشر من سطر الأوامر متوقف. افتح الواجهة الحديثة لفضّي وراجع العناصر المختارة قبل الحجر. لم ينفّذ هذا الطلب أي نقل أو حذف.";
+
+fn direct_cleanup_refusal(first_arg: Option<&str>) -> Option<(&'static str, i32)> {
+    (first_arg == Some("--delete")).then_some((DIRECT_CLEANUP_REFUSAL_AR, 2))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         attach_parent_console_if_cli();
+    }
+    if let Some((message, exit_code)) = direct_cleanup_refusal(args.get(1).map(String::as_str)) {
+        eprintln!("{message}");
+        std::process::exit(exit_code);
     }
 
     if let Some(valid) = analyze_all_local_fast::requested(&args) {
@@ -2291,11 +2276,6 @@ fn main() {
             }
             println!("{}", engine.delete_safe(true));
         }
-        Some("--delete") => {
-            let (sum, _) = engine.analyze();
-            println!("{}", sum.headline_ar());
-            println!("{}", engine.delete_safe(false));
-        }
         Some("--legacy-win32") => {
             if let Err(e) = run_native_rtl_window(Box::new(engine)) {
                 eprintln!("{e}");
@@ -2386,6 +2366,29 @@ fn requested_rescue_destination(request: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_direct_cleanup_selector_returns_static_nonzero_refusal() {
+        assert_eq!(
+            direct_cleanup_refusal(Some("--delete")),
+            Some((
+                "التنظيف المباشر من سطر الأوامر متوقف. افتح الواجهة الحديثة لفضّي وراجع العناصر المختارة قبل الحجر. لم ينفّذ هذا الطلب أي نقل أو حذف.",
+                2,
+            ))
+        );
+        for other in [
+            None,
+            Some(""),
+            Some("--analyze"),
+            Some("--dry"),
+            Some("--legacy-win32"),
+            Some("--bench"),
+            Some("--selftest"),
+            Some("--recommend-read-only"),
+        ] {
+            assert_eq!(direct_cleanup_refusal(other), None);
+        }
+    }
 
     #[test]
     fn legacy_cleanup_callback_refusal_is_static_guidance() {
