@@ -1964,7 +1964,10 @@ impl WindowHost {
                     open,
                 };
                 let keyboard_origin = self.keyboard_focus.as_ref() == Some(&action);
-                if self.state.archive_list_detail_action(generation, ordinal, open) {
+                if self
+                    .state
+                    .archive_list_detail_action(generation, ordinal, open)
+                {
                     let replacement = UiAction::ReviewListedArchive {
                         generation,
                         ordinal,
@@ -2145,8 +2148,10 @@ impl WindowHost {
     }
 
     fn retire_stale_archive_reader_focus(&mut self) {
-        if let Some(action @ (UiAction::ArchiveSourcePathReader { .. } | UiAction::ReviewListedArchive { .. })) =
-            self.keyboard_focus.as_ref()
+        if let Some(
+            action @ (UiAction::ArchiveSourcePathReader { .. }
+            | UiAction::ReviewListedArchive { .. }),
+        ) = self.keyboard_focus.as_ref()
         {
             if !crate::layout::first_screen_read_only_key(&self.state, action) {
                 self.keyboard_focus = None;
@@ -8253,9 +8258,7 @@ mod tests {
         state.confirm_archive_destination("H");
         let rows: Vec<_> = (0..128)
             .map(|i| BackupArchiveSummary {
-                archive_path: PathBuf::from(format!(
-                    r"G:\ReceiverFixture\backups\{i:03}.faddabak"
-                )),
+                archive_path: PathBuf::from(format!(r"G:\ReceiverFixture\backups\{i:03}.faddabak")),
                 label: "اسم متكرر".into(),
                 created_unix: 1,
                 entry_count: 2,
@@ -8319,7 +8322,10 @@ mod tests {
         host.pressed = Some(open.clone());
         host.activate_cleaner_keyboard_focus(false);
         assert!(host.last_scene.is_none() && host.pressed.is_none());
-        assert_eq!(host.matching_pointer_release(Some(open.clone()), x, y), None);
+        assert_eq!(
+            host.matching_pointer_release(Some(open.clone()), x, y),
+            None
+        );
         assert_eq!(host.keyboard_focus.as_ref(), Some(&close));
         let (g, i, selected) = host.state.displayed_archive_list_detail().unwrap();
         assert_eq!((g, i), (generation, 127));
@@ -8328,7 +8334,10 @@ mod tests {
         assert_eq!(host.state.archive_reviewed_target(), Some("H"));
         assert!(host.state.displayed_archive_logical_bytes().is_none());
         let opened = host.cleaner_keyboard_scene();
-        assert_eq!(opened.keyboard_activation(&close, false), Some(close.clone()));
+        assert_eq!(
+            opened.keyboard_activation(&close, false),
+            Some(close.clone())
+        );
         host.activate_cleaner_keyboard_focus(false);
         assert!(host.state.displayed_archive_list_detail().is_none());
         assert_eq!(host.keyboard_focus.as_ref(), Some(&open));
@@ -8416,7 +8425,12 @@ mod tests {
                         .cmds
                         .iter()
                         .find_map(|cmd| match cmd {
-                            DrawCmd::Text { text: actual, rect, wrap: true, .. } if actual == text => Some(*rect),
+                            DrawCmd::Text {
+                                text: actual,
+                                rect,
+                                wrap: true,
+                                ..
+                            } if actual == text => Some(*rect),
                             _ => None,
                         })
                         .expect("current bounded detail field");

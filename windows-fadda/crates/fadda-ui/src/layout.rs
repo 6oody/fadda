@@ -5621,7 +5621,9 @@ fn bounded_archive_detail_text(raw: &str, max_units: usize) -> (String, bool) {
     (display, false)
 }
 
-fn archive_list_detail_fields(row: &fadda_mover::BackupArchiveSummary) -> Vec<(&'static str, String)> {
+fn archive_list_detail_fields(
+    row: &fadda_mover::BackupArchiveSummary,
+) -> Vec<(&'static str, String)> {
     let (label, label_short) = bounded_archive_detail_text(&row.label, 128);
     let name = row.archive_path.file_name().and_then(|name| name.to_str());
     let path = row.archive_path.to_str();
@@ -5661,7 +5663,10 @@ fn archive_list_detail_fields(row: &fadda_mover::BackupArchiveSummary) -> Vec<(&
         });
     }
     fields.extend([
-        ("طول ملف النسخة عند الحصر (بايت)", row.archive_bytes.to_string()),
+        (
+            "طول ملف النسخة عند الحصر (بايت)",
+            row.archive_bytes.to_string(),
+        ),
         (
             "عدد سجلات الملفات المعلن في الترويسة",
             row.entry_count.to_string(),
@@ -6324,17 +6329,23 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     // The existing metadata area is the one local detail
                     // target; the separate Restore button keeps its geometry.
                     // No extra row height or per-row copied path in the action.
-                    let detail = state.archive_list_detail_generation(ordinal).and_then(|generation| {
-                        state.can_archive_list_detail_action(generation, ordinal, true).then_some(
-                            UiAction::ReviewListedArchive {
-                                generation,
-                                ordinal,
-                                open: true,
-                            },
-                        )
-                    });
+                    let detail =
+                        state
+                            .archive_list_detail_generation(ordinal)
+                            .and_then(|generation| {
+                                state
+                                    .can_archive_list_detail_action(generation, ordinal, true)
+                                    .then_some(UiAction::ReviewListedArchive {
+                                        generation,
+                                        ordinal,
+                                        open: true,
+                                    })
+                            });
                     let detail_rect = Rect::new(card.x + 138.0, ry + 2.0, card.w - 154.0, 70.0);
-                    if detail.as_ref().is_some_and(|action| b.is_hovered(action) || b.is_pressed(action)) {
+                    if detail
+                        .as_ref()
+                        .is_some_and(|action| b.is_hovered(action) || b.is_pressed(action))
+                    {
                         b.fill_rounded(detail_rect, 7.0, p.ghost_hover);
                     }
                     b.text(
@@ -6399,7 +6410,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     );
                     if detail.is_some() || opened.is_some_and(|(_, i)| i == ordinal) {
                         b.text(
-                            if detail.is_some() { "عرض التفاصيل" } else { "التفاصيل مفتوحة" },
+                            if detail.is_some() {
+                                "عرض التفاصيل"
+                            } else {
+                                "التفاصيل مفتوحة"
+                            },
                             Rect::new(nx, ry + 54.0, nw, 18.0),
                             11.0,
                             TextWeight::SemiBold,

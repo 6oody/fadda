@@ -3910,7 +3910,11 @@ mod tests {
         let first = state.archive_list_detail_generation(0).unwrap();
         assert!(state.archive_list_detail_action(first, 0, true));
         assert_eq!(
-            state.displayed_archive_list_detail().unwrap().2.archive_bytes,
+            state
+                .displayed_archive_list_detail()
+                .unwrap()
+                .2
+                .archive_bytes,
             101
         );
         assert!(state.archive_reviewed_target().is_none());
@@ -3962,7 +3966,11 @@ mod tests {
             let prior_bytes = state.displayed_archive_logical_bytes();
             assert!(state.archive_list_detail_action(fresh, 0, true));
             assert_eq!(
-                state.displayed_archive_list_detail().unwrap().2.archive_bytes,
+                state
+                    .displayed_archive_list_detail()
+                    .unwrap()
+                    .2
+                    .archive_bytes,
                 i as u64 + 102
             );
             assert_eq!(state.displayed_archive_logical_bytes(), prior_bytes);
