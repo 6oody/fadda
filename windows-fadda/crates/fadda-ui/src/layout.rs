@@ -4012,8 +4012,10 @@ fn build_cleaner_smart_panel(
                 Rect::new(tx, ry + 32.0, tw, 20.0),
             )
         };
+        // Make explicit formatting marks visible in the recorded name only;
+        // the original finding and its review/action identity are unchanged.
         b.text(
-            &f.name,
+            display_fragment(&f.name),
             name_rect,
             13.0,
             TextWeight::SemiBold,
@@ -8875,7 +8877,16 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
     y += cq.h + 14.0;
 
     // Card 3: System & Storage info
-    let c3 = Rect::new(x, y, w, 212.0);
+    // Keep labels, values and the existing elevation control distinct on
+    // narrow panes. The actual state and action authority are unchanged.
+    let compact_status = w < 680.0;
+    let compact_status_h = 328.0 + if state.is_elevated { 0.0 } else { 44.0 };
+    let c3 = Rect::new(
+        x,
+        y,
+        w,
+        if compact_status { compact_status_h } else { 212.0 },
+    );
     b.card(c3);
 
     let rows: [(&str, String, bool); 4] = [
@@ -8913,10 +8924,23 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         if idx > 0 {
             b.hairline(c3.x + 18.0, c3.right() - 18.0, ry);
         }
-        let rh = 53.0;
+        let rh = if compact_status {
+            if idx == 2 && !state.is_elevated {
+                126.0
+            } else {
+                82.0
+            }
+        } else {
+            53.0
+        };
+        let label_rect = if compact_status {
+            Rect::new(c3.x + 18.0, ry + 6.0, c3.w - 36.0, 22.0)
+        } else {
+            Rect::new(c3.right() - 250.0, ry, 230.0, rh)
+        };
         b.text(
             *label,
-            Rect::new(c3.right() - 250.0, ry, 230.0, rh),
+            label_rect,
             13.0,
             TextWeight::SemiBold,
             p.ink,
@@ -8925,7 +8949,44 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             VAlign::Center,
             false,
         );
-        if idx == 2 && !state.is_elevated {
+        if compact_status {
+            let color = if idx == 2 {
+                if state.is_elevated {
+                    p.success_fg
+                } else {
+                    p.warning_fg
+                }
+            } else {
+                p.muted
+            };
+            b.text(
+                val,
+                Rect::new(c3.x + 18.0, ry + 30.0, c3.w - 36.0, 42.0),
+                12.5,
+                TextWeight::Regular,
+                color,
+                *rtl_val,
+                if *rtl_val {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
+                VAlign::Center,
+                true,
+            );
+            if idx == 2 && !state.is_elevated {
+                b.button(
+                    Rect::new(c3.x + 20.0, ry + 78.0, 128.0, 33.0),
+                    "تشغيل كمسؤول",
+                    p.accent,
+                    p.accent_hover,
+                    Color::WHITE,
+                    None,
+                    true,
+                    UiAction::ElevateAdmin,
+                );
+            }
+        } else if idx == 2 && !state.is_elevated {
             b.button(
                 Rect::new(c3.x + 20.0, ry + 10.0, 128.0, 33.0),
                 "تشغيل كمسؤول",
@@ -9260,6 +9321,145 @@ mod tests {
         assert_eq!(bg.a, 1.0);
         let (x, y) = (luminance(fg), luminance(bg));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn settings_compact_status_preserves_exact_values_and_elevation_hit() {
+        let root = r"G:\Fixture\مجلد فضّي🙂";
+        let labels = [
+            "مجلد تخزين فضّي (خارج C:)",
+            "سياسة الحجر المؤقت",
+            "مستوى الصلاحيات",
+            "البنية التقنية",
+        ];
+        for width in [352.0, 679.0, 680.0, 740.0] {
+            let compact = width < 680.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for elevated in [false, true] {
+                    let mut state = AppState::new(root.into(), false, false, elevated);
+                    state.theme = theme;
+                    state.quarantine_days = 14;
+                    let palette = Palette::for_theme(theme);
+                    let mut b = Builder::new(palette, None, None);
+                    build_settings_tab(&mut b, &state, 0.0, 0.0, width);
+                    let values = [
+                        root,
+                        "احتفاظ آمن لمدة 14 يوماً خارج C: مع استرجاع بضغطة واحدة",
+                        if elevated {
+                            "مسؤول النظام (Administrator)"
+                        } else {
+                            "مستخدم قياسي (Standard)"
+                        },
+                        "Rust أصلي • Win32 + Direct2D + DirectWrite • بدون WebView",
+                    ];
+                    let run = |value: &str| {
+                        b.cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text {
+                                    text,
+                                    rect,
+                                    rtl,
+                                    align,
+                                    wrap,
+                                    color,
+                                    ..
+                                } if text == value => Some((*rect, *rtl, *align, *wrap, *color)),
+                                _ => None,
+                            })
+                            .expect("exact Settings status text")
+                    };
+                    let top = run(labels[0]).0.y - if compact { 6.0 } else { 0.0 };
+                    let card_h = if compact {
+                        328.0 + if elevated { 0.0 } else { 44.0 }
+                    } else {
+                        212.0
+                    };
+                    let card = Rect::new(0.0, top, width, card_h);
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == card && *radius == 12.0
+                    )));
+                    let elevation_hits: Vec<_> = b
+                        .hits
+                        .iter()
+                        .filter(|hit| hit.action == UiAction::ElevateAdmin)
+                        .map(|hit| hit.rect)
+                        .collect();
+                    assert_eq!(elevation_hits.len(), if elevated { 0 } else { 1 });
+                    let mut y = top;
+                    for (idx, (&label, &value)) in labels.iter().zip(values.iter()).enumerate() {
+                        let standard_row = idx == 2 && !elevated;
+                        let rh = if compact {
+                            if standard_row {
+                                126.0
+                            } else {
+                                82.0
+                            }
+                        } else {
+                            53.0
+                        };
+                        let row = Rect::new(0.0, y, width, rh);
+                        let label_rect = if compact {
+                            Rect::new(18.0, y + 6.0, width - 36.0, 22.0)
+                        } else {
+                            Rect::new(width - 250.0, y, 230.0, rh)
+                        };
+                        let value_rect = if compact {
+                            Rect::new(18.0, y + 30.0, width - 36.0, 42.0)
+                        } else if standard_row {
+                            Rect::new(160.0, y, (width - 420.0).max(80.0), rh)
+                        } else {
+                            Rect::new(20.0, y, (width - 280.0).max(120.0), rh)
+                        };
+                        let value_color = if standard_row {
+                            palette.warning_fg
+                        } else if idx == 2 {
+                            palette.success_fg
+                        } else {
+                            palette.muted
+                        };
+                        let value_align = if compact && idx != 0 {
+                            TextAlign::Right
+                        } else {
+                            TextAlign::Left
+                        };
+                        assert_eq!(
+                            run(label),
+                            (label_rect, true, TextAlign::Right, false, palette.ink)
+                        );
+                        assert_eq!(
+                            run(value),
+                            (value_rect, idx != 0, value_align, compact, value_color)
+                        );
+                        assert_eq!(row.intersect(label_rect), Some(label_rect));
+                        assert_eq!(row.intersect(value_rect), Some(value_rect));
+                        assert!(label_rect.intersect(value_rect).is_none());
+                        if standard_row {
+                            let button = Rect::new(
+                                20.0,
+                                y + if compact { 78.0 } else { 10.0 },
+                                128.0,
+                                33.0,
+                            );
+                            assert_eq!(elevation_hits, vec![button]);
+                            assert!(button.intersect(label_rect).is_none());
+                            assert!(button.intersect(value_rect).is_none());
+                            assert_eq!(row.intersect(button), Some(button));
+                        }
+                        y += rh;
+                    }
+                    assert_eq!(y, card.bottom());
+                    assert!(!b
+                        .keyboard_targets
+                        .iter()
+                        .any(|hit| hit.action == UiAction::ElevateAdmin));
+                    assert_eq!(state.storage_root_display, root);
+                    assert_eq!(state.quarantine_days, 14);
+                    assert_eq!(state.is_elevated, elevated);
+                }
+            }
+        }
     }
 
     #[test]
@@ -15803,6 +16003,128 @@ mod tests {
                 | UiAction::ToggleSmartSelectAll
                 | UiAction::QuarantineSelectedSmart
         )
+    }
+
+    #[test]
+    fn smart_recorded_name_escapes_preserve_identity_reasons_and_evidence() {
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage};
+
+        let raw_names = ["a\u{061c}\u{200e}ب", "x\u{200f}\u{202e}ع", "ع\u{0651}"];
+        let shown_names = [r"a\u{61c}\u{200e}ب", r"x\u{200f}\u{202e}ع", "ع\u{0651}"];
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Smart;
+        state.cleaner_drive = "G".into();
+        state.drives.retain(|drive| drive.letter == "G");
+        state.clean_scan_id = 7;
+        state.completed_clean_scan = Some(7);
+        state.cleaner_busy = false;
+        let mut raw = vec![
+            smart_layout_finding("eligible-raw-id", SmartFileCategory::OldInstaller, 7),
+            smart_layout_finding("observation-raw-id", SmartFileCategory::ObservationOnly, 6),
+            smart_layout_finding("ordinary-raw-id", SmartFileCategory::TempOrCache, 5),
+        ];
+        for (finding, name) in raw.iter_mut().zip(raw_names) {
+            finding.name = name.into();
+            finding.path = PathBuf::from(format!(r"G:\Fixture\{name}"));
+        }
+        raw[0].reason_ar = "سبب مسجّل: راجع قبل الحجر.".into();
+        raw[1].reason_ar = "المراجعة فقط؛ لا يثبت الاحتفاظ.".into();
+        raw[2].reason_ar = "راجع الملاحظات.".into();
+        state.inventory = Some(DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded { retained: 3 },
+            smart_findings: raw.clone(),
+            ..Default::default()
+        });
+        state.selected_smart_ids.insert(raw[0].id.clone());
+        // A recorded observation selection still cannot add quarantine authority.
+        state.selected_smart_ids.insert(raw[1].id.clone());
+        let selected = state.selected_smart_ids.clone();
+        let mut presentation_control = state.clone();
+        for (finding, shown) in presentation_control
+            .inventory
+            .as_mut()
+            .unwrap()
+            .smart_findings
+            .iter_mut()
+            .zip(shown_names)
+        {
+            finding.name = shown.into();
+        }
+
+        for width in [352.0, 499.0, 500.0, 532.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let palette = Palette::for_theme(theme);
+                let mut b = Builder::new(palette, None, None);
+                let mut control = Builder::new(palette, None, None);
+                build_cleaner_smart_panel(&mut b, &state, 30.0, 20.0, width);
+                build_cleaner_smart_panel(
+                    &mut control,
+                    &presentation_control,
+                    30.0,
+                    20.0,
+                    width,
+                );
+                // Equal projection against the synthetic already-escaped names,
+                // with original IDs, paths, reasons and selection on both sides.
+                assert_eq!(b.cmds, control.cmds);
+                let hits = |builder: &Builder<'_>| {
+                    builder
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(hits(&b), hits(&control));
+                assert!(b.keyboard_targets.is_empty());
+                assert!(control.keyboard_targets.is_empty());
+                let evidence = |builder: &Builder<'_>| {
+                    builder
+                        .smart_evidence_rows
+                        .iter()
+                        .map(|row| (row.key.clone(), row.rect))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(evidence(&b), evidence(&control));
+                assert_eq!(b.smart_evidence_rows.len(), 3);
+                for (ordinal, row) in b.smart_evidence_rows.iter().enumerate() {
+                    assert_eq!(row.key.id, raw[ordinal].id);
+                    assert_eq!(row.key.ordinal, ordinal);
+                    assert_eq!(row.key.scan_id, 7);
+                    assert_eq!(row.key.drive, "G");
+                }
+                let drawn_names: Vec<_> = b
+                    .cmds
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rtl: false, .. }
+                            if shown_names.contains(&text.as_str()) =>
+                        {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(drawn_names.as_slice(), &shown_names);
+                for finding in &raw {
+                    assert!(b.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text == &finding.reason_ar
+                    )));
+                    let action = UiAction::ToggleSmartFinding(finding.id.clone());
+                    assert_eq!(
+                        b.hits.iter().any(|hit| hit.action == action),
+                        finding.offers_manual_quarantine()
+                    );
+                }
+                assert!(!b.cmds.iter().any(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, .. }
+                        if text == raw_names[0] || text == raw_names[1]
+                )));
+                assert_eq!(state.inventory.as_ref().unwrap().smart_findings, raw);
+                assert_eq!(state.selected_smart_ids, selected);
+            }
+        }
     }
 
     #[test]
