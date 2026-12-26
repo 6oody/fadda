@@ -2009,6 +2009,48 @@ impl AppState {
         Some(observation)
     }
 
+    /// Relate the historical Create receipt to the current settled list only
+    /// by exact recorded spelling, never by filesystem identity or normalized path.
+    pub(crate) fn displayed_created_archive_list_spelling(&self) -> Option<&'static str> {
+        if !self.archive_list_is_settled() {
+            return None;
+        }
+        let saved = self.displayed_created_archive_path()?;
+        saved.to_str()?;
+        let BackupListObservation::Enumerated {
+            iterator_errors,
+            unread_headers,
+            unsupported_versions,
+            rejected_headers,
+            ..
+        } = self.current_typed_archive_list_observation()?
+        else {
+            return None;
+        };
+        if self
+            .backups
+            .iter()
+            .any(|row| row.archive_path.as_os_str() == saved.as_os_str())
+        {
+            return Some(
+                "على الجهاز ده: نفس كتابة مسار النسخة المحفوظة ظهرت في القائمة الحالية. ده مش فحص للمحتوى.",
+            );
+        }
+        if *iterator_errors == 0
+            && *unread_headers == 0
+            && *unsupported_versions == 0
+            && *rejected_headers == 0
+        {
+            Some(
+                "على الجهاز ده: كتابة مسار النسخة المحفوظة مش ضمن الصفوف الظاهرة في القائمة الحالية. ده مش دليل إن الملف مش موجود.",
+            )
+        } else {
+            // A partial, unavailable or legacy list doesn't support a
+            // negative statement even about an exact recorded spelling.
+            None
+        }
+    }
+
     /// An aggregate display warning about the settled reply, not about an
     /// individual row or the current contents of any file.
     pub(crate) fn displayed_archive_label_warning(&self) -> Option<String> {
@@ -4700,6 +4742,173 @@ mod tests {
         );
         state.apply_event(reply());
         assert!(state.displayed_archive_label_warning().is_none());
+    }
+
+    #[test]
+    fn created_archive_spelling_relation_requires_current_typed_list_and_never_infers_identity() {
+        const SEEN: &str = "على الجهاز ده: نفس كتابة مسار النسخة المحفوظة ظهرت في القائمة الحالية. ده مش فحص للمحتوى.";
+        const UNSEEN: &str = "على الجهاز ده: كتابة مسار النسخة المحفوظة مش ضمن الصفوف الظاهرة في القائمة الحالية. ده مش دليل إن الملف مش موجود.";
+        let mut state = AppState::new(r"G:\Synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let directory = Path::new(&state.storage_root_display).join("backups");
+        let saved = directory.join("saved.faddabak");
+        let row = |archive_path| BackupArchiveSummary {
+            archive_path,
+            label: "نسخة تجريبية".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 128,
+        };
+        let exact = row(saved.clone());
+        // The exact string differs; no case-folding or path normalization.
+        let other = row(directory.join("SAVED.faddabak"));
+        let create = |backups| WorkerEvent::BackupDone {
+            result: Ok(BackupOutcome {
+                archive_path: saved.clone(),
+                files_processed: 1,
+                total_bytes: 128,
+                message_ar: "اتحفظت نسخة ملفات.".into(),
+            }),
+            backups,
+        };
+        let hub = |backups| WorkerEvent::TransferHubLoaded {
+            backups,
+            keys: vec![],
+        };
+        let observed = |accepted_rows, skips: [u64; 4]| BackupListObservation::Enumerated {
+            directory: directory.clone(),
+            accepted_rows,
+            nonmatching_entries: 2,
+            iterator_errors: skips[0],
+            unread_headers: skips[1],
+            unsupported_versions: skips[2],
+            rejected_headers: skips[3],
+        };
+        let apply = |state: &mut AppState, event, observation| {
+            state.apply_event_with_archive_list_observation(event, None, None, observation);
+        };
+        apply(
+            &mut state,
+            hub(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        apply(
+            &mut state,
+            create(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), Some(SEEN));
+        // The next list is current, the Create receipt is historical.
+        state.note_transfer_hub_send(true);
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        apply(
+            &mut state,
+            hub(vec![other.clone()]),
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(
+            state.displayed_created_archive_path(),
+            Some(saved.as_path())
+        );
+        assert_eq!(
+            state.displayed_created_archive_list_spelling(),
+            Some(UNSEEN)
+        );
+        apply(&mut state, hub(vec![]), Some(observed(0, [0; 4])));
+        assert_eq!(
+            state.displayed_created_archive_list_spelling(),
+            Some(UNSEEN)
+        );
+
+        for skip in 0..4 {
+            let mut skips = [0; 4];
+            skips[skip] = 1;
+            apply(
+                &mut state,
+                hub(vec![other.clone()]),
+                Some(observed(1, skips)),
+            );
+            assert_eq!(state.displayed_created_archive_list_spelling(), None);
+            apply(
+                &mut state,
+                hub(vec![exact.clone()]),
+                Some(observed(1, skips)),
+            );
+            assert_eq!(state.displayed_created_archive_list_spelling(), Some(SEEN));
+        }
+        apply(
+            &mut state,
+            hub(vec![]),
+            Some(BackupListObservation::DirectoryUnavailable {
+                directory: directory.clone(),
+                kind: std::io::ErrorKind::PermissionDenied,
+            }),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        apply(&mut state, hub(vec![exact.clone()]), None);
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        apply(
+            &mut state,
+            hub(vec![other.clone()]),
+            Some(observed(2, [0; 4])),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        state.storage_root_display = r"H:\OtherSynthetic".into();
+        apply(
+            &mut state,
+            hub(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        state.storage_root_display = r"G:\Synthetic".into();
+        apply(
+            &mut state,
+            hub(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), Some(SEEN));
+        state.transfer_busy = true;
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        state.transfer_busy = false;
+        state.transfer_subtab = TransferSubTab::LanTransfer;
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        state.transfer_subtab = TransferSubTab::BackupRestore;
+        state.tab = ActiveTab::Home;
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        state.tab = ActiveTab::Transfer;
+        apply(
+            &mut state,
+            WorkerEvent::BackupDone {
+                result: Err("فشل صناعي".into()),
+                backups: vec![exact],
+            },
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(state.displayed_created_archive_list_spelling(), None);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let mut units: Vec<u16> = r"G:\Synthetic\backups\".encode_utf16().collect();
+            units.push(0xd800);
+            units.extend(".faddabak".encode_utf16());
+            let invalid = PathBuf::from(std::ffi::OsString::from_wide(&units));
+            apply(
+                &mut state,
+                WorkerEvent::BackupDone {
+                    result: Ok(BackupOutcome {
+                        archive_path: invalid.clone(),
+                        files_processed: 1,
+                        total_bytes: 128,
+                        message_ar: "اتحفظت نسخة ملفات.".into(),
+                    }),
+                    backups: vec![row(invalid)],
+                },
+                Some(observed(1, [0; 4])),
+            );
+            assert_eq!(state.displayed_created_archive_list_spelling(), None);
+        }
     }
 
     #[test]
