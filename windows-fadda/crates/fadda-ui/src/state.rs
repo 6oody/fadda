@@ -95,6 +95,7 @@ impl StatusBanner {
 pub(crate) struct RecoverySaveDetails {
     status: StatusBanner,
     pub(crate) destination: Option<PathBuf>,
+    pub(crate) selected_source_letter: Option<char>,
     pub(crate) single_saved_name: Option<String>,
     pub(crate) first_error: Option<String>,
 }
@@ -1301,10 +1302,28 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UndeleteActivity {
     Scan { source_drive: String },
-    Save { destination: PathBuf },
+    Save {
+        destination: PathBuf,
+        // Selected at accepted request, not a verified physical source.
+        selected_source_letter: Option<char>,
+    },
     DiskHealth,
     VaultSnapshot,
     ByteBackup { source_drive: String },
+}
+
+#[cfg(any(windows, test))]
+impl UndeleteActivity {
+    pub(crate) fn save_request(destination: PathBuf, selected_source: &str) -> Self {
+        let selected_source_letter = match selected_source.as_bytes() {
+            [letter] if letter.is_ascii_alphabetic() => Some(char::from(letter.to_ascii_uppercase())),
+            _ => None,
+        };
+        Self::Save {
+            destination,
+            selected_source_letter,
+        }
+    }
 }
 
 /// The last Data Rescue outcome. Only a successful copy has a saved path.
@@ -3166,10 +3185,15 @@ impl AppState {
             } => {
                 // A save outcome cannot retire a different activity or invent a receipt
                 // without an active Recovery save. Match before consuming the activity.
-                let Some(UndeleteActivity::Save { destination }) = &self.undelete_activity else {
+                let Some(UndeleteActivity::Save {
+                    destination,
+                    selected_source_letter,
+                }) = &self.undelete_activity
+                else {
                     return;
                 };
                 let destination = destination.clone();
+                let selected_source_letter = *selected_source_letter;
                 self.undelete_activity = None;
                 let mut summary = Vec::with_capacity(4);
                 if fail_cnt > 0 || ok_cnt == 0 {
@@ -3199,6 +3223,7 @@ impl AppState {
                     status: status.clone(),
                     single_saved_name: if ok_cnt == 1 { single_saved_name } else { None },
                     destination: Some(destination),
+                    selected_source_letter,
                     first_error: if ok_cnt == 0 {
                         Some(
                             first_error
@@ -7351,6 +7376,7 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         st.undelete_dest_dir = r"D:\Different".into();
 
@@ -7382,6 +7408,7 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 1,
@@ -7402,6 +7429,7 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         let uncertain = RecoveryOutcome {
             entry_id: "synthetic-partial".into(),
@@ -7422,6 +7450,7 @@ mod tests {
 
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         st.apply_event(summarize_undelete_saves([
             Ok(uncertain),
@@ -7459,6 +7488,7 @@ mod tests {
         let start = |state: &mut AppState| {
             state.undelete_activity = Some(UndeleteActivity::Save {
                 destination: PathBuf::from(submitted),
+                selected_source_letter: None,
             });
         };
         let rendered = |state: &AppState, expected: &str| {
@@ -7506,6 +7536,112 @@ mod tests {
         st.apply_event(summarize_undelete_saves([Ok(renamed)]));
         assert_eq!(st.undelete_status, prior_status);
         assert!(!rendered(&st, "اسم النسخة المحفوظة"));
+    }
+
+    #[test]
+    fn recovery_save_selected_source_letter_is_frozen_at_request_not_current_picker() {
+        let destination = PathBuf::from(r"G:\Submitted");
+        for (raw, expected) in [
+            ("c", Some('C')),
+            ("Z", Some('Z')),
+            ("", None),
+            ("C:", None),
+            ("AB", None),
+            ("1", None),
+            ("ع", None),
+            (" C", None),
+        ] {
+            assert_eq!(
+                UndeleteActivity::save_request(destination.clone(), raw),
+                UndeleteActivity::Save {
+                    destination: destination.clone(),
+                    selected_source_letter: expected,
+                }
+            );
+        }
+        for ok in [false, true] {
+            let mut state = AppState::demo_preview("synthetic".into(), false);
+            state.undelete_source_drive = "C".into();
+            state.note_undelete_enqueue(
+                UndeleteActivity::save_request(destination.clone(), &state.undelete_source_drive),
+                true,
+            );
+            state.set_undelete_source_drive("H".into());
+            assert!(state.undelete_report.is_none());
+            assert_eq!(
+                state.undelete_activity,
+                Some(UndeleteActivity::Save {
+                    destination: destination.clone(),
+                    selected_source_letter: Some('C'),
+                })
+            );
+            // A different terminal cannot retire the typed accepted request.
+            state.apply_event(WorkerEvent::UndeleteScanned(Err("wrong reply".into())));
+            assert!(matches!(
+                state.undelete_activity,
+                Some(UndeleteActivity::Save {
+                    selected_source_letter: Some('C'),
+                    ..
+                })
+            ));
+            state.apply_event(WorkerEvent::UndeleteRecovered {
+                ok_cnt: u64::from(ok),
+                uncertain_cnt: 0,
+                fail_cnt: u64::from(!ok),
+                first_error: (!ok).then(|| "synthetic failure".into()),
+                single_saved_name: ok.then(|| "synthetic-name".into()),
+            });
+            let receipt = state.visible_recovery_save_details().expect("bound receipt");
+            assert_eq!(receipt.selected_source_letter, Some('C'));
+            assert_eq!(receipt.destination.as_ref(), Some(&destination));
+            assert_eq!(state.undelete_source_drive, "H");
+            assert!(state.undelete_report.is_none());
+            let prior_status = state.undelete_status.clone();
+            state.apply_event(WorkerEvent::UndeleteRecovered {
+                ok_cnt: 0,
+                uncertain_cnt: 0,
+                fail_cnt: 9,
+                first_error: Some("unbound".into()),
+                single_saved_name: None,
+            });
+            assert_eq!(state.undelete_status, prior_status);
+            let receipt = state.visible_recovery_save_details().unwrap();
+            assert_eq!(receipt.selected_source_letter, Some('C'));
+            assert_eq!(receipt.destination.as_ref(), Some(&destination));
+
+            state.note_undelete_enqueue(
+                UndeleteActivity::Scan {
+                    source_drive: "H".into(),
+                },
+                true,
+            );
+            assert!(state.visible_recovery_save_details().is_none());
+            state.apply_event(WorkerEvent::UndeleteScanned(Err("new scan".into())));
+            assert!(state.recovery_save_details.is_none());
+        }
+
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.undelete_source_drive = "H".into();
+        state.note_undelete_enqueue(
+            UndeleteActivity::save_request(destination.clone(), "invalid"),
+            false,
+        );
+        assert!(!state.undelete_busy());
+        assert!(state.visible_recovery_save_details().is_none());
+        state.note_undelete_enqueue(
+            UndeleteActivity::save_request(destination.clone(), "invalid"),
+            true,
+        );
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 0,
+            uncertain_cnt: 0,
+            fail_cnt: 1,
+            first_error: Some("synthetic failure".into()),
+            single_saved_name: None,
+        });
+        let receipt = state.visible_recovery_save_details().unwrap();
+        assert_eq!(receipt.selected_source_letter, None);
+        assert_eq!(receipt.destination, Some(destination));
     }
 
     #[test]
@@ -7565,6 +7701,7 @@ mod tests {
         let mut st = AppState::demo_preview("synthetic".into(), true);
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 1,
@@ -7616,6 +7753,7 @@ mod tests {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
+            selected_source_letter: None,
         });
         st.selected_undelete_ids
             .insert("synthetic-selection".into());
