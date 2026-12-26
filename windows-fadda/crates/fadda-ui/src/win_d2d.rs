@@ -10966,6 +10966,96 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn native_settings_storage_snapshot_card_fits_at_scroll_end_without_hits() {
+        const TITLE: &str = "المساحة الحرة للقرص المذكور في مسار التخزين";
+        const WHOLE_DRIVE: &str = "من آخر قائمة للأقراص • مساحة القرص كله، مش حجم الحجر.";
+        const SAME_DRIVE: &str = "الحجر على نفس القرص ممكن ما يفضّيش مساحة.";
+        const EDGE_EPS: f32 = 0.001;
+        for width in [640.0, 820.0, 968.0, 1060.0] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                for case in 0..4 {
+                    let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
+                    state.tab = ActiveTab::Settings;
+                    state.theme = theme;
+                    state.drives_loaded = true;
+                    state.drives_busy = case == 3;
+                    let mut drive = crate::state::archive_test_drive("G");
+                    drive.total_bytes = match case {
+                        0 => 4096,
+                        1 => u64::MAX,
+                        2 => 0,
+                        _ => 4096,
+                    };
+                    drive.free_bytes = if case == 1 { u64::MAX } else { 0 };
+                    state.drives = vec![drive];
+                    let (value, rtl) = match case {
+                        0 => ("G: • 0 B", false),
+                        1 => ("G: • 17179869184.00 GB", false),
+                        2 => ("المساحة غير متاحة", true),
+                        _ => ("قائمة الأقراص قيد التحديث", true),
+                    };
+
+                    let initial = build_scene(&state, width, 460.0, None, None);
+                    assert!(initial.max_scroll > 0.0);
+                    state.set_current_scroll(initial.max_scroll);
+                    let scene = build_scene(&state, width, 460.0, None, None);
+                    let vp = scene.content_viewport;
+                    let heading = scene
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text, rect, .. } if text == TITLE => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("visible storage snapshot title");
+                    let card = Rect::new(
+                        heading.x - 18.0,
+                        heading.y - 6.0,
+                        heading.w + 36.0,
+                        160.0,
+                    );
+                    assert!(card.x >= vp.x - EDGE_EPS && card.y >= vp.y - EDGE_EPS);
+                    assert!(card.right() <= vp.right() + EDGE_EPS);
+                    assert!(card.bottom() <= vp.bottom() + EDGE_EPS);
+                    assert!(scene.hits.iter().all(|hit| card.intersect(hit.rect).is_none()));
+                    assert_eq!(
+                        scene.hit_test(card.x + card.w / 2.0, card.y + card.h / 2.0),
+                        None
+                    );
+
+                    for (expected, rtl, wrap) in [
+                        (TITLE, true, true),
+                        (value, rtl, false),
+                        (WHOLE_DRIVE, true, true),
+                        (SAME_DRIVE, true, true),
+                    ] {
+                        let draw = scene
+                            .cmds
+                            .iter()
+                            .find(|cmd| matches!(
+                                cmd, DrawCmd::Text { text, rect, rtl: direction, wrap: actual, .. }
+                                    if text == expected && *direction == rtl && *actual == wrap
+                                        && card.intersect(*rect) == Some(*rect)
+                            ))
+                            .expect("visible storage snapshot text");
+                        let mut one = scene.clone();
+                        one.cmds = vec![draw.clone()];
+                        let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                            unreachable!("matched storage snapshot text");
+                        };
+                        rect.x = 0.0;
+                        rect.y = 0.0;
+                        one.content_viewport = *rect;
+                        assert_ordered_text_fits(&one, "storage snapshot", &[(expected, rtl)], wrap);
+                    }
+                }
+            }
+        }
+        println!("STORAGE_SNAPSHOT_NATIVE_FIT scenes=32 scroll_end=true no_hits=true");
+    }
+
     #[test]
     fn native_compact_settings_status_values_and_elevation_label_fit() {
         const ROOT: &str = r"G:\Fixture\مجلد فضّي🙂";
