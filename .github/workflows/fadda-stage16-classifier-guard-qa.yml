@@ -1,0 +1,85 @@
+name: Stage16 isolated synthetic classifier normalization QA
+on:
+  push:
+    branches: [dot/fadda-stage16-classifier-guard-qa-20261226]
+permissions:
+  contents: read
+jobs:
+  classifier-compute:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify exact Stage16 ancestor and QA-only changed paths
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6f72753f92cb7567d2e45d2841ca7b41b4b88ea5' -or (git rev-parse HEAD^^).Trim() -cne '610e28b683a32de9303e8fe665fb84972bba85f3' -or (git rev-parse HEAD^^^).Trim() -cne 'e8792b1c534f0181ed73e34c64189ae86b14bb91' -or (git rev-parse HEAD^^^^).Trim() -cne '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7') { throw 'Unexpected head or ancestry' }
+          $changed=@(git diff --name-only '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7' HEAD | Sort-Object)
+          $expected=@('.github/workflows/fadda-stage16-classifier-guard-qa.yml','windows-fadda/crates/fadda-index/tests/support/classifier_guard_qa_common.rs','windows-fadda/crates/fadda-index/tests/classifier_guard_timing_qa.rs','windows-fadda/crates/fadda-index/tests/classifier_guard_alloc_qa.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/support/classifier_guard_qa_common.rs').Trim() -cne '8e9e9e9aba8792e1eec4d078e51c99cca9ebd8a3') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/classifier_guard_timing_qa.rs').Trim() -cne '859db2778a6766fb7cf28c7442c6511f4ff8f23e') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/classifier_guard_alloc_qa.rs').Trim() -cne '4e40ce487170a2ed6cbdb8e6a92db07fb6b5e89d') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne '01a52bebb48cc2a02c146e53adf0ab4a848ff337') { throw 'Legacy classifier pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile pin mismatch' }
+          Write-Output 'CLASSIFIER_QA_SCOPE_OK'
+      - name: Native MSVC check and release parity, timing and independent allocation census
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach ($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned Rust compiler mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-index --test classifier_guard_timing_qa --test classifier_guard_alloc_qa
+          if ($LASTEXITCODE -ne 0) { throw 'Native QA check failed' }
+          Write-Output 'CLASSIFIER_QA_NATIVE_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test classifier_guard_timing_qa exact_guard_lexical_boundaries -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'CLASSIFIER_LEXICAL checked=428 exact=true no_real_io=true' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1) { throw 'Exact lexical parity gate failed' }
+          Write-Output 'CLASSIFIER_QA_LEXICAL_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test classifier_guard_timing_qa release_full_classifier -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'CLASSIFIER_TIMING_DONE scenarios=6 rows_total=3300000 rounds=7 setup_outside=true parity_outside=true default_allocator=true no_real_io=true' }).Count
+          $timing=@($out | Where-Object { $_ -match '^CLASSIFIER_TIMING case=' }).Count
+          $gate=@($out | Where-Object { $_ -match '^CLASSIFIER_SPEED_GATE excess_regression_cases=\d+ native_wins=\d+ evaluate=(true|false)$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $timing -ne 6 -or $gate -ne 1) { throw 'Timing correctness gate failed' }
+          Write-Output 'CLASSIFIER_QA_TIMING_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test classifier_guard_alloc_qa count_classifier_allocations -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'CLASSIFIER_ALLOC_DONE scenarios=6 rows_total=3300000 counting_thread_only=true requested_bytes_not_rss=true setup_outside=true no_real_io=true' }).Count
+          $alloc=@($out | Where-Object { $_ -match '^CLASSIFIER_ALLOC case=' }).Count
+          $gate=@($out | Where-Object { $_ -match '^CLASSIFIER_ALLOC_GATE failures=\d+ evaluate=(true|false)$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $alloc -ne 6 -or $gate -ne 1) { throw 'Allocation census correctness gate failed' }
+          Write-Output 'CLASSIFIER_QA_CENSUS_OK'
