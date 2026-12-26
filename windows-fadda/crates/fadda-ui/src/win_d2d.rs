@@ -4995,7 +4995,12 @@ mod tests {
         use std::sync::mpsc::{self, TryRecvError};
 
         let _com = init_com();
-        for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+        for (width, height) in [
+            (640.0, 460.0),
+            (787.0, 460.0),
+            (788.0, 460.0),
+            (820.0, 560.0),
+        ] {
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 let (cmd_tx, cmd_rx) = mpsc::channel();
                 let (evt_tx, evt_rx) = mpsc::channel();
@@ -5085,6 +5090,8 @@ mod tests {
                 assert!(host.keyboard_focus.is_none());
                 let base = host.cleaner_keyboard_scene();
                 let row = base.smart_evidence_rect(&first).unwrap();
+                let row_height = if width < 788.0 { 124.0 } else { 62.0 };
+                assert_eq!(row.h, row_height);
                 assert_eq!(base.content_viewport.intersect(row), Some(row));
                 let select = UiAction::ToggleSmartFinding(shared_id.clone());
                 assert_eq!(base.hit_test(row.x + 10.0, row.y + 10.0), Some(&select));
@@ -5131,6 +5138,7 @@ mod tests {
                 assert_eq!(host.smart_evidence_focus.as_ref(), Some(&last));
                 let bottom = host.cleaner_keyboard_scene();
                 let row = bottom.smart_evidence_rect(&last).unwrap();
+                assert_eq!(row.h, row_height);
                 assert_eq!(bottom.content_viewport.intersect(row), Some(row));
                 host.move_cleaner_keyboard_focus(true);
                 assert_eq!(host.keyboard_focus.as_ref(), Some(&ordinary_last));
@@ -5180,9 +5188,19 @@ mod tests {
                 assert!(host.smart_evidence_focus.is_none());
                 let fresh = host.cleaner_keyboard_scene();
                 host.focus_smart_evidence(&fresh, &first);
+                let resized_width = if width < 788.0 { 788 } else { 787 };
+                host.on_resize(resized_width, height as u32);
+                assert!(host.smart_evidence_focus.is_none());
+                assert!(host.last_scene.is_none());
+                let resized = host.cleaner_keyboard_scene();
+                assert_eq!(
+                    resized.smart_evidence_rect(&first).unwrap().h,
+                    if resized_width < 788 { 124.0 } else { 62.0 }
+                );
                 host.on_resize(width as u32, height as u32);
                 assert!(host.smart_evidence_focus.is_none());
                 let fresh = host.cleaner_keyboard_scene();
+                assert_eq!(fresh.smart_evidence_rect(&first).unwrap().h, row_height);
                 host.focus_smart_evidence(&fresh, &first);
                 assert_eq!(
                     unsafe { wnd_proc(window.0, WM_KILLFOCUS, WPARAM(0), LPARAM(0)) }.0,
@@ -7753,7 +7771,13 @@ mod tests {
         ]);
 
         let mut measured = 0;
-        for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 620.0)] {
+        for (width, height) in [
+            (640.0, 460.0),
+            (787.0, 460.0),
+            (788.0, 460.0),
+            (820.0, 560.0),
+            (1060.0, 620.0),
+        ] {
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 for (origin, basis, missing) in &cases {
                     let mut state = accepted(origin.clone(), theme);
@@ -7766,9 +7790,44 @@ mod tests {
                     let missing_rect = text_rect(&scene.cmds[missing_idx]);
                     let name_rect =
                         text_rect(&scene.cmds[draw_index(&scene, "origin-fixture-name")]);
-                    let row_x = name_rect.x - 230.0;
-                    let row_y = name_rect.y - 8.0;
+                    let key = scene
+                        .smart_evidence_edge(false)
+                        .expect("current evidence row");
+                    let row = scene.smart_evidence_rect(key).unwrap();
+                    let compact = width < 788.0;
+                    assert_eq!(row.h, if compact { 124.0 } else { 62.0 });
+                    let row_x = row.x;
+                    let row_y = row.y;
                     let badge_rect = Rect::new(row_x + 104.0, row_y + 19.0, 118.0, 24.0);
+                    let checkbox = Rect::new(row.right() - 34.0, row_y + 21.0, 20.0, 20.0);
+                    let reason_rect =
+                        text_rect(&scene.cmds[draw_index(&scene, "سبب مسجّل للمراجعة")]);
+                    if compact {
+                        assert_eq!(
+                            name_rect,
+                            Rect::new(row_x + 14.0, row_y + 64.0, row.w - 28.0, 22.0)
+                        );
+                        assert_eq!(
+                            reason_rect,
+                            Rect::new(row_x + 14.0, row_y + 90.0, row.w - 28.0, 30.0)
+                        );
+                    } else {
+                        let name_width = (checkbox.x - 10.0 - (row_x + 230.0)).max(100.0);
+                        assert_eq!(
+                            name_rect,
+                            Rect::new(row_x + 230.0, row_y + 8.0, name_width, 22.0)
+                        );
+                        assert_eq!(
+                            reason_rect,
+                            Rect::new(row_x + 230.0, row_y + 32.0, name_width, 20.0)
+                        );
+                    }
+                    for rect in [name_rect, reason_rect] {
+                        assert_eq!(row.intersect(rect), Some(rect));
+                        assert!(rect.intersect(checkbox).is_none());
+                        assert!(rect.intersect(badge_rect).is_none());
+                    }
+                    assert!(name_rect.intersect(reason_rect).is_none());
                     assert_eq!(
                         basis_rect,
                         Rect::new(row_x + 106.0, row_y + 2.0, 114.0, 16.0)
@@ -7781,6 +7840,7 @@ mod tests {
                         assert_eq!(scene.content_viewport.intersect(rect), Some(rect));
                         assert!(rect.intersect(badge_rect).is_none());
                         assert!(rect.intersect(name_rect).is_none());
+                        assert!(rect.intersect(reason_rect).is_none());
                     }
                     check_fit(&mut d2d, &scene.cmds[basis_idx]);
                     check_fit(&mut d2d, &scene.cmds[missing_idx]);
@@ -7829,8 +7889,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(measured, cases.len() * 3 * 2 * 2);
-        println!("SMART_ORIGIN_CAPTIONS measured={measured} cases={} viewports=3 themes=2 identical_geometry_and_other_draws=true stale_scope_withheld=true no_new_action=true no_real_io_or_worker=true", cases.len());
+        assert_eq!(measured, cases.len() * 5 * 2 * 2);
+        println!("SMART_ORIGIN_CAPTIONS measured={measured} cases={} viewports=5 themes=2 identical_geometry_and_other_draws=true stale_scope_withheld=true no_new_action=true no_real_io_or_worker=true", cases.len());
     }
 
     #[test]
@@ -8132,6 +8192,379 @@ mod tests {
                 let cy = (button.y + button.h / 2.0).floor() as usize;
                 let center = cy * STRIDE + (x0 + 4) * 4;
                 assert_eq!(&focused[center..center + 4], &unfocused[center..center + 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn native_compact_smart_header_and_rows_fit_without_crossing_action_geometry() {
+        use fadda_core::{
+            DriveInventoryReport, DuplicateGroup, DuplicateScanCoverage, FileCandidateCoverage,
+            SmartFileCategory, SmartFinding, SmartReviewOrigin,
+        };
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const NAME: &str = "fixture-candidate.bin";
+        const OBSERVATION: &str = "fixture-observation.bin";
+        const SHORT_REASON: &str = "سبب مسجّل للمراجعة";
+        const LONG_REASON: &str =
+            "سبب مسجّل للمراجعة، لا يثبت إن الحذف آمن أو إن المساحة هتتحرر بالكامل.";
+        const UNKNOWN: &str = "ترشيحات الملفات تحتاج فحص كامل؛ نتائج المجلدات فقط معروضة.";
+        const SINGLE: u64 = 1024 * 1024 * 1024;
+        const EPS: f32 = 0.75;
+
+        fn text<'a>(scene: &'a Scene, value: &str) -> &'a DrawCmd {
+            let mut runs = scene
+                .cmds
+                .iter()
+                .filter(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == value));
+            let run = runs.next().unwrap_or_else(|| panic!("missing {value}"));
+            assert!(runs.next().is_none(), "duplicate {value}");
+            run
+        }
+
+        fn rect(run: &DrawCmd) -> Rect {
+            let DrawCmd::Text { rect, .. } = run else {
+                panic!("expected Smart text");
+            };
+            *rect
+        }
+
+        fn fit(d2d: &mut D2dResources, run: &DrawCmd, expected_wrap: bool) -> Rect {
+            let DrawCmd::Text {
+                text,
+                rect,
+                size,
+                weight,
+                rtl,
+                align,
+                valign,
+                wrap,
+                ..
+            } = run
+            else {
+                panic!("expected Smart text");
+            };
+            assert_eq!(*wrap, expected_wrap);
+            let format = d2d
+                .text_format(TextFormatKey {
+                    size_tenths: (*size * 10.0).round() as u32,
+                    weight: *weight,
+                    rtl: *rtl,
+                    align: *align,
+                    valign: *valign,
+                    wrap: *wrap,
+                })
+                .expect("Smart production format");
+            let utf16 = to_utf16(text);
+            unsafe {
+                let layout = d2d
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                    .expect("Smart production text layout");
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics).unwrap();
+                assert!(metrics.lineCount > 0);
+                if !expected_wrap {
+                    assert_eq!(metrics.lineCount, 1, "{text}");
+                }
+                let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+                let mut count = 0;
+                layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
+                assert_eq!(count, metrics.lineCount);
+                assert_eq!(
+                    lines.iter().map(|l| l.length as usize).sum::<usize>(),
+                    utf16.len()
+                );
+                let ink = layout.GetOverhangMetrics().unwrap();
+                assert!(
+                    lines.iter().all(|line| !line.isTrimmed.as_bool())
+                        && metrics.top >= -EPS
+                        && metrics.top + metrics.height <= rect.h + EPS
+                        && metrics.left >= -EPS
+                        && metrics.left + metrics.width <= rect.w + EPS
+                        && [ink.left, ink.top, ink.right, ink.bottom]
+                            .iter()
+                            .all(|edge| *edge <= EPS),
+                    "Smart text does not fit {}x{} DIP: {text}: {metrics:?}, {ink:?}, {lines:?}",
+                    rect.w,
+                    rect.h
+                );
+            }
+            *rect
+        }
+
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("headless DirectWrite resources");
+        for (width, height) in [
+            (640.0, 460.0),
+            (787.0, 460.0),
+            (788.0, 460.0),
+            (820.0, 560.0),
+        ] {
+            let compact = width < 788.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                // The wide route preserves its existing one-line coverage and
+                // row metrics. Compact additionally exercises all coverage flags
+                // and a large, but bounded, explicit selection.
+                for stress in [0, 1, 2] {
+                    if stress > 0 && !compact {
+                        continue;
+                    }
+                    let total = if stress > 0 { 150 } else { 2 };
+                    let selected_count = total - 1;
+                    // The last synthetic case exercises the full u64 logical
+                    // total without overflow or a claim about any actual drive.
+                    let selected_bytes = if stress == 2 {
+                        u64::MAX
+                    } else {
+                        selected_count as u64 * SINGLE
+                    };
+                    let reason = if compact { LONG_REASON } else { SHORT_REASON };
+                    let mut state = AppState::demo_preview("synthetic".into(), false);
+                    state.tab = ActiveTab::Cleaner;
+                    state.cleaner_subtab = CleanerSubTab::Smart;
+                    state.cleaner_drive = "G".into();
+                    state.drives.retain(|drive| drive.letter == "G");
+                    state.theme = theme;
+                    let findings: Vec<_> = (0..total)
+                        .map(|i| SmartFinding {
+                            id: format!("smart-fixture-{i}"),
+                            path: PathBuf::from(format!(r"G:\Fixture\row-{i}")),
+                            name: match i {
+                                0 => NAME.into(),
+                                1 => OBSERVATION.into(),
+                                _ => format!("row-{i}"),
+                            },
+                            size_bytes: if stress == 2 {
+                                if i == 0 {
+                                    u64::MAX - (selected_count as u64 - 1)
+                                } else {
+                                    1
+                                }
+                            } else {
+                                SINGLE
+                            },
+                            file_count: 1,
+                            age_days: 1,
+                            category: if i == 1 {
+                                SmartFileCategory::ObservationOnly
+                            } else {
+                                SmartFileCategory::OldInstaller
+                            },
+                            reason_ar: if i == 0 {
+                                reason.into()
+                            } else {
+                                "مراجعة".into()
+                            },
+                            review_origin: SmartReviewOrigin::Unavailable,
+                            is_dir: true,
+                            selected: false,
+                        })
+                        .collect();
+                    let selected: Vec<_> = findings
+                        .iter()
+                        .filter(|f| f.offers_manual_quarantine())
+                        .map(|f| f.id.clone())
+                        .collect();
+                    let scan_id = state.begin_clean_scan();
+                    state.apply_event(WorkerEvent::Analyzed {
+                        drive: "G".into(),
+                        scan_id,
+                        summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
+                        items: vec![],
+                        inventory: Some(DriveInventoryReport {
+                            drive_letter: "G".into(),
+                            file_candidate_coverage: if compact {
+                                FileCandidateCoverage::RequiresFullAnalysis
+                            } else {
+                                FileCandidateCoverage::RecordedBounded { retained: total }
+                            },
+                            smart_findings: findings,
+                            duplicate_coverage: compact.then_some(DuplicateScanCoverage {
+                                large_candidates_skipped: 1,
+                                unverified_candidates: 1,
+                                limit_reached: true,
+                            }),
+                            duplicate_groups: if compact {
+                                vec![DuplicateGroup {
+                                    sha256_hex: "synthetic".into(),
+                                    file_size: SINGLE,
+                                    wasted_bytes: SINGLE,
+                                    paths: vec![],
+                                }]
+                            } else {
+                                vec![]
+                            },
+                            ..Default::default()
+                        }),
+                        has_quarantine: false,
+                    });
+                    state.selected_smart_ids.extend(selected);
+                    let snapshot = state.selected_smart_ids.clone();
+                    let heading = format!("{selected_count} متاح للحجر • 1 للعرض فقط");
+                    let action_label = format!(
+                        "حجر المختار ({selected_count} • {})",
+                        crate::state::format_bytes_human(selected_bytes)
+                    );
+                    let coverage = if compact {
+                        format!(
+                            "فحص التكرار للملفات المرشحة فقط (حتى {} MiB للملف) • الحجم المنطقي: {} • فوق الحد: 1 • لم تُفحص كل المجموعات بسبب حدود الفحص • تعذّر التحقق: 1",
+                            fadda_core::DUPLICATE_MAX_FILE_BYTES / (1024 * 1024),
+                            crate::state::format_bytes_human(SINGLE)
+                        )
+                    } else {
+                        "فحص التكرار منفصل ولا يُشغَّل مع التحليل الأولي".into()
+                    };
+                    let initial = build_scene(&state, width, height, None, None);
+                    let head = rect(text(&initial, &heading));
+                    state.set_current_scroll((head.y - 16.0).clamp(0.0, initial.max_scroll));
+                    let scene = build_scene(&state, width, height, None, None);
+                    let head = fit(&mut d2d, text(&scene, &heading), false);
+                    let guide = fit(
+                        &mut d2d,
+                        text(&scene, "اختار العناصر اللي عايز تنقلها للحجر."),
+                        false,
+                    );
+                    let button_label = fit(&mut d2d, text(&scene, &action_label), false);
+                    let select_label = fit(&mut d2d, text(&scene, "إلغاء"), false);
+                    let coverage_rect = fit(&mut d2d, text(&scene, &coverage), compact);
+                    let first = scene.smart_evidence_edge(false).unwrap().clone();
+                    let row = scene.smart_evidence_rect(&first).unwrap();
+                    let bar = Rect::new(
+                        head.x - if compact { 14.0 } else { 280.0 },
+                        head.y - 8.0,
+                        row.w + 4.0,
+                        if compact { 210.0 } else { 82.0 },
+                    );
+                    assert_eq!(scene.content_viewport.intersect(bar), Some(bar));
+                    assert!(scene.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == bar && *radius == 12.0
+                    )));
+                    let quarantine = scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == UiAction::QuarantineSelectedSmart)
+                        .unwrap()
+                        .rect;
+                    let select_all = scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == UiAction::ToggleSmartSelectAll)
+                        .unwrap()
+                        .rect;
+                    let action_y = bar.y + if compact { 56.0 } else { 14.0 };
+                    let button_width = if compact { 240.0 } else { 174.0 };
+                    let select_x = if compact { 262.0 } else { 196.0 };
+                    assert_eq!(quarantine, Rect::new(bar.x + 14.0, action_y, button_width, 34.0));
+                    assert_eq!(select_all, Rect::new(bar.x + select_x, action_y, 76.0, 34.0));
+                    assert_eq!(quarantine.intersect(button_label), Some(button_label));
+                    assert_eq!(select_all.intersect(select_label), Some(select_label));
+                    for item in [head, guide, coverage_rect] {
+                        assert_eq!(bar.intersect(item), Some(item));
+                        assert!(item.intersect(quarantine).is_none());
+                        assert!(item.intersect(select_all).is_none());
+                    }
+                    assert!(head.intersect(guide).is_none());
+                    assert!(guide.intersect(coverage_rect).is_none());
+                    assert!(quarantine.intersect(select_all).is_none());
+                    if compact {
+                        let unknown = fit(&mut d2d, text(&scene, UNKNOWN), true);
+                        assert_eq!(bar.intersect(unknown), Some(unknown));
+                        assert!(coverage_rect.intersect(unknown).is_none());
+                    }
+
+                    state.set_current_scroll(scene.reveal_smart_evidence(&first).unwrap());
+                    let scene = build_scene(&state, width, height, None, None);
+                    let row = scene.smart_evidence_rect(&first).unwrap();
+                    let name = fit(&mut d2d, text(&scene, NAME), false);
+                    let reason_rect = fit(&mut d2d, text(&scene, reason), compact);
+                    let checkbox = Rect::new(row.right() - 34.0, row.y + 21.0, 20.0, 20.0);
+                    assert_eq!(scene.content_viewport.intersect(row), Some(row));
+                    assert_eq!(row.h, if compact { 124.0 } else { 62.0 });
+                    for item in [name, reason_rect] {
+                        assert_eq!(row.intersect(item), Some(item));
+                        assert!(item.intersect(checkbox).is_none());
+                    }
+                    assert!(name.intersect(reason_rect).is_none());
+                    assert_eq!(
+                        scene.hit_test(name.x + 1.0, name.y + 1.0),
+                        Some(&UiAction::ToggleSmartFinding("smart-fixture-0".into()))
+                    );
+                    let second = scene.step_smart_evidence(&first, false).unwrap();
+                    let observation = scene.smart_evidence_rect(second).unwrap();
+                    let name = rect(text(&scene, OBSERVATION));
+                    assert_eq!(observation.intersect(name), Some(name));
+                    assert_eq!(scene.hit_test(name.x + 1.0, name.y + 1.0), None);
+                    assert!(scene
+                        .keyboard_target(&UiAction::ToggleSmartSelectAll)
+                        .is_none());
+                    assert_eq!(state.selected_smart_ids, snapshot);
+                    state.cleaner_busy = true;
+                    let busy = build_scene(&state, width, height, None, None);
+                    assert!(busy.smart_evidence_edge(false).is_none());
+                    assert!(!busy.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        UiAction::ToggleSmartFinding(_)
+                            | UiAction::ToggleSmartSelectAll
+                            | UiAction::QuarantineSelectedSmart
+                    )));
+                    assert_eq!(state.selected_smart_ids, snapshot);
+
+                    // The no-action compact header must not leave a dead button band.
+                    state.cleaner_busy = false;
+                    state
+                        .inventory
+                        .as_mut()
+                        .unwrap()
+                        .smart_findings
+                        .retain(|finding| !finding.offers_manual_quarantine());
+                    state.set_current_scroll(0.0);
+                    let first = build_scene(&state, width, height, None, None);
+                    let only_heading = "1 ملاحظة للعرض فقط";
+                    let head = rect(text(&first, only_heading));
+                    state.set_current_scroll((head.y - 16.0).clamp(0.0, first.max_scroll));
+                    let only = build_scene(&state, width, height, None, None);
+                    let head = fit(&mut d2d, text(&only, only_heading), false);
+                    let guide = fit(
+                        &mut d2d,
+                        text(&only, "مفيش عناصر متاحة للحجر في الفحص ده."),
+                        false,
+                    );
+                    let coverage_rect = fit(&mut d2d, text(&only, &coverage), compact);
+                    let row = only
+                        .smart_evidence_rect(only.smart_evidence_edge(false).unwrap())
+                        .unwrap();
+                    let bar = Rect::new(
+                        head.x - 14.0,
+                        head.y - 8.0,
+                        row.w + 4.0,
+                        if compact { 172.0 } else { 82.0 },
+                    );
+                    assert!(only.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::FillRoundedRect { rect, radius, .. }
+                            if *rect == bar && *radius == 12.0
+                    )));
+                    assert_eq!(coverage_rect.y, bar.y + 56.0);
+                    for item in [head, guide, coverage_rect] {
+                        assert_eq!(bar.intersect(item), Some(item));
+                    }
+                    if compact {
+                        let note = fit(&mut d2d, text(&only, UNKNOWN), true);
+                        assert_eq!(bar.intersect(note), Some(note));
+                        assert!(coverage_rect.intersect(note).is_none());
+                    }
+                    assert!(!only.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        UiAction::ToggleSmartFinding(_)
+                            | UiAction::ToggleSmartSelectAll
+                            | UiAction::QuarantineSelectedSmart
+                    )));
+                    assert_eq!(state.selected_smart_ids, snapshot);
+                }
             }
         }
     }
