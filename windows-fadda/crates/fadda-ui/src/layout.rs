@@ -15507,7 +15507,8 @@ mod tests {
         let row = |i: usize| {
             let mut entry = seed.clone();
             entry.id = format!("candidate-{i}");
-            entry.category = if i % 2 == 0 { "image" } else { "document" }.into();
+            let is_image = i.is_multiple_of(2);
+            entry.category = if is_image { "image" } else { "document" }.into();
             entry.size_bytes = 10_000 + i as u64;
             entry
         };
