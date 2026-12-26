@@ -1489,7 +1489,11 @@ impl WindowHost {
         if let UiAction::RecoveryRecordedText(reader_action) = &action {
             let retired = self.retire_stale_recovery_text_focus();
             if !self.state.can_recovery_text_action(reader_action)
-                || !self.cleaner_keyboard_scene().hits.iter().any(|hit| hit.action == action)
+                || !self
+                    .cleaner_keyboard_scene()
+                    .hits
+                    .iter()
+                    .any(|hit| hit.action == action)
             {
                 if retired {
                     self.invalidate();
@@ -2224,7 +2228,9 @@ impl WindowHost {
                 RecoveryTextCommand::Back => RecoveryTextCommand::Open,
                 other => other,
             };
-            let target = self.state.recovery_text_action(preferred)
+            let target = self
+                .state
+                .recovery_text_action(preferred)
                 .or_else(|| self.state.recovery_text_action(RecoveryTextCommand::Back))
                 .map(UiAction::RecoveryRecordedText);
             if let Some(target) = target.filter(|target| scene.keyboard_target(target).is_some()) {
@@ -2239,7 +2245,8 @@ impl WindowHost {
         let Some(UiAction::RecoveryRecordedText(focus)) = self.keyboard_focus.as_ref() else {
             return None;
         };
-        self.state.can_recovery_text_action(focus)
+        self.state
+            .can_recovery_text_action(focus)
             .then(|| self.state.recovery_text_action(RecoveryTextCommand::Back))
             .flatten()
     }
@@ -8311,6 +8318,8 @@ mod tests {
             format!("{}TAIL", "界".repeat(80)),
             format!("{}TAIL", "🙂".repeat(40)),
             format!("relative\\{}ع\u{0651}TAIL", "x".repeat(79)),
+            "ع\u{0651}\u{064e}TAIL".to_owned(),
+            "ع\u{064e}\u{064e}TAIL".to_owned(),
             format!("ع{}\u{061c}\u{200e}\0TAIL", "\u{064e}".repeat(100)),
         ];
         let mut state = AppState::demo_preview("synthetic".into(), false);
@@ -8344,15 +8353,30 @@ mod tests {
                             .unwrap()
                             .2;
                         let mut scene = build_scene(&state, w, h, None, None);
-                        let title = scene.cmds.iter().find_map(|cmd| match cmd {
-                            DrawCmd::Text { text, rect, .. } if text == "المسار المسجّل" => Some(*rect),
-                            _ => None,
-                        }).unwrap();
-                        let name = scene.cmds.iter().find_map(|cmd| match cmd {
-                            DrawCmd::Text { text, rect, .. }
-                                if text == NAME && rect.y >= title.bottom() && rect.y <= title.bottom() + 32.0 => Some(*rect),
-                            _ => None,
-                        }).unwrap();
+                        let title = scene
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text { text, rect, .. } if text == "المسار المسجّل" => {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .unwrap();
+                        let name = scene
+                            .cmds
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                DrawCmd::Text { text, rect, .. }
+                                    if text == NAME
+                                        && rect.y >= title.bottom()
+                                        && rect.y <= title.bottom() + 32.0 =>
+                                {
+                                    Some(*rect)
+                                }
+                                _ => None,
+                            })
+                            .unwrap();
                         let body = Rect::new(name.x, name.y + 79.0, name.w, 97.0);
                         // Measure only the actual body run, not a sidebar/row collision.
                         scene.cmds.retain(|cmd| matches!(cmd,
@@ -8412,35 +8436,59 @@ mod tests {
             host.height_dip = h;
             let id = "reader-35";
             let initial = host.cleaner_keyboard_scene();
-            host.state.set_current_scroll(initial.restore_recovery_preview_row(id, 120.0).unwrap());
+            host.state
+                .set_current_scroll(initial.restore_recovery_preview_row(id, 120.0).unwrap());
             let preview = UiAction::ToggleUndeletePreview(id.into());
-            let original = host.cleaner_keyboard_scene().hits.iter()
-                .find(|hit| hit.action == preview).unwrap().rect;
+            let original = host
+                .cleaner_keyboard_scene()
+                .hits
+                .iter()
+                .find(|hit| hit.action == preview)
+                .unwrap()
+                .rect;
             host.handle_action(preview.clone());
             let anchor = host.state.undelete_preview_return.clone();
-            let open = UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
+            let open =
+                UiAction::RecoveryRecordedText(host.state.recovery_text_action(Open).unwrap());
             let scene = host.cleaner_keyboard_scene();
             host.focus_cleaner_target(&scene, &open);
             host.activate_cleaner_keyboard_focus(false);
-            assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back));
-            let next = UiAction::RecoveryRecordedText(host.state.recovery_text_action(Next).unwrap());
+            assert!(
+                matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Back)
+            );
+            let next =
+                UiAction::RecoveryRecordedText(host.state.recovery_text_action(Next).unwrap());
             let scene = host.cleaner_keyboard_scene();
             host.focus_cleaner_target(&scene, &next);
             host.activate_cleaner_keyboard_focus(false);
-            assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Next));
+            assert!(
+                matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Next)
+            );
             let focus = host.keyboard_focus.clone();
             host.handle_action(next); // same page action can no longer activate
             assert_eq!(host.keyboard_focus, focus);
             assert_eq!(host.state.undelete_preview_return, anchor);
             assert_eq!(host.state.selected_undelete_ids, selected);
             unsafe {
-                wnd_proc((*ptr).hwnd, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0));
+                wnd_proc(
+                    (*ptr).hwnd,
+                    WM_KEYDOWN,
+                    WPARAM(VK_ESCAPE.0 as usize),
+                    LPARAM(0),
+                );
             }
-            assert!(matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Open));
+            assert!(
+                matches!(host.keyboard_focus.as_ref(), Some(UiAction::RecoveryRecordedText(a)) if a.command == Open)
+            );
             assert_eq!(host.state.undelete_preview_return, anchor);
             host.handle_action(preview.clone());
-            let returned = host.cleaner_keyboard_scene().hits.iter()
-                .find(|hit| hit.action == preview).unwrap().rect;
+            let returned = host
+                .cleaner_keyboard_scene()
+                .hits
+                .iter()
+                .find(|hit| hit.action == preview)
+                .unwrap()
+                .rect;
             assert!((returned.y - original.y).abs() < 0.5);
             assert!(host.state.undelete_preview_id.is_none());
             assert!(host.keyboard_focus.is_none());
