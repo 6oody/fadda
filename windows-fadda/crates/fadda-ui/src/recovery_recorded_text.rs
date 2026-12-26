@@ -1,11 +1,11 @@
 //! Local read-only paging of the active Recovery preview's recorded text.
 //! No path authority, filesystem/provider access, or selection dispatch.
 
+#[cfg(any(windows, test))]
+use crate::archive_path_reader::visit_recorded_text_ranges;
 use crate::archive_path_reader::{
     display_fragment, OpaqueDisplayRange, RECORDED_TEXT_DISPLAY_UNITS,
 };
-#[cfg(any(windows, test))]
-use crate::archive_path_reader::visit_recorded_text_ranges;
 
 // Explicit presentation budget, not a Windows path validity/length rule.
 #[cfg(any(windows, test))]
@@ -114,7 +114,10 @@ impl RecoveryTextBinding {
         if next_revision <= self.revision || !self.can_action(action) {
             return false;
         }
-        match self.transition(action.command).expect("validated local transition") {
+        match self
+            .transition(action.command)
+            .expect("validated local transition")
+        {
             Transition::Open => {
                 let mut ranges = Vec::new();
                 let visit = visit_recorded_text_ranges(&self.raw, |range| {
@@ -181,11 +184,17 @@ mod tests {
 
     #[test]
     fn recorded_text_binding_budget_is_presentation_only() {
-        assert!(RecoveryTextBinding::can_bind(r"relative\not-a-validation-request"));
+        assert!(RecoveryTextBinding::can_bind(
+            r"relative\not-a-validation-request"
+        ));
         assert!(RecoveryTextBinding::can_bind("ع"));
         assert!(!RecoveryTextBinding::can_bind(""));
         assert!(!RecoveryTextBinding::can_bind("  "));
-        assert!(!RecoveryTextBinding::can_bind(&"x".repeat(RECORDED_TEXT_BYTE_BUDGET + 1)));
-        assert!(RecoveryTextBinding::can_bind(&"x".repeat(RECORDED_TEXT_BYTE_BUDGET)));
+        assert!(!RecoveryTextBinding::can_bind(
+            &"x".repeat(RECORDED_TEXT_BYTE_BUDGET + 1)
+        ));
+        assert!(RecoveryTextBinding::can_bind(
+            &"x".repeat(RECORDED_TEXT_BYTE_BUDGET)
+        ));
     }
 }
