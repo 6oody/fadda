@@ -7378,6 +7378,151 @@ mod tests {
     }
 
     #[test]
+    fn native_archive_path_reader_compact_labels_and_piece_text_fit() {
+        use crate::archive_path_reader::display_fragment;
+        use crate::state::{
+            archive_test_drive, ArchiveSourcePathIssue, ArchiveSourcePathObservation,
+        };
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let raw = format!(
+            "D:\\{}ع\u{0651}tail\\{}\\{}\\{}",
+            "x".repeat(191),
+            "a".repeat(61),
+            "b".repeat(61),
+            "c".repeat(70)
+        );
+        let mut state = AppState::new("synthetic".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("G")],
+            false,
+        );
+        let (tx, rx) = mpsc::channel();
+        state.request_archive_source_paths(&tx);
+        let Ok(WorkerCmd::ReviewArchiveSourcePaths { request_id }) = rx.try_recv() else {
+            panic!("expected fabricated observation request");
+        };
+        state.apply_event(WorkerEvent::ArchiveSourcePathsReviewed {
+            request_id,
+            rows: [
+                ArchiveSourcePathObservation::ResolvedPathOnly(raw.clone()),
+                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+                ArchiveSourcePathObservation::Unresolved(ArchiveSourcePathIssue::LookupFailed),
+            ],
+        });
+        let row = ArchivePathRow::Documents;
+        assert!(state.archive_path_reader_action(
+            request_id,
+            row,
+            None,
+            ArchivePathCommand::Open
+        ));
+        let count = state.archive_path_viewer().unwrap().reader.page_count();
+        assert!(count >= 3);
+        let mut saw_combined_base = false;
+        for page in 0..count {
+            let initial = build_scene(&state, 640.0, 460.0, None, None);
+            state.set_current_scroll(
+                initial
+                    .reveal_archive_path_reader(request_id, row, true)
+                    .unwrap(),
+            );
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let header = format!("المسار الكامل · جزء {} من {}", page + 1, count);
+            let top = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text { text, rect, .. } if *text == header => Some(rect.y),
+                    _ => None,
+                })
+                .unwrap();
+            let close = UiAction::ArchiveSourcePathReader {
+                request_id,
+                row,
+                page: Some(page),
+                command: ArchivePathCommand::Close,
+            };
+            let close_rect = scene.keyboard_target(&close).unwrap().rect;
+            assert_eq!(scene.content_viewport.intersect(close_rect), Some(close_rect));
+            let bottom = close_rect.bottom();
+            let runs: Vec<_> = scene
+                .cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl,
+                        wrap,
+                        ..
+                    } if rect.y >= top && rect.bottom() <= bottom => {
+                        Some((cmd, text.as_str(), *rtl, *wrap))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for label in ["أول", "السابق", "التالي", "آخر", "إغلاق"] {
+                assert_eq!(
+                    runs.iter().filter(|(_, text, _, _)| *text == label).count(),
+                    1
+                );
+            }
+            let viewer = state.archive_path_viewer().unwrap();
+            assert_eq!(viewer.reader.current(), page);
+            for piece in &viewer.reader.page().pieces {
+                let role = if piece.component == 0 {
+                    "جذر المسار".into()
+                } else if piece.part_count == 1 {
+                    format!("الاسم {}", piece.component)
+                } else {
+                    format!(
+                        "الاسم {} · جزء {} من {}",
+                        piece.component,
+                        piece.part + 1,
+                        piece.part_count
+                    )
+                };
+                assert!(runs
+                    .iter()
+                    .any(|(_, text, rtl, wrap)| *text == role && *rtl && !*wrap));
+                let fragment = &raw[piece.start..piece.end];
+                let display = display_fragment(fragment);
+                if fragment.contains('ع') {
+                    assert!(fragment.contains("ع\u{0651}"));
+                    saw_combined_base = true;
+                }
+                assert!(runs
+                    .iter()
+                    .any(|(_, text, rtl, wrap)| *text == display && !*rtl && *wrap));
+            }
+            // The production renderer clips each DrawCmd::Text to its own
+            // rectangle, so require every actual pager run to fit in both
+            // that rectangle and the content viewport, including footer labels.
+            for (cmd, text, rtl, wrap) in runs {
+                let mut one = scene.clone();
+                one.cmds = vec![cmd.clone()];
+                assert_ordered_text_fits(&one, "compact Archive reader", &[(text, rtl)], wrap);
+            }
+            if page + 1 < count {
+                assert!(state.archive_path_reader_action(
+                    request_id,
+                    row,
+                    Some(page),
+                    ArchivePathCommand::Next
+                ));
+            }
+        }
+        assert!(saw_combined_base);
+        assert_eq!(
+            state.archive_source_path_rows().unwrap()[0].display_path(),
+            Some(raw.as_str())
+        );
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
     fn compact_archive_destination_confirmation_cta_fits_one_untrimmed_rtl_line() {
         use crate::state::archive_test_drive;
 
