@@ -496,7 +496,10 @@ mod tests {
                     ),
                     "mixed" => (
                         format!("{}-{i:03}", "ع".repeat(140)),
-                        format!(r"G:\Synthetic\{}آخر-🙂-{i:03}.faddabak", "مجلد\\".repeat(30)),
+                        format!(
+                            r"G:\Synthetic\{}آخر-🙂-{i:03}.faddabak",
+                            "مجلد\\".repeat(30)
+                        ),
                     ),
                     _ => (
                         format!("{}-{i:03}", "\u{061c}\u{200f}ع\0".repeat(35)),
