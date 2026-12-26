@@ -16165,14 +16165,7 @@ mod tests {
                         state.apply_event(WorkerEvent::Analyzed {
                             drive: "G".into(),
                             scan_id,
-                            summary: crate::UiSummary::from_items(
-                                &[],
-                                1,
-                                false,
-                                None,
-                                None,
-                                None,
-                            ),
+                            summary: crate::UiSummary::from_items(&[], 1, false, None, None, None),
                             items: Vec::new(),
                             inventory: Some(report),
                             has_quarantine: false,
@@ -16240,7 +16233,8 @@ mod tests {
                             .is_none());
                         normal_publications += 1;
 
-                        host.state.set_current_scroll(first_before.max_scroll * 0.613);
+                        host.state
+                            .set_current_scroll(first_before.max_scroll * 0.613);
                         let second = host.prepare_paint_scene();
                         let second_before = second.clone();
                         host.publish_pointer_scene(Some(second));
