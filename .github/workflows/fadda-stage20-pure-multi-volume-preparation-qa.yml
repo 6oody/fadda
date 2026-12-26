@@ -1,0 +1,80 @@
+name: Stage20 pure synthetic three-scope post-acquisition preparation
+on:
+  push:
+    branches: [dot/fadda-stage20-pure-multi-volume-preparation-qa-20261226]
+permissions:
+  contents: read
+jobs:
+  post-acquisition-preparation:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact Stage20 ancestor and QA-only changed paths
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'f5acef79c662ff59f5ef156317121c8893b991ee' -or (git rev-parse HEAD^^).Trim() -cne '8aa75fd99ee181bdbdaa7bf43c47673570dd8142') { throw 'Unexpected head or ancestry' }
+          $changed=@(git diff --name-only '8aa75fd99ee181bdbdaa7bf43c47673570dd8142' HEAD | Sort-Object)
+          $expected=@('.github/workflows/fadda-stage20-pure-multi-volume-preparation-qa.yml','windows-fadda/crates/fadda-cli/tests/multi_volume_post_acquisition_qa.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/tests/multi_volume_post_acquisition_qa.rs').Trim() -cne 'e80e60464e568f6e18f17e695c5f114895fc8ac7') { throw 'QA source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Report source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Index source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne '4b44f3b10c25e14d5f0399d042de5961a71cd094') { throw 'Typed synthetic builder pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '5cd0bfb5f9a04cef9fa3b5519beffd9cc337d7b6') { throw 'UiSummary source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/Cargo.toml').Trim() -cne 'c244a12c66af0f79993faed30e7dba15f73da777') { throw 'CLI dependencies mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile mismatch' }
+          Write-Output 'BATCH_QA_SCOPE_OK'
+      - name: Pinned native check and release synthetic report summary parity and latency
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach ($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-cli --test multi_volume_post_acquisition_qa
+          if ($LASTEXITCODE -ne 0) { throw 'Native QA check failed' }
+          Write-Output 'BATCH_QA_NATIVE_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-cli --test multi_volume_post_acquisition_qa synthetic_batch_empty_control -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'BATCH_EMPTY_CONTROL scopes=3 serial_and_two_worker=true first_useful=null unknown_never_complete=true exact=true no_real_io=true' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1) { throw 'Empty current-scope control failed' }
+          Write-Output 'BATCH_QA_EMPTY_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-cli --test multi_volume_post_acquisition_qa release_multi_volume_preparation -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'BATCH_DONE scopes=3 paired_samples=31 workers=2 nearest_rank_p50_p95=true exact_reports_summary_order_coverage=true setup_outside=true supplied_inputs_no_proof_ai_authority=true no_io_no_scan_no_ui_visible_claim=true' }).Count
+          $inputs=@($out | Where-Object { $_ -match '^BATCH_INPUT admission=' }).Count
+          $timings=@($out | Where-Object { $_ -match '^BATCH_TIMING mode=' }).Count
+          $scopes=@($out | Where-Object { $_ -match '^BATCH_SCOPE mode=' }).Count
+          $gate=@($out | Where-Object { $_ -match '^BATCH_GATE terminal_win=(true|false) first_useful_penalty=(true|false) evaluate=(true|false)$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $inputs -ne 3 -or $timings -ne 2 -or $scopes -ne 6 -or $gate -ne 1) { throw 'Synthetic batch timing correctness gate failed' }
+          Write-Output 'BATCH_QA_TIMING_OK'
