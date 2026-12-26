@@ -503,6 +503,29 @@ struct RescueEvidenceRow {
     rect: Rect,
 }
 
+// A current recorded Move row is a reading position, never a move command.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppMoveEvidenceKey {
+    target_drive: String,
+    ordinal: usize,
+    id: String,
+    name: String,
+    install_path: OsString,
+    drive: String,
+    secondary: String,
+    size_origin: AppSizeOrigin,
+    visible_bytes: Option<u64>,
+    moved: bool,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct AppMoveEvidenceRow {
+    key: AppMoveEvidenceKey,
+    rect: Rect,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -523,6 +546,8 @@ pub struct Scene {
     tree_evidence_rows: Vec<TreeEvidenceRow>,
     #[cfg(any(windows, test))]
     rescue_evidence_rows: Vec<RescueEvidenceRow>,
+    #[cfg(any(windows, test))]
+    appmove_evidence_rows: Vec<AppMoveEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     appmove_confirmation_card: Option<(usize, Rect)>,
@@ -964,6 +989,79 @@ impl Scene {
         })
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn appmove_evidence_edge(&self, backward: bool) -> Option<&AppMoveEvidenceKey> {
+        let row = if backward {
+            self.appmove_evidence_rows.last()?
+        } else {
+            self.appmove_evidence_rows.first()?
+        };
+        Some(&row.key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_appmove_evidence(
+        &self,
+        current: &AppMoveEvidenceKey,
+        backward: bool,
+    ) -> Option<&AppMoveEvidenceKey> {
+        let index = self
+            .appmove_evidence_rows
+            .iter()
+            .position(|row| &row.key == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.appmove_evidence_rows.len() - 1)
+        };
+        Some(&self.appmove_evidence_rows[next].key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn appmove_evidence_rect(&self, key: &AppMoveEvidenceKey) -> Option<Rect> {
+        self.appmove_evidence_rows
+            .iter()
+            .find(|row| &row.key == key)
+            .map(|row| row.rect)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_appmove_evidence(&self, key: &AppMoveEvidenceKey) -> Option<f32> {
+        let row = self.appmove_evidence_rect(key)?;
+        let vp = self.content_viewport;
+        let delta = if row.y < vp.y + 8.0 {
+            row.y - (vp.y + 8.0)
+        } else if row.bottom() > vp.bottom() - 8.0 {
+            row.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn appmove_evidence_overlay(
+        &self,
+        key: &AppMoveEvidenceKey,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let row = self.appmove_evidence_rect(key)?;
+        if row.intersect(self.content_viewport) != Some(row) {
+            return None;
+        }
+        // Highlight the full existing 62-DIP row, not its pointer action.
+        Some(DrawCmd::StrokeRoundedRect {
+            rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
+            radius: 6.0,
+            width: 2.0,
+            color: if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            },
+        })
+    }
+
     // Local keep-intent focus is meaningful only with its identifying
     // original numbered path in view. All other action geometry stays as before.
     fn keyboard_evidence_rect(&self, action: &UiAction) -> Option<Rect> {
@@ -1269,6 +1367,8 @@ struct Builder<'a> {
     tree_evidence_rows: Vec<TreeEvidenceRow>,
     #[cfg(any(windows, test))]
     rescue_evidence_rows: Vec<RescueEvidenceRow>,
+    #[cfg(any(windows, test))]
+    appmove_evidence_rows: Vec<AppMoveEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     appmove_confirmation_card: Option<(usize, Rect)>,
@@ -1297,6 +1397,8 @@ impl<'a> Builder<'a> {
             tree_evidence_rows: Vec::new(),
             #[cfg(any(windows, test))]
             rescue_evidence_rows: Vec::new(),
+            #[cfg(any(windows, test))]
+            appmove_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
             appmove_confirmation_card: None,
@@ -1683,6 +1785,8 @@ fn build_scene_at_scroll(
         tree_evidence_rows: b.tree_evidence_rows,
         #[cfg(any(windows, test))]
         rescue_evidence_rows: b.rescue_evidence_rows,
+        #[cfg(any(windows, test))]
+        appmove_evidence_rows: b.appmove_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
         appmove_confirmation_card: b.appmove_confirmation_card,
@@ -5482,6 +5586,25 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             } else {
                 format!("{} • {}", app.publisher, app.category)
             };
+            #[cfg(any(windows, test))]
+            if state.apps_loaded && !state.apps_busy && state.pending_move_idx.is_none() {
+                b.appmove_evidence_rows.push(AppMoveEvidenceRow {
+                    key: AppMoveEvidenceKey {
+                        target_drive: state.appmove_target_drive.clone(),
+                        ordinal: i,
+                        id: app.id.clone(),
+                        name: app.name.clone(),
+                        install_path: app.install_path.as_os_str().to_os_string(),
+                        drive: app.drive_letter.clone(),
+                        secondary: sub.clone(),
+                        size_origin: app.size_origin,
+                        visible_bytes: (app.size_origin != AppSizeOrigin::Unavailable)
+                            .then_some(app.size_bytes),
+                        moved: app.is_moved,
+                    },
+                    rect: Rect::new(card_rect.x + 2.0, ry, card_rect.w - 4.0, row_h),
+                });
+            }
             b.text(
                 sub,
                 Rect::new(name_x, ry + 34.0, name_w, 18.0),
@@ -12783,6 +12906,131 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.action == UiAction::StartLanReceive));
+    }
+
+    #[test]
+    fn appmove_recorded_row_reading_projection_preserves_cap_and_draws() {
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        state.appmove_target_drive = "G".into();
+        let template = state.apps[0].clone();
+        state.apps = (0..201)
+            .map(|idx| DetectedApp {
+                id: format!("fixture-{idx}"),
+                name: format!("برنامج {idx}"),
+                drive_letter: "C".into(),
+                install_path: PathBuf::from(format!(r"C:\Fixture\Tool{idx}")),
+                is_moved: false,
+                ..template.clone()
+            })
+            .collect();
+        state.apps[1] = state.apps[0].clone();
+        state.apps[2].name = "A\u{202e}ب".into();
+        state.apps[2].size_origin = AppSizeOrigin::Unavailable;
+        state.apps[3].drive_letter = "G".into();
+        state.apps[4].is_moved = true;
+
+        for (width, height) in [
+            (640.0, 460.0),
+            (787.0, 460.0),
+            (788.0, 560.0),
+            (1060.0, 720.0),
+        ] {
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                state.theme = theme;
+                state.set_current_scroll(0.0);
+                let initial = build_scene(&state, width, height, None, None);
+                assert_eq!(initial.appmove_evidence_rows.len(), 200);
+                let first = initial.appmove_evidence_edge(false).unwrap().clone();
+                let second = initial.step_appmove_evidence(&first, false).unwrap();
+                let last = initial.appmove_evidence_edge(true).unwrap();
+                assert_eq!(first.ordinal, 0);
+                assert_eq!(second.ordinal, 1);
+                assert_eq!(first.id, second.id);
+                assert_eq!(first.install_path, second.install_path);
+                assert_ne!(
+                    &first, second,
+                    "duplicate rows retain distinct reading ordinals"
+                );
+                assert_eq!(last.ordinal, 199);
+                assert_eq!(initial.step_appmove_evidence(&first, true), Some(&first));
+                assert_eq!(initial.step_appmove_evidence(last, false), Some(last));
+                assert_eq!(initial.appmove_evidence_rows[2].key.name, "A\u{202e}ب");
+                assert_eq!(initial.appmove_evidence_rows[2].key.visible_bytes, None);
+                assert_eq!(initial.appmove_evidence_rows[3].key.drive, "G");
+                assert!(initial.appmove_evidence_rows[4].key.moved);
+                assert!(initial.next_keyboard_target(None, false).is_none());
+                assert!(initial
+                    .keyboard_target(&UiAction::RequestMoveApp(0))
+                    .is_none());
+                assert!(initial
+                    .keyboard_target(&UiAction::RestoreApp(state.apps[4].id.clone()))
+                    .is_none());
+                assert!(initial.keyboard_target(&UiAction::RefreshApps).is_none());
+
+                let scroll = initial.reveal_appmove_evidence(last).unwrap();
+                state.set_current_scroll(scroll);
+                let revealed = build_scene(&state, width, height, None, None);
+                let row = revealed.appmove_evidence_rect(last).unwrap();
+                assert_eq!(row.h, 62.0);
+                assert_eq!(row.intersect(revealed.content_viewport), Some(row));
+                assert!(revealed.appmove_evidence_overlay(last, theme).is_some());
+                assert!(revealed.appmove_evidence_overlay(&first, theme).is_none());
+
+                // Even a stale nonempty list with loaded=false keeps its old
+                // rendered rows and pointer hits; only reading keys are absent.
+                state.apps_loaded = false;
+                let unavailable = build_scene(&state, width, height, None, None);
+                assert!(unavailable.appmove_evidence_edge(false).is_none());
+                assert_eq!(revealed.cmds, unavailable.cmds);
+                assert_eq!(revealed.content_height, unavailable.content_height);
+                assert_eq!(revealed.max_scroll, unavailable.max_scroll);
+                let hits = |scene: &Scene| {
+                    scene
+                        .hits
+                        .iter()
+                        .map(|hit| (hit.action.clone(), hit.rect))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(hits(&revealed), hits(&unavailable));
+                state.apps_loaded = true;
+            }
+        }
+        state.set_current_scroll(0.0);
+        let current = build_scene(&state, 640.0, 460.0, None, None);
+        let key = current.appmove_evidence_edge(false).unwrap().clone();
+        state.apps[0].install_path.push("different");
+        let changed = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(changed.appmove_evidence_rect(&key).is_none());
+        state.apps[0].install_path = state.apps[1].install_path.clone();
+        state.appmove_target_drive = "H".into();
+        let changed = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(changed.appmove_evidence_rect(&key).is_none());
+
+        for pending in [Some(0), Some(199), Some(200), Some(usize::MAX)] {
+            state.pending_move_idx = pending;
+            assert!(build_scene(&state, 640.0, 460.0, None, None)
+                .appmove_evidence_edge(false)
+                .is_none());
+        }
+        state.pending_move_idx = None;
+        state.apps_busy = true;
+        assert!(build_scene(&state, 640.0, 460.0, None, None)
+            .appmove_evidence_edge(false)
+            .is_none());
+        state.apps_busy = false;
+        for sub in [AppSubTab::UnusedAndManage, AppSubTab::PersonalFolders] {
+            state.app_subtab = sub;
+            assert!(build_scene(&state, 640.0, 460.0, None, None)
+                .appmove_evidence_edge(false)
+                .is_none());
+        }
+        state.app_subtab = AppSubTab::Move;
+        state.apps.clear();
+        assert!(build_scene(&state, 640.0, 460.0, None, None)
+            .appmove_evidence_edge(false)
+            .is_none());
     }
 
     #[test]
