@@ -5096,7 +5096,7 @@ fn build_archive_path_reader(
         false,
     );
     b.text(
-        "الرموز غير المرئية معروضة بالصيغة",
+        "علامات اتجاه وتحكم محددة بالصيغة",
         Rect::new(x + 92.0, y + 48.0, w - 104.0, 18.0),
         11.5,
         TextWeight::Regular,
@@ -5267,7 +5267,11 @@ fn build_archive_source_review(
             let raw = observation.display_path();
             let long = raw.is_some_and(is_long);
             let summary = raw.and_then(compact_summary);
-            let path = if long { None } else { raw.map(path_display) };
+            let path = if long {
+                None
+            } else {
+                raw.map(display_fragment)
+            };
             let path_h = path.as_ref().map_or(0.0, |display| {
                 archive_path_text_height(w, display.encode_utf16().count())
             });
@@ -11036,6 +11040,16 @@ mod tests {
                 ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path('E', 18)),
             ]);
         }
+        cases.push([
+            ArchiveSourcePathObservation::ResolvedPathOnly(format!(
+                r"D:\{}\صور",
+                "ع\u{061c}\u{200e}\u{200f}".repeat(16)
+            )),
+            unresolved.clone(),
+            ArchiveSourcePathObservation::ResolvedPathOnly(
+                "E:\\ع\u{061c}\u{200e}\u{200f}صور".into(),
+            ),
+        ]);
         cases.push(std::array::from_fn(|_| unresolved.clone()));
         cases.push(['D', 'E', 'F'].map(|letter| {
             ArchiveSourcePathObservation::ResolvedPathOnly(synthetic_path(letter, 32_767))
@@ -11080,6 +11094,19 @@ mod tests {
                     rows: (*rows).clone(),
                 });
                 let received = build(&state);
+                assert_eq!(state.archive_source_path_rows(), Some(rows));
+                let has_direction_marks = rows[2]
+                    .display_path()
+                    .is_some_and(|path| path.contains('\u{061c}'));
+                if has_direction_marks {
+                    let expected = r"E:\ع\u{61c}\u{200e}\u{200f}صور";
+                    assert!(text(&received, expected, false).is_some());
+                    assert!(received.cmds.iter().all(|cmd| !matches!(
+                        cmd,
+                        DrawCmd::Text { text, .. }
+                            if text.contains(['\u{061c}', '\u{200e}', '\u{200f}'])
+                    )));
+                }
                 let disclaimer = text(&received, ARCHIVE_SOURCE_PREVIEW_LIMIT, true).unwrap();
                 let availability =
                     text(&received, ARCHIVE_SOURCE_PREVIEW_AVAILABILITY, true).unwrap();
@@ -11126,8 +11153,8 @@ mod tests {
                             assert!(opener.bottom() - role.y <= 209.0);
                             previous_bottom = opener.bottom();
                         } else {
-                            let path_rect =
-                                text(&received, path, false).expect("exact LTR observation");
+                            let path_rect = text(&received, &display_fragment(path), false)
+                                .expect("exact LTR observation");
                             assert_finite(path_rect);
                             assert!(previous_bottom <= path_rect.y);
                             previous_bottom = path_rect.bottom();
@@ -11162,6 +11189,16 @@ mod tests {
                         ArchivePathCommand::Open
                     ));
                     let opened = build(&state);
+                    assert_eq!(state.archive_source_path_rows(), Some(rows));
+                    if has_direction_marks {
+                        assert!(opened.cmds.iter().all(|cmd| !matches!(
+                            cmd,
+                            DrawCmd::Text { text, .. }
+                                if text.contains(['\u{061c}', '\u{200e}', '\u{200f}'])
+                        )));
+                        let caption = "علامات اتجاه وتحكم محددة بالصيغة";
+                        assert!(text(&opened, caption, true).is_some());
+                    }
                     let (id, active_row, card) = opened.archive_path_reader_card.unwrap();
                     assert_eq!((id, active_row), (request_id, row));
                     assert_finite(card);
