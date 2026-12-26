@@ -5355,7 +5355,7 @@ fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f
     y + bar.h + 12.0
 }
 
-const APPMOVE_CONFIRM_HEIGHT: f32 = 152.0;
+const APPMOVE_CONFIRM_HEIGHT: f32 = 196.0;
 
 fn build_appmove_confirmation(
     b: &mut Builder<'_>,
@@ -5420,8 +5420,30 @@ fn build_appmove_confirmation(
             false,
         );
     }
+    b.text(
+        "نقل مجلد البرنامج على نفس الجهاز فقط.",
+        Rect::new(x + 14.0, y + 104.0, w - 28.0, 18.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "تشغيله وتفعيله بعد النقل مش مضمونين.",
+        Rect::new(x + 14.0, y + 124.0, w - 28.0, 18.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
     b.button(
-        Rect::new(x + 14.0, y + 108.0, 108.0, 34.0),
+        Rect::new(x + 14.0, y + 152.0, 108.0, 34.0),
         "ابدأ النقل",
         p.accent,
         p.accent_hover,
@@ -5431,7 +5453,7 @@ fn build_appmove_confirmation(
         UiAction::ConfirmMoveApp(idx),
     );
     b.button(
-        Rect::new(x + 130.0, y + 108.0, 82.0, 34.0),
+        Rect::new(x + 130.0, y + 152.0, 82.0, 34.0),
         "إلغاء",
         p.card,
         p.ghost_hover,
