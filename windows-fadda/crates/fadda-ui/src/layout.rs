@@ -13152,7 +13152,11 @@ mod tests {
             if busy {
                 return Vec::new();
             }
-            if apps.len() <= CAP || !apps.windows(2).all(|pair| pair[0].size_bytes >= pair[1].size_bytes) {
+            if apps.len() <= CAP
+                || !apps
+                    .windows(2)
+                    .all(|pair| pair[0].size_bytes >= pair[1].size_bytes)
+            {
                 return current_order(apps, false);
             }
             let mut buckets: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::with_capacity(CAP));
