@@ -7024,11 +7024,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         } else {
                             TextAlign::Right
                         },
-                        if compact {
-                            VAlign::Top
-                        } else {
-                            VAlign::Center
-                        },
+                        if compact { VAlign::Top } else { VAlign::Center },
                         compact,
                     );
                     if let Some(target) = &previews[i] {
