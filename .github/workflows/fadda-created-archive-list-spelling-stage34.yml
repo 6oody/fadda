@@ -21,7 +21,7 @@ jobs:
       - name: Verify exact snapshot and narrow source delta
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'e569f404c4dcf4b54afeeecc1c76b6215aa84bd8') { throw 'Unexpected snapshot' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '0059b3f7c60fa1849521f12ed54ea457e41c7389') { throw 'Unexpected snapshot' }
           if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Unexpected source blob windows-fadda/Cargo.lock' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'Unexpected source blob windows-fadda/crates/fadda-cli/src/main.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/write_guard.rs').Trim() -cne 'b74af6de29b4a01316785960a5d30056807db1ac') { throw 'Unexpected source blob windows-fadda/crates/fadda-core/src/write_guard.rs' }
@@ -29,7 +29,7 @@ jobs:
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-mover/src/lib.rs').Trim() -cne 'c9fe3d0e5f040af65c8e02ecdb85cf99a8b5dbc3') { throw 'Unexpected source blob windows-fadda/crates/fadda-mover/src/lib.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/archive_path_reader.rs').Trim() -cne '0df81e1ca953ce75ed67faaab80811145876f9c6') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/archive_path_reader.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '650ccf71cebfb2301bf2b10b119769a7e40e8209') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/layout.rs' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne '63ad85fb27fe10f25fbd7d2b17c7bd6c118b7ae9') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/state.rs' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'eed69c8235a80baf5155116f20bd45c895c8260f') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/state.rs' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'a08e5ee68536a457eb8c4c6c3493740c6b041c2c') { throw 'Unexpected source blob windows-fadda/crates/fadda-ui/src/win_d2d.rs' }
           $actual = @(git diff --name-only a99736633d3371a71196e83827e2121a3061322f HEAD | Sort-Object)
           $expected = @('.github/workflows/fadda-created-archive-list-spelling-stage34.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/state.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs') | Sort-Object
