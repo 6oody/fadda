@@ -509,8 +509,8 @@ impl D2dResources {
         brush: &ID2D1SolidColorBrush,
         scene: &Scene,
     ) {
-        let clip = Self::eligible_content_text_clip(scene)
-            .filter(|_| Self::identity_text_clip_target(rt));
+        let clip =
+            Self::eligible_content_text_clip(scene).filter(|_| Self::identity_text_clip_target(rt));
         let mut clip_active = false;
         unsafe {
             for cmd in &scene.cmds {
@@ -605,7 +605,8 @@ impl D2dResources {
                         if clip_active
                             && size.is_finite()
                             && *size > 0.0
-                            && clip.is_some_and(|r| Self::text_layout_is_vertically_disjoint(*rect, r))
+                            && clip
+                                .is_some_and(|r| Self::text_layout_is_vertically_disjoint(*rect, r))
                         {
                             continue;
                         }
@@ -15930,7 +15931,9 @@ mod tests {
             }
             let first = target.pixels();
             assert_eq!(first[3], 255, "{label}");
-            let samples = (0..31).map(|_| target.legacy_frame(&mut d2d, &scene)).collect();
+            let samples = (0..31)
+                .map(|_| target.legacy_frame(&mut d2d, &scene))
+                .collect();
             let (p50, p95) = post_report_wic_p50_p95(samples);
             assert!(first == target.pixels(), "repeat BGRA mismatch {label}");
             println!(
@@ -16204,13 +16207,9 @@ mod tests {
                     pixel_cases += 1;
                 }
             }
-            post_report_wic_compare_pixels(
-                &mut a, &mut b, &wic, &scene, 640, 460, 72.0, false,
-            );
+            post_report_wic_compare_pixels(&mut a, &mut b, &wic, &scene, 640, 460, 72.0, false);
             pixel_cases += 1;
-            post_report_wic_compare_pixels(
-                &mut a, &mut b, &wic, &scene, 640, 460, 96.0, true,
-            );
+            post_report_wic_compare_pixels(&mut a, &mut b, &wic, &scene, 640, 460, 96.0, true);
             pixel_cases += 1;
         }
         assert_eq!(pixel_cases, 154);

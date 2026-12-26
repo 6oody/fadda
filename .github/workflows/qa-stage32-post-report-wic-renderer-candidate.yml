@@ -19,7 +19,8 @@ jobs:
           persist-credentials: false
       - name: Verify exact QA parent
         run: |
-          if ((git rev-parse HEAD^) -ne 'e9684a81482c24fe882a6dabde25afe5c19516fc') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^) -ne 'e01a2c2590e1f2b1419aef582d5c6d16b4581cd0') { throw 'Unexpected candidate parent' }
+          if ((git rev-parse HEAD^^) -ne 'e9684a81482c24fe882a6dabde25afe5c19516fc') { throw 'Unexpected Stage32 base' }
           git diff --stat HEAD^ HEAD
       - name: Rust 1.100.1 native x64
         run: |
