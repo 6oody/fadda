@@ -8885,7 +8885,11 @@ fn build_settings_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         x,
         y,
         w,
-        if compact_status { compact_status_h } else { 212.0 },
+        if compact_status {
+            compact_status_h
+        } else {
+            212.0
+        },
     );
     b.card(c3);
 
@@ -9436,12 +9440,8 @@ mod tests {
                         assert_eq!(row.intersect(value_rect), Some(value_rect));
                         assert!(label_rect.intersect(value_rect).is_none());
                         if standard_row {
-                            let button = Rect::new(
-                                20.0,
-                                y + if compact { 78.0 } else { 10.0 },
-                                128.0,
-                                33.0,
-                            );
+                            let button =
+                                Rect::new(20.0, y + if compact { 78.0 } else { 10.0 }, 128.0, 33.0);
                             assert_eq!(elevation_hits, vec![button]);
                             assert!(button.intersect(label_rect).is_none());
                             assert!(button.intersect(value_rect).is_none());
@@ -16059,13 +16059,7 @@ mod tests {
                 let mut b = Builder::new(palette, None, None);
                 let mut control = Builder::new(palette, None, None);
                 build_cleaner_smart_panel(&mut b, &state, 30.0, 20.0, width);
-                build_cleaner_smart_panel(
-                    &mut control,
-                    &presentation_control,
-                    30.0,
-                    20.0,
-                    width,
-                );
+                build_cleaner_smart_panel(&mut control, &presentation_control, 30.0, 20.0, width);
                 // Equal projection against the synthetic already-escaped names,
                 // with original IDs, paths, reasons and selection on both sides.
                 assert_eq!(b.cmds, control.cmds);
@@ -16098,11 +16092,9 @@ mod tests {
                     .cmds
                     .iter()
                     .filter_map(|cmd| match cmd {
-                        DrawCmd::Text { text, rtl: false, .. }
-                            if shown_names.contains(&text.as_str()) =>
-                        {
-                            Some(text.as_str())
-                        }
+                        DrawCmd::Text {
+                            text, rtl: false, ..
+                        } if shown_names.contains(&text.as_str()) => Some(text.as_str()),
                         _ => None,
                     })
                     .collect();
