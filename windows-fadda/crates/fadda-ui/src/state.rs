@@ -4787,25 +4787,54 @@ mod tests {
         let apply = |state: &mut AppState, event, observation| {
             state.apply_event_with_archive_list_observation(event, None, None, observation);
         };
-        apply(&mut state, hub(vec![exact.clone()]), Some(observed(1, [0; 4])));
+        apply(
+            &mut state,
+            hub(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
-        apply(&mut state, create(vec![exact.clone()]), Some(observed(1, [0; 4])));
+        apply(
+            &mut state,
+            create(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
         assert_eq!(state.displayed_created_archive_list_spelling(), Some(SEEN));
         // The next list is current, the Create receipt is historical.
         state.note_transfer_hub_send(true);
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
-        apply(&mut state, hub(vec![other.clone()]), Some(observed(1, [0; 4])));
-        assert_eq!(state.displayed_created_archive_path(), Some(saved.as_path()));
-        assert_eq!(state.displayed_created_archive_list_spelling(), Some(UNSEEN));
+        apply(
+            &mut state,
+            hub(vec![other.clone()]),
+            Some(observed(1, [0; 4])),
+        );
+        assert_eq!(
+            state.displayed_created_archive_path(),
+            Some(saved.as_path())
+        );
+        assert_eq!(
+            state.displayed_created_archive_list_spelling(),
+            Some(UNSEEN)
+        );
         apply(&mut state, hub(vec![]), Some(observed(0, [0; 4])));
-        assert_eq!(state.displayed_created_archive_list_spelling(), Some(UNSEEN));
+        assert_eq!(
+            state.displayed_created_archive_list_spelling(),
+            Some(UNSEEN)
+        );
 
         for skip in 0..4 {
             let mut skips = [0; 4];
             skips[skip] = 1;
-            apply(&mut state, hub(vec![other.clone()]), Some(observed(1, skips)));
+            apply(
+                &mut state,
+                hub(vec![other.clone()]),
+                Some(observed(1, skips)),
+            );
             assert_eq!(state.displayed_created_archive_list_spelling(), None);
-            apply(&mut state, hub(vec![exact.clone()]), Some(observed(1, skips)));
+            apply(
+                &mut state,
+                hub(vec![exact.clone()]),
+                Some(observed(1, skips)),
+            );
             assert_eq!(state.displayed_created_archive_list_spelling(), Some(SEEN));
         }
         apply(
@@ -4819,13 +4848,25 @@ mod tests {
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
         apply(&mut state, hub(vec![exact.clone()]), None);
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
-        apply(&mut state, hub(vec![other.clone()]), Some(observed(2, [0; 4])));
+        apply(
+            &mut state,
+            hub(vec![other.clone()]),
+            Some(observed(2, [0; 4])),
+        );
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
         state.storage_root_display = r"H:\OtherSynthetic".into();
-        apply(&mut state, hub(vec![exact.clone()]), Some(observed(1, [0; 4])));
+        apply(
+            &mut state,
+            hub(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
         state.storage_root_display = r"G:\Synthetic".into();
-        apply(&mut state, hub(vec![exact.clone()]), Some(observed(1, [0; 4])));
+        apply(
+            &mut state,
+            hub(vec![exact.clone()]),
+            Some(observed(1, [0; 4])),
+        );
         assert_eq!(state.displayed_created_archive_list_spelling(), Some(SEEN));
         state.transfer_busy = true;
         assert_eq!(state.displayed_created_archive_list_spelling(), None);
