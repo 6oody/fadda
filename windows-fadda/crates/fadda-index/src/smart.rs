@@ -460,7 +460,7 @@ impl PersistentIndex {
             .map(|n| n.subtree_bytes)
             .unwrap_or_else(|| self.nodes.values().map(|n| n.own_bytes).sum());
 
-        let root_projection = root_frn
+        let mut root_projection = root_frn
             .map(|r| self.tree_children_projection(r, total_bytes))
             .unwrap_or_default();
 
@@ -614,6 +614,7 @@ impl PersistentIndex {
 
         findings.sort_unstable_by_key(|a| std::cmp::Reverse(a.size_bytes));
         findings.truncate(150);
+        compact_root_report_rows(&mut root_projection.rows);
 
         DriveInventoryReport {
             drive_letter: drive_letter.to_ascii_uppercase(),
@@ -632,6 +633,26 @@ impl PersistentIndex {
             duplicate_coverage: None,
         }
     }
+}
+
+/// The returned root report is retained, unlike its temporary ranking buffer.
+/// Release substantial unused backing without changing rows, order, or their
+/// owned contents. A refused small replacement allocation keeps the original.
+fn compact_root_report_rows(rows: &mut Vec<TreeNodeSummary>) {
+    const MIN_UNUSED_BYTES: usize = 1_048_576;
+    let unused_bytes = rows
+        .capacity()
+        .saturating_sub(rows.len())
+        .saturating_mul(std::mem::size_of::<TreeNodeSummary>());
+    if unused_bytes < MIN_UNUSED_BYTES {
+        return;
+    }
+    let mut packed = Vec::new();
+    if packed.try_reserve_exact(rows.len()).is_err() {
+        return;
+    }
+    packed.append(rows);
+    *rows = packed;
 }
 
 /// Exact legacy largest-file projection, with a borrowed fast path only when
@@ -1714,3 +1735,192 @@ mod tests {
 #[cfg(test)]
 #[path = "smart_top120_synthetic_release.rs"]
 mod smart_top120_synthetic_release;
+
+#[cfg(test)]
+mod root_report_compaction_product_tests {
+    use super::*;
+    use fadda_core::{DirAggregate, FileCandidateCoverage};
+
+    fn node(frn: u64, parent_frn: u64, path: PathBuf, name: String, bytes: u64) -> DirAggregate {
+        DirAggregate {
+            frn,
+            parent_frn,
+            name,
+            full_path: path,
+            own_bytes: bytes,
+            own_files: 1,
+            subtree_bytes: bytes,
+            subtree_files: 1,
+            newest_mtime_secs: 0,
+            oldest_mtime_secs: 0,
+            ext_hist: [0; 16],
+            has_cache_tag: false,
+            has_executables: false,
+            dirty: false,
+            cached_ai: None,
+        }
+    }
+
+    fn owners(rows: &[TreeNodeSummary]) -> Vec<(usize, usize)> {
+        rows.iter()
+            .map(|row| {
+                (
+                    row.name.as_ptr() as usize,
+                    row.full_path.as_os_str().as_encoded_bytes().as_ptr() as usize,
+                )
+            })
+            .collect()
+    }
+
+    fn assert_exact_rows(a: &[TreeNodeSummary], b: &[TreeNodeSummary]) {
+        assert_eq!(a, b);
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!(
+                x.pct_of_drive.map(f32::to_bits),
+                y.pct_of_drive.map(f32::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn root_report_compacts_only_large_unused_backing_preserves_projection() {
+        let row_size = std::mem::size_of::<TreeNodeSummary>();
+        let mut cases_passed = 0;
+        for (label, dirs, fanout, known, ties, expect_pack) in [
+            ("small-known", 47usize, 47usize, true, false, false),
+            ("large-skew", 20_003, 53, true, false, false),
+            ("wide-known-ties", 24_013, 24_013, true, true, true),
+            ("wide-unknown-stale", 34_017, 34_017, false, false, true),
+        ] {
+            let mut index = PersistentIndex::new(0, 0, 0);
+            let mut total_bytes = 0u64;
+            let mut nested_bytes = 0u64;
+            let mut nested_count = 0u32;
+            for i in 0..dirs {
+                let frn = 100 + i as u64;
+                let parent = if i < fanout { 5 } else { 100 };
+                let name = format!("عنصر مصطنع 🗂️ {}", i % 17);
+                let path = PathBuf::from(format!(r"X:\Fabricated\case-{label}\row-{i}"));
+                let bytes = if i.is_multiple_of(39) {
+                    0
+                } else if ties {
+                    8 * 1_048_576
+                } else {
+                    (1 + (i * 17 % 8191) as u64) * 1_048_576
+                };
+                total_bytes += bytes;
+                if parent != 5 {
+                    nested_bytes += bytes;
+                    nested_count += 1;
+                }
+                index.nodes.insert(frn, node(frn, parent, path, name, bytes));
+            }
+            if nested_count > 0 {
+                let group = index.nodes.get_mut(&100).expect("fabricated parent");
+                group.subtree_bytes += nested_bytes;
+                group.subtree_files += nested_count;
+            }
+            let files: Vec<_> = (0..5)
+                .map(|i: usize| IndexedFileEntry {
+                    path: PathBuf::from(format!(r"X:\Fabricated\file-{i}.bin")),
+                    name: format!("fabricated-file-{i}"),
+                    size_bytes: if i == 0 { 0 } else { 8 * 1_048_576 },
+                    mtime_secs: 0,
+                    parent_frn: 5,
+                    category: SmartFileCategory::OldInstaller,
+                })
+                .collect();
+            let root_file_bytes = files.iter().map(|row| row.size_bytes).sum::<u64>();
+            let mut root = node(
+                5,
+                5,
+                PathBuf::from(r"X:\Fabricated"),
+                "fabricated-root".into(),
+                root_file_bytes,
+            );
+            root.own_files = files.len() as u32;
+            root.subtree_bytes = total_bytes + root_file_bytes;
+            root.subtree_files = dirs as u32 + files.len() as u32;
+            index.nodes.insert(5, root);
+            if known {
+                index.record_file_candidates(files);
+            } else {
+                // Test an unavailable candidate projection despite stale
+                // fabricated rows, never an actual acquisition.
+                index.indexed_files = files;
+            }
+
+            // The direct navigation projection is untouched. Compare its
+            // current exact sorted fields against the actual root report.
+            let direct = index.tree_children_projection(5, total_bytes + root_file_bytes);
+            let direct_capacity = direct.rows.capacity();
+            let slack = (direct_capacity - direct.rows.len()) * row_size;
+            assert_eq!(slack >= 1_048_576, expect_pack);
+            let report = index.build_inventory_report("X", 42, 80_000_000, &[]);
+            assert_eq!(report.drive_letter, "X");
+            assert_eq!(report.elapsed_ms, 42);
+            assert_eq!(report.scan_mode, index.base_scan_mode);
+            assert_eq!(report.total_dirs, index.nodes.len() as u64);
+            assert_eq!(
+                report.total_files,
+                index.nodes.values().map(|row| row.own_files as u64).sum::<u64>()
+            );
+            assert_eq!(report.total_bytes, total_bytes + root_file_bytes);
+            assert_eq!(report.top_dirs_tracked_count, direct.tracked_count);
+            assert_eq!(report.file_candidate_coverage, index.file_candidate_coverage());
+            assert_exact_rows(&report.top_dirs, &direct.rows);
+            assert_eq!(direct.rows.capacity(), direct_capacity);
+            if known {
+                assert_eq!(
+                    report.file_candidate_coverage,
+                    FileCandidateCoverage::RecordedBounded { retained: 5 }
+                );
+                assert!(report.top_dirs_tracked_count.is_some());
+            } else {
+                assert_eq!(
+                    report.file_candidate_coverage,
+                    FileCandidateCoverage::RequiresFullAnalysis
+                );
+                assert!(report.top_dirs_tracked_count.is_none());
+                assert!(report.largest_files.is_empty());
+                assert!(report.top_dirs.iter().all(|row| row.is_dir));
+            }
+
+            // Also exercise the actual product helper on the original
+            // ownership-bearing rows, verifying path/name buffers move
+            // without cloning or changing any value/order.
+            let mut direct_rows = direct.rows;
+            let original_ptr = direct_rows.as_ptr();
+            let original_owners = owners(&direct_rows);
+            let original_values = direct_rows.clone();
+            compact_root_report_rows(&mut direct_rows);
+            assert_exact_rows(&original_values, &direct_rows);
+            assert_eq!(owners(&direct_rows), original_owners);
+            assert_eq!(direct_rows.capacity(), report.top_dirs.capacity());
+            if expect_pack {
+                assert_ne!(direct_rows.as_ptr(), original_ptr);
+                assert!(direct_rows.capacity() < direct_capacity);
+                assert!((direct_capacity - direct_rows.capacity()) * row_size >= 1_048_576);
+            } else {
+                assert_eq!(direct_rows.as_ptr(), original_ptr);
+                assert_eq!(direct_rows.capacity(), direct_capacity);
+            }
+            cases_passed += 1;
+            println!(
+                "ROOT_REPORT_ACTUAL {label} tracked={:?} returned={} direct_cap={} \
+                 report_cap={} unit_bytes={row_size} packed={expect_pack} \
+                 exact_rows_coverage=true direct_projection_unchanged=true moved_owners=true",
+                report.top_dirs_tracked_count,
+                report.top_dirs.len(),
+                direct_capacity,
+                report.top_dirs.capacity(),
+            );
+        }
+        assert_eq!(cases_passed, 4);
+        println!(
+            "ROOT_REPORT_ACTUAL_GATE cases={cases_passed}/4 exact_rows_order_coverage=true \
+             direct_projection_unchanged=true below_floor_identity=true moved_owners=true \
+             report_only=true no_scan_worker_or_action"
+        );
+    }
+}

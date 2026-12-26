@@ -1,0 +1,48 @@
+name: QA Stage37 root-report-only fallible backing compaction
+on:
+  push:
+    branches: [ 'qa/stage37-compact-root-report-unused-backing-20261226' ]
+permissions:
+  contents: read
+jobs:
+  inert-product-root-compaction:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact base and scoped source changes
+        run: |
+          if ((git rev-parse HEAD^) -ne '734e95c264c007a2557eb4bb6f52c8809beb7d01') { throw 'Unexpected Stage37 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 2 -or $paths -notcontains 'windows-fadda/crates/fadda-index/src/smart.rs' -or $paths -notcontains '.github/workflows/qa-stage37-compact-root-report-unused-backing.yml') { throw 'Unexpected changed paths' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-index/src/smart.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          if ($removed.Count -ne 1 -or $removed[0] -cne '-        let root_projection = root_frn') { throw 'Unexpected removed source line' }
+          if ($added -cnotcontains '+        let mut root_projection = root_frn' -or $added -cnotcontains '+        compact_root_report_rows(&mut root_projection.rows);' -or $added -cnotcontains '+fn compact_root_report_rows(rows: &mut Vec<TreeNodeSummary>) {') { throw 'Missing exact report-only delta' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Native default all-target check
+        run: cargo check --locked -p fadda-index --all-targets
+      - name: Strict native default all-target Clippy
+        run: cargo clippy --locked -p fadda-index --all-targets -- -D warnings
+      - name: Actual pure report vs unchanged direct projection
+        run: cargo test --locked -p fadda-index --release --lib root_report_compacts_only_large_unused_backing_preserves_projection -- --nocapture --test-threads=1
+      - name: Existing pure tracked-count and unavailable-coverage controls
+        run: |
+          cargo test --locked -p fadda-index --release --lib tree_projection_retains_the_pre_cap_count_for_root_and_nested_folders -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p fadda-index --release --lib aggregate_only_invalidates_file_projection_without_discarding_directories -- --nocapture --test-threads=1
