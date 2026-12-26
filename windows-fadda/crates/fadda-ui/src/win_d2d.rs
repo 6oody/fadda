@@ -7900,6 +7900,113 @@ mod tests {
     }
 
     #[test]
+    fn compact_settings_retention_warning_and_day_buttons_fit() {
+        const TITLE: &str = "مدة الاحتفاظ بالحجر الآمن قبل الحذف التلقائي";
+        const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
+        const EDGE_EPS: f32 = 0.001;
+
+        for width in [640.0, 887.0, 888.0] {
+            let compact = width < 888.0;
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = AppState::new("synthetic".into(), false, false, false);
+                state.tab = ActiveTab::Settings;
+                state.theme = theme;
+                state.quarantine_days = 14;
+                let initial = build_scene(&state, width, 460.0, None, None);
+                let title_rect = initial
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == TITLE => Some(*rect),
+                        _ => None,
+                    })
+                    .expect("retention warning");
+                let top = title_rect.y - if compact { 6.0 } else { 12.0 };
+                let card_h = if compact { 126.0 } else { 74.0 };
+                state.set_current_scroll(
+                    (top + card_h + 8.0 - initial.content_viewport.bottom())
+                        .clamp(0.0, initial.max_scroll),
+                );
+                let scene = build_scene(&state, width, 460.0, None, None);
+                let vp = scene.content_viewport;
+                let within = |rect: Rect| {
+                    rect.x >= vp.x - EDGE_EPS
+                        && rect.y >= vp.y - EDGE_EPS
+                        && rect.right() <= vp.right() + EDGE_EPS
+                        && rect.bottom() <= vp.bottom() + EDGE_EPS
+                };
+                let title_rect = scene
+                    .cmds
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        DrawCmd::Text { text, rect, .. } if text == TITLE => Some(*rect),
+                        _ => None,
+                    })
+                    .unwrap();
+                let card_top = title_rect.y - if compact { 6.0 } else { 12.0 };
+                let card_width = vp.w - 56.0;
+                let card = Rect::new(28.0, card_top, card_width, card_h);
+                assert!(within(card));
+                for (index, days) in [7u32, 14, 30, 60].into_iter().enumerate() {
+                    let action = UiAction::SetQuarantineDays(days);
+                    let actual = scene
+                        .hits
+                        .iter()
+                        .find(|hit| hit.action == action)
+                        .expect("same day action in view")
+                        .rect;
+                    let expected = Rect::new(
+                        card.x + 18.0 + index as f32 * 64.0,
+                        card.y + if compact { 78.0 } else { 21.0 },
+                        58.0,
+                        32.0,
+                    );
+                    assert_eq!(actual, expected);
+                    assert_eq!(
+                        scene.hit_test(actual.x + 29.0, actual.y + 16.0),
+                        Some(&action)
+                    );
+                }
+
+                let mut expected = vec![(TITLE.to_owned(), compact), (NOTE.to_owned(), compact)];
+                expected.extend([7u32, 14, 30, 60].map(|days| (format!("{days} يوم"), false)));
+                for (expected, wrap) in expected {
+                    let draw = scene
+                        .cmds
+                        .iter()
+                        .find(|cmd| {
+                            matches!(
+                                cmd,
+                                DrawCmd::Text { text, rtl: true, wrap: actual, .. }
+                                    if text == &expected && *actual == wrap
+                            )
+                        })
+                        .expect("visible retention text");
+                    let mut one = scene.clone();
+                    one.cmds = vec![draw.clone()];
+                    let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                        unreachable!("matched retention text");
+                    };
+                    assert!(within(*rect));
+                    assert_eq!(card.intersect(*rect), Some(*rect));
+                    // Measure exact production dimensions/format, relative to
+                    // their own origin after real viewport containment.
+                    rect.x = 0.0;
+                    rect.y = 0.0;
+                    one.content_viewport = *rect;
+                    assert_ordered_text_fits(
+                        &one,
+                        "retention warning and controls",
+                        &[(expected.as_str(), true)],
+                        wrap,
+                    );
+                }
+                assert_eq!(state.quarantine_days, 14);
+            }
+        }
+    }
+
+    #[test]
     fn compact_nested_cleaner_tree_keeps_the_not_disk_usage_qualifier() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
 
