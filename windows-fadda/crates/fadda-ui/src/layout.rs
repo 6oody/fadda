@@ -364,6 +364,11 @@ pub enum UiAction {
         page: Option<usize>,
         command: ArchivePathCommand,
     },
+    ReviewListedArchive {
+        generation: u64,
+        ordinal: usize,
+        open: bool,
+    },
     ConfirmArchiveTarget(String),
     CreatePersonalBackup(String),
     RestoreBackup(PathBuf, String),
@@ -728,6 +733,14 @@ pub(crate) fn first_screen_read_only_key(state: &AppState, action: &UiAction) ->
                 command,
             },
         ) => state.can_archive_path_reader_action(*request_id, *row, *page, *command),
+        (
+            ActiveTab::Transfer,
+            UiAction::ReviewListedArchive {
+                generation,
+                ordinal,
+                open,
+            },
+        ) => state.can_archive_list_detail_action(*generation, *ordinal, *open),
         (ActiveTab::Transfer, UiAction::RefreshTransferHub) => {
             state.transfer_subtab == TransferSubTab::BackupRestore
                 && state.can_refresh_transfer_hub()
@@ -776,6 +789,7 @@ fn scoped_keyboard_action(action: &UiAction) -> bool {
             | UiAction::RefreshTransferHub
             | UiAction::ReviewArchiveSourcePaths
             | UiAction::ArchiveSourcePathReader { .. }
+            | UiAction::ReviewListedArchive { .. }
     )
 }
 
@@ -5589,6 +5603,161 @@ fn build_archive_source_review(
     y + 6.0
 }
 
+/// Bound rendered text without splitting a Unicode scalar or its escaped
+/// display token. The input stays unchanged and never becomes an action path.
+fn bounded_archive_detail_text(raw: &str, max_units: usize) -> (String, bool) {
+    let mut display = String::new();
+    let mut units = 0;
+    for scalar in raw.chars() {
+        let mut bytes = [0; 4];
+        let token = display_fragment(scalar.encode_utf8(&mut bytes));
+        let n = token.encode_utf16().count();
+        if units + n > max_units {
+            return (display, true);
+        }
+        display.push_str(&token);
+        units += n;
+    }
+    (display, false)
+}
+
+fn archive_list_detail_fields(row: &fadda_mover::BackupArchiveSummary) -> Vec<(&'static str, String)> {
+    let (label, label_short) = bounded_archive_detail_text(&row.label, 128);
+    let name = row.archive_path.file_name().and_then(|name| name.to_str());
+    let path = row.archive_path.to_str();
+    let mut fields = vec![(
+        if label_short {
+            "الاسم المقروء من الترويسة (مختصر)"
+        } else {
+            "الاسم المقروء من الترويسة"
+        },
+        if label.is_empty() {
+            "اسم فارغ مسجّل".into()
+        } else {
+            label
+        },
+    )];
+    for (value, limit, full, shortened, unavailable) in [
+        (
+            name,
+            256,
+            "اسم ملف النسخة",
+            "بداية اسم ملف النسخة (مختصر)",
+            "تعذّر عرض اسم الملف بدقة.",
+        ),
+        (
+            path,
+            80,
+            "المسار المقروء من القائمة",
+            "بداية المسار (مختصر؛ البقية مش ظاهرة)",
+            "تعذّر عرض المسار بدقة.",
+        ),
+    ] {
+        fields.push(if let Some(raw) = value.filter(|raw| !raw.is_empty()) {
+            let (display, short) = bounded_archive_detail_text(raw, limit);
+            (if short { shortened } else { full }, display)
+        } else {
+            (full, unavailable.into())
+        });
+    }
+    fields.extend([
+        ("طول ملف النسخة عند الحصر (بايت)", row.archive_bytes.to_string()),
+        (
+            "عدد سجلات الملفات المعلن في الترويسة",
+            row.entry_count.to_string(),
+        ),
+        (
+            "وقت الإنشاء المعلن (ثواني Unix UTC)",
+            row.created_unix.to_string(),
+        ),
+    ]);
+    fields
+}
+
+fn build_archive_list_detail(
+    b: &mut Builder<'_>,
+    generation: u64,
+    ordinal: usize,
+    row: &fadda_mover::BackupArchiveSummary,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let fields = archive_list_detail_fields(row);
+    let value_height = |value: &str| archive_path_text_height(w, value.encode_utf16().count());
+    let fields_height = fields
+        .iter()
+        .map(|(_, value)| 24.0 + value_height(value))
+        .sum::<f32>();
+    let card = Rect::new(x, y, w, 114.0 + fields_height);
+    b.card(card);
+    b.button(
+        Rect::new(x + 12.0, y + 12.0, 82.0, 30.0),
+        "إغلاق",
+        p.ghost_bg,
+        p.ghost_hover,
+        p.ink,
+        Some(p.border),
+        true,
+        UiAction::ReviewListedArchive {
+            generation,
+            ordinal,
+            open: false,
+        },
+    );
+    b.text(
+        format!("تفاصيل النسخة رقم {}", ordinal + 1),
+        Rect::new(x + 104.0, y + 13.0, w - 116.0, 28.0),
+        14.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "اسم الترويسة مقروء وقد يتضمن استبدالًا؛ محتوى النسخة ومصدرها مش متحققين.",
+        Rect::new(x + 12.0, y + 48.0, w - 24.0, 56.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Top,
+        true,
+    );
+    let mut at = y + 108.0;
+    for (label, value) in fields {
+        b.text(
+            label,
+            Rect::new(x + 12.0, at, w - 24.0, 24.0),
+            11.5,
+            TextWeight::SemiBold,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
+        let height = value_height(&value);
+        b.text(
+            value,
+            Rect::new(x + 12.0, at + 24.0, w - 24.0, height),
+            12.0,
+            TextWeight::Regular,
+            p.ink,
+            false,
+            TextAlign::Left,
+            VAlign::Top,
+            true,
+        );
+        at += 24.0 + height;
+    }
+    card.bottom() + 12.0
+}
+
 fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, w: f32) -> f32 {
     let p = b.p;
     y = build_page_header(
@@ -6133,8 +6302,11 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     VAlign::Center,
                     false,
                 );
+                let opened = state
+                    .displayed_archive_list_detail()
+                    .map(|(generation, ordinal, _)| (generation, ordinal));
                 let mut ry = card.y + heading_h;
-                for bk in &state.backups {
+                for (ordinal, bk) in state.backups.iter().enumerate() {
                     b.hairline(card.x + 14.0, card.right() - 14.0, ry);
                     b.button(
                         Rect::new(card.x + 14.0, ry + 21.0, 118.0, 32.0),
@@ -6149,6 +6321,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                             reviewed.unwrap_or_default().to_owned(),
                         ),
                     );
+                    // The existing metadata area is the one local detail
+                    // target; the separate Restore button keeps its geometry.
+                    // No extra row height or per-row copied path in the action.
+                    let detail = state.archive_list_detail_generation(ordinal).and_then(|generation| {
+                        state.can_archive_list_detail_action(generation, ordinal, true).then_some(
+                            UiAction::ReviewListedArchive {
+                                generation,
+                                ordinal,
+                                open: true,
+                            },
+                        )
+                    });
+                    let detail_rect = Rect::new(card.x + 138.0, ry + 2.0, card.w - 154.0, 70.0);
+                    if detail.as_ref().is_some_and(|action| b.is_hovered(action) || b.is_pressed(action)) {
+                        b.fill_rounded(detail_rect, 7.0, p.ghost_hover);
+                    }
                     b.text(
                         "حجم ملف النسخة",
                         Rect::new(card.x + 140.0, ry + 6.0, 96.0, 18.0),
@@ -6185,7 +6373,7 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     let nx = card.x + 244.0;
                     let nw = card.right() - 16.0 - nx;
                     b.text(
-                        &bk.label,
+                        display_fragment(&bk.label),
                         Rect::new(nx, ry + 10.0, nw, 22.0),
                         13.0,
                         TextWeight::SemiBold,
@@ -6196,7 +6384,10 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         false,
                     );
                     b.text(
-                        bk.archive_path.to_string_lossy().as_ref(),
+                        bk.archive_path
+                            .to_str()
+                            .map(display_fragment)
+                            .unwrap_or_else(|| "تعذّر عرض المسار بدقة.".into()),
                         Rect::new(nx, ry + 34.0, nw, 18.0),
                         11.0,
                         TextWeight::Regular,
@@ -6206,6 +6397,22 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         VAlign::Center,
                         false,
                     );
+                    if detail.is_some() || opened.is_some_and(|(_, i)| i == ordinal) {
+                        b.text(
+                            if detail.is_some() { "عرض التفاصيل" } else { "التفاصيل مفتوحة" },
+                            Rect::new(nx, ry + 54.0, nw, 18.0),
+                            11.0,
+                            TextWeight::SemiBold,
+                            p.ink,
+                            true,
+                            TextAlign::Right,
+                            VAlign::Center,
+                            false,
+                        );
+                    }
+                    if let Some(action) = detail {
+                        b.push_hit(detail_rect, action);
+                    }
                     ry += row_h;
                 }
             }
@@ -6237,6 +6444,9 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 );
             }
             y += card.h + 12.0;
+            if let Some((generation, ordinal, row)) = state.displayed_archive_list_detail() {
+                y = build_archive_list_detail(b, generation, ordinal, row, x, y, w);
+            }
         }
         TransferSubTab::LanTransfer => {
             let card = Rect::new(x, y, w, 104.0);
@@ -11106,6 +11316,36 @@ mod tests {
         let busy = build(&state);
         assert!(find(&busy, ARCHIVE_LIST_DIRECTORY_LABEL).is_some());
         assert!(busy.hits.iter().all(|hit| hit.action != action));
+    }
+
+    #[test]
+    fn archive_list_detail_text_bounds_preserve_escaped_scalars_and_declared_values() {
+        let raw = "ع\u{200f}🙂";
+        let escaped = display_fragment(raw);
+        assert_eq!(
+            bounded_archive_detail_text(raw, escaped.encode_utf16().count()),
+            (escaped, false)
+        );
+        assert_eq!(bounded_archive_detail_text(raw, 2), ("ع".into(), true));
+        assert_eq!(bounded_archive_detail_text("🙂x", 2), ("🙂".into(), true));
+        let row = fadda_mover::BackupArchiveSummary {
+            archive_path: PathBuf::from(if cfg!(windows) {
+                r"G:\Receiver\first.faddabak"
+            } else {
+                "/synthetic/first.faddabak"
+            }),
+            label: "ع".repeat(140),
+            created_unix: u64::MAX,
+            entry_count: 21,
+            archive_bytes: 123_456,
+        };
+        let fields = archive_list_detail_fields(&row);
+        assert_eq!(fields[0].0, "الاسم المقروء من الترويسة (مختصر)");
+        assert_eq!(fields[0].1.encode_utf16().count(), 128);
+        assert_eq!(fields[1].1, "first.faddabak");
+        assert_eq!(fields[3].1, "123456");
+        assert_eq!(fields[4].1, "21");
+        assert_eq!(fields[5].1, u64::MAX.to_string());
     }
 
     #[test]

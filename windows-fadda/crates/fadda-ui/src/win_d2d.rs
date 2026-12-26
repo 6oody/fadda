@@ -1953,6 +1953,31 @@ impl WindowHost {
             } => {
                 self.handle_archive_path_reader(request_id, row, page, command);
             }
+            UiAction::ReviewListedArchive {
+                generation,
+                ordinal,
+                open,
+            } => {
+                let action = UiAction::ReviewListedArchive {
+                    generation,
+                    ordinal,
+                    open,
+                };
+                let keyboard_origin = self.keyboard_focus.as_ref() == Some(&action);
+                if self.state.archive_list_detail_action(generation, ordinal, open) {
+                    let replacement = UiAction::ReviewListedArchive {
+                        generation,
+                        ordinal,
+                        open: !open,
+                    };
+                    let scene = self.cleaner_keyboard_scene();
+                    if keyboard_origin {
+                        self.focus_cleaner_target(&scene, &replacement);
+                    } else if let Some(scroll) = scene.reveal_keyboard_target(&replacement) {
+                        self.state.set_current_scroll(scroll);
+                    }
+                }
+            }
             UiAction::ConfirmArchiveTarget(drive) => {
                 self.state.confirm_archive_destination(&drive);
             }
@@ -2120,7 +2145,7 @@ impl WindowHost {
     }
 
     fn retire_stale_archive_reader_focus(&mut self) {
-        if let Some(action @ UiAction::ArchiveSourcePathReader { .. }) =
+        if let Some(action @ (UiAction::ArchiveSourcePathReader { .. } | UiAction::ReviewListedArchive { .. })) =
             self.keyboard_focus.as_ref()
         {
             if !crate::layout::first_screen_read_only_key(&self.state, action) {
@@ -8206,6 +8231,229 @@ mod tests {
             &[(SEARCH_LABEL, true), (RESTORE_LABEL, true)],
             false,
         );
+    }
+
+    #[test]
+    fn native_archive_list_detail_keeps_restore_geometry_and_retires_last_row_focus() {
+        use crate::state::archive_test_drive;
+        use fadda_mover::BackupArchiveSummary;
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        state.transfer_loaded = true;
+        state.confirm_archive_destination("H");
+        let rows: Vec<_> = (0..128)
+            .map(|i| BackupArchiveSummary {
+                archive_path: PathBuf::from(format!(
+                    r"G:\ReceiverFixture\backups\{i:03}.faddabak"
+                )),
+                label: "اسم متكرر".into(),
+                created_unix: 1,
+                entry_count: 2,
+                archive_bytes: 100 + i,
+            })
+            .collect();
+        // Old preview shape has the same rows but no current list receipt.
+        state.backups = rows.clone();
+        let restore = UiAction::RestoreBackup(rows[0].archive_path.clone(), "H".into());
+        let baseline = build_scene(&state, 820.0, 600.0, None, None);
+        let old_rect = baseline
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: rows.clone(),
+            keys: vec![],
+        });
+        let current = build_scene(&state, 820.0, 600.0, None, None);
+        let first_rect = current
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
+        assert_eq!(first_rect, old_rect);
+        assert_eq!((first_rect.w, first_rect.h), (118.0, 32.0));
+        assert_eq!(
+            current.hit_test(first_rect.x + 4.0, first_rect.y + 4.0),
+            Some(&restore)
+        );
+        assert_eq!(current.max_scroll, baseline.max_scroll);
+        let generation = state.archive_list_detail_generation(127).unwrap();
+        let open = UiAction::ReviewListedArchive {
+            generation,
+            ordinal: 127,
+            open: true,
+        };
+        let close = UiAction::ReviewListedArchive {
+            generation,
+            ordinal: 127,
+            open: false,
+        };
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        let scene = host.cleaner_keyboard_scene();
+        assert_eq!(
+            scene
+                .keyboard_targets
+                .iter()
+                .filter(|hit| matches!(hit.action, UiAction::ReviewListedArchive { .. }))
+                .count(),
+            128
+        );
+        host.focus_cleaner_target(&scene, &open);
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &open);
+        host.pressed = Some(open.clone());
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.last_scene.is_none() && host.pressed.is_none());
+        assert_eq!(host.matching_pointer_release(Some(open.clone()), x, y), None);
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&close));
+        let (g, i, selected) = host.state.displayed_archive_list_detail().unwrap();
+        assert_eq!((g, i), (generation, 127));
+        assert_eq!(selected.archive_path, rows[127].archive_path);
+        assert_eq!(selected.archive_bytes, 227);
+        assert_eq!(host.state.archive_reviewed_target(), Some("H"));
+        assert!(host.state.displayed_archive_logical_bytes().is_none());
+        let opened = host.cleaner_keyboard_scene();
+        assert_eq!(opened.keyboard_activation(&close, false), Some(close.clone()));
+        host.activate_cleaner_keyboard_focus(false);
+        assert!(host.state.displayed_archive_list_detail().is_none());
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&open));
+        host.activate_cleaner_keyboard_focus(false);
+        assert_eq!(host.keyboard_focus.as_ref(), Some(&close));
+        let (x, y) = stale_pointer_fixture_hit(&mut host, &close);
+        host.pressed = Some(close.clone());
+
+        // Only a fabricated replacement through the native event inbox.
+        let mut replacement = rows;
+        replacement[127].archive_path =
+            PathBuf::from(r"G:\ReceiverFixture\backups\replacement.faddabak");
+        evt_tx
+            .send(DesktopWorkerMessage::Event {
+                event: Box::new(WorkerEvent::TransferHubLoaded {
+                    backups: replacement,
+                    keys: vec![],
+                }),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                analyze_ready_at: None,
+            })
+            .unwrap();
+        host.poll_worker();
+        assert!(host.state.displayed_archive_list_detail().is_none());
+        assert!(host.keyboard_focus.is_none() && host.last_scene.is_none());
+        assert_eq!(host.matching_pointer_release(Some(close), x, y), None);
+        assert!(!crate::layout::first_screen_read_only_key(
+            &host.state,
+            &open
+        ));
+        let fresh = host.state.archive_list_detail_generation(127).unwrap();
+        assert_ne!(fresh, generation);
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Cleaner));
+        host.handle_action(UiAction::SwitchTab(ActiveTab::Transfer));
+        let route_stale = UiAction::ReviewListedArchive {
+            generation: fresh,
+            ordinal: 127,
+            open: true,
+        };
+        host.handle_action(route_stale);
+        assert!(host.state.displayed_archive_list_detail().is_none());
+        assert_eq!(host.state.archive_reviewed_target(), Some("H"));
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn compact_archive_list_detail_fits_native_text_and_marks_limits() {
+        use fadda_mover::BackupArchiveSummary;
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        let leaf = "آخر-🙂.faddabak";
+        let path = format!(r"G:\ReceiverFixture\{}{}", "مجلد\\".repeat(30), leaf);
+        let row = BackupArchiveSummary {
+            archive_path: PathBuf::from(path),
+            label: "ع".repeat(140),
+            created_unix: 123,
+            entry_count: 42,
+            archive_bytes: 123_456,
+        };
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![row],
+            keys: vec![],
+        });
+        let generation = state.archive_list_detail_generation(0).unwrap();
+        assert!(state.archive_list_detail_action(generation, 0, true));
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                let label = "ع".repeat(128);
+                for (text, rtl) in [
+                    ("الاسم المقروء من الترويسة (مختصر)", true),
+                    (label.as_str(), false),
+                    ("اسم ملف النسخة", true),
+                    (leaf, false),
+                    ("بداية المسار (مختصر؛ البقية مش ظاهرة)", true),
+                    ("طول ملف النسخة عند الحصر (بايت)", true),
+                    ("123456", false),
+                    ("عدد سجلات الملفات المعلن في الترويسة", true),
+                    ("وقت الإنشاء المعلن (ثواني Unix UTC)", true),
+                ] {
+                    state.set_current_scroll(0.0);
+                    let top = build_scene(&state, w, h, None, None);
+                    let rect = top
+                        .cmds
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            DrawCmd::Text { text: actual, rect, wrap: true, .. } if actual == text => Some(*rect),
+                            _ => None,
+                        })
+                        .expect("current bounded detail field");
+                    state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                    let scene = build_scene(&state, w, h, None, None);
+                    assert_ordered_text_fits(&scene, "archive list detail", &[(text, rtl)], true);
+                }
+            }
+        }
+
+        // A malformed surrogate is not rendered as an exact replacement path.
+        let mut raw: Vec<u16> = r"G:\Synthetic\".encode_utf16().collect();
+        raw.push(0xd800);
+        raw.extend(".faddabak".encode_utf16());
+        let path = PathBuf::from(OsString::from_wide(&raw));
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![BackupArchiveSummary {
+                archive_path: path,
+                label: "اسم تجريبي".into(),
+                created_unix: 1,
+                entry_count: 1,
+                archive_bytes: 128,
+            }],
+            keys: vec![],
+        });
+        let fresh = state.archive_list_detail_generation(0).unwrap();
+        assert!(state.archive_list_detail_action(fresh, 0, true));
+        state.set_current_scroll(0.0);
+        let scene = build_scene(&state, 640.0, 460.0, None, None);
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, .. } if text == "تعذّر عرض اسم الملف بدقة."
+        )));
+        assert!(scene.cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCmd::Text { text, .. } if text == "تعذّر عرض المسار بدقة."
+        )));
     }
 
     #[test]
