@@ -359,7 +359,7 @@ impl CleanerSubTab {
     pub const ALL: [CleanerSubTab; 4] = [Self::Safe, Self::Smart, Self::Duplicates, Self::Tree];
     pub fn label_ar(self) -> &'static str {
         match self {
-            Self::Safe => "آمن للتنظيف",
+            Self::Safe => "مرشحات الحجر",
             Self::Smart => "ملفات للمراجعة",
             Self::Duplicates => "التكرار",
             Self::Tree => "شجرة المساحة",
