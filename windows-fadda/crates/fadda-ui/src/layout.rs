@@ -4603,17 +4603,20 @@ fn indexed_share_display(
     (label, Some(row_bytes as f64 / total as f64))
 }
 
-fn build_cleaner_tree_panel(
-    b: &mut Builder<'_>,
-    state: &AppState,
-    x: f32,
-    mut y: f32,
-    w: f32,
-) -> f32 {
-    let p = b.p;
-    let unknown_files = state.file_candidates_require_full_analysis();
-    #[cfg(any(windows, test))]
-    let evidence_scope = (!state.cleaner_busy
+// Public owner documentation matches only the recorded lexical shape. It
+// does not establish installation ownership, launcher version/closure,
+// retention or rebuild availability, and grants no cleanup authority.
+const EPIC_GUIDANCE_H: f32 = 156.0;
+const EPIC_GUIDANCE_MIN_W: f32 = 352.0; // Native witness: 324 DIP inner text.
+const EPIC_GUIDANCE_TITLE: &str = "مطابقة شكلية لتوثيق Epic • مش ترشيح حذف";
+const EPIC_GUIDANCE_LEGACY: &str =
+    "التوثيق للقديم ويشترط إغلاق المشغّل؛ الملكية والإصدار والإغلاق غير مؤكدة.";
+const EPIC_GUIDANCE_PREVIEW: &str =
+    "Preview له إجراء داخل التطبيق؛ الحاجة للاحتفاظ وإمكان إعادة البناء وتكلفته والاتصال غير مؤكدة.";
+const EPIC_DOCUMENTED_NAMES: [&str; 3] = ["webcache", "webcache_4147", "webcache_4430"];
+
+fn accepted_tree_projection(state: &AppState) -> bool {
+    !state.cleaner_busy
         && !state.tree_loading
         && state.pending_clean.is_none()
         && state.tab == ActiveTab::Cleaner
@@ -4627,8 +4630,176 @@ fn build_cleaner_tree_panel(
         && state
             .drives
             .iter()
-            .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive)))
-    .then(|| {
+            .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive))
+}
+
+fn epic_documented_tree_name_bit(
+    node: &fadda_core::TreeNodeSummary,
+    selected_drive: &str,
+    current_parent: Option<&(u64, String)>,
+) -> u8 {
+    let Some((parent_frn, parent_name)) = current_parent else {
+        return 0;
+    };
+    if !node.is_dir
+        || node.frn == 0
+        || *parent_frn == 0
+        || node.parent_frn != *parent_frn
+        || node.frn == *parent_frn
+        || !parent_name.eq_ignore_ascii_case("saved")
+    {
+        return 0;
+    }
+    let Some(path) = node.full_path.to_str() else {
+        return 0;
+    };
+    if path.contains('/') || path.contains('\u{fffd}') {
+        return 0;
+    }
+    let mut parts = path.split('\\');
+    let drive = parts.next().unwrap_or_default().as_bytes();
+    let selected = selected_drive.as_bytes();
+    if drive.len() != 2
+        || selected.len() != 1
+        || !drive[0].is_ascii_alphabetic()
+        || drive[1] != b':'
+        || !drive[0].eq_ignore_ascii_case(&selected[0])
+        || !parts
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case("users"))
+    {
+        return 0;
+    }
+    let Some(profile) = parts.next() else {
+        return 0;
+    };
+    // Only lexical validation of existing recorded text, no storage access.
+    if fadda_core::storage::write_guard::validate_component(profile).is_err() {
+        return 0;
+    }
+    for expected in ["appdata", "local", "epicgameslauncher", "saved"] {
+        if !parts
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(expected))
+        {
+            return 0;
+        }
+    }
+    let Some(leaf) = parts.next() else {
+        return 0;
+    };
+    if parts.next().is_some() || !node.name.eq_ignore_ascii_case(leaf) {
+        return 0;
+    }
+    EPIC_DOCUMENTED_NAMES
+        .iter()
+        .position(|name| leaf.eq_ignore_ascii_case(name))
+        .map_or(0, |i| 1u8 << i)
+}
+
+fn epic_guidance_visible_name_mask(
+    state: &AppState,
+    accepted: bool,
+    unknown_files: bool,
+    count: usize,
+) -> u8 {
+    if !accepted {
+        return 0;
+    }
+    // Same displayed row population/cap as the Tree loop, not all indexed
+    // directories and not the transient scroll-clipped set of pixels.
+    state
+        .tree_nodes
+        .iter()
+        .filter(|row| row.is_dir || !unknown_files)
+        .take(count)
+        .fold(0, |mask, node| {
+            mask | epic_documented_tree_name_bit(
+                node,
+                &state.cleaner_drive,
+                state.tree_stack.last(),
+            )
+        })
+}
+
+fn epic_guidance_names(mask: u8) -> Option<&'static str> {
+    match mask {
+        1 => Some("webcache"),
+        2 => Some("webcache_4147"),
+        3 => Some("webcache, webcache_4147"),
+        4 => Some("webcache_4430"),
+        5 => Some("webcache, webcache_4430"),
+        6 => Some("webcache_4147, webcache_4430"),
+        7 => Some("webcache, webcache_4147, webcache_4430"),
+        _ => None,
+    }
+}
+
+// Static read-only card; no hit region, focus stop, row, action, or size.
+// Rectangles, font sizes and complete caveats are the measured native copy.
+fn build_epic_owner_guidance_card(b: &mut Builder<'_>, card: Rect, names: &str) {
+    let p = b.p;
+    let inner_x = card.x + 14.0;
+    let inner_w = card.w - 28.0;
+    b.card(card);
+    b.text(
+        EPIC_GUIDANCE_TITLE,
+        Rect::new(inner_x, card.y + 10.0, inner_w, 22.0),
+        13.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        names,
+        Rect::new(inner_x, card.y + 35.0, inner_w, 20.0),
+        12.0,
+        TextWeight::Regular,
+        p.ink,
+        false,
+        TextAlign::Left,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        EPIC_GUIDANCE_LEGACY,
+        Rect::new(inner_x, card.y + 58.0, inner_w, 40.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+    b.text(
+        EPIC_GUIDANCE_PREVIEW,
+        Rect::new(inner_x, card.y + 101.0, inner_w, 40.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        true,
+    );
+}
+
+fn build_cleaner_tree_panel(
+    b: &mut Builder<'_>,
+    state: &AppState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = b.p;
+    let unknown_files = state.file_candidates_require_full_analysis();
+    let accepted = accepted_tree_projection(state);
+    #[cfg(any(windows, test))]
+    let evidence_scope = accepted.then(|| {
         Arc::new(TreeEvidenceScope {
             drive: state.cleaner_drive.clone(),
             scan_id: state.clean_scan_id,
@@ -4812,6 +4983,13 @@ fn build_cleaner_tree_panel(
         );
     }
     y += bar.h + 12.0;
+    if let Some(names) = (w >= EPIC_GUIDANCE_MIN_W)
+        .then(|| epic_guidance_visible_name_mask(state, accepted, unknown_files, count))
+        .and_then(epic_guidance_names)
+    {
+        build_epic_owner_guidance_card(b, Rect::new(x, y, w, EPIC_GUIDANCE_H), names);
+        y += EPIC_GUIDANCE_H + 12.0;
+    }
 
     let row_h = 54.0;
     let body_h = if count == 0 {
@@ -5475,7 +5653,7 @@ fn build_appmove_target_step(b: &mut Builder<'_>, state: &AppState, x: f32, y: f
     y + bar.h + 12.0
 }
 
-const APPMOVE_CONFIRM_HEIGHT: f32 = 152.0;
+const APPMOVE_CONFIRM_HEIGHT: f32 = 196.0;
 
 fn build_appmove_confirmation(
     b: &mut Builder<'_>,
@@ -5540,8 +5718,30 @@ fn build_appmove_confirmation(
             false,
         );
     }
+    b.text(
+        "نقل مجلد البرنامج على نفس الجهاز فقط.",
+        Rect::new(x + 14.0, y + 104.0, w - 28.0, 18.0),
+        12.0,
+        TextWeight::SemiBold,
+        p.ink,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
+    b.text(
+        "تشغيله وتفعيله بعد النقل مش مضمونين.",
+        Rect::new(x + 14.0, y + 124.0, w - 28.0, 18.0),
+        12.0,
+        TextWeight::Regular,
+        p.muted,
+        true,
+        TextAlign::Right,
+        VAlign::Center,
+        false,
+    );
     b.button(
-        Rect::new(x + 14.0, y + 108.0, 108.0, 34.0),
+        Rect::new(x + 14.0, y + 152.0, 108.0, 34.0),
         "ابدأ النقل",
         p.accent,
         p.accent_hover,
@@ -5551,7 +5751,7 @@ fn build_appmove_confirmation(
         UiAction::ConfirmMoveApp(idx),
     );
     b.button(
-        Rect::new(x + 130.0, y + 108.0, 82.0, 34.0),
+        Rect::new(x + 130.0, y + 152.0, 82.0, 34.0),
         "إلغاء",
         p.card,
         p.ghost_hover,
@@ -8419,10 +8619,69 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y = build_recovery_receipt_detail(b, x, y, w, "نطاق الفحص", &report.scope_note_ar, true);
     }
 
-    // Category filter bar (Images / Documents / Video / Audio / Archives)
+    // Category filter bar. The current selection is scoped to the same
+    // capped projection as the rows and save controls, never the report total.
     if scoped_report.is_some() {
-        let fbar = Rect::new(x, y, w, 44.0);
+        let scope_h = if report_disclosures_current {
+            40.0
+        } else {
+            20.0
+        };
+        let fbar = Rect::new(x, y, w, 44.0 + scope_h);
         b.card(fbar);
+        if report_disclosures_current {
+            let ratio = Rect::new(fbar.x + 12.0, fbar.y + 3.0, 84.0, 18.0);
+            b.text(
+                format!("{sel_count}/{files_count}"),
+                ratio,
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                false,
+                TextAlign::Left,
+                VAlign::Center,
+                false,
+            );
+            b.text(
+                "المحدد من المعروض فقط",
+                Rect::new(
+                    ratio.right() + 8.0,
+                    ratio.y,
+                    fbar.right() - 12.0 - ratio.right() - 8.0,
+                    ratio.h,
+                ),
+                11.5,
+                TextWeight::SemiBold,
+                p.ink,
+                true,
+                TextAlign::Right,
+                VAlign::Center,
+                false,
+            );
+        }
+        // Changing, not reselecting, a category clears checked IDs and
+        // the local evidence card through the existing state transition.
+        b.text(
+            "تغيير التصنيف يلغي التحديد والمعاينة.",
+            Rect::new(
+                fbar.x + 12.0,
+                fbar.y
+                    + if report_disclosures_current {
+                        23.0
+                    } else {
+                        3.0
+                    },
+                fbar.w - 24.0,
+                18.0,
+            ),
+            11.5,
+            TextWeight::Regular,
+            p.muted,
+            true,
+            TextAlign::Right,
+            VAlign::Center,
+            false,
+        );
         let mut fx = fbar.right() - 12.0;
         let fw =
             ((fbar.w - 24.0 - 6.0 * (UndeleteCategoryFilter::ALL.len().saturating_sub(1)) as f32)
@@ -8432,7 +8691,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             fx -= fw;
             let active = state.undelete_filter == fcat;
             b.button(
-                Rect::new(fx, fbar.y + 7.0, fw, 30.0),
+                Rect::new(fx, fbar.y + scope_h + 7.0, fw, 30.0),
                 fcat.label_ar(),
                 if active { p.accent } else { p.ghost_bg },
                 if active {
@@ -8447,7 +8706,7 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             );
             fx -= 6.0;
         }
-        y += 54.0;
+        y += fbar.h + 10.0;
     }
 
     // Show evidence already carried in the scan result, never open the source file.
@@ -17948,6 +18207,192 @@ mod tests {
     }
 
     #[test]
+    fn recovery_filter_scope_discloses_displayed_selection_without_new_actions() {
+        use crate::state::WorkerEvent;
+
+        const LABEL: &str = "المحدد من المعروض فقط";
+        const WARNING: &str = "تغيير التصنيف يلغي التحديد والمعاينة.";
+        let rect_for = |scene: &Scene, expected: &str, expected_rtl: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl,
+                    wrap: false,
+                    ..
+                } if text == expected && *rtl == expected_rtl => Some(*rect),
+                _ => None,
+            })
+        };
+        let check = |state: &AppState, ratio: Option<&str>, category_bar: bool| {
+            let scene = build_scene(state, 640.0, 2400.0, None, None);
+            let filters: Vec<_> = scene
+                .hits
+                .iter()
+                .filter_map(|hit| match &hit.action {
+                    UiAction::SetUndeleteFilter(filter) => Some((*filter, hit.rect)),
+                    _ => None,
+                })
+                .collect();
+            if !category_bar {
+                assert!(filters.is_empty());
+                assert!(rect_for(&scene, LABEL, true).is_none());
+                assert!(rect_for(&scene, WARNING, true).is_none());
+                return;
+            }
+            assert_eq!(
+                filters
+                    .iter()
+                    .map(|(filter, _)| *filter)
+                    .collect::<Vec<_>>(),
+                UndeleteCategoryFilter::ALL
+            );
+            let warning = rect_for(&scene, WARNING, true).unwrap();
+            let mut evidence = vec![warning];
+            if let Some(ratio) = ratio {
+                let label = rect_for(&scene, LABEL, true).unwrap();
+                let value = rect_for(&scene, ratio, false).unwrap();
+                assert_eq!(label.y, value.y);
+                assert!(value.right() < label.x);
+                assert!(label.bottom() < warning.y);
+                evidence.extend([label, value]);
+            } else {
+                assert!(rect_for(&scene, LABEL, true).is_none());
+            }
+            for (filter, button) in filters {
+                assert_eq!(button.h, 30.0);
+                assert!(warning.bottom() < button.y);
+                assert!(scene
+                    .keyboard_target(&UiAction::SetUndeleteFilter(filter))
+                    .is_none());
+            }
+            for rect in evidence {
+                assert!(scene
+                    .hits
+                    .iter()
+                    .all(|hit| hit.rect.intersect(rect).is_none()));
+                assert!(scene
+                    .hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+                    .is_none());
+            }
+        };
+
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        report.drive_letter = "C".into();
+        let seed = report.files[0].clone();
+        let row = |i: usize| {
+            let mut entry = seed.clone();
+            entry.id = format!("selection-scope-{i:03}");
+            entry.source_drive = "C".into();
+            entry.category = if i.is_multiple_of(2) {
+                "Images"
+            } else {
+                "Documents"
+            }
+            .into();
+            entry.recoverability = Recoverability::Recoverable;
+            entry
+        };
+        let mut foreign = row(UNDELETE_VISIBLE_CAP + 1);
+        foreign.source_drive = "Z".into();
+        let mut hidden = row(UNDELETE_VISIBLE_CAP + 2);
+        hidden.recoverability = Recoverability::Unrecoverable;
+        report.files = vec![foreign, hidden, row(0), row(0)];
+        report.files.extend((1..=UNDELETE_VISIBLE_CAP).map(row));
+        report.recoverable_count = 251;
+        report.partial_count = 0;
+        report.unrecoverable_count = 1;
+        state.selected_undelete_ids.clear();
+        state.toggle_visible_undelete_entries();
+        // An out-of-projection checked identifier is not part of the ratio.
+        state
+            .selected_undelete_ids
+            .insert("synthetic-hidden-check".into());
+        let selected = state.selected_undelete_ids.clone();
+        assert_eq!(
+            state.undelete_entries_to_recover().len(),
+            UNDELETE_VISIBLE_CAP
+        );
+        let id = "selection-scope-000";
+        assert!(state.toggle_undelete_preview(id.into()));
+        check(&state, Some("250/250"), true);
+        assert_eq!(state.selected_undelete_ids, selected);
+        assert_eq!(state.undelete_preview_id.as_deref(), Some(id));
+
+        state.set_undelete_filter(UndeleteCategoryFilter::All);
+        assert_eq!(state.selected_undelete_ids, selected);
+        assert_eq!(state.undelete_preview_id.as_deref(), Some(id));
+        check(&state, Some("250/250"), true);
+
+        // A different category clears the checked IDs and preview, but can
+        // reveal a different capped projection of the already-current report.
+        state.set_undelete_filter(UndeleteCategoryFilter::Images);
+        assert!(state.selected_undelete_ids.is_empty());
+        assert!(state.undelete_preview_id.is_none());
+        assert!(state.undelete_preview_return.is_none());
+        assert_eq!(state.visible_undelete_entries().count(), 126);
+        check(&state, Some("0/126"), true);
+        state.toggle_undelete_entry(id.into());
+        assert!(state.toggle_undelete_preview(id.into()));
+        check(&state, Some("1/126"), true);
+
+        state.set_navigation_view(ActiveTab::Settings, state.transfer_subtab);
+        check(&state, None, false);
+        assert!(state.undelete_preview_id.is_none());
+        assert!(state.selected_undelete_ids.contains(id));
+        state.set_navigation_view(ActiveTab::Undelete, state.transfer_subtab);
+        check(&state, Some("1/126"), true);
+
+        // Inert activities and typed receipt only; no worker, scan or save.
+        state.note_undelete_enqueue(
+            UndeleteActivity::Save {
+                destination: PathBuf::from(r"G:\Synthetic"),
+            },
+            true,
+        );
+        check(&state, None, true);
+        state.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 0,
+            uncertain_cnt: 0,
+            fail_cnt: 1,
+            first_error: Some("synthetic save failure".into()),
+            single_saved_name: None,
+        });
+        assert!(state.visible_recovery_save_details().is_some());
+        assert!(state.selected_undelete_ids.contains(id));
+        check(&state, Some("1/126"), true);
+
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            false,
+        );
+        assert!(state.visible_recovery_save_details().is_none());
+        check(&state, None, true);
+        state.note_undelete_enqueue(
+            UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            },
+            true,
+        );
+        check(&state, None, true);
+        state.undelete_activity = None;
+        state.undelete_report.as_mut().unwrap().drive_letter = "Z".into();
+        check(&state, None, false);
+        state.undelete_report.as_mut().unwrap().drive_letter = "C".into();
+        state.set_undelete_source_drive("Z".into());
+        assert!(state.undelete_report.is_none());
+        assert!(state.selected_undelete_ids.is_empty());
+        check(&state, None, false);
+    }
+
+    #[test]
     fn recovery_keyboard_uses_one_folder_picker_and_never_exposes_save_or_elevation() {
         let mut st = AppState::demo_preview(r"G:\FaddaData".into(), false);
         st.tab = ActiveTab::Undelete;
@@ -20603,5 +21048,453 @@ mod tests {
                 .any(|h| h.action == UiAction::RunUndeleteRecover),
             "Recovery button must be disabled when dest is on the same drive"
         );
+    }
+
+    fn epic_guidance_fixture_row(name: &str, path: &str, frn: u64) -> fadda_core::TreeNodeSummary {
+        fadda_core::TreeNodeSummary {
+            frn,
+            parent_frn: 7,
+            name: name.into(),
+            full_path: PathBuf::from(path),
+            size_bytes: 321,
+            pct_of_drive: Some(0.25),
+            file_count: 2,
+            is_dir: true,
+            mtime_secs: 0,
+        }
+    }
+
+    fn epic_guidance_fixture_state(rows: Vec<fadda_core::TreeNodeSummary>) -> AppState {
+        use crate::state::{archive_test_drive, WorkerEvent};
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage};
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::Cleaner;
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        state.apply_drives(vec![archive_test_drive("G")], false);
+        state.cleaner_drive = "G".into();
+        let inventory = DriveInventoryReport {
+            drive_letter: "G".into(),
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
+                retained: rows.len(),
+            },
+            total_dirs: rows.len() as u64,
+            total_files: 32,
+            total_bytes: 1024,
+            ..Default::default()
+        };
+        let items = vec![];
+        let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive: "G".into(),
+            scan_id,
+            summary,
+            items,
+            inventory: Some(inventory),
+            has_quarantine: false,
+        });
+        state.tree_stack = vec![
+            (2, "Users".into()),
+            (3, "qa-card".into()),
+            (4, "AppData".into()),
+            (5, "Local".into()),
+            (6, "EpicGamesLauncher".into()),
+            (7, "Saved".into()),
+        ];
+        state.tree_tracked_count = Some(rows.len());
+        state.tree_nodes = rows;
+        state
+            .selected_smart_ids
+            .insert("synthetic-observation".into());
+        state
+            .selected_safe_paths
+            .insert(PathBuf::from(r"G:\qa-only-selection"));
+        assert!(state.summary.is_some());
+        state
+    }
+
+    #[test]
+    fn epic_guidance_fresh_lexical_metadata_holdout() {
+        let parent = (7, "sAvEd".into());
+        // Six exact metadata twins, each with distinct hypothetical owner
+        // context. Context is not observed or an input to the lexical card.
+        let twins = [
+            ("g", "qa-card-أ", "webcache", 1),
+            ("H", "qa guide b", "WebCache", 1),
+            ("J", "qa-card-三", "webcache_4147", 2),
+            ("k", "qa-guide-04", "WEBCACHE_4147", 2),
+            ("M", "qa-guide-٥", "webcache_4430", 4),
+            ("n", "qa-card-six", "WebCache_4430", 4),
+        ];
+        let mut admitted = 0;
+        for (i, (drive, profile, leaf, bit)) in twins.into_iter().enumerate() {
+            let path =
+                format!(r"{drive}:\uSeRs\{profile}\AppData\Local\EpicGamesLauncher\Saved\{leaf}");
+            let row = epic_guidance_fixture_row(leaf, &path, i as u64 + 11);
+            for hypothetical in ["legacy closed hypothetical", "Preview/retention unknown"] {
+                assert!(!hypothetical.is_empty());
+                assert_eq!(
+                    epic_documented_tree_name_bit(&row, drive, Some(&parent)),
+                    bit
+                );
+                admitted += 1;
+            }
+        }
+        assert_eq!(admitted, 12);
+
+        let base = epic_guidance_fixture_row(
+            "webcache",
+            r"G:\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            99,
+        );
+        let mut rejects = Vec::new();
+        let mut file = base.clone();
+        file.is_dir = false;
+        rejects.push(("file-kind", file, "G", Some(parent.clone())));
+        let mut no_id = base.clone();
+        no_id.frn = 0;
+        rejects.push(("unbound-id", no_id, "G", Some(parent.clone())));
+        let mut wrong_parent = base.clone();
+        wrong_parent.parent_frn = 8;
+        rejects.push(("parent-mismatch", wrong_parent, "G", Some(parent.clone())));
+        rejects.push((
+            "wrong-parent-name",
+            base.clone(),
+            "G",
+            Some((7, "qa".into())),
+        ));
+        let mut self_parent = base.clone();
+        self_parent.frn = 7;
+        rejects.push(("self-parent", self_parent, "G", Some(parent.clone())));
+        rejects.push(("drive-mismatch", base.clone(), "H", Some(parent.clone())));
+        let mut bad_name = base.clone();
+        bad_name.name = "webcache_4430".into();
+        rejects.push(("name-mismatch", bad_name, "G", Some(parent.clone())));
+        let lexical = [
+            (
+                "unknown-version",
+                "webcache_9898",
+                r"G:\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache_9898",
+            ),
+            (
+                "extra-descendant",
+                "webcache",
+                r"G:\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache_4147\webcache",
+            ),
+            (
+                "ambiguous-profile",
+                "webcache",
+                r"G:\Users\NUL\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            ),
+            (
+                "unexpected-separator",
+                "webcache",
+                r"G:\Users\qa-new\AppData/Local\EpicGamesLauncher\Saved\webcache",
+            ),
+            (
+                "wrong-locality",
+                "webcache",
+                r"G:\Users\qa-new\AppData\Roaming\EpicGamesLauncher\Saved\webcache",
+            ),
+        ];
+        for (id, name, path) in lexical {
+            rejects.push((
+                id,
+                epic_guidance_fixture_row(name, path, 99),
+                "G",
+                Some(parent.clone()),
+            ));
+        }
+        assert_eq!(rejects.len(), 12);
+        for (id, row, drive, parent) in rejects {
+            assert_eq!(
+                epic_documented_tree_name_bit(&row, drive, parent.as_ref()),
+                0,
+                "{id}"
+            );
+        }
+        // Additional ambiguity controls, not independent corpus records.
+        for path in [
+            r"\\?\G:\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            r"\\qa-server\share\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            "G:\\Users\\qa\u{fffd}\\AppData\\Local\\EpicGamesLauncher\\Saved\\webcache",
+            r"G:\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache.",
+            r"G:\Users\qa-new\AppData\Local\EpicGamesLauncher\Saved\webcache\",
+        ] {
+            let row = epic_guidance_fixture_row("webcache", path, 99);
+            assert_eq!(epic_documented_tree_name_bit(&row, "G", Some(&parent)), 0);
+        }
+        assert_eq!(epic_documented_tree_name_bit(&base, "G", None), 0);
+        assert_eq!(
+            epic_documented_tree_name_bit(&base, "G", Some(&(0, "Saved".into()))),
+            0
+        );
+    }
+
+    fn epic_fixture_mask(state: &AppState) -> u8 {
+        let unknown = state.file_candidates_require_full_analysis();
+        let count = state
+            .tree_nodes
+            .iter()
+            .filter(|row| row.is_dir || !unknown)
+            .count()
+            .min(120);
+        epic_guidance_visible_name_mask(state, accepted_tree_projection(state), unknown, count)
+    }
+
+    #[test]
+    fn epic_guidance_fresh_projection_scope_and_display_cap() {
+        use crate::state::CleanupSelection;
+        use fadda_core::FileCandidateCoverage;
+
+        let root = epic_guidance_fixture_row(
+            "webcache",
+            r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            900,
+        );
+        let mut tested = 0;
+        let state = epic_guidance_fixture_state(vec![root.clone()]);
+        assert_eq!(epic_fixture_mask(&state), 1);
+        tested += 1;
+        let mut many = state.clone();
+        let group = [
+            epic_guidance_fixture_row(
+                "webcache_4147",
+                r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\webcache_4147",
+                901,
+            ),
+            epic_guidance_fixture_row(
+                "webcache_4430",
+                r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\webcache_4430",
+                902,
+            ),
+        ];
+        many.tree_nodes.extend(group);
+        many.tree_nodes.push(root.clone());
+        assert_eq!(epic_fixture_mask(&many), 7);
+        tested += 1;
+
+        let mut capped = state.clone();
+        capped.tree_nodes = (0..119)
+            .map(|i| {
+                epic_guidance_fixture_row(
+                    "other",
+                    &format!(r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\other-{i}"),
+                    i + 10,
+                )
+            })
+            .collect();
+        capped.tree_nodes.push(root.clone());
+        assert_eq!(epic_fixture_mask(&capped), 1);
+        tested += 1;
+        let mut file = epic_guidance_fixture_row(
+            "qa-file",
+            r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\qa-file",
+            903,
+        );
+        file.is_dir = false;
+        capped.tree_nodes.insert(0, file);
+        assert_eq!(epic_fixture_mask(&capped), 0);
+        tested += 1;
+        capped.inventory.as_mut().unwrap().file_candidate_coverage =
+            FileCandidateCoverage::RequiresFullAnalysis;
+        assert_eq!(epic_fixture_mask(&capped), 1);
+        tested += 1;
+
+        let mut stale = state.clone();
+        stale.completed_clean_scan = None;
+        assert_eq!(epic_fixture_mask(&stale), 0);
+        tested += 1;
+        let mut busy = state.clone();
+        busy.cleaner_busy = true;
+        assert_eq!(epic_fixture_mask(&busy), 0);
+        tested += 1;
+        let mut loading = state.clone();
+        loading.tree_loading = true;
+        assert_eq!(epic_fixture_mask(&loading), 0);
+        tested += 1;
+        let mut pending = state.clone();
+        pending.pending_clean = Some(CleanupSelection {
+            scan_id: pending.clean_scan_id,
+            drive: pending.cleaner_drive.clone(),
+            paths: vec![],
+            estimated_bytes: 0,
+        });
+        assert_eq!(epic_fixture_mask(&pending), 0);
+        tested += 1;
+        let mut wrong_route = state.clone();
+        wrong_route.cleaner_subtab = CleanerSubTab::Smart;
+        assert_eq!(epic_fixture_mask(&wrong_route), 0);
+        tested += 1;
+        wrong_route.cleaner_subtab = CleanerSubTab::Tree;
+        wrong_route.tab = ActiveTab::Transfer;
+        assert_eq!(epic_fixture_mask(&wrong_route), 0);
+        let mut wrong_inventory = state.clone();
+        wrong_inventory.inventory.as_mut().unwrap().drive_letter = "Z".into();
+        assert_eq!(epic_fixture_mask(&wrong_inventory), 0);
+        tested += 1;
+        let mut no_drive = state.clone();
+        no_drive.drives.clear();
+        assert_eq!(epic_fixture_mask(&no_drive), 0);
+        tested += 1;
+        no_drive = state;
+        no_drive.summary = None;
+        assert_eq!(epic_fixture_mask(&no_drive), 0);
+        assert_eq!(tested, 12);
+    }
+
+    fn epic_guidance_translate_draw_y(cmd: &mut DrawCmd, delta: f32) {
+        match cmd {
+            DrawCmd::FillRect { rect, .. }
+            | DrawCmd::FillRoundedRect { rect, .. }
+            | DrawCmd::StrokeRoundedRect { rect, .. }
+            | DrawCmd::Icon { rect, .. }
+            | DrawCmd::Text { rect, .. }
+            | DrawCmd::PushClip(rect) => rect.y += delta,
+            DrawCmd::FillCircle { cy, .. } => *cy += delta,
+            DrawCmd::Line { y0, y1, .. } => {
+                *y0 += delta;
+                *y1 += delta;
+            }
+            DrawCmd::PopClip => {}
+        }
+    }
+
+    #[test]
+    fn epic_guidance_fresh_paired_tree_panel_geometry_and_actions() {
+        let masks = [
+            (0, None),
+            (1, Some("webcache")),
+            (3, Some("webcache, webcache_4147")),
+            (7, Some("webcache, webcache_4147, webcache_4430")),
+        ];
+        let mut tested = 0;
+        for (mask, expected_names) in masks {
+            let mut rows = vec![epic_guidance_fixture_row(
+                "ordinary",
+                r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\ordinary",
+                99,
+            )];
+            for (i, name) in EPIC_DOCUMENTED_NAMES.into_iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    rows.push(epic_guidance_fixture_row(
+                        name,
+                        &format!(r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\{name}"),
+                        100 + i as u64,
+                    ));
+                }
+            }
+            let state = epic_guidance_fixture_state(rows.clone());
+            let mut retired = state.clone();
+            // Only retire the evidence epoch in the paired panel control.
+            // Existing row drawing/hits are otherwise precisely the same.
+            retired.completed_clean_scan = None;
+            for client_w in [640.0_f32, 820.0, 1060.0] {
+                let w = (client_w - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0)
+                    .clamp(320.0, CONTENT_MAX_WIDTH);
+                let p = Palette::for_theme(state.theme);
+                let mut with = Builder::new(p, None, None);
+                let mut without = Builder::new(p, None, None);
+                let with_end = build_cleaner_tree_panel(&mut with, &state, 28.0, 12.0, w);
+                let without_end = build_cleaner_tree_panel(&mut without, &retired, 28.0, 12.0, w);
+                let mut normalized = with.cmds.clone();
+                let title = with.cmds.iter().position(
+                    |cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_TITLE),
+                );
+                let mut card_rect = None;
+                let delta = if let Some(expected_names) = expected_names {
+                    let start = title.expect("one card title") - 2;
+                    let DrawCmd::FillRoundedRect { rect, .. } = &with.cmds[start] else {
+                        panic!("expected card");
+                    };
+                    let rect = *rect;
+                    assert_eq!(rect.h, 156.0);
+                    assert!(matches!(
+                        with.cmds[start + 1],
+                        DrawCmd::StrokeRoundedRect { .. }
+                    ));
+                    assert!(
+                        matches!(&with.cmds[start + 3], DrawCmd::Text { text, rtl: false, .. } if text == expected_names)
+                    );
+                    assert!(
+                        matches!(&with.cmds[start + 4], DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_LEGACY)
+                    );
+                    assert!(
+                        matches!(&with.cmds[start + 5], DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_PREVIEW)
+                    );
+                    assert_eq!(with.cmds.iter().filter(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == EPIC_GUIDANCE_TITLE)).count(), 1);
+                    normalized.drain(start..start + 6);
+                    for cmd in &mut normalized[start..] {
+                        epic_guidance_translate_draw_y(cmd, -168.0);
+                    }
+                    card_rect = Some(rect);
+                    168.0
+                } else {
+                    assert!(title.is_none());
+                    0.0
+                };
+                assert_eq!(with_end, without_end + delta);
+                assert_eq!(normalized, without.cmds);
+                for (current, original) in [
+                    (&with.hits, &without.hits),
+                    (&with.keyboard_targets, &without.keyboard_targets),
+                ] {
+                    assert_eq!(current.len(), original.len());
+                    for (new, old) in current.iter().zip(original) {
+                        assert_eq!(new.action, old.action);
+                        let mut expected = old.rect;
+                        if card_rect.is_some_and(|card| expected.y >= card.y) {
+                            expected.y += delta;
+                        }
+                        assert_eq!(new.rect, expected);
+                        assert!(card_rect.is_none_or(|card| card.intersect(new.rect).is_none()));
+                    }
+                }
+                assert_eq!(with.tree_evidence_rows.len(), rows.len());
+                assert!(without.tree_evidence_rows.is_empty());
+                for (ordinal, (evidence, row)) in
+                    with.tree_evidence_rows.iter().zip(&rows).enumerate()
+                {
+                    assert_eq!(evidence.key.ordinal, ordinal);
+                    assert_eq!(evidence.key.frn, row.frn);
+                    assert_eq!(evidence.key.parent_frn, row.parent_frn);
+                    assert_eq!(evidence.key.name, row.name);
+                    assert_eq!(evidence.key.path, row.full_path.as_os_str());
+                    assert_eq!(evidence.key.is_dir, row.is_dir);
+                    assert_eq!(evidence.key.scope.drive, state.cleaner_drive);
+                    assert_eq!(evidence.key.scope.scan_id, state.clean_scan_id);
+                    assert_eq!(
+                        evidence.key.scope.projection_revision,
+                        state.tree_projection_revision()
+                    );
+                    assert_eq!(evidence.key.scope.stack, state.tree_stack);
+                    assert!(card_rect.is_none_or(|card| card.intersect(evidence.rect).is_none()));
+                }
+                assert_eq!(state.tree_nodes, rows);
+                assert_eq!(state.selected_safe_paths, retired.selected_safe_paths);
+                assert_eq!(state.selected_smart_ids, retired.selected_smart_ids);
+                tested += 1;
+            }
+        }
+        assert_eq!(tested, 12);
+
+        // Outside the independently measured inner width, keep the exact old
+        // panel rather than display any incomplete guidance.
+        let state = epic_guidance_fixture_state(vec![epic_guidance_fixture_row(
+            "webcache",
+            r"G:\Users\qa-card\AppData\Local\EpicGamesLauncher\Saved\webcache",
+            900,
+        )]);
+        let mut retired = state.clone();
+        retired.completed_clean_scan = None;
+        let p = Palette::for_theme(state.theme);
+        let mut narrow = Builder::new(p, None, None);
+        let mut baseline = Builder::new(p, None, None);
+        assert_eq!(
+            build_cleaner_tree_panel(&mut narrow, &state, 28.0, 12.0, 351.0),
+            build_cleaner_tree_panel(&mut baseline, &retired, 28.0, 12.0, 351.0),
+        );
+        assert_eq!(narrow.cmds, baseline.cmds);
     }
 }

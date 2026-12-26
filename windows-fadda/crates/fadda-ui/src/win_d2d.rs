@@ -10570,6 +10570,123 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_filter_scope_count_and_warning_fit_in_directwrite() {
+        use crate::state::{UndeleteCategoryFilter, UndeleteSubTab, UNDELETE_VISIBLE_CAP};
+        use fadda_undelete::Recoverability;
+
+        const LABEL: &str = "المحدد من المعروض فقط";
+        const WARNING: &str = "تغيير التصنيف يلغي التحديد والمعاينة.";
+        const RATIO: &str = "250/250";
+        let rect_for = |scene: &Scene, expected: &str, expected_rtl: bool| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl,
+                    wrap: false,
+                    ..
+                } if text == expected && *rtl == expected_rtl => Some(*rect),
+                _ => None,
+            })
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                let mut state = AppState::demo_preview("synthetic".into(), false);
+                state.tab = ActiveTab::Undelete;
+                state.undelete_source_drive = "C".into();
+                state.undelete_subtab = UndeleteSubTab::Recovery;
+                state.undelete_filter = UndeleteCategoryFilter::All;
+                state.theme = theme;
+                let report = state.undelete_report.as_mut().unwrap();
+                let seed = report.files[0].clone();
+                report.files = (0..=UNDELETE_VISIBLE_CAP)
+                    .map(|i| {
+                        let mut entry = seed.clone();
+                        entry.id = format!("filter-scope-fit-{i:03}");
+                        entry.recoverability = Recoverability::Recoverable;
+                        entry.source_drive = "C".into();
+                        entry
+                    })
+                    .collect();
+                state.selected_undelete_ids.clear();
+                state.toggle_visible_undelete_entries();
+                let selected = state.selected_undelete_ids.clone();
+                assert_eq!(selected.len(), UNDELETE_VISIBLE_CAP);
+
+                let top = build_scene(&state, width, height, None, None);
+                let label = rect_for(&top, LABEL, true).unwrap();
+                state.set_current_scroll((label.y - 8.0).clamp(0.0, top.max_scroll));
+                let shown = build_scene(&state, width, height, None, None);
+                for (text, rtl) in [(LABEL, true), (RATIO, false), (WARNING, true)] {
+                    assert_ordered_text_fits(
+                        &shown,
+                        "Recovery category selection scope",
+                        &[(text, rtl)],
+                        false,
+                    );
+                    let rect = rect_for(&shown, text, rtl).unwrap();
+                    assert!(shown
+                        .hits
+                        .iter()
+                        .all(|hit| hit.rect.intersect(rect).is_none()));
+                }
+                let filters: Vec<_> = shown
+                    .hits
+                    .iter()
+                    .filter_map(|hit| match &hit.action {
+                        UiAction::SetUndeleteFilter(filter) => Some((*filter, hit.rect)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    filters
+                        .iter()
+                        .map(|(filter, _)| *filter)
+                        .collect::<Vec<_>>(),
+                    UndeleteCategoryFilter::ALL
+                );
+                let warning = rect_for(&shown, WARNING, true).unwrap();
+                for (filter, rect) in filters {
+                    assert!(warning.bottom() < rect.y);
+                    assert_eq!(shown.content_viewport.intersect(rect), Some(rect));
+                    assert_eq!(
+                        shown.hit_test(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+                        Some(&UiAction::SetUndeleteFilter(filter))
+                    );
+                    assert!(shown
+                        .keyboard_target(&UiAction::SetUndeleteFilter(filter))
+                        .is_none());
+                }
+                assert_eq!(state.selected_undelete_ids, selected);
+
+                // An unbound failed new scan is not a current disclosure.
+                // The existing category controls still carry their warning.
+                state.note_undelete_enqueue(
+                    UndeleteActivity::Scan {
+                        source_drive: "C".into(),
+                    },
+                    false,
+                );
+                state.set_current_scroll(0.0);
+                let top = build_scene(&state, width, height, None, None);
+                assert!(rect_for(&top, LABEL, true).is_none());
+                assert!(rect_for(&top, RATIO, false).is_none());
+                let warning = rect_for(&top, WARNING, true).unwrap();
+                state.set_current_scroll((warning.y - 8.0).clamp(0.0, top.max_scroll));
+                let shown = build_scene(&state, width, height, None, None);
+                assert_ordered_text_fits(
+                    &shown,
+                    "Recovery category warning without current numeric scope",
+                    &[(WARNING, true)],
+                    false,
+                );
+                assert_eq!(state.selected_undelete_ids, selected);
+            }
+        }
+    }
+
+    #[test]
     fn compact_recovery_recorded_unavailable_and_sample_ceiling_copy_fit_in_directwrite() {
         use crate::recovery_recorded_text::RECORDED_TEXT_BYTE_BUDGET;
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
@@ -12199,6 +12316,188 @@ mod tests {
     }
 
     #[test]
+    fn native_appmove_inline_review_scope_precedes_existing_confirm_and_cancel() {
+        use crate::state::{archive_test_drive, AppSubTab};
+
+        const HEADING: &str = "٣. اتأكد من البرنامج والوجهة";
+        const SCOPE: &str = "نقل مجلد البرنامج على نفس الجهاز فقط.";
+        const LIMIT: &str = "تشغيله وتفعيله بعد النقل مش مضمونين.";
+        const NAME: &str = "Fixture Tool";
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        state.drives = ["C", "G", "H"]
+            .into_iter()
+            .map(archive_test_drive)
+            .collect();
+        let template = state.apps[0].clone();
+        state.apps = ["Other Tool", NAME]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| fadda_mover::DetectedApp {
+                id: format!("synthetic-{i}"),
+                name: name.into(),
+                drive_letter: "C".into(),
+                install_path: PathBuf::from(format!(r"C:\Fixture\Tool{i}")),
+                is_moved: false,
+                ..template.clone()
+            })
+            .collect();
+        let find = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let confirm_action = UiAction::ConfirmMoveApp(1);
+        let cancel_action = UiAction::CancelMoveApp;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for width in [640.0, 820.0, 1060.0] {
+                for selected in ["G", "H"] {
+                    state.appmove_target_drive = selected.into();
+                    state.apps_busy = false;
+                    state.pending_move_idx = None;
+                    state.set_current_scroll(0.0);
+                    let ready = build_scene(&state, width, 460.0, None, None);
+                    assert!(find(&ready, SCOPE).is_none() && find(&ready, LIMIT).is_none());
+                    assert!(!ready
+                        .hits
+                        .iter()
+                        .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+                    // Model the existing review-only selection; never dispatch a move.
+                    state.pending_move_idx = Some(1);
+                    for busy in [false, true] {
+                        state.apps_busy = busy;
+                        state.set_current_scroll(0.0);
+                        let unscrolled = build_scene(&state, width, 460.0, None, None);
+                        let header = find(&unscrolled, HEADING).expect("selected inline review");
+                        let card =
+                            Rect::new(header.x - 14.0, header.y - 8.0, header.w + 28.0, 196.0);
+                        let scroll =
+                            (card.bottom() + 8.0 - unscrolled.content_viewport.bottom()).max(0.0);
+                        assert!(scroll <= unscrolled.max_scroll);
+                        state.set_current_scroll(scroll);
+                        let scene = build_scene(&state, width, 460.0, None, None);
+                        let header = find(&scene, HEADING).unwrap();
+                        let card =
+                            Rect::new(header.x - 14.0, header.y - 8.0, header.w + 28.0, 196.0);
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::FillRoundedRect { rect, .. } if *rect == card
+                        )));
+                        let within = |rect: Rect, outer: Rect| {
+                            const EDGE_EPS: f32 = 0.001;
+                            rect.x >= outer.x - EDGE_EPS
+                                && rect.y >= outer.y - EDGE_EPS
+                                && rect.right() <= outer.right() + EDGE_EPS
+                                && rect.bottom() <= outer.bottom() + EDGE_EPS
+                        };
+                        assert!(within(card, scene.content_viewport));
+                        let name_rect =
+                            Rect::new(card.x + 14.0, card.y + 32.0, card.w - 28.0, 22.0);
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == NAME && *rect == name_rect
+                        )));
+                        let scope = find(&scene, SCOPE).unwrap();
+                        let limit = find(&scene, LIMIT).unwrap();
+                        assert_eq!(
+                            scope,
+                            Rect::new(card.x + 14.0, card.y + 104.0, card.w - 28.0, 18.0)
+                        );
+                        assert_eq!(
+                            limit,
+                            Rect::new(card.x + 14.0, card.y + 124.0, card.w - 28.0, 18.0)
+                        );
+                        let target = format!("{selected}:");
+                        let half = (card.w - 38.0) / 2.0;
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == &target && *rect == Rect::new(card.x + 14.0, card.y + 78.0, half, 20.0)
+                        )));
+                        assert!(scope.y > card.y + 98.0 && scope.bottom() <= limit.y);
+                        let confirm = Rect::new(card.x + 14.0, card.y + 152.0, 108.0, 34.0);
+                        let cancel = Rect::new(card.x + 130.0, card.y + 152.0, 82.0, 34.0);
+                        assert!(limit.bottom() < confirm.y);
+                        assert!(within(confirm, card) && within(cancel, card));
+                        assert!(confirm.intersect(cancel).is_none());
+                        assert_eq!(scene.hit_test(scope.x + 2.0, scope.y + 2.0), None);
+                        assert_eq!(scene.hit_test(limit.x + 2.0, limit.y + 2.0), None);
+                        assert_eq!(
+                            scene.hit_test(confirm.x + 2.0, confirm.y + 2.0),
+                            (!busy).then_some(&confirm_action)
+                        );
+                        assert_eq!(
+                            scene.hit_test(cancel.x + 2.0, cancel.y + 2.0),
+                            Some(&cancel_action)
+                        );
+                        let confirm_hits: Vec<_> = scene
+                            .hits
+                            .iter()
+                            .filter(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_)))
+                            .collect();
+                        if busy {
+                            assert!(confirm_hits.is_empty());
+                        } else {
+                            assert_eq!(confirm_hits.len(), 1);
+                            assert_eq!(
+                                (confirm_hits[0].action.clone(), confirm_hits[0].rect),
+                                (confirm_action.clone(), confirm)
+                            );
+                        }
+                        assert!(scene.keyboard_target(&confirm_action).is_none());
+                        assert!(scene.keyboard_target(&cancel_action).is_none());
+
+                        for (expected, rtl) in [
+                            (SCOPE, true),
+                            (LIMIT, true),
+                            ("ابدأ النقل", true),
+                            ("إلغاء", true),
+                        ] {
+                            let cmd = scene
+                                .cmds
+                                .iter()
+                                .find(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Text { text, rect, .. }
+                                            if text == expected && within(*rect, card)
+                                    )
+                                })
+                                .expect("actual review-only scope or button");
+                            let mut one = scene.clone();
+                            one.cmds = vec![cmd.clone()];
+                            let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                                unreachable!("text only");
+                            };
+                            assert!(within(*rect, scene.content_viewport));
+                            rect.x = 0.0;
+                            rect.y = 0.0;
+                            one.content_viewport = *rect;
+                            assert_ordered_text_fits(
+                                &one,
+                                "AppMove scoped confirmation",
+                                &[(expected, rtl)],
+                                false,
+                            );
+                        }
+                        assert_eq!(state.pending_move_idx, Some(1));
+                        assert_eq!(state.appmove_target_drive, selected);
+                    }
+                    state.apps_busy = false;
+                    state.pending_move_idx = None;
+                    state.set_current_scroll(0.0);
+                    let cancelled = build_scene(&state, width, 460.0, None, None);
+                    assert!(find(&cancelled, SCOPE).is_none() && find(&cancelled, LIMIT).is_none());
+                    assert!(!cancelled.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        UiAction::ConfirmMoveApp(_) | UiAction::CancelMoveApp
+                    )));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_local_app_fidelity_scope_and_unverified_launch_fit() {
         use crate::state::{appmove_test_outcome, archive_test_drive, AppSubTab};
 
@@ -13577,5 +13876,406 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn epic_guidance_native_fixture(mask: u8) -> AppState {
+        use crate::state::archive_test_drive;
+        use fadda_core::{DriveInventoryReport, FileCandidateCoverage, TreeNodeSummary};
+
+        let mut state = stale_pointer_selected_cleaner_state();
+        state.apply_drives(vec![archive_test_drive("G")], false);
+        state.cleaner_drive = "G".into();
+        state.cleaner_subtab = CleanerSubTab::Tree;
+        let mut rows = vec![TreeNodeSummary {
+            frn: 90,
+            parent_frn: 7,
+            name: "ordinary".into(),
+            full_path: PathBuf::from(
+                r"G:\Users\qa-native-card\AppData\Local\EpicGamesLauncher\Saved\ordinary",
+            ),
+            size_bytes: 123,
+            pct_of_drive: None,
+            file_count: 1,
+            is_dir: true,
+            mtime_secs: 0,
+        }];
+        for (i, name) in ["webcache", "webcache_4147", "webcache_4430"]
+            .into_iter()
+            .enumerate()
+        {
+            if mask & (1 << i) != 0 {
+                rows.push(TreeNodeSummary {
+                    frn: 91 + i as u64,
+                    parent_frn: 7,
+                    name: name.into(),
+                    full_path: PathBuf::from(format!(
+                        r"G:\Users\qa-native-card\AppData\Local\EpicGamesLauncher\Saved\{name}"
+                    )),
+                    size_bytes: 123,
+                    pct_of_drive: None,
+                    file_count: 1,
+                    is_dir: true,
+                    mtime_secs: 0,
+                });
+            }
+        }
+        let inventory = DriveInventoryReport {
+            drive_letter: "G".into(),
+            total_dirs: rows.len() as u64,
+            total_files: rows.len() as u64,
+            total_bytes: 1024,
+            file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
+                retained: rows.len(),
+            },
+            ..Default::default()
+        };
+        let items = vec![];
+        let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive: "G".into(),
+            scan_id,
+            summary,
+            items,
+            inventory: Some(inventory),
+            has_quarantine: false,
+        });
+        state.tree_stack = vec![
+            (2, "Users".into()),
+            (3, "qa-native-card".into()),
+            (4, "AppData".into()),
+            (5, "Local".into()),
+            (6, "EpicGamesLauncher".into()),
+            (7, "Saved".into()),
+        ];
+        state.tree_nodes = rows;
+        state.tree_tracked_count = Some(state.tree_nodes.len());
+        state
+            .selected_safe_paths
+            .insert(PathBuf::from(r"G:\qa-only-selection"));
+        state
+            .selected_smart_ids
+            .insert("qa-recorded-observation".into());
+        state
+    }
+
+    fn epic_guidance_title_rect(scene: &Scene) -> Option<Rect> {
+        scene.cmds.iter().find_map(|cmd| match cmd {
+            DrawCmd::Text { text, rect, .. }
+                if text == "مطابقة شكلية لتوثيق Epic • مش ترشيح حذف" =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn epic_guidance_actual_card_native_text_fit_and_read_only_scene() {
+        use crate::layout::{Palette, CONTENT_MAX_WIDTH, CONTENT_PAD_X, SIDEBAR_WIDTH};
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+        const EPS: f32 = 0.75;
+        const TITLE: &str = "مطابقة شكلية لتوثيق Epic • مش ترشيح حذف";
+        const LEGACY: &str = "التوثيق للقديم ويشترط إغلاق المشغّل؛ الملكية والإصدار والإغلاق غير مؤكدة.";
+        const PREVIEW: &str = "Preview له إجراء داخل التطبيق؛ الحاجة للاحتفاظ وإمكان إعادة البناء وتكلفته والاتصال غير مؤكدة.";
+        const NAMES: [&str; 7] = [
+            "webcache",
+            "webcache_4147",
+            "webcache, webcache_4147",
+            "webcache_4430",
+            "webcache, webcache_4430",
+            "webcache_4147, webcache_4430",
+            "webcache, webcache_4147, webcache_4430",
+        ];
+        let _com = init_com();
+        let mut d2d = D2dResources::new().expect("native DirectWrite resources");
+        let mut cases = 0;
+        let mut measured_runs = 0;
+        for width in [640.0_f32, 800.0, 820.0, 1060.0, 1128.0] {
+            let card_w =
+                (width - SIDEBAR_WIDTH - CONTENT_PAD_X * 2.0).clamp(320.0, CONTENT_MAX_WIDTH);
+            for height in [460.0, 640.0] {
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    let p = Palette::for_theme(theme);
+                    for (i, names) in NAMES.into_iter().enumerate() {
+                        let mut state = epic_guidance_native_fixture((i + 1) as u8);
+                        state.theme = theme;
+                        state.set_current_scroll(0.0);
+                        let recorded = state.tree_nodes.clone();
+                        let safe_selection = state.selected_safe_paths.clone();
+                        let smart_selection = state.selected_smart_ids.clone();
+                        let initial = build_scene(&state, width, height, None, None);
+                        let title = epic_guidance_title_rect(&initial).expect("actual card");
+                        let mut retired = state.clone();
+                        retired.completed_clean_scan = None;
+                        let control = build_scene(&retired, width, height, None, None);
+                        assert!(epic_guidance_title_rect(&control).is_none());
+                        assert_eq!(initial.content_height, control.content_height + 168.0);
+                        assert_eq!(
+                            initial.max_scroll,
+                            (initial.content_height - height).max(0.0)
+                        );
+                        let target = (title.y - 18.0).clamp(0.0, initial.max_scroll);
+                        state.set_current_scroll(target);
+                        let scene = build_scene(&state, width, height, None, None);
+                        let title = epic_guidance_title_rect(&scene).expect("scrolled card");
+                        let card = Rect::new(title.x - 14.0, title.y - 10.0, card_w, 156.0);
+                        assert_eq!(scene.content_viewport.intersect(card), Some(card));
+                        assert!(scene.hits.iter().all(|h| card.intersect(h.rect).is_none()));
+                        assert!(scene
+                            .hit_test(card.x + card.w / 2.0, card.y + card.h / 2.0)
+                            .is_none());
+
+                        let expected = [
+                            (
+                                TITLE,
+                                10.0,
+                                22.0,
+                                13.0,
+                                TextWeight::SemiBold,
+                                p.ink,
+                                true,
+                                false,
+                            ),
+                            (
+                                names,
+                                35.0,
+                                20.0,
+                                12.0,
+                                TextWeight::Regular,
+                                p.ink,
+                                false,
+                                false,
+                            ),
+                            (
+                                LEGACY,
+                                58.0,
+                                40.0,
+                                12.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                true,
+                            ),
+                            (
+                                PREVIEW,
+                                101.0,
+                                40.0,
+                                12.0,
+                                TextWeight::Regular,
+                                p.muted,
+                                true,
+                                true,
+                            ),
+                        ];
+                        let mut previous_bottom = card.y;
+                        for (text, y, h, size, weight, color, rtl, wrap) in expected {
+                            let rect = Rect::new(card.x + 14.0, card.y + y, card.w - 28.0, h);
+                            let matches = scene
+                                .cmds
+                                .iter()
+                                .filter(|cmd| matches!(
+                                    cmd,
+                                    DrawCmd::Text { text: s, rect: r, size: sz, weight: wt, color: c,
+                                        rtl: r_rtl, align, valign, wrap: r_wrap }
+                                    if s == text && *r == rect && *sz == size && *wt == weight
+                                        && *c == color && *r_rtl == rtl
+                                        && *align == (if rtl { TextAlign::Right } else { TextAlign::Left })
+                                        && *valign == VAlign::Center && *r_wrap == wrap
+                                ))
+                                .count();
+                            assert_eq!(matches, 1, "exact measured production run {text}");
+                            assert!(rect.y >= previous_bottom);
+                            previous_bottom = rect.bottom();
+                            assert_eq!(card.intersect(rect), Some(rect));
+                            let format = d2d
+                                .text_format(TextFormatKey {
+                                    size_tenths: (size * 10.0_f32).round() as u32,
+                                    weight,
+                                    rtl,
+                                    align: if rtl {
+                                        TextAlign::Right
+                                    } else {
+                                        TextAlign::Left
+                                    },
+                                    valign: VAlign::Center,
+                                    wrap,
+                                })
+                                .expect("actual production format");
+                            let utf16 = to_utf16(text);
+                            unsafe {
+                                let layout = d2d
+                                    .dwrite_factory
+                                    .CreateTextLayout(&utf16, &format, rect.w, rect.h)
+                                    .expect("native production run layout");
+                                let mut m = DWRITE_TEXT_METRICS::default();
+                                layout.GetMetrics(&mut m).unwrap();
+                                let mut lines =
+                                    vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+                                let mut count = 0;
+                                layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap();
+                                let ink = layout.GetOverhangMetrics().unwrap();
+                                assert!(
+                                    (if wrap {
+                                        (1..=2).contains(&count)
+                                    } else {
+                                        count == 1
+                                    }) && count == m.lineCount
+                                        && lines.iter().map(|l| l.length as usize).sum::<usize>()
+                                            == utf16.len()
+                                        && lines.iter().all(|l| !l.isTrimmed.as_bool())
+                                        && m.top >= -EPS
+                                        && m.top + m.height <= rect.h + EPS
+                                        && m.left >= -EPS
+                                        && m.left + m.width <= rect.w + EPS
+                                        && [ink.left, ink.top, ink.right, ink.bottom]
+                                            .iter()
+                                            .all(|v| *v <= EPS),
+                                    "guidance run clipped client {width}x{height}, mask {}, {text}",
+                                    i + 1
+                                );
+                            }
+                            measured_runs += 1;
+                        }
+                        let mut key = scene.tree_evidence_edge(false).expect("first existing row");
+                        let mut n = 0;
+                        loop {
+                            let rect = scene
+                                .tree_evidence_rect(key)
+                                .expect("existing evidence row");
+                            assert!(card.intersect(rect).is_none());
+                            n += 1;
+                            let Some(next) = scene.step_tree_evidence(key, false) else {
+                                break;
+                            };
+                            if next == key {
+                                break;
+                            }
+                            key = next;
+                        }
+                        assert_eq!(n, recorded.len());
+                        assert_eq!(state.tree_nodes, recorded);
+                        assert_eq!(state.selected_safe_paths, safe_selection);
+                        assert_eq!(state.selected_smart_ids, smart_selection);
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 140);
+        assert_eq!(measured_runs, 560);
+        println!("EPIC_GUIDANCE_PRODUCT_FIT cases={cases} layouts={measured_runs} fixed_h=156 no_card_hits=true");
+    }
+
+    #[test]
+    fn epic_guidance_actual_card_stale_projection_scroll_focus_no_worker_messages() {
+        use crate::state::CleanupSelection;
+        use fadda_core::TreeChildrenProjection;
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let state = epic_guidance_native_fixture(7);
+        let original_rows = state.tree_nodes.clone();
+        let selected_safe = state.selected_safe_paths.clone();
+        let selected_smart = state.selected_smart_ids.clone();
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        host.width_dip = 640.0;
+        host.height_dip = 460.0;
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+
+        let initial = host.cleaner_keyboard_scene();
+        assert!(epic_guidance_title_rect(&initial).is_some());
+        let old_key = initial.tree_evidence_edge(false).unwrap().clone();
+        host.focus_tree_evidence(&initial, &old_key);
+        let focused = host.cleaner_keyboard_scene();
+        assert!(epic_guidance_title_rect(&focused).is_some());
+        let press = focused
+            .hits
+            .iter()
+            .find(|h| matches!(h.action, UiAction::DrillTreeNode(_, _)))
+            .expect("existing ordinary row drill")
+            .clone();
+        let x = press.rect.x + press.rect.w / 2.0;
+        let y = press.rect.y + press.rect.h / 2.0;
+        host.publish_pointer_scene(Some(focused));
+        host.pressed = Some(press.action.clone());
+        host.hovered = Some(press.action.clone());
+
+        // Construct an existing request token only in memory, never enqueue a
+        // real worker request. Both replies are fabricated in the test.
+        let WorkerCmd::TreeChildren { request_id, .. } = host.state.request_tree_children(7) else {
+            unreachable!()
+        };
+        let send_rows = |id| {
+            evt_tx
+                .send(DesktopWorkerMessage::Event {
+                    event: Box::new(WorkerEvent::TreeChildrenLoaded {
+                        request_id: id,
+                        projection: TreeChildrenProjection {
+                            rows: original_rows.clone(),
+                            tracked_count: Some(original_rows.len()),
+                        },
+                    }),
+                    archive_written_prefix: None,
+                    archive_stop_evidence: None,
+                    analyze_ready_at: None,
+                })
+                .unwrap();
+        };
+        assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_none());
+        send_rows(request_id.wrapping_sub(1));
+        host.poll_worker();
+        assert!(host.state.tree_loading);
+        assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_none());
+        assert!(host.last_scene.is_none());
+        assert!(host.pressed.is_none());
+        assert!(host
+            .matching_pointer_release(Some(press.action.clone()), x, y)
+            .is_none());
+        assert!(host.tree_evidence_focus.is_none());
+        send_rows(request_id);
+        host.poll_worker();
+        assert_eq!(host.state.tree_nodes, original_rows);
+        assert!(!host.state.tree_loading);
+        let fresh = host.cleaner_keyboard_scene();
+        assert!(epic_guidance_title_rect(&fresh).is_some());
+        let key = fresh.tree_evidence_edge(false).unwrap().clone();
+        assert_ne!(key, old_key);
+        assert!(fresh.tree_evidence_rect(&old_key).is_none());
+        host.focus_tree_evidence(&fresh, &key);
+        host.state.set_current_scroll(fresh.max_scroll);
+        let scan_id = host.state.clean_scan_id;
+        host.state.completed_clean_scan = None;
+        let shrunk = host.prepare_paint_scene();
+        assert!(epic_guidance_title_rect(&shrunk).is_none());
+        assert!(shrunk.tree_evidence_rect(&key).is_none());
+        assert!(host.tree_evidence_focus.is_none());
+        assert_eq!(fresh.content_height, shrunk.content_height + 168.0);
+        assert_eq!(host.state.current_scroll(), shrunk.max_scroll);
+        assert_eq!(shrunk.scroll_offset, shrunk.max_scroll);
+        host.state.completed_clean_scan = Some(scan_id);
+        assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_some());
+
+        host.state.pending_clean = Some(CleanupSelection {
+            scan_id,
+            drive: "G".into(),
+            paths: vec![],
+            estimated_bytes: 0,
+        });
+        assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_none());
+        host.state.pending_clean = None;
+        host.state.cleaner_busy = true;
+        assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_none());
+        host.state.cleaner_busy = false;
+        host.state.cleaner_subtab = CleanerSubTab::Smart;
+        assert!(epic_guidance_title_rect(&host.cleaner_keyboard_scene()).is_none());
+        assert_eq!(host.state.tree_nodes, original_rows);
+        assert_eq!(host.state.selected_safe_paths, selected_safe);
+        assert_eq!(host.state.selected_smart_ids, selected_smart);
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
+        println!("EPIC_GUIDANCE_STALE_SCOPE scroll_clamped=true old_pointer_retired=true worker_messages=0");
     }
 }
