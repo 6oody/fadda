@@ -253,12 +253,19 @@ fn assert_projection(a: &TreeChildrenProjection, b: &TreeChildrenProjection) {
     assert_eq!(a.rows.capacity(), b.rows.capacity());
     assert!(a.rows.len() <= LIMIT);
     for (x, y) in a.rows.iter().zip(&b.rows) {
-        assert_eq!(x.pct_of_drive.map(f32::to_bits), y.pct_of_drive.map(f32::to_bits));
+        assert_eq!(
+            x.pct_of_drive.map(f32::to_bits),
+            y.pct_of_drive.map(f32::to_bits)
+        );
         assert_eq!(x.full_path.as_os_str(), y.full_path.as_os_str());
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
-            assert!(x.full_path.as_os_str().encode_wide().eq(y.full_path.as_os_str().encode_wide()));
+            assert!(x
+                .full_path
+                .as_os_str()
+                .encode_wide()
+                .eq(y.full_path.as_os_str().encode_wide()));
         }
     }
 }
@@ -533,7 +540,6 @@ fn fixture(s: Scenario, seed_bias: u64) -> Fixture {
     Fixture { index, analyzed }
 }
 
-
 fn inert_node(frn: u64, parent_frn: u64, label: usize, size: u64) -> DirAggregate {
     DirAggregate {
         frn,
@@ -553,7 +559,6 @@ fn inert_node(frn: u64, parent_frn: u64, label: usize, size: u64) -> DirAggregat
         cached_ai: None,
     }
 }
-
 
 // Independent mixed and wide tie cohorts, with known/unknown coverage and
 // distinct stored FRN versus map key. All paths are fabricated inert strings.
@@ -582,7 +587,11 @@ fn wide_tie_fixture(
             7 * 1024 * 1024 + (h % 5) * 1024
         };
         let stored = if malformed && i.is_multiple_of(13) {
-            if i.is_multiple_of(26) { 5 } else { 777 }
+            if i.is_multiple_of(26) {
+                5
+            } else {
+                777
+            }
         } else {
             key
         };
@@ -646,7 +655,10 @@ fn wide_tie_fixture(
         // Fabricated stale entries are deliberately not admitted by existing
         // coverage. The current projection must ignore all such entries.
         index.indexed_files = entries;
-        assert_eq!(index.file_candidate_coverage(), FileCandidateCoverage::RequiresFullAnalysis);
+        assert_eq!(
+            index.file_candidate_coverage(),
+            FileCandidateCoverage::RequiresFullAnalysis
+        );
         assert!(index.recorded_file_candidates().is_empty());
     }
     assert_eq!(index.root_frn(), Some(5));
@@ -661,7 +673,12 @@ fn fabricated_lossy_path(i: usize) -> PathBuf {
     {
         use std::os::windows::ffi::OsStringExt;
         PathBuf::from(std::ffi::OsString::from_wide(&[
-            0x51, 0x3a, 0x5c, 0xd800, 0x41, (0x30 + i % 10) as u16,
+            0x51,
+            0x3a,
+            0x5c,
+            0xd800,
+            0x41,
+            (0x30 + i % 10) as u16,
         ]))
     }
     #[cfg(not(windows))]
@@ -743,18 +760,36 @@ fn boundary_fixture(children: usize, shape: usize, known: bool) -> PersistentInd
     let mut root = inert_node(5, 5, 0, (children as u64 + 10) * 1000);
     root.name.clear();
     index.nodes.insert(5, root);
-    let file_count = if known { children.min(7) } else { children.min(5) };
-    let dirs = if known { children - file_count } else { children };
+    let file_count = if known {
+        children.min(7)
+    } else {
+        children.min(5)
+    };
+    let dirs = if known {
+        children - file_count
+    } else {
+        children
+    };
     let size = |i: usize| match shape {
         0 => 3,
         1 => i as u64 + 1,
         2 => children.saturating_sub(i) as u64 + 1,
         3 => 1 + hash(i as u64) % 23,
-        _ => if i < children.min(149) { 31 } else { 30 },
+        _ => {
+            if i < children.min(149) {
+                31
+            } else {
+                30
+            }
+        }
     };
     for i in 0..dirs {
         let key = 1000 + i as u64;
-        let stored = if shape == 4 && i.is_multiple_of(13) { 777 } else { key };
+        let stored = if shape == 4 && i.is_multiple_of(13) {
+            777
+        } else {
+            key
+        };
         let mut n = inert_node(stored, 5, i + 1, size(i));
         n.newest_mtime_secs = NOW + i as u64;
         if i.is_multiple_of(11) {
@@ -795,11 +830,13 @@ fn exact_same_type_shell_sort_and_locator_fallback() {
                     let legacy = legacy_model(&index, 5, total, &mut NoAudit);
                     assert_projection(&prior, &legacy);
                     assert_eq!(prior.tracked_count, known.then_some(children));
-                    let forced = candidate_projection(&index, 5, total, true, Fault::None, &mut NoAudit);
+                    let forced =
+                        candidate_projection(&index, 5, total, true, Fault::None, &mut NoAudit);
                     assert!(forced.used_shells && !forced.fell_back);
                     assert_eq!(forced.materialized, prior.rows.len());
                     assert_projection(&prior, &forced.projection);
-                    let gated = candidate_projection(&index, 5, total, false, Fault::None, &mut NoAudit);
+                    let gated =
+                        candidate_projection(&index, 5, total, false, Fault::None, &mut NoAudit);
                     assert!(!gated.fell_back);
                     assert_projection(&prior, &gated.projection);
                     cases += 1;

@@ -129,11 +129,9 @@ fn measure_allocation_case(label: &str, f: Fixture, expect_gain: bool) -> bool {
     // empty projection here measures the direct zero-row control only.
     let root = root_args(&f.index);
     let (parent, total) = root.unwrap_or((5, 0));
-    let (prior, actual_counts) =
-        count_scope(|| f.index.tree_children_projection(parent, total));
+    let (prior, actual_counts) = count_scope(|| f.index.tree_children_projection(parent, total));
     let mut old_audit = NestedAudit::default();
-    let (old, old_counts) =
-        count_scope(|| legacy_model(&f.index, parent, total, &mut old_audit));
+    let (old, old_counts) = count_scope(|| legacy_model(&f.index, parent, total, &mut old_audit));
     assert_projection(&prior, &old);
     // Same host/build/allocator and exact projection. Attribute nested
     // allocation events only if its complete outer event receipt equals
@@ -145,14 +143,7 @@ fn measure_allocation_case(label: &str, f: Fixture, expect_gain: bool) -> bool {
     }
     let mut new_audit = NestedAudit::default();
     let (candidate, new_counts) = count_scope(|| {
-        candidate_projection(
-            &f.index,
-            parent,
-            total,
-            false,
-            Fault::None,
-            &mut new_audit,
-        )
+        candidate_projection(&f.index, parent, total, false, Fault::None, &mut new_audit)
     });
     assert_projection(&prior, &candidate.projection);
     assert!(!candidate.fell_back);
@@ -235,5 +226,8 @@ fn pure_wide_shell_nested_allocation_exact() {
         "WIDE_SHELL_ALLOC_GATE cases={cases}/14 wide={wide_passed}/6 controls={controls_passed}/8 \
          actual_outer_exact=true separate_allocator_build=true no_rss_claim=true"
     );
-    assert!(failures.is_empty(), "predeclared wide shell allocation gate failed: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "predeclared wide shell allocation gate failed: {failures:?}"
+    );
 }

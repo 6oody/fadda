@@ -233,7 +233,6 @@ fn report_shadow(
     }
 }
 
-
 fn actual(f: &Fixture) -> DriveInventoryReport {
     f.index.build_inventory_report("q", 19, NOW, &f.analyzed)
 }
@@ -278,7 +277,11 @@ fn measure_case(label: &str, f: Fixture, expect_gain: bool) -> (bool, bool) {
         if candidate.used_shells {
             assert_eq!(candidate.materialized, prior.rows.len());
         }
-        (prior.tracked_count, prior.rows.len(), candidate.materialized)
+        (
+            prior.tracked_count,
+            prior.rows.len(),
+            candidate.materialized,
+        )
     } else {
         (None, 0, 0)
     };
@@ -384,5 +387,8 @@ fn pure_wide_shell_report_balanced_exact() {
          controls={controls_passed}/8 attribution={attribution_passed}/14 balanced=true \
          default_allocator=true no_acquisition_worker_or_scan=true"
     );
-    assert!(failure.is_empty(), "predeclared wide shell timing gate failed: {failure:?}");
+    assert!(
+        failure.is_empty(),
+        "predeclared wide shell timing gate failed: {failure:?}"
+    );
 }
