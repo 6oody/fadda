@@ -8454,6 +8454,149 @@ mod tests {
     }
 
     #[test]
+    fn native_appmove_destination_caption_distinguishes_recorded_choice_from_policy() {
+        use crate::state::{archive_test_drive, AppSubTab};
+
+        const CHOSEN: &str = "الوجهة المختارة";
+        const UNLISTED: &str = "الوجهة مش ظاهرة";
+        const NOT_ALLOWED: &str = "وجهة غير مسموحة";
+        let scenarios: &[(&str, &[&str], &str)] = &[
+            ("G", &["C", "G"], CHOSEN),
+            ("g", &["C", "G"], CHOSEN),
+            ("G", &["C", "H"], UNLISTED),
+            ("g", &[], UNLISTED),
+            ("H", &["C", "G", "H"], NOT_ALLOWED),
+            ("h", &["C", "H"], NOT_ALLOWED),
+            ("Z", &["C", "G"], NOT_ALLOWED),
+        ];
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        let mut app = state.apps[0].clone();
+        app.id = "synthetic-app".into();
+        app.name = "Fixture".into();
+        app.drive_letter = "C".into();
+        app.is_moved = false;
+        app.install_path = PathBuf::from(r"C:\Fixture\Tool");
+        state.apps = vec![app];
+        let confirm = UiAction::ConfirmMoveApp(0);
+        let cancel = UiAction::CancelMoveApp;
+        state.pending_move_idx = Some(0);
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for width in [640.0, 820.0, 1060.0] {
+                for &(selected, letters, caption) in scenarios {
+                    state.appmove_target_drive = selected.into();
+                    state.drives = letters.iter().copied().map(archive_test_drive).collect();
+                    for busy in [false, true] {
+                        state.apps_busy = busy;
+                        let scene = build_scene(&state, width, 720.0, None, None);
+                        let find = |expected: &str| {
+                            scene.cmds.iter().find_map(|cmd| match cmd {
+                                DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                                _ => None,
+                            })
+                        };
+                        let heading = find("٣. اتأكد من البرنامج والوجهة")
+                            .expect("actual selected review heading");
+                        let x = heading.x - 14.0;
+                        let y = heading.y - 8.0;
+                        let half = (heading.w + 28.0 - 38.0) / 2.0;
+                        let chosen_caption = Rect::new(x + 14.0, y + 60.0, half, 18.0);
+                        let chosen_letter = Rect::new(x + 14.0, y + 78.0, half, 20.0);
+                        let raw_letter = format!("{selected}:");
+                        assert_eq!(find(caption), Some(chosen_caption));
+                        for other in [CHOSEN, UNLISTED, NOT_ALLOWED] {
+                            if other != caption {
+                                assert!(find(other).is_none());
+                            }
+                        }
+                        assert_eq!(
+                            find("القرص الحالي"),
+                            Some(Rect::new(x + heading.w + 14.0 - half, y + 60.0, half, 18.0))
+                        );
+                        for (expected, rect, rtl) in [
+                            (caption, chosen_caption, true),
+                            (raw_letter.as_str(), chosen_letter, false),
+                        ] {
+                            let cmd = scene
+                                .cmds
+                                .iter()
+                                .find(|cmd| {
+                                    matches!(
+                                        cmd, DrawCmd::Text { text, rect: actual, .. }
+                                            if text == expected && *actual == rect
+                                    )
+                                })
+                                .expect("actual exact selected caption or letter, not policy pill");
+                            assert_eq!(scene.hit_test(rect.x + 2.0, rect.y + 2.0), None);
+                            let mut one = scene.clone();
+                            one.cmds = vec![cmd.clone()];
+                            let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                                unreachable!("only text");
+                            };
+                            const EDGE_EPS: f32 = 0.001;
+                            let vp = scene.content_viewport;
+                            assert!(
+                                rect.x >= vp.x - EDGE_EPS
+                                    && rect.y >= vp.y - EDGE_EPS
+                                    && rect.right() <= vp.right() + EDGE_EPS
+                                    && rect.bottom() <= vp.bottom() + EDGE_EPS
+                            );
+                            rect.x = 0.0;
+                            rect.y = 0.0;
+                            one.content_viewport = *rect;
+                            assert_ordered_text_fits(
+                                &one,
+                                "AppMove recorded choice caption",
+                                &[(expected, rtl)],
+                                false,
+                            );
+                        }
+                        // Caption-only change: preserve existing pointer gates,
+                        // raw index, labels, button widths and relative placement.
+                        let confirm_text = find("ابدأ النقل").expect("existing CTA");
+                        let cancel_text = find("إلغاء").expect("existing cancellation");
+                        assert_eq!(
+                            confirm_text,
+                            Rect::new(x + 22.0, confirm_text.y, 92.0, 34.0)
+                        );
+                        assert_eq!(
+                            cancel_text,
+                            Rect::new(x + 138.0, confirm_text.y, 66.0, 34.0)
+                        );
+                        assert!(confirm_text.y > chosen_letter.bottom());
+                        assert_eq!(
+                            scene.hit_test(confirm_text.x + 2.0, confirm_text.y + 2.0),
+                            (!busy).then_some(&confirm)
+                        );
+                        assert_eq!(
+                            scene.hit_test(cancel_text.x + 2.0, cancel_text.y + 2.0),
+                            Some(&cancel)
+                        );
+                        assert_eq!(
+                            scene
+                                .hits
+                                .iter()
+                                .filter(|hit| hit.action == confirm)
+                                .count(),
+                            usize::from(!busy)
+                        );
+                        assert!(scene.keyboard_target(&confirm).is_none());
+                        assert_eq!(state.pending_move_idx, Some(0));
+                        assert_eq!(state.appmove_target_drive, selected);
+                        assert_eq!(state.apps[0].name, "Fixture");
+                        assert_eq!(
+                            state.apps[0].install_path,
+                            PathBuf::from(r"C:\Fixture\Tool")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_appmove_destination_free_basis_fits_directwrite() {
         use crate::state::AppSubTab;
         use fadda_core::drives::NativeDriveInfo;
@@ -11190,6 +11333,128 @@ mod tests {
     }
 
     #[test]
+    fn compact_recovery_pending_report_shows_frozen_scope_without_disabled_panel() {
+        use crate::state::UndeleteSubTab;
+
+        const EDITED: &str = r"D:\Edited";
+        const SUBMITTED: &str = r"G:\نسخ\Q4";
+        const SCAN: &str = "طلب فحص القرص للقراءة فقط قيد المعالجة";
+        const SAVE: &str = "طلب حفظ الملفات المختارة قيد المعالجة";
+        let pending_runs = |scene: &Scene, label: &str, scope: &str| {
+            let (label_rect, wrap) = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: true,
+                        wrap,
+                        ..
+                    } if text == label => Some((*rect, *wrap)),
+                    _ => None,
+                })
+                .unwrap();
+            let scope_rect = scene
+                .cmds
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text {
+                        text,
+                        rect,
+                        rtl: false,
+                        wrap: scope_wrap,
+                        ..
+                    } if text == scope
+                        && *scope_wrap == wrap
+                        && (rect.y - label_rect.bottom() - 1.0).abs() < 0.01 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            (label_rect, scope_rect, wrap)
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for (width, height) in [(640.0, 460.0), (820.0, 560.0)] {
+                for has_report in [false, true] {
+                    for saving in [false, true] {
+                        let mut state = AppState::demo_preview("synthetic".into(), false);
+                        state.tab = ActiveTab::Undelete;
+                        state.undelete_subtab = UndeleteSubTab::Recovery;
+                        state.theme = theme;
+                        state.undelete_dest_dir = EDITED.into();
+                        if !has_report {
+                            state.undelete_report = None;
+                        }
+                        let selected = state.selected_undelete_ids.clone();
+                        let (activity, label, scope) = if saving {
+                            (
+                                UndeleteActivity::Save {
+                                    destination: SUBMITTED.into(),
+                                },
+                                SAVE,
+                                SUBMITTED,
+                            )
+                        } else {
+                            (
+                                UndeleteActivity::Scan {
+                                    source_drive: "C".into(),
+                                },
+                                SCAN,
+                                "C:",
+                            )
+                        };
+                        state.note_undelete_enqueue(activity, true);
+                        let top = build_scene(&state, width, height, None, None);
+                        let (_, scope_rect, _) = pending_runs(&top, label, scope);
+                        state.set_current_scroll(
+                            (scope_rect.bottom() + 8.0 - top.content_viewport.bottom())
+                                .clamp(0.0, top.max_scroll),
+                        );
+                        let mut shown = build_scene(&state, width, height, None, None);
+                        assert!(!shown.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. }
+                                if text == EDITED
+                                    || text == "٣. اختار مجلد على قرص تاني"
+                                    || text == "اختيار مجلد…"
+                                    || text == "٤. المعاينة مش حفظ. حدّد المتاح."
+                        )));
+                        assert!(!shown.hits.iter().any(|hit| matches!(
+                            hit.action,
+                            UiAction::PickUndeleteFolder
+                                | UiAction::QuickSetUndeleteDestDrive(_)
+                                | UiAction::RunUndeleteRecover
+                        )));
+                        let (label_rect, scope_rect, wrap) = pending_runs(&shown, label, scope);
+                        // The source pills can also say C:; measure the actual
+                        // frozen scope run with its exact pending-body geometry.
+                        shown.cmds.retain(|cmd| {
+                            matches!(
+                                cmd, DrawCmd::Text { text, rect, rtl, .. }
+                                    if (text == label && *rtl && *rect == label_rect)
+                                        || (text == scope && !*rtl && *rect == scope_rect)
+                            )
+                        });
+                        assert_eq!(shown.cmds.len(), 2);
+                        assert_ordered_text_fits(
+                            &shown,
+                            "Recovery pending frozen operation scope",
+                            &[(label, true), (scope, false)],
+                            wrap,
+                        );
+                        assert_eq!(state.selected_undelete_ids, selected);
+                        assert_eq!(state.undelete_dest_dir, EDITED);
+                        assert_eq!(state.scoped_undelete_report().is_some(), has_report);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn recovery_visible_pointer_preview_hands_first_forward_tab_to_local_open() {
         use crate::state::{UndeleteCategoryFilter, UndeleteSubTab};
         use std::sync::mpsc::{self, TryRecvError};
@@ -12960,25 +13225,30 @@ mod tests {
         const FILES: &str = "ملفات اكتمل طلب كتابتها";
         const BYTES: &str = "حجمها المنطقي فقط";
         const UNREAD: &str = "الناتج ما اتقراش؛ مش مؤكّد إنه ثبت على القرص.";
+        const LATER: &str = "أي ملفات بعد نقطة التوقف ما اتحاولش حفظها.";
         let mut state = AppState::new(r"G:\Fixture".into(), false, false, false);
         state.tab = ActiveTab::Transfer;
-        state.apply_event_with_archive_prefix(
-            WorkerEvent::BackupRestoreFailed {
-                error: ArchiveRestoreError::DestinationOccupied("synthetic occupied leaf".into()),
-                backups: vec![],
-            },
-            Some(ArchiveRestoreWritePrefix {
-                files_written: 1,
-                logical_bytes: 0,
-            }),
-        );
-        let scene = build_scene(&state, 640.0, 460.0, None, None);
-        assert_ordered_text_fits(
-            &scene,
-            "Archive counted prefix",
-            &[(FILES, true), (BYTES, true), (UNREAD, true)],
-            false,
-        );
+        for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
+            state.apply_event_with_archive_prefix(
+                WorkerEvent::BackupRestoreFailed {
+                    error: ArchiveRestoreError::DestinationOccupied(
+                        "synthetic occupied leaf".into(),
+                    ),
+                    backups: vec![],
+                },
+                Some(ArchiveRestoreWritePrefix {
+                    files_written,
+                    logical_bytes,
+                }),
+            );
+            let scene = build_scene(&state, 640.0, 460.0, None, None);
+            let mut runs = vec![(FILES, true), (BYTES, true)];
+            if files_written > 0 {
+                runs.push((UNREAD, true));
+            }
+            runs.push((LATER, true));
+            assert_ordered_text_fits(&scene, "Archive counted prefix", &runs, false);
+        }
 
         // Verify each exact phase string using the same status-banner geometry.
         // Generic errors here intentionally have no counted evidence.
@@ -12992,6 +13262,9 @@ mod tests {
             });
             let scene = build_scene(&state, 640.0, 460.0, None, None);
             assert_ordered_text_fits(&scene, "Archive stop status", &[(phase_copy, true)], true);
+            assert!(!scene.cmds.iter().any(|cmd| matches!(
+                cmd, DrawCmd::Text { text, .. } if text == LATER
+            )));
         }
     }
 
@@ -13110,6 +13383,13 @@ mod tests {
                             DrawCmd::Text { text, .. } if text == &bytes
                         )));
                         assert_eq!(shown.cmds.iter().any(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if text == note)), files_written > 0);
+                        let later = "أي ملفات بعد نقطة التوقف ما اتحاولش حفظها.";
+                        assert_ordered_text_fits(
+                            &shown,
+                            "Archive counted pre-leaf later members note",
+                            &[(later, true)],
+                            false,
+                        );
                     }
                 }
             }
