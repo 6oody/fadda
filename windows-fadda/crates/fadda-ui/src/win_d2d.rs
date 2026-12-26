@@ -11444,6 +11444,168 @@ mod tests {
     }
 
     #[test]
+    fn native_appmove_inline_review_scope_precedes_existing_confirm_and_cancel() {
+        use crate::state::{archive_test_drive, AppSubTab};
+
+        const HEADING: &str = "٣. اتأكد من البرنامج والوجهة";
+        const SCOPE: &str = "نقل مجلد البرنامج على نفس الجهاز فقط.";
+        const LIMIT: &str = "تشغيله وتفعيله بعد النقل مش مضمونين.";
+        const NAME: &str = "Fixture Tool";
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        state.drives = ["C", "G", "H"]
+            .into_iter()
+            .map(archive_test_drive)
+            .collect();
+        let template = state.apps[0].clone();
+        state.apps = ["Other Tool", NAME]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| fadda_mover::DetectedApp {
+                id: format!("synthetic-{i}"),
+                name: name.into(),
+                drive_letter: "C".into(),
+                install_path: PathBuf::from(format!(r"C:\Fixture\Tool{i}")),
+                is_moved: false,
+                ..template.clone()
+            })
+            .collect();
+        let find = |scene: &Scene, expected: &str| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text { text, rect, .. } if text == expected => Some(*rect),
+                _ => None,
+            })
+        };
+        let confirm_action = UiAction::ConfirmMoveApp(1);
+        let cancel_action = UiAction::CancelMoveApp;
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for width in [640.0, 820.0, 1060.0] {
+                for selected in ["G", "H"] {
+                    state.appmove_target_drive = selected.into();
+                    state.apps_busy = false;
+                    state.pending_move_idx = None;
+                    state.set_current_scroll(0.0);
+                    let ready = build_scene(&state, width, 460.0, None, None);
+                    assert!(find(&ready, SCOPE).is_none() && find(&ready, LIMIT).is_none());
+                    assert!(!ready.hits.iter().any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+                    // Model the existing review-only selection; never dispatch a move.
+                    state.pending_move_idx = Some(1);
+                    for busy in [false, true] {
+                        state.apps_busy = busy;
+                        state.set_current_scroll(0.0);
+                        let unscrolled = build_scene(&state, width, 460.0, None, None);
+                        let header = find(&unscrolled, HEADING).expect("selected inline review");
+                        let card = Rect::new(
+                            header.x - 14.0,
+                            header.y - 8.0,
+                            header.w + 28.0,
+                            196.0,
+                        );
+                        let scroll = (card.bottom() + 8.0 - unscrolled.content_viewport.bottom()).max(0.0);
+                        assert!(scroll <= unscrolled.max_scroll);
+                        state.set_current_scroll(scroll);
+                        let scene = build_scene(&state, width, 460.0, None, None);
+                        let header = find(&scene, HEADING).unwrap();
+                        let card = Rect::new(
+                            header.x - 14.0,
+                            header.y - 8.0,
+                            header.w + 28.0,
+                            196.0,
+                        );
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::FillRoundedRect { rect, .. } if *rect == card
+                        )));
+                        let within = |rect: Rect, outer: Rect| {
+                            const EDGE_EPS: f32 = 0.001;
+                            rect.x >= outer.x - EDGE_EPS
+                                && rect.y >= outer.y - EDGE_EPS
+                                && rect.right() <= outer.right() + EDGE_EPS
+                                && rect.bottom() <= outer.bottom() + EDGE_EPS
+                        };
+                        assert!(within(card, scene.content_viewport));
+                        let name_rect = Rect::new(card.x + 14.0, card.y + 32.0, card.w - 28.0, 22.0);
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == NAME && *rect == name_rect
+                        )));
+                        let scope = find(&scene, SCOPE).unwrap();
+                        let limit = find(&scene, LIMIT).unwrap();
+                        assert_eq!(scope, Rect::new(card.x + 14.0, card.y + 104.0, card.w - 28.0, 18.0));
+                        assert_eq!(limit, Rect::new(card.x + 14.0, card.y + 124.0, card.w - 28.0, 18.0));
+                        let target = format!("{selected}:");
+                        let half = (card.w - 38.0) / 2.0;
+                        assert!(scene.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == &target && *rect == Rect::new(card.x + 14.0, card.y + 78.0, half, 20.0)
+                        )));
+                        assert!(scope.y > card.y + 98.0 && scope.bottom() <= limit.y);
+                        let confirm = Rect::new(card.x + 14.0, card.y + 152.0, 108.0, 34.0);
+                        let cancel = Rect::new(card.x + 130.0, card.y + 152.0, 82.0, 34.0);
+                        assert!(limit.bottom() < confirm.y);
+                        assert!(within(confirm, card) && within(cancel, card));
+                        assert!(confirm.intersect(cancel).is_none());
+                        assert_eq!(scene.hit_test(scope.x + 2.0, scope.y + 2.0), None);
+                        assert_eq!(scene.hit_test(limit.x + 2.0, limit.y + 2.0), None);
+                        assert_eq!(
+                            scene.hit_test(confirm.x + 2.0, confirm.y + 2.0),
+                            (!busy).then_some(&confirm_action)
+                        );
+                        assert_eq!(
+                            scene.hit_test(cancel.x + 2.0, cancel.y + 2.0),
+                            Some(&cancel_action)
+                        );
+                        let confirm_hits: Vec<_> = scene
+                            .hits
+                            .iter()
+                            .filter(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_)))
+                            .collect();
+                        if busy {
+                            assert!(confirm_hits.is_empty());
+                        } else {
+                            assert_eq!(confirm_hits.len(), 1);
+                            assert_eq!((confirm_hits[0].action.clone(), confirm_hits[0].rect), (confirm_action.clone(), confirm));
+                        }
+                        assert!(scene.keyboard_target(&confirm_action).is_none());
+                        assert!(scene.keyboard_target(&cancel_action).is_none());
+
+                        for (expected, rtl) in [(SCOPE, true), (LIMIT, true), ("ابدأ النقل", true), ("إلغاء", true)] {
+                            let cmd = scene.cmds.iter().find(|cmd| matches!(
+                                cmd, DrawCmd::Text { text, rect, .. }
+                                    if text == expected && within(*rect, card)
+                            )).expect("actual review-only scope or button");
+                            let mut one = scene.clone();
+                            one.cmds = vec![cmd.clone()];
+                            let DrawCmd::Text { rect, .. } = &mut one.cmds[0] else {
+                                unreachable!("text only");
+                            };
+                            assert!(within(*rect, scene.content_viewport));
+                            rect.x = 0.0;
+                            rect.y = 0.0;
+                            one.content_viewport = *rect;
+                            assert_ordered_text_fits(
+                                &one,
+                                "AppMove scoped confirmation",
+                                &[(expected, rtl)],
+                                false,
+                            );
+                        }
+                        assert_eq!(state.pending_move_idx, Some(1));
+                        assert_eq!(state.appmove_target_drive, selected);
+                    }
+                    state.apps_busy = false;
+                    state.pending_move_idx = None;
+                    state.set_current_scroll(0.0);
+                    let cancelled = build_scene(&state, width, 460.0, None, None);
+                    assert!(find(&cancelled, SCOPE).is_none() && find(&cancelled, LIMIT).is_none());
+                    assert!(!cancelled.hits.iter().any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_) | UiAction::CancelMoveApp)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_local_app_fidelity_scope_and_unverified_launch_fit() {
         use crate::state::{appmove_test_outcome, archive_test_drive, AppSubTab};
 
