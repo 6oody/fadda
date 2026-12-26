@@ -2565,10 +2565,13 @@ impl AppState {
                 first_error,
                 single_saved_name,
             } => {
-                let destination = match self.undelete_activity.take() {
-                    Some(UndeleteActivity::Save { destination }) => Some(destination),
-                    _ => None,
+                // A save outcome cannot retire a different activity or invent a receipt
+                // without an active Recovery save. Match before consuming the activity.
+                let Some(UndeleteActivity::Save { destination }) = &self.undelete_activity else {
+                    return;
                 };
+                let destination = destination.clone();
+                self.undelete_activity = None;
                 let mut summary = Vec::with_capacity(4);
                 if fail_cnt > 0 || ok_cnt == 0 {
                     summary.push(format!("تعذّر حفظ {fail_cnt} ملف."));
@@ -2595,12 +2598,12 @@ impl AppState {
                 }
                 self.recovery_save_details = Some(RecoverySaveDetails {
                     status: status.clone(),
-                    single_saved_name: if ok_cnt == 1 && destination.is_some() {
+                    single_saved_name: if ok_cnt == 1 {
                         single_saved_name
                     } else {
                         None
                     },
-                    destination,
+                    destination: Some(destination),
                     first_error: if ok_cnt == 0 {
                         Some(
                             first_error
@@ -5297,6 +5300,9 @@ mod tests {
     #[test]
     fn undelete_mixed_save_does_not_imply_an_original_match() {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 1,
             uncertain_cnt: 0,
@@ -5334,6 +5340,9 @@ mod tests {
         assert!(!status.text.contains(r"G:\Submitted"));
         assert!(!status.text.contains("تعذّر حفظ"));
 
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
         st.apply_event(summarize_undelete_saves([
             Ok(uncertain),
             Err("synthetic write failure".into()),
@@ -5412,14 +5421,117 @@ mod tests {
         assert!(!rendered(&st, "notes_1.txt"));
         assert!(!rendered(&st, "other.txt"));
 
-        // An outcome with no active Save must not reuse a previous name or show one.
+        // An outcome with no active Save must not replace even the prior summary.
+        let prior_status = st.undelete_status.clone();
         st.apply_event(summarize_undelete_saves([Ok(renamed)]));
+        assert_eq!(st.undelete_status, prior_status);
         assert!(!rendered(&st, "اسم النسخة المحفوظة"));
+    }
+
+    #[test]
+    fn undelete_save_reply_cannot_replace_an_unbound_or_other_typed_activity() {
+        use crate::layout::{build_scene, DrawCmd};
+
+        let unrelated = [
+            None,
+            Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            }),
+            Some(UndeleteActivity::DiskHealth),
+            Some(UndeleteActivity::VaultSnapshot),
+            Some(UndeleteActivity::ByteBackup {
+                source_drive: "C".into(),
+            }),
+        ];
+        for activity in unrelated {
+            let mut st = AppState::demo_preview("synthetic".into(), true);
+            st.tab = ActiveTab::Undelete;
+            st.undelete_subtab = UndeleteSubTab::Recovery;
+            st.undelete_activity = activity.clone();
+            let status = Some(StatusBanner {
+                tone: StatusTone::Info,
+                text: "synthetic current status".into(),
+            });
+            st.undelete_status = status.clone();
+            let selected = st.selected_undelete_ids.clone();
+            assert!(!selected.is_empty());
+            let initial = st.undelete_report.as_ref().unwrap().files.len();
+            for (ok_cnt, uncertain_cnt, fail_cnt) in [(2, 0, 0), (1, 1, 1), (0, 0, 2)] {
+                st.apply_event(WorkerEvent::UndeleteRecovered {
+                    ok_cnt,
+                    uncertain_cnt,
+                    fail_cnt,
+                    first_error: Some("unbound synthetic error".into()),
+                    single_saved_name: Some("unbound-synthetic.txt".into()),
+                });
+                assert_eq!(st.undelete_activity, activity);
+                assert_eq!(st.undelete_status, status);
+                assert_eq!(st.selected_undelete_ids, selected);
+                assert_eq!(st.undelete_report.as_ref().unwrap().files.len(), initial);
+                assert!(st.recovery_save_details.is_none());
+                let scene = build_scene(&st, 640.0, 460.0, None, None);
+                assert!(!scene.cmds.iter().any(|cmd| matches!(cmd,
+                    DrawCmd::Text { text, .. }
+                        if text.contains("اتحفظت ") || text.contains("تعذّر حفظ ")
+                            || text.contains("unbound-synthetic.txt")
+                            || text.contains("unbound synthetic error")
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn undelete_unbound_save_reply_preserves_a_prior_bound_receipt() {
+        let mut st = AppState::demo_preview("synthetic".into(), true);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        st.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 1,
+            uncertain_cnt: 1,
+            fail_cnt: 1,
+            first_error: Some("prior synthetic error".into()),
+            single_saved_name: Some("prior-synthetic.txt".into()),
+        });
+        let saved_status = st.undelete_status.clone();
+        let saved_details = st.recovery_save_details.clone().unwrap();
+        let selected = st.selected_undelete_ids.clone();
+        assert!(!selected.is_empty());
+        assert_eq!(saved_details.destination.as_deref(), Some(Path::new(r"G:\Submitted")));
+        assert_eq!(saved_details.single_saved_name.as_deref(), Some("prior-synthetic.txt"));
+        st.undelete_activity = Some(UndeleteActivity::Scan {
+            source_drive: "C".into(),
+        });
+        st.apply_event(WorkerEvent::UndeleteRecovered {
+            ok_cnt: 3,
+            uncertain_cnt: 0,
+            fail_cnt: 0,
+            first_error: None,
+            single_saved_name: None,
+        });
+        assert_eq!(
+            st.undelete_activity,
+            Some(UndeleteActivity::Scan {
+                source_drive: "C".into(),
+            })
+        );
+        assert_eq!(st.undelete_status, saved_status);
+        assert_eq!(st.selected_undelete_ids, selected);
+        let after = st.recovery_save_details.as_ref().unwrap();
+        assert_eq!(after.status, saved_details.status);
+        assert_eq!(after.destination, saved_details.destination);
+        assert_eq!(after.single_saved_name, saved_details.single_saved_name);
+        assert_eq!(after.first_error, saved_details.first_error);
+        assert!(st.visible_recovery_save_details().is_none());
     }
 
     #[test]
     fn undelete_recovery_surfaces_exact_error_detail() {
         let mut st = AppState::new(r"G:\FaddaData".into(), true, false, false);
+        st.undelete_activity = Some(UndeleteActivity::Save {
+            destination: PathBuf::from(r"G:\Submitted"),
+        });
+        st.selected_undelete_ids.insert("synthetic-selection".into());
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 0,
             uncertain_cnt: 0,
@@ -5430,12 +5542,14 @@ mod tests {
         let banner = st.undelete_status.as_ref().expect("banner set");
         assert_eq!(banner.tone, StatusTone::Error);
         assert!(!banner.text.contains("Access denied"));
-        assert!(st
-            .visible_recovery_save_details()
-            .unwrap()
+        let details = st.visible_recovery_save_details().unwrap();
+        assert!(details
             .first_error
             .as_deref()
             .unwrap()
             .contains("Access denied"));
+        assert_eq!(details.destination.as_deref(), Some(Path::new(r"G:\Submitted")));
+        assert!(st.selected_undelete_ids.contains("synthetic-selection"));
+        assert!(!st.undelete_busy());
     }
 }
