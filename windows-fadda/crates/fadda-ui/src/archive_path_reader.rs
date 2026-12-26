@@ -69,18 +69,22 @@ fn token_units(c: char, leading: bool) -> usize {
 }
 
 pub(crate) fn display_fragment(raw: &str) -> String {
+    use std::fmt::Write as _;
+
+    // The visible spelling never uses fewer UTF-8 bytes than the original.
+    // Append directly instead of allocating a separate String for each scalar.
+    let mut display = String::with_capacity(raw.len());
     let mut leading = true;
-    raw.chars()
-        .map(|c| {
-            let show_escape = fragment_escapes(c, leading);
-            leading = next_leading(c, leading);
-            if show_escape {
-                format!("\\u{{{:x}}}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    for c in raw.chars() {
+        let show_escape = fragment_escapes(c, leading);
+        leading = next_leading(c, leading);
+        if show_escape {
+            write!(&mut display, "\\u{{{:x}}}", u32::from(c)).expect("String write");
+        } else {
+            display.push(c);
+        }
+    }
+    display
 }
 
 fn fragment_units(raw: &str) -> usize {
@@ -403,6 +407,150 @@ impl PathReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The exact pre-optimization projection: independent output oracle.
+    fn old_display_fragment(raw: &str) -> String {
+        let mut leading = true;
+        raw.chars()
+            .map(|c| {
+                let show_escape = fragment_escapes(c, leading);
+                leading = next_leading(c, leading);
+                if show_escape {
+                    format!("\\u{{{:x}}}", u32::from(c))
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn display_fragment_accumulator_preserves_exact_old_unicode_projection() {
+        assert_eq!(display_fragment(""), old_display_fragment(""));
+        assert_eq!(
+            display_fragment("").capacity(),
+            old_display_fragment("").capacity()
+        );
+
+        // Every Unicode scalar, including controls, marks and supplementary
+        // characters; extra leading-state transitions for the special cases.
+        for code in 0..=u32::from(char::MAX) {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let mut utf8 = [0u8; 4];
+            let raw = c.encode_utf8(&mut utf8);
+            assert_eq!(display_fragment(raw), old_display_fragment(raw));
+            if escaped(c) || common_arabic_mark(c) || c == '\\' {
+                for before in ["", "A", "\\", "\u{0651}", "ع\u{0651}", "\\\u{064e}"] {
+                    let raw = format!("{before}{c}\u{064e}🙂");
+                    assert_eq!(display_fragment(&raw), old_display_fragment(&raw));
+                }
+            }
+        }
+        let dense_marks = "\u{064f}".repeat(32_767);
+        let dense_controls = "\0".repeat(32_767);
+        for raw in [
+            r"\u{0}\u{200f}\u{651}",
+            "ع\u{0651}ب\\\u{064e}🙂\u{fffd}",
+            "\\\u{064e}\u{0651}\u{200f}\u{0000}",
+            dense_marks.as_str(),
+            dense_controls.as_str(),
+        ] {
+            assert_eq!(display_fragment(raw), old_display_fragment(raw));
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit paired hosted Release projection benchmark"]
+    fn display_fragment_accumulator_paired_projection_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const ROWS: usize = 128;
+        const REPEATS: usize = 32;
+        const PAIRS: usize = 9;
+        #[inline(never)]
+        fn elapsed(input: &[String], project: fn(&str) -> String) -> u128 {
+            let start = Instant::now();
+            let mut output_bytes = 0usize;
+            for _ in 0..REPEATS {
+                for raw in input {
+                    let output = black_box(project(black_box(raw.as_str())));
+                    output_bytes = output_bytes.wrapping_add(output.len());
+                    black_box(&output);
+                }
+            }
+            black_box(output_bytes);
+            start.elapsed().as_nanos()
+        }
+
+        // 128 rows x two strings per scenario, no file or provider activity.
+        for kind in ["ordinary", "mixed", "escape-heavy"] {
+            let mut input = Vec::with_capacity(ROWS * 2);
+            for i in 0..ROWS {
+                let (label, path) = match kind {
+                    "ordinary" => (
+                        format!("{}-{i:03}", "a".repeat(140)),
+                        format!(r"G:\Synthetic\{}{i:03}.faddabak", "folder\\".repeat(24)),
+                    ),
+                    "mixed" => (
+                        format!("{}-{i:03}", "ع".repeat(140)),
+                        format!(r"G:\Synthetic\{}آخر-🙂-{i:03}.faddabak", "مجلد\\".repeat(30)),
+                    ),
+                    _ => (
+                        format!("{}-{i:03}", "\u{061c}\u{200f}ع\0".repeat(35)),
+                        format!(
+                            r"G:\Synthetic\{}{i:03}.faddabak",
+                            "\\\u{0651}\u{202e}🙂\0".repeat(30)
+                        ),
+                    ),
+                };
+                input.extend([label, path]);
+            }
+
+            let mut old_capacity = 0usize;
+            let mut new_capacity = 0usize;
+            let mut old_max_capacity = 0usize;
+            let mut new_max_capacity = 0usize;
+            let mut output_bytes = 0usize;
+            for raw in &input {
+                let old = old_display_fragment(raw);
+                let new = display_fragment(raw);
+                assert_eq!(new, old);
+                old_capacity += old.capacity();
+                new_capacity += new.capacity();
+                old_max_capacity = old_max_capacity.max(old.capacity());
+                new_max_capacity = new_max_capacity.max(new.capacity());
+                output_bytes += old.len();
+            }
+            // Warm both implementations, alternate every timed pair.
+            black_box(elapsed(&input, old_display_fragment));
+            black_box(elapsed(&input, display_fragment));
+            let mut old_samples = [0u128; PAIRS];
+            let mut new_samples = [0u128; PAIRS];
+            for pair in 0..PAIRS {
+                if pair % 2 == 0 {
+                    old_samples[pair] = elapsed(&input, old_display_fragment);
+                    new_samples[pair] = elapsed(&input, display_fragment);
+                } else {
+                    new_samples[pair] = elapsed(&input, display_fragment);
+                    old_samples[pair] = elapsed(&input, old_display_fragment);
+                }
+                println!(
+                    "ARCHIVE_FRAGMENT_PAIR kind={kind} pair={pair} old_ns={} new_ns={}",
+                    old_samples[pair], new_samples[pair]
+                );
+            }
+            old_samples.sort_unstable();
+            new_samples.sort_unstable();
+            println!(
+                "ARCHIVE_FRAGMENT_BENCH kind={kind} rows={ROWS} strings={} repeats={REPEATS} pairs={PAIRS} scalars={} output_bytes={output_bytes} old_median_ns={} new_median_ns={} old_capacity={old_capacity} new_capacity={new_capacity} old_max_capacity={old_max_capacity} new_max_capacity={new_max_capacity}",
+                input.len(), input.iter().map(|raw| raw.chars().count()).sum::<usize>(),
+                old_samples[PAIRS / 2], new_samples[PAIRS / 2]
+            );
+        }
+    }
 
     #[test]
     fn opaque_recorded_ranges_preserve_original_order_visible_budget_and_marks() {
