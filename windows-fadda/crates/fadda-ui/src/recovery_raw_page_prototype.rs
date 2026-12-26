@@ -447,7 +447,11 @@ impl PageSession {
         if !self.ensure_current(report, current) {
             return CancelResult::RetiredScope;
         }
-        if self.pending.as_ref().is_some_and(|pending| pending.token == token) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.token == token)
+        {
             self.pending = None;
             CancelResult::Cancelled
         } else {
@@ -1019,7 +1023,10 @@ mod tests {
             SliceResult::Committed { examined: 50 }
         );
         assert_eq!(
-            session.committed_page(&report, &scope).unwrap().next_request(),
+            session
+                .committed_page(&report, &scope)
+                .unwrap()
+                .next_request(),
             None
         );
     }
@@ -1041,12 +1048,7 @@ mod tests {
         let old_tick = token(&scope, request_id);
         let next_tick = token(&scope, request_id + 1);
         session
-            .begin(
-                &report,
-                &scope,
-                next_tick,
-                first.next_request().unwrap(),
-            )
+            .begin(&report, &scope, next_tick, first.next_request().unwrap())
             .unwrap();
         let start = session.pending.as_ref().unwrap().cursor;
         for bad_budget in [0, MAX_STEP_ROWS + 1, usize::MAX] {
@@ -1137,7 +1139,10 @@ mod tests {
         session
             .begin(&report, &scope, tick, PageRequest::First)
             .unwrap();
-        assert_eq!(session.cancel(&report, &scope, tick), CancelResult::Cancelled);
+        assert_eq!(
+            session.cancel(&report, &scope, tick),
+            CancelResult::Cancelled
+        );
         assert_eq!(
             session.begin(&report, &scope, token(&scope, 0), PageRequest::First),
             Err(BeginError::StaleRequest)
@@ -1317,5 +1322,4 @@ mod tests {
             Err(PageError::ReportOutOfScope)
         ));
     }
-
 }
