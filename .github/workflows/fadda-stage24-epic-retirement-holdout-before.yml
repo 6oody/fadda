@@ -1,0 +1,39 @@
+name: Stage24 Epic retirement frozen pre-change baseline (isolated)
+on:
+  push:
+    branches: [dot/fadda-stage24-epic-retirement-holdout-before-20261226]
+permissions:
+  contents: read
+jobs:
+  before:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact baseline and no product changes
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'b12d9e9b0c477da1c7652f46a21d5f89f1cce99c') { throw 'Unexpected exact baseline' }
+          $expected = @('.github/workflows/fadda-stage24-epic-retirement-holdout-before.yml', 'windows-fadda/crates/fadda-proof/tests/epic_retirement_holdout.rs')
+          $actual = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '710dfa75e76bc6150d251e50c6fc22311a4537e6') { throw 'Production proof changed' }
+      - name: Select pinned hosted Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain selection failed' }
+          rustc -Vv
+      - name: Exact frozen 48 record 288 variant pre-change pure baseline
+        run: |
+          cargo test --locked -p fadda-proof --test epic_retirement_holdout --target x86_64-pc-windows-msvc epic_fresh_before_exact_baseline -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen baseline failed' }
