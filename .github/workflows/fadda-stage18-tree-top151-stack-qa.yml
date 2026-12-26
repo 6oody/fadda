@@ -1,0 +1,88 @@
+name: Stage18 isolated fixed-stack tree top151 exact QA
+on:
+  push:
+    branches: [dot/fadda-stage18-tree-top151-stack-qa-20261226]
+permissions:
+  contents: read
+jobs:
+  tree-top151-stack-compute:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify exact Stage18 ancestor and QA-only changed paths
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6cff63406088f3e1207d8c98d2aefdaaad9a9de6' -or (git rev-parse HEAD^^).Trim() -cne '1931c0f19d6f28bdfdd78e326a768bd7f74fc2aa' -or (git rev-parse HEAD^^^).Trim() -cne '5576e33f03a3025e6257e1467cb4c5dbc7a401b1' -or (git rev-parse HEAD^^^^).Trim() -cne '517bc9f681e1108c7180950283d6748c9956e158') { throw 'Unexpected head or ancestry' }
+          $changed=@(git diff --name-only '517bc9f681e1108c7180950283d6748c9956e158' HEAD | Sort-Object)
+          $expected=@('.github/workflows/fadda-stage18-tree-top151-stack-qa.yml','windows-fadda/crates/fadda-index/tests/support/tree_projection_heap_qa_common.rs','windows-fadda/crates/fadda-index/tests/tree_projection_heap_timing_qa.rs','windows-fadda/crates/fadda-index/tests/tree_projection_heap_alloc_qa.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/support/tree_projection_heap_qa_common.rs').Trim() -cne 'afc549242d61ba85ace9e77a24862c31399e0421') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/tree_projection_heap_timing_qa.rs').Trim() -cne '2c12182dff54228d00f9296537379a0f3c6029bf') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/tree_projection_heap_alloc_qa.rs').Trim() -cne 'b29530e195806801ce0c24e98a0c90ac16a68ff7') { throw 'QA blob mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart.rs').Trim() -cne 'aac27ac7878ffe25078bca34409118cf27bd80ab') { throw 'Stage18 report source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Index source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/mft.rs').Trim() -cne '4b44f3b10c25e14d5f0399d042de5961a71cd094') { throw 'Synthetic builder source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/smart_top120_synthetic_release.rs').Trim() -cne 'f99d7db8c8d9d0339631d91d9804e6f8b3b07a38') { throw 'Integrated top120 QA source mismatch' }
+          Write-Output 'HEAP_QA_SCOPE_OK'
+      - name: Native MSVC check and release projection and full report parity, timing and allocation
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach ($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned Rust compiler mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-index --test tree_projection_heap_timing_qa --test tree_projection_heap_alloc_qa
+          if ($LASTEXITCODE -ne 0) { throw 'Native QA check failed' }
+          Write-Output 'HEAP_QA_NATIVE_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test tree_projection_heap_timing_qa exact_projection_malformed_aliases -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'HEAP_MALFORMED checks=24 zero_unknown_aliases_key_mismatch_utf16=true full_report_exact=true no_real_io=true' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1) { throw 'Malformed and alias parity gate failed' }
+          Write-Output 'HEAP_QA_MALFORMED_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test tree_projection_heap_timing_qa release_heap_projection_hypothesis -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'HEAP_TIMING_DONE scenarios=16 rounds=7 actual_projection=true actual_report=true exact_fields_order=true fallback_reread_included=true setup_outside=true default_allocator=true no_real_io=true' }).Count
+          $lines=@($out | Where-Object { $_ -match '^HEAP_TIMING case=' }).Count
+          $gate=@($out | Where-Object { $_ -match '^HEAP_SPEED_GATE projection_regressions=\d+ report_regressions=\d+ calibration_failures=\d+ wide_wins=\d+ evaluate=(true|false)$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $lines -ne 16 -or $gate -ne 1) { throw 'Tree projection timing correctness gate failed' }
+          Write-Output 'HEAP_QA_TIMING_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test tree_projection_heap_alloc_qa heap_projection_allocation_hypothesis -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'HEAP_ALLOC_DONE scenarios=16 actual_projection=true actual_report=true exact_fields_order=true fallback_reread_included=true requested_bytes_not_rss=true setup_outside=true no_real_io=true' }).Count
+          $lines=@($out | Where-Object { $_ -match '^HEAP_ALLOC case=' }).Count
+          $gate=@($out | Where-Object { $_ -match '^HEAP_ALLOC_GATE regressions=\d+ calibration_failures=\d+ wide_wins=\d+ nonfast_allocation_mismatches=\d+ evaluate=(true|false)$' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $lines -ne 16 -or $gate -ne 1) { throw 'Tree projection allocation correctness gate failed' }
+          Write-Output 'HEAP_QA_ALLOC_OK'
