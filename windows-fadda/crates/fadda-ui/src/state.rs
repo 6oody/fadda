@@ -7643,3 +7643,7 @@ mod tests {
         assert!(!st.undelete_busy());
     }
 }
+
+#[cfg(test)]
+#[path = "state_analyzed_empty_retention_qa.rs"]
+mod state_analyzed_empty_retention_qa;

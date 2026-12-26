@@ -1,0 +1,45 @@
+name: QA Stage43 local retired analyzed empty backing
+on:
+  push:
+    branches: [ 'qa/stage43-analyzed-empty-retention-20261226' ]
+permissions:
+  contents: read
+jobs:
+  pure-analyzed-empty-backing:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact Stage43 base and test-only hook
+        run: |
+          if ((git rev-parse HEAD^) -ne '7c0792d4b150e0a988fdc69c1ed798308db5ca51') { throw 'Unexpected Stage43 base' }
+          $paths = @(git -C .. diff --name-only HEAD^ HEAD)
+          if ($paths.Count -ne 3 -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state.rs' -or $paths -notcontains 'windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_qa.rs' -or $paths -notcontains '.github/workflows/qa-stage43-analyzed-empty-retention.yml') { throw 'Unexpected changed paths' }
+          if ((git -C .. rev-parse "HEAD^:windows-fadda/crates/fadda-ui/src/state.rs") -ne 'b1a640bca8a3cdec8adb3d37c511445b1e777ae9') { throw 'Unexpected previous state source' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state.rs") -ne '4b638489eb51182eb7c94511bd39909df57ae0ee') { throw 'Unexpected test hook' }
+          if ((git -C .. rev-parse "HEAD:windows-fadda/crates/fadda-ui/src/state_analyzed_empty_retention_qa.rs") -ne '0deda20bbc2e3e94db57cebdbf81fe5db3912e2c') { throw 'Unexpected pure QA source' }
+          $delta = @(git -C .. diff --unified=0 HEAD^ HEAD -- 'windows-fadda/crates/fadda-ui/src/state.rs')
+          $removed = @($delta | Where-Object { $_.StartsWith('-') -and -not $_.StartsWith('---') })
+          $added = @($delta | Where-Object { $_.StartsWith('+') -and -not $_.StartsWith('+++') })
+          if ($removed.Count -ne 0 -or $added.Count -ne 4 -or $added -cnotcontains '+#[cfg(test)]' -or $added -cnotcontains '+#[path = "state_analyzed_empty_retention_qa.rs"]' -or $added -cnotcontains '+mod state_analyzed_empty_retention_qa;') { throw 'Unexpected non-test source change' }
+          git -C .. diff --stat HEAD^ HEAD
+      - name: Rust 1.100.1 native x64
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          rustc -Vv
+      - name: Formatting before witness
+        run: cargo fmt --all -- --check
+      - name: Native all-target check
+        run: cargo check --locked -p fadda-ui --all-targets
+      - name: Strict native all-target Clippy before witness
+        run: cargo clippy --locked -p fadda-ui --all-targets -- -D warnings
+      - name: Exact local fabricated no-drive and reset retirement backing witness
+        run: cargo test --locked -p fadda-ui --release --lib local_drive_retirement_empty_analyzed_backing_witness_exact -- --nocapture --test-threads=1
