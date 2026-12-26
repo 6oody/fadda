@@ -5096,7 +5096,7 @@ fn build_archive_path_reader(
         false,
     );
     b.text(
-        "علامات اتجاه وتحكم محددة بالصيغة",
+        "تحكم واتجاه وبعض التشكيل بالصيغة",
         Rect::new(x + 92.0, y + 48.0, w - 104.0, 18.0),
         11.5,
         TextWeight::Regular,
@@ -11196,7 +11196,7 @@ mod tests {
                             DrawCmd::Text { text, .. }
                                 if text.contains(['\u{061c}', '\u{200e}', '\u{200f}'])
                         )));
-                        let caption = "علامات اتجاه وتحكم محددة بالصيغة";
+                        let caption = "تحكم واتجاه وبعض التشكيل بالصيغة";
                         assert!(text(&opened, caption, true).is_some());
                     }
                     let (id, active_row, card) = opened.archive_path_reader_card.unwrap();
