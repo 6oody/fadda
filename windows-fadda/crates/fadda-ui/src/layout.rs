@@ -13585,7 +13585,7 @@ mod tests {
         // Original controls plus independent fixed-seed holdouts. Kind:
         // 0 = size descending mixed rank, 1 = unsorted, 2 = size ties mixed
         // rank, 3 = already rank-clustered and size descending (adverse control).
-        let cases = [
+        let cases: [(&str, usize, usize, u32); 12] = [
             ("empty", 0, 0, 0x8db1_7127u32),
             ("small-64", 64, 0, 0x8db1_7127),
             ("cap-150", 150, 0, 0x8db1_7127),
@@ -13802,7 +13802,10 @@ mod tests {
             }
         }
         println!("APPMOVE_BUSY_NARROW_TIMING_FAILURES={timing_failures:?}");
-        assert!(timing_failures.is_empty(), "predeclared timing gates failed");
+        assert!(
+            timing_failures.is_empty(),
+            "predeclared timing gates failed"
+        );
     }
 
     #[test]
