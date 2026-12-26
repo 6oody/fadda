@@ -593,14 +593,44 @@ impl Scene {
         current: &UiAction,
         backward: bool,
     ) -> Option<&HitRegion> {
+        self.offset_recovery_preview_target(current, backward, 1)
+    }
+
+    // Page movement stays within the actual capped projection. The active
+    // card Close occupies its original ordinal, but not a result row's height.
+    #[cfg(any(windows, test))]
+    pub(crate) fn page_recovery_preview_target(
+        &self,
+        current: &UiAction,
+        backward: bool,
+    ) -> Option<&HitRegion> {
+        let step = self
+            .recovery_preview_targets
+            .iter()
+            .find(|entry| !entry.close && entry.evidence.h.is_finite() && entry.evidence.h > 0.0)
+            .map_or(1, |entry| {
+                ((self.content_viewport.h - 16.0).max(0.0) / entry.evidence.h)
+                    .floor()
+                    .max(1.0) as usize
+            });
+        self.offset_recovery_preview_target(current, backward, step)
+    }
+
+    #[cfg(any(windows, test))]
+    fn offset_recovery_preview_target(
+        &self,
+        current: &UiAction,
+        backward: bool,
+        step: usize,
+    ) -> Option<&HitRegion> {
         let group = &self.recovery_preview_targets;
         let index = group
             .iter()
             .position(|entry| &entry.hit.action == current)?;
         let next = if backward {
-            index.saturating_sub(1)
+            index.saturating_sub(step)
         } else {
-            (index + 1).min(group.len() - 1)
+            index.saturating_add(step).min(group.len() - 1)
         };
         group.get(next).map(|entry| &entry.hit)
     }
@@ -19838,6 +19868,92 @@ mod tests {
             .size_bytes = 77777;
         check(&state, "125/125", "77777");
         assert!(state.selected_undelete_ids.is_empty());
+    }
+
+    #[test]
+    fn recovery_preview_page_step_uses_actual_row_height_and_capped_ordinals() {
+        let mut state = AppState::demo_preview("synthetic".into(), true);
+        state.tab = ActiveTab::Undelete;
+        state.undelete_subtab = UndeleteSubTab::Recovery;
+        state.undelete_source_drive = "C".into();
+        state.undelete_filter = UndeleteCategoryFilter::All;
+        let report = state.undelete_report.as_mut().unwrap();
+        let seed = report.files[0].clone();
+        let row = |i: usize| {
+            let mut entry = seed.clone();
+            entry.id = format!("page-preview-{i:03}");
+            entry.source_drive = "C".into();
+            entry.recoverability = Recoverability::Recoverable;
+            entry
+        };
+        let mut hidden = row(UNDELETE_VISIBLE_CAP + 1);
+        hidden.source_drive = "Z".into();
+        report.files = vec![hidden, row(0), row(0)];
+        report.files.extend((1..=UNDELETE_VISIBLE_CAP).map(row));
+        state.selected_undelete_ids.clear();
+        state.selected_undelete_ids.insert("page-preview-000".into());
+        let selected = state.selected_undelete_ids.clone();
+        let action = |i: usize| UiAction::ToggleUndeletePreview(format!("page-preview-{i:03}"));
+        let first = action(0);
+        let last = action(UNDELETE_VISIBLE_CAP - 1);
+
+        for (width, height, row_h, step) in [
+            (640.0, 460.0, 78.0, 5usize),
+            (820.0, 560.0, 58.0, 9usize),
+        ] {
+            state.clear_undelete_preview();
+            let scene = build_scene(&state, width, height, None, None);
+            assert_eq!(scene.recovery_preview_targets.len(), UNDELETE_VISIBLE_CAP);
+            assert_eq!(scene.recovery_preview_keyboard_target(&first).unwrap().evidence.h, row_h);
+            assert_eq!(scene.page_recovery_preview_target(&first, false).unwrap().action, action(step));
+            assert_eq!(scene.page_recovery_preview_target(&first, true).unwrap().action, first);
+            assert_eq!(scene.page_recovery_preview_target(&last, false).unwrap().action, last);
+            assert_eq!(
+                scene.page_recovery_preview_target(&last, true).unwrap().action,
+                action(UNDELETE_VISIBLE_CAP - 1 - step)
+            );
+            assert!(scene.page_recovery_preview_target(&action(UNDELETE_VISIBLE_CAP), false).is_none());
+            assert!(scene.page_recovery_preview_target(&action(UNDELETE_VISIBLE_CAP + 1), false).is_none());
+
+            // Card Close is the same ordinal, but its taller geometry must not
+            // shrink the page step or create an extra stop.
+            assert!(state.toggle_undelete_preview("page-preview-120".into()));
+            let opened = build_scene(&state, width, height, None, None);
+            let close = opened.recovery_preview_keyboard_target(&action(120)).unwrap();
+            assert!(close.close);
+            assert_eq!(close.evidence.h, 254.0);
+            assert_eq!(
+                opened.page_recovery_preview_target(&action(120), false).unwrap().action,
+                action(120 + step)
+            );
+            assert_eq!(
+                opened.page_recovery_preview_target(&action(120), true).unwrap().action,
+                action(120 - step)
+            );
+            assert_eq!(state.undelete_preview_id.as_deref(), Some("page-preview-120"));
+            assert_eq!(state.selected_undelete_ids, selected);
+        }
+
+        state.clear_undelete_preview();
+        state.undelete_report.as_mut().unwrap().files = vec![{
+            let mut entry = seed;
+            entry.id = "page-preview-000".into();
+            entry
+        }];
+        assert!(state.toggle_undelete_preview("page-preview-000".into()));
+        let single = build_scene(&state, 640.0, 460.0, None, None);
+        assert_eq!(single.recovery_preview_targets.len(), 1);
+        for backward in [false, true] {
+            assert_eq!(
+                single.page_recovery_preview_target(&first, backward).unwrap().action,
+                first
+            );
+        }
+        state.undelete_subtab = UndeleteSubTab::Protection;
+        assert!(build_scene(&state, 640.0, 460.0, None, None)
+            .page_recovery_preview_target(&first, false)
+            .is_none());
+        assert_eq!(state.selected_undelete_ids, selected);
     }
 
     #[test]
