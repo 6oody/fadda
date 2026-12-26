@@ -14,9 +14,9 @@ use crate::profile_advisory::{AdvisoryError, ObservationRule};
 use crate::recovery_recorded_text::RecoveryTextBinding;
 use crate::state::{
     format_bytes_human, ActiveTab, AppState, AppSubTab, CleanerSubTab, HomeGoal,
-    RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode,
-    TransferSubTab, UndeleteActivity, UndeleteCategoryFilter, UndeleteSubTab,
-    LAN_RECEIVE_PAUSED_AR, UNDELETE_VISIBLE_CAP,
+    RecoveryTextAction, RecoveryTextCommand, StatusBanner, StatusTone, ThemeMode, TransferSubTab,
+    UndeleteActivity, UndeleteCategoryFilter, UndeleteSubTab, LAN_RECEIVE_PAUSED_AR,
+    UNDELETE_VISIBLE_CAP,
 };
 #[cfg(test)]
 use fadda_core::SmartFileCategory;
@@ -7695,7 +7695,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             let reading = recorded_text.is_some_and(|binding| binding.current_page().is_some());
             let title_left = if recorded_text.is_some() { 194.0 } else { 96.0 };
             b.text(
-                if reading { "المسار المسجّل" } else { "معاينة دليل الفحص" },
+                if reading {
+                    "المسار المسجّل"
+                } else {
+                    "معاينة دليل الفحص"
+                },
                 Rect::new(
                     pcard.x + title_left,
                     pcard.y + 8.0,
@@ -7729,7 +7733,11 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 let action = binding.action(command);
                 b.button(
                     Rect::new(pcard.x + 94.0, pcard.y + 6.0, 90.0, 26.0),
-                    if reading { "رجوع" } else { "عرض المسار" },
+                    if reading {
+                        "رجوع"
+                    } else {
+                        "عرض المسار"
+                    },
                     p.ghost_bg,
                     p.ghost_hover,
                     p.ink,
@@ -7749,7 +7757,8 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 VAlign::Center,
                 false,
             );
-            if let Some(binding) = recorded_text.filter(|binding| binding.current_page().is_some()) {
+            if let Some(binding) = recorded_text.filter(|binding| binding.current_page().is_some())
+            {
                 build_recovery_recorded_text_page(b, binding, pcard);
             } else {
                 let recorded_path = entry
@@ -17206,7 +17215,9 @@ mod tests {
                     assert!(reader
                         .keyboard_target(&UiAction::ToggleUndeletePreview(id.into()))
                         .is_none());
-                    assert!(reader.keyboard_target(&UiAction::RunUndeleteRecover).is_none());
+                    assert!(reader
+                        .keyboard_target(&UiAction::RunUndeleteRecover)
+                        .is_none());
                     assert!(st.apply_recovery_text_action(&back));
                     assert_eq!(build(&st).recovery_preview_card, Some(card));
                     assert_eq!(st.selected_undelete_ids, selected);
