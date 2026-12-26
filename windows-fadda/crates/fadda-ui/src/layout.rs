@@ -2005,6 +2005,12 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         let (text, height) = if let Some(counts) = counts {
             use std::fmt::Write;
 
+            // A compact status banner must not hide coverage limits behind
+            // its trailing counters. Keep exactly the accepted count labels
+            // and values, reserving a separate line for each visible count.
+            let compact_counts = w < 600.0;
+            let separator = if compact_counts { "\n" } else { " • " };
+            let mut count_lines = 1;
             let mut text = format!("{message}\nأقراص تأكد فحصها: {}", counts.confirmed);
             for (label, count) in [
                 ("قيد الفحص", counts.scanning),
@@ -2014,10 +2020,17 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                 ("حروف لم يتحدد نوعها", counts.unclassified_letters),
             ] {
                 if count != 0 {
-                    let _ = write!(text, " • {label}: {count}");
+                    let _ = write!(text, "{separator}{label}: {count}");
+                    count_lines += 1;
                 }
             }
-            (text, 60.0)
+            // Allow two wrapped lines for the status message itself.
+            let height = if compact_counts {
+                (8.0 + 18.0 * (count_lines + 2) as f32).max(60.0)
+            } else {
+                60.0
+            };
+            (text, height)
         } else {
             (message.into(), 48.0)
         };
@@ -2095,6 +2108,153 @@ fn build_overview_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
         y += rect.h + 8.0;
     }
     build_profile_advisory(b, state, x, y + 10.0, w)
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OverviewBannerFixture {
+    BusyMixed,
+    CancelledMixed,
+    IncompleteMixed,
+    Complete,
+    UnclassifiedOnly,
+    NoCounts,
+}
+
+#[cfg(test)]
+impl OverviewBannerFixture {
+    pub(crate) fn expected(self, compact: bool) -> String {
+        let (message, counts): (&str, &[&str]) = match self {
+            Self::BusyMixed => (
+                "جارٍ الفحص. النتائج تظهر بعد التحقق من نهايته.",
+                &[
+                    "أقراص تأكد فحصها: 1",
+                    "قيد الفحص: 1",
+                    "في الانتظار: 1",
+                    "بلا نتيجة مؤكدة: 1",
+                    "حروف مكررة: 1",
+                    "حروف لم يتحدد نوعها: 1",
+                ],
+            ),
+            Self::CancelledMixed => (
+                "توقف الفحص. تُعرض النتائج المؤكدة فقط.",
+                &[
+                    "أقراص تأكد فحصها: 1",
+                    "بلا نتيجة مؤكدة: 3",
+                    "حروف مكررة: 1",
+                    "حروف لم يتحدد نوعها: 1",
+                ],
+            ),
+            Self::IncompleteMixed => (
+                "نطاق الفحص غير مكتمل.",
+                &[
+                    "أقراص تأكد فحصها: 1",
+                    "بلا نتيجة مؤكدة: 3",
+                    "حروف مكررة: 1",
+                    "حروف لم يتحدد نوعها: 1",
+                ],
+            ),
+            Self::Complete => (
+                "اكتمل التحقق من سجلات الأسماء والهويات فقط",
+                &["أقراص تأكد فحصها: 1", "حروف مكررة: 1"],
+            ),
+            Self::UnclassifiedOnly => (
+                "نطاق الفحص غير مكتمل.",
+                &["أقراص تأكد فحصها: 0", "حروف لم يتحدد نوعها: 1"],
+            ),
+            Self::NoCounts => ("بنحدد حروف الأقراص المحلية الثابتة.", &[]),
+        };
+        if counts.is_empty() {
+            return message.into();
+        }
+        format!("{message}\n{}", counts.join(if compact { "\n" } else { " • " }))
+    }
+
+    pub(crate) fn height(self, compact: bool) -> f32 {
+        match self {
+            Self::NoCounts => 48.0,
+            Self::BusyMixed if compact => 152.0,
+            Self::CancelledMixed | Self::IncompleteMixed if compact => 116.0,
+            Self::Complete | Self::UnclassifiedOnly if compact => 80.0,
+            _ => 60.0,
+        }
+    }
+}
+
+/// Synthetic state receipts only. Never attach the returned in-memory job
+/// to a worker, or query real drive letters.
+#[cfg(test)]
+pub(crate) fn overview_banner_fixture(case: OverviewBannerFixture) -> AppState {
+    use crate::batch_scan::ScanEpoch;
+    use crate::fast_overview::{OverviewEvent, OverviewUpdate, UnavailableReason};
+
+    let mut state = AppState::new("synthetic".into(), false, false, false);
+    state.tab = ActiveTab::Overview;
+    let _fixture_job = state.fast_overview.begin().expect("inert Overview state");
+    let updates = match case {
+        OverviewBannerFixture::NoCounts => vec![],
+        OverviewBannerFixture::UnclassifiedOnly => vec![
+            OverviewUpdate::DiscoveredWithUnclassified {
+                fixed_letters: vec![],
+                unclassified_letters: 1,
+            },
+            OverviewUpdate::End(OverviewEnd::NoVolumes),
+        ],
+        OverviewBannerFixture::Complete => vec![
+            OverviewUpdate::Discovered(vec![b'C', b'D']),
+            OverviewUpdate::Started(b'C'),
+            OverviewUpdate::VolumeDone(
+                b'C',
+                VolumeResult::Complete {
+                    identity_name_rows: 1,
+                    elapsed_ms: 11,
+                },
+            ),
+            OverviewUpdate::Started(b'D'),
+            OverviewUpdate::VolumeDone(b'D', VolumeResult::AlreadyReported),
+            OverviewUpdate::End(OverviewEnd::Complete),
+        ],
+        _ => {
+            let mut updates = vec![
+                OverviewUpdate::DiscoveredWithUnclassified {
+                    fixed_letters: vec![b'C', b'D', b'E', b'F', b'G'],
+                    unclassified_letters: 1,
+                },
+                OverviewUpdate::Started(b'C'),
+                OverviewUpdate::VolumeDone(
+                    b'C',
+                    VolumeResult::Complete {
+                        identity_name_rows: 1,
+                        elapsed_ms: 11,
+                    },
+                ),
+                OverviewUpdate::Started(b'D'),
+                OverviewUpdate::VolumeDone(b'D', VolumeResult::AlreadyReported),
+                OverviewUpdate::Started(b'E'),
+                OverviewUpdate::VolumeDone(
+                    b'E',
+                    VolumeResult::Unavailable {
+                        reason: UnavailableReason::Permission,
+                        elapsed_ms: 12,
+                    },
+                ),
+                OverviewUpdate::Started(b'F'),
+            ];
+            if matches!(case, OverviewBannerFixture::CancelledMixed) {
+                updates.push(OverviewUpdate::End(OverviewEnd::Cancelled));
+            } else if matches!(case, OverviewBannerFixture::IncompleteMixed) {
+                updates.push(OverviewUpdate::End(OverviewEnd::Incomplete));
+            }
+            updates
+        }
+    };
+    for update in updates {
+        assert!(state.fast_overview.apply(OverviewEvent {
+            epoch: ScanEpoch(1),
+            update,
+        }));
+    }
+    state
 }
 
 fn path_display(path: &str) -> String {
@@ -14849,6 +15009,119 @@ mod tests {
                         row.intersect(*rect) == Some(*rect) && rect.h == 10.0,
                     _ => false,
                 }));
+            }
+        }
+    }
+
+    #[test]
+    fn overview_compact_scope_banner_keeps_exact_counts_and_downstream_actions() {
+        use OverviewBannerFixture::*;
+
+        for case in [
+            BusyMixed,
+            CancelledMixed,
+            IncompleteMixed,
+            Complete,
+            UnclassifiedOnly,
+            NoCounts,
+        ] {
+            let state = overview_banner_fixture(case);
+            let before = state.fast_overview.progress_summary();
+            let counts = before.map(|p| {
+                (
+                    p.confirmed,
+                    p.scanning,
+                    p.waiting,
+                    p.unconfirmed,
+                    p.duplicate_letters,
+                    p.unclassified_letters,
+                )
+            });
+            assert_eq!(
+                counts,
+                match case {
+                    BusyMixed => Some((1, 1, 1, 1, 1, 1)),
+                    CancelledMixed | IncompleteMixed => Some((1, 0, 0, 3, 1, 1)),
+                    Complete => Some((1, 0, 0, 0, 1, 0)),
+                    UnclassifiedOnly => Some((0, 0, 0, 0, 0, 1)),
+                    NoCounts => None,
+                }
+            );
+            let rows: Vec<_> = state
+                .fast_overview
+                .rows()
+                .map(|row| (row.letter, row.label.clone(), row.status))
+                .collect();
+            let end = state.fast_overview.end();
+            let busy = state.fast_overview.busy();
+            for width in [352.0, 599.0, 600.0, 740.0] {
+                let compact = width < 600.0;
+                for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                    let mut b = Builder::new(Palette::for_theme(theme), None, None);
+                    build_overview_tab(&mut b, &state, 0.0, 0.0, width);
+                    let expected = case.expected(compact);
+                    let height = case.height(compact);
+                    let mut banner_texts = b.cmds.iter().filter_map(|cmd| match cmd {
+                        DrawCmd::Text {
+                            text,
+                            rect,
+                            rtl: true,
+                            wrap: true,
+                            ..
+                        } if text == &expected => Some(*rect),
+                        _ => None,
+                    });
+                    let text_rect = banner_texts.next().expect("exact scope banner");
+                    assert!(banner_texts.next().is_none());
+                    let banner_top = text_rect.y - 4.0;
+                    assert_eq!(
+                        text_rect,
+                        Rect::new(14.0, banner_top + 4.0, width - 28.0, height - 8.0)
+                    );
+                    let first_row_y = banner_top + height + 12.0;
+                    for (index, (letter, _, _)) in rows.iter().enumerate() {
+                        let badge = format!("{}:", char::from(*letter));
+                        assert!(b.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl: false, .. }
+                                if text == &badge && *rect == Rect::new(
+                                    width - 52.0,
+                                    first_row_y + index as f32 * 72.0 + 14.0,
+                                    39.0,
+                                    33.0,
+                                )
+                        )));
+                    }
+                    let advisory_y = first_row_y + rows.len() as f32 * 72.0 + 10.0;
+                    assert_eq!(
+                        b.advisory_controls,
+                        Some(Rect::new(0.0, advisory_y + 82.0, width, 34.0))
+                    );
+                    let action = if busy {
+                        UiAction::CancelFastOverview
+                    } else {
+                        UiAction::RunFastOverview
+                    };
+                    let actions: Vec<_> = b.hits.iter().map(|hit| &hit.action).collect();
+                    assert_eq!(actions, vec![&action, &UiAction::PickAdvisoryProfile]);
+                    assert_eq!(
+                        b.keyboard_targets
+                            .iter()
+                            .map(|hit| &hit.action)
+                            .collect::<Vec<_>>(),
+                        actions
+                    );
+                    assert_eq!(state.fast_overview.progress_summary(), before);
+                    assert_eq!(
+                        state
+                            .fast_overview
+                            .rows()
+                            .map(|row| (row.letter, row.label.clone(), row.status))
+                            .collect::<Vec<_>>(),
+                        rows
+                    );
+                    assert_eq!(state.fast_overview.end(), end);
+                    assert_eq!(state.fast_overview.busy(), busy);
+                }
             }
         }
     }
