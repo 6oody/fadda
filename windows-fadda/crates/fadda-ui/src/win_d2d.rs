@@ -10441,7 +10441,7 @@ mod tests {
                     assert_cleanup_copy_run_fits(&scene, &value, width < 968.0);
                     assert_cleanup_copy_run_fits(
                         &scene,
-                        "مدة الاحتفاظ بالحجر قبل الحذف التلقائي",
+                        "مدة الاحتفاظ المحددة للحجر",
                         width < 888.0,
                     );
                     assert_eq!(state.quarantine_days, days);
@@ -10830,8 +10830,8 @@ mod tests {
 
     #[test]
     fn compact_settings_retention_warning_and_day_buttons_fit() {
-        const TITLE: &str = "مدة الاحتفاظ بالحجر قبل الحذف التلقائي";
-        const NOTE: &str = "يُحفظ تلقائياً في settings.json على القرص غير C:";
+        const TITLE: &str = "مدة الاحتفاظ المحددة للحجر";
+        const NOTE: &str = "إعداد محفوظ خارج C: • انتهاء المدة لا يحذف تلقائياً";
         const EDGE_EPS: f32 = 0.001;
 
         for width in [640.0, 887.0, 888.0] {
