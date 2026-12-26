@@ -1339,13 +1339,22 @@ mod tests {
         let read_u64_error = read_u64(&mut io::Cursor::new(&[] as &[u8])).unwrap_err();
         let cases = [
             (vec![], read_u32_error),
-            (0u32.to_le_bytes().to_vec(), "مسار غير صالح داخل النسخة".into()),
-            (4097u32.to_le_bytes().to_vec(), "مسار غير صالح داخل النسخة".into()),
+            (
+                0u32.to_le_bytes().to_vec(),
+                "مسار غير صالح داخل النسخة".into(),
+            ),
+            (
+                4097u32.to_le_bytes().to_vec(),
+                "مسار غير صالح داخل النسخة".into(),
+            ),
             (short_name, "نهاية غير متوقعة للملف".into()),
             (invalid_name, sanitize_relative_path(".").unwrap_err()),
             (name, read_u64_error),
             (short_header, "تعذّر قراءة بصمة SHA-256".into()),
-            (truncated_payload, "بيانات ناقصة للملف Selected/file.bin".into()),
+            (
+                truncated_payload,
+                "بيانات ناقصة للملف Selected/file.bin".into(),
+            ),
         ];
         for (files_written, logical_bytes) in [(0, 0), (1, 0), (2, 19)] {
             let completed = ArchiveRestoreWritePrefix {
@@ -1367,7 +1376,10 @@ mod tests {
                 assert_eq!(old_prefix, None);
                 assert_eq!(old_stop, None);
                 let evidence = new_stop.unwrap();
-                assert_eq!(evidence.phase(), ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf);
+                assert_eq!(
+                    evidence.phase(),
+                    ArchiveRestorePreLeafStopPhase::MemberInputRejectedBeforeLeaf
+                );
                 assert_eq!(evidence.completed_prefix(), completed);
 
                 // Existing library consumption remains rows/receipt-compatible:
@@ -1411,7 +1423,10 @@ mod tests {
         assert_eq!(prefix, None);
         assert_eq!(extra, None);
         let old = old.unwrap();
-        assert_eq!(old.phase(), ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf);
+        assert_eq!(
+            old.phase(),
+            ArchiveRestoreStopPhase::ChecksumMismatchBeforeLeaf
+        );
         assert_eq!(old.completed_prefix(), completed);
     }
 
@@ -1439,7 +1454,9 @@ mod tests {
             ] {
                 let (error, old_prefix, old_stop, new_stop) =
                     failure.into_native_parts_with_preleaf();
-                assert!(matches!(error, ArchiveRestoreError::Other(message) if message == expected));
+                assert!(
+                    matches!(error, ArchiveRestoreError::Other(message) if message == expected)
+                );
                 assert_eq!((old_prefix, old_stop), (None, None));
                 assert_eq!(new_stop.unwrap().phase(), phase);
                 assert_eq!(new_stop.unwrap().completed_prefix(), prefix);
@@ -1472,11 +1489,14 @@ mod tests {
         assert_eq!(error.into_message_ar(), "synthetic post-open error");
         assert_eq!((completed, preleaf), (None, None));
         let old_stop = old_stop.unwrap();
-        assert_eq!(old_stop.phase(), ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened);
+        assert_eq!(
+            old_stop.phase(),
+            ArchiveRestoreStopPhase::WriteFailedAfterLeafOpened
+        );
         assert_eq!(old_stop.completed_prefix(), prefix);
 
-        let (error, completed, old_stop, preleaf) = ArchiveRestoreWriteFailure::from("legacy")
-            .into_native_parts_with_preleaf();
+        let (error, completed, old_stop, preleaf) =
+            ArchiveRestoreWriteFailure::from("legacy").into_native_parts_with_preleaf();
         assert_eq!(error.into_message_ar(), "legacy");
         assert_eq!((completed, old_stop, preleaf), (None, None, None));
     }

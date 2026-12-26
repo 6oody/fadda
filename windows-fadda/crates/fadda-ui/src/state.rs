@@ -939,7 +939,13 @@ where
                 WorkerCmd::RunFastOverview(job) => {
                     fast_overview::run(job, |event| {
                         if evt_tx
-                            .send(pack(WorkerEvent::FastOverview(event), None, None, None, None))
+                            .send(pack(
+                                WorkerEvent::FastOverview(event),
+                                None,
+                                None,
+                                None,
+                                None,
+                            ))
                             .is_ok()
                         {
                             notify_ui();
@@ -2636,7 +2642,10 @@ impl AppState {
         ev: WorkerEvent,
         archive_written_prefix: Option<ArchiveRestoreWritePrefix>,
         archive_stop_evidence: Option<ArchiveRestoreStopEvidence>,
-        archive_preleaf_stop_evidence: Option<(ArchiveRestorePreLeafStopPhase, ArchiveRestoreWritePrefix)>,
+        archive_preleaf_stop_evidence: Option<(
+            ArchiveRestorePreLeafStopPhase,
+            ArchiveRestoreWritePrefix,
+        )>,
         archive_list_observation: Option<BackupListObservation>,
     ) {
         match ev {
@@ -4125,7 +4134,10 @@ mod tests {
             }
         }
 
-        let prefix = ArchiveRestoreWritePrefix { files_written: 1, logical_bytes: 7 };
+        let prefix = ArchiveRestoreWritePrefix {
+            files_written: 1,
+            logical_bytes: 7,
+        };
         let preleaf = Some((ArchiveRestorePreLeafStopPhase::LeafOpenFailed, prefix));
         // Evidence on an unrelated fabricated event must not attach to a
         // later legacy restore failure.
