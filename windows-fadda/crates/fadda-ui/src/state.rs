@@ -2598,11 +2598,7 @@ impl AppState {
                 }
                 self.recovery_save_details = Some(RecoverySaveDetails {
                     status: status.clone(),
-                    single_saved_name: if ok_cnt == 1 {
-                        single_saved_name
-                    } else {
-                        None
-                    },
+                    single_saved_name: if ok_cnt == 1 { single_saved_name } else { None },
                     destination: Some(destination),
                     first_error: if ok_cnt == 0 {
                         Some(
@@ -5497,8 +5493,14 @@ mod tests {
         let saved_details = st.recovery_save_details.clone().unwrap();
         let selected = st.selected_undelete_ids.clone();
         assert!(!selected.is_empty());
-        assert_eq!(saved_details.destination.as_deref(), Some(Path::new(r"G:\Submitted")));
-        assert_eq!(saved_details.single_saved_name.as_deref(), Some("prior-synthetic.txt"));
+        assert_eq!(
+            saved_details.destination.as_deref(),
+            Some(Path::new(r"G:\Submitted"))
+        );
+        assert_eq!(
+            saved_details.single_saved_name.as_deref(),
+            Some("prior-synthetic.txt")
+        );
         st.undelete_activity = Some(UndeleteActivity::Scan {
             source_drive: "C".into(),
         });
@@ -5531,7 +5533,8 @@ mod tests {
         st.undelete_activity = Some(UndeleteActivity::Save {
             destination: PathBuf::from(r"G:\Submitted"),
         });
-        st.selected_undelete_ids.insert("synthetic-selection".into());
+        st.selected_undelete_ids
+            .insert("synthetic-selection".into());
         st.apply_event(WorkerEvent::UndeleteRecovered {
             ok_cnt: 0,
             uncertain_cnt: 0,
@@ -5548,7 +5551,10 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("Access denied"));
-        assert_eq!(details.destination.as_deref(), Some(Path::new(r"G:\Submitted")));
+        assert_eq!(
+            details.destination.as_deref(),
+            Some(Path::new(r"G:\Submitted"))
+        );
         assert!(st.selected_undelete_ids.contains("synthetic-selection"));
         assert!(!st.undelete_busy());
     }
