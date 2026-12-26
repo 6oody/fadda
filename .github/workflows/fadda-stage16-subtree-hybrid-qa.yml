@@ -1,0 +1,76 @@
+name: Stage16 isolated hybrid subtree aggregation synthetic QA
+on:
+  push:
+    branches: [dot/fadda-stage16-subtree-hybrid-qa-20261226]
+permissions:
+  contents: read
+jobs:
+  subtree-compute:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact Stage16 ancestor and QA-only changed paths
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '6354dab36f69807151ca882bebcbe0ff04897551' -or (git rev-parse HEAD^^).Trim() -cne '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7') { throw 'Unexpected head or ancestors' }
+          $changed = @(git diff --name-only '853d579f42ea36ad20dd907dbf9ae4b7b34ba2f7' HEAD | Sort-Object)
+          $expected = @('.github/workflows/fadda-stage16-subtree-hybrid-qa.yml','windows-fadda/crates/fadda-index/tests/subtree_hybrid_qa.rs') | Sort-Object
+          if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/tests/subtree_hybrid_qa.rs').Trim() -cne 'c8a8d81b938748436e2a6f1848724cb186115811') { throw 'QA source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-index/src/lib.rs').Trim() -cne 'e2ee78cd2c4c073bbc7ff4ef25fb07eedf6eacc8') { throw 'Production source pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types pin mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/Cargo.lock').Trim() -cne 'f3fb8c045820e8485ea12449016668944ee365ef') { throw 'Lockfile pin mismatch' }
+          Write-Output 'HYBRID_QA_SCOPE_OK'
+      - name: Pinned native check and release synthetic exact parity and timing
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=$env:RUSTUP_HOME
+          if ([string]::IsNullOrWhiteSpace($root)) { $root=Join-Path $env:USERPROFILE '.rustup' }
+          $tc=Join-Path $root 'toolchains/1.100.1-x86_64-pc-windows-msvc/bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $tc 'rustc.exe') -PathType Leaf)) { $tc=Join-Path $root 'toolchains/stable-x86_64-pc-windows-msvc/bin' }
+          $rustc=Join-Path $tc 'rustc.exe'
+          $cargo=Join-Path $tc 'cargo.exe'
+          foreach ($f in @($rustc,$cargo)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw 'Pinned installed toolchain unavailable; no install attempted' } }
+          $rv=(& $rustc --version --verbose | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $rv -notmatch '(?m)^release: 1\.100\.1\s*$' -or $rv -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') { throw 'Pinned rustc mismatch' }
+          $cv=(& $cargo --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $cv -notmatch '^cargo 1\.100\.1\b') { throw 'Pinned Cargo mismatch' }
+          Write-Output $rv.Trim()
+          Write-Output $cv.Trim()
+          $env:PATH="$tc;$env:PATH"
+          $env:RUSTC=$rustc
+          $env:RUSTC_WRAPPER=$null
+          $env:RUSTC_WORKSPACE_WRAPPER=$null
+          $env:CARGO_TERM_COLOR='never'
+          & $cargo check --locked --target x86_64-pc-windows-msvc -p fadda-index --test subtree_hybrid_qa
+          if ($LASTEXITCODE -ne 0) { throw 'Native check failed' }
+          Write-Output 'HYBRID_QA_NATIVE_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test subtree_hybrid_qa exact_hybrid_parity -- --exact --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'HYBRID_PARITY cases=110 known_answer=true sparse_boundary=true repeat=true no_real_io=true' }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1) { throw 'Exact parity gate failed' }
+          Write-Output 'HYBRID_QA_PARITY_OK'
+          $out=@(& $cargo test --release --locked --target x86_64-pc-windows-msvc -p fadda-index --test subtree_hybrid_qa release_hybrid_measurement -- --exact --ignored --nocapture 2>&1 | ForEach-Object { "$_" })
+          $code=$LASTEXITCODE
+          $out | ForEach-Object { Write-Output $_ }
+          $actual=@($out | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed;' }).Count
+          $marker=@($out | Where-Object { $_ -ceq 'HYBRID_BENCH scenarios=15 held_out=9 rounds=9 setup_outside=true checks_outside=true decision_included=true no_real_io=true production_baseline=true candidate_test_only=true' }).Count
+          $timing=@($out | Where-Object { $_ -match '^HYBRID_TIMING case=' }).Count
+          $perf=@($out | Where-Object { $_ -match '^HYBRID_PERF_GATE excess_regression_cases=\d+ substantial_wins=\d+ evaluate_for_integration=(true|false)
+          Write-Output 'HYBRID_QA_BENCH_OK'
+ }).Count
+          if ($code -ne 0 -or $actual -ne 1 -or $marker -ne 1 -or $timing -ne 15 -or $perf -ne 1) { throw 'Benchmark correctness gate failed' }
+          Write-Output 'HYBRID_QA_BENCH_OK'
