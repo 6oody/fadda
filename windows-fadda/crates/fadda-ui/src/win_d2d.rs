@@ -7450,6 +7450,10 @@ mod tests {
             let runs: Vec<_> = scene
                 .cmds
                 .iter()
+                .skip_while(|cmd| {
+                    !matches!(cmd, DrawCmd::PushClip(rect) if *rect == scene.content_viewport)
+                })
+                .take_while(|cmd| !matches!(cmd, DrawCmd::PopClip))
                 .filter_map(|cmd| match cmd {
                     DrawCmd::Text {
                         text,
