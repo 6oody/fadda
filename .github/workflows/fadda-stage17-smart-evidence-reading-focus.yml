@@ -1,0 +1,73 @@
+name: Stage 17 Smart evidence reading focus (isolated QA)
+on:
+  push:
+    branches: [dot/fadda-stage17-smart-evidence-reading-focus-20261226]
+permissions:
+  contents: read
+jobs:
+  targeted-native:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows-fadda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact isolated snapshot
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'f307956e1287280fa149f0f9c88546173cc8fcde') { throw 'Unexpected SHA or parent' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '1eb2a51a37a59475a2ec35bfc37a5839c1539644') { throw 'Layout source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne '3acb9f453225aca7fd9ecd541c2f68aad9a30a3c') { throw 'Native host source mismatch' }
+          $expected = @('.github/workflows/fadda-stage17-smart-evidence-reading-focus.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
+          $actual = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
+          Write-Output "SMART_EVIDENCE_SNAPSHOT=$env:GITHUB_SHA"
+      - name: Official pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain unavailable' }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain selection failed' }
+          rustc -Vv
+      - name: Strict formatting
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) {
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) { throw 'Formatter failed' }
+            Write-Output 'FMT_DIFF_BEGIN'
+            git diff --no-ext-diff --color=never
+            Write-Output 'FMT_DIFF_END'
+            throw 'Formatting must be committed before validation'
+          }
+      - name: Locked native compile and lint
+        run: |
+          cargo check --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+          cargo clippy --locked -p fadda-ui --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Native Clippy failed' }
+      - name: Exact read-only focus and scope regressions
+        run: |
+          $tests = @(
+            'win_d2d::tests::native_smart_evidence_reading_focus_is_noncommand_and_retires_scope',
+            'win_d2d::tests::native_cleaner_smart_tree_keyboard_navigation_reveals_current_view_without_work',
+            'win_d2d::tests::native_smart_review_origin_captions_fit_existing_geometry',
+            'layout::tests::cleaner_read_only_smart_tree_subtab_keys_do_not_expand_action_authority',
+            'layout::tests::warm_unknown_candidate_scene_keeps_folders_and_hides_stale_file_actions',
+            'win_d2d::tests::native_pointer_paint_scene_rebuilds_after_scroll_clamp_before_focus_overlay'
+          )
+          foreach ($name in $tests) {
+            Write-Output "NAMED_TEST_BEGIN fadda-ui $name"
+            $out = & cargo test --locked -p fadda-ui --lib --target x86_64-pc-windows-msvc $name -- --exact 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Output $_ }
+            $result = $out -join "`n"
+            if ($code -ne 0 -or $result -notmatch "running 1 test" -or $result -notmatch "test result: ok\. 1 passed; 0 failed; 0 ignored") { throw "Exact UI selector failed: $name" }
+          }
+          Write-Output 'SMART_EVIDENCE_EXPECTED_NAMED_CASES=6; APP_LAUNCH=not_attempted; PACKAGE=not_attempted; RELEASE=not_attempted'

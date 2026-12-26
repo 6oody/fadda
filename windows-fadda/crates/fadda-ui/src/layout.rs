@@ -400,6 +400,24 @@ pub struct ScrollbarGeometry {
     pub max_scroll: f32,
 }
 
+// A keyboard reading position, not an action or a pointer target.
+// Ordinal disambiguates duplicate names/IDs within the accepted report.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SmartEvidenceKey {
+    drive: String,
+    scan_id: u64,
+    ordinal: usize,
+    id: String,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct SmartEvidenceRow {
+    key: SmartEvidenceKey,
+    rect: Rect,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -414,6 +432,8 @@ pub struct Scene {
     pub cmds: Vec<DrawCmd>,
     pub hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
+    #[cfg(any(windows, test))]
+    smart_evidence_rows: Vec<SmartEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -526,6 +546,80 @@ impl Scene {
             index.map_or(0, |i| (i + 1) % len)
         };
         self.keyboard_targets.get(next)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn smart_evidence_edge(&self, backward: bool) -> Option<&SmartEvidenceKey> {
+        let row = if backward {
+            self.smart_evidence_rows.last()?
+        } else {
+            self.smart_evidence_rows.first()?
+        };
+        Some(&row.key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_smart_evidence(
+        &self,
+        current: &SmartEvidenceKey,
+        backward: bool,
+    ) -> Option<&SmartEvidenceKey> {
+        let index = self
+            .smart_evidence_rows
+            .iter()
+            .position(|row| &row.key == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.smart_evidence_rows.len() - 1)
+        };
+        Some(&self.smart_evidence_rows[next].key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn smart_evidence_rect(&self, key: &SmartEvidenceKey) -> Option<Rect> {
+        self.smart_evidence_rows
+            .iter()
+            .find(|row| &row.key == key)
+            .map(|row| row.rect)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_smart_evidence(&self, key: &SmartEvidenceKey) -> Option<f32> {
+        let row = self.smart_evidence_rect(key)?;
+        let vp = self.content_viewport;
+        let delta = if row.y < vp.y + 8.0 {
+            row.y - (vp.y + 8.0)
+        } else if row.bottom() > vp.bottom() - 8.0 {
+            row.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn smart_evidence_overlay(
+        &self,
+        key: &SmartEvidenceKey,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let row = self.smart_evidence_rect(key)?;
+        if row.intersect(self.content_viewport) != Some(row) {
+            return None;
+        }
+        // The existing origin captions occupy y+2..18 and y+44..60.
+        // Keep the 2-DIP stroke in the existing 62-DIP row's perimeter.
+        Some(DrawCmd::StrokeRoundedRect {
+            rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
+            radius: 6.0,
+            width: 2.0,
+            color: if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            },
+        })
     }
 
     // Local keep-intent focus is meaningful only with its identifying
@@ -738,6 +832,8 @@ struct Builder<'a> {
     cmds: Vec<DrawCmd>,
     hits: Vec<HitRegion>,
     keyboard_targets: Vec<HitRegion>,
+    #[cfg(any(windows, test))]
+    smart_evidence_rows: Vec<SmartEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -756,6 +852,8 @@ impl<'a> Builder<'a> {
             cmds: Vec::with_capacity(256),
             hits: Vec::with_capacity(48),
             keyboard_targets: Vec::new(),
+            #[cfg(any(windows, test))]
+            smart_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
@@ -1132,6 +1230,8 @@ fn build_scene_at_scroll(
         cmds: b.cmds,
         hits: b.hits,
         keyboard_targets: b.keyboard_targets,
+        #[cfg(any(windows, test))]
+        smart_evidence_rows: b.smart_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
@@ -3671,6 +3771,22 @@ fn build_cleaner_smart_panel(
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
+        #[cfg(any(windows, test))]
+        if evidence_current
+            && state.pending_clean.is_none()
+            && state.tab == ActiveTab::Cleaner
+            && state.cleaner_subtab == CleanerSubTab::Smart
+        {
+            b.smart_evidence_rows.push(SmartEvidenceRow {
+                key: SmartEvidenceKey {
+                    drive: state.cleaner_drive.clone(),
+                    scan_id: state.clean_scan_id,
+                    ordinal: idx,
+                    id: f.id.clone(),
+                },
+                rect: row_rect,
+            });
+        }
         let can_quarantine = f.offers_manual_quarantine();
         let checked = can_quarantine && state.selected_smart_ids.contains(&f.id);
         let act = UiAction::ToggleSmartFinding(f.id.clone());
