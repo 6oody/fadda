@@ -7962,7 +7962,10 @@ fn build_undelete_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                         body.h -= caption.h;
                         // Same byte limit as the pre-existing summary.
                         (
-                            fadda_undelete::format_hex_preview(bytes, RECOVERY_PREVIEW_SAMPLE_BYTES),
+                            fadda_undelete::format_hex_preview(
+                                bytes,
+                                RECOVERY_PREVIEW_SAMPLE_BYTES,
+                            ),
                             false,
                         )
                     }
@@ -17019,7 +17022,10 @@ mod tests {
                 assert!(run(&shown, "0000:", false, true).is_some());
                 assert!(run(&shown, "00A0:", false, true).is_none());
                 assert!(run(&shown, "DONT_SHOW", false, true).is_none());
-                assert_eq!(run(&shown, "0090:", false, true).is_some(), expected == "0090:");
+                assert_eq!(
+                    run(&shown, "0090:", false, true).is_some(),
+                    expected == "0090:"
+                );
                 assert!(body.h <= 92.0);
             } else {
                 assert!(run(&shown, SAMPLE, true, true).is_none());
@@ -17473,10 +17479,9 @@ mod tests {
                             Some(value)
                         );
                     } else {
-                        assert!(!scene
-                            .cmds
-                            .iter()
-                            .any(|cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)));
+                        assert!(!scene.cmds.iter().any(
+                            |cmd| matches!(cmd, DrawCmd::Text { rect, .. } if *rect == value)
+                        ));
                     }
                     assert!(in_card(&scene, card, PATH_A, false).is_none());
                     assert!(in_card(&scene, card, PATH_B, false).is_none());
@@ -17556,13 +17561,16 @@ mod tests {
             )));
             let value = Rect::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 18.0);
             let actual = scene.cmds.iter().find_map(|cmd| match cmd {
-                DrawCmd::Text { text, rect, rtl, .. } if *rect == value => {
-                    Some((text.as_str(), *rtl))
-                }
+                DrawCmd::Text {
+                    text, rect, rtl, ..
+                } if *rect == value => Some((text.as_str(), *rtl)),
                 _ => None,
             });
             assert_eq!(actual, note.map(|reason| (reason, true)));
-            assert!(!scene.hits.iter().any(|hit| matches!(&hit.action, UiAction::RecoveryRecordedText(_))));
+            assert!(!scene
+                .hits
+                .iter()
+                .any(|hit| matches!(&hit.action, UiAction::RecoveryRecordedText(_))));
             assert_eq!(st.selected_undelete_ids, selected);
             assert_eq!(st.undelete_preview_id.as_deref(), Some(id.as_str()));
         }
