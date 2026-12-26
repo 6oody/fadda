@@ -525,6 +525,7 @@ pub struct Scene {
     rescue_evidence_rows: Vec<RescueEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
+    appmove_confirmation_card: Option<(usize, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
     recovery_preview_targets: Vec<RecoveryPreviewTarget>,
@@ -999,6 +1000,24 @@ impl Scene {
         Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
     }
 
+    /// Reveal only the actual rendered inline review for this selected index.
+    /// This is scroll geometry, never action eligibility.
+    pub fn reveal_appmove_confirmation(&self, idx: usize) -> Option<f32> {
+        let (_, card) = self
+            .appmove_confirmation_card
+            .filter(|(selected, _)| *selected == idx)?;
+        let top = self.content_viewport.y + 8.0;
+        let bottom = self.content_viewport.bottom() - 8.0;
+        let delta = if card.h > bottom - top || card.y < top {
+            card.y - top
+        } else if card.bottom() > bottom {
+            card.bottom() - bottom
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
     /// The evidence card and row Preview buttons share a toggle action. Keep
     /// their unclipped geometry independent, so revealing one never activates another.
     pub fn reveal_recovery_preview_card(&self) -> Option<f32> {
@@ -1222,6 +1241,7 @@ struct Builder<'a> {
     rescue_evidence_rows: Vec<RescueEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
+    appmove_confirmation_card: Option<(usize, Rect)>,
     recovery_preview_card: Option<Rect>,
     recovery_preview_openers: Vec<(String, Rect)>,
     recovery_preview_targets: Vec<RecoveryPreviewTarget>,
@@ -1249,6 +1269,7 @@ impl<'a> Builder<'a> {
             rescue_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
+            appmove_confirmation_card: None,
             recovery_preview_card: None,
             recovery_preview_openers: Vec::new(),
             recovery_preview_targets: Vec::new(),
@@ -1634,6 +1655,7 @@ fn build_scene_at_scroll(
         rescue_evidence_rows: b.rescue_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
+        appmove_confirmation_card: b.appmove_confirmation_card,
         recovery_preview_card: b.recovery_preview_card,
         recovery_preview_openers: b.recovery_preview_openers,
         recovery_preview_targets: b.recovery_preview_targets,
@@ -5666,6 +5688,7 @@ fn build_appmove_confirmation(
     let p = b.p;
     let app = &state.apps[idx];
     let card = Rect::new(x, y, w, APPMOVE_CONFIRM_HEIGHT);
+    b.appmove_confirmation_card = Some((idx, card));
     b.fill_rounded(card, 10.0, p.sidebar);
     b.stroke_rounded(card, 10.0, 1.0, p.border);
     b.text(
@@ -12696,6 +12719,71 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.action == UiAction::StartLanReceive));
+    }
+
+    #[test]
+    fn appmove_confirmation_reveal_is_keyed_to_actual_rendered_index() {
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::Move;
+        let template = state.apps[0].clone();
+        state.apps = (0..201)
+            .map(|idx| fadda_mover::DetectedApp {
+                id: format!("synthetic-{idx}"),
+                name: format!("Fixture {idx}"),
+                drive_letter: "C".into(),
+                is_moved: false,
+                ..template.clone()
+            })
+            .collect();
+        state.appmove_target_drive = "G".into();
+        for (width, height) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+            state.set_current_scroll(0.0);
+            state.pending_move_idx = None;
+            let no_review = build_scene(&state, width, height, None, None);
+            assert_eq!(no_review.reveal_appmove_confirmation(199), None);
+
+            state.pending_move_idx = Some(199);
+            let initial = build_scene(&state, width, height, None, None);
+            assert_eq!(initial.reveal_appmove_confirmation(198), None);
+            let scroll = initial
+                .reveal_appmove_confirmation(199)
+                .expect("rendered capped-list review");
+            assert!(scroll > 0.0 && scroll <= initial.max_scroll);
+            state.set_current_scroll(scroll);
+            let revealed = build_scene(&state, width, height, None, None);
+            let (idx, card) = revealed.appmove_confirmation_card.unwrap();
+            assert_eq!(idx, 199);
+            assert!(card.y >= revealed.content_viewport.y + 8.0 - 0.001);
+            assert!(card.bottom() <= revealed.content_viewport.bottom() - 8.0 + 0.001);
+            assert_eq!(revealed.reveal_appmove_confirmation(199), Some(scroll));
+            let confirm = UiAction::ConfirmMoveApp(199);
+            let hit = revealed.hits.iter().find(|h| h.action == confirm).unwrap();
+            assert_eq!(
+                revealed.hit_test(hit.rect.x + 2.0, hit.rect.y + 2.0),
+                Some(&confirm)
+            );
+            assert!(revealed.keyboard_target(&confirm).is_none());
+
+            // A valid app index outside the displayed 200-row cap has no card
+            // in the ordinary list; neither does an out-of-range pending index.
+            for hidden in [200, usize::MAX] {
+                state.pending_move_idx = Some(hidden);
+                state.set_current_scroll(0.0);
+                let absent = build_scene(&state, width, height, None, None);
+                assert_eq!(absent.reveal_appmove_confirmation(hidden), None);
+                assert!(absent.appmove_confirmation_card.is_none());
+                assert!(!absent
+                    .hits
+                    .iter()
+                    .any(|hit| matches!(hit.action, UiAction::ConfirmMoveApp(_))));
+            }
+            state.pending_move_idx = Some(0);
+            state.app_subtab = AppSubTab::PersonalFolders;
+            let other = build_scene(&state, width, height, None, None);
+            assert_eq!(other.reveal_appmove_confirmation(0), None);
+            state.app_subtab = AppSubTab::Move;
+        }
     }
 
     #[test]
