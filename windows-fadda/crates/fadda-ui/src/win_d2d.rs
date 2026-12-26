@@ -1325,26 +1325,44 @@ impl WindowHost {
     fn poll_worker(&mut self) {
         let mut changed = false;
         let receive_error = loop {
-            let (ev, archive_written_prefix, archive_stop_evidence, analyze_ready_at) =
-                match self.evt_rx.try_recv() {
-                    Ok(DesktopWorkerMessage::InventoryReturned(notice)) => {
-                        // A phase is not an accepted result or a timing receipt.
-                        changed |= self.state.apply_inventory_returned(notice);
-                        continue;
-                    }
-                    Ok(DesktopWorkerMessage::Event {
-                        event,
-                        archive_written_prefix,
-                        archive_stop_evidence,
-                        analyze_ready_at,
-                    }) => (
-                        *event,
-                        archive_written_prefix,
-                        archive_stop_evidence,
-                        analyze_ready_at,
-                    ),
-                    Err(err) => break err,
-                };
+            let (
+                ev,
+                archive_written_prefix,
+                archive_stop_evidence,
+                archive_list_observation,
+                analyze_ready_at,
+            ) = match self.evt_rx.try_recv() {
+                Ok(DesktopWorkerMessage::InventoryReturned(notice)) => {
+                    // A phase is not an accepted result or a timing receipt.
+                    changed |= self.state.apply_inventory_returned(notice);
+                    continue;
+                }
+                Ok(DesktopWorkerMessage::Event {
+                    event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    analyze_ready_at,
+                }) => (
+                    *event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    None,
+                    analyze_ready_at,
+                ),
+                Ok(DesktopWorkerMessage::ArchiveListEvent {
+                    event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    observation,
+                }) => (
+                    *event,
+                    archive_written_prefix,
+                    archive_stop_evidence,
+                    Some(observation),
+                    None,
+                ),
+                Err(err) => break err,
+            };
             let timing_event = if self.review_timing.is_some() {
                 match &ev {
                     WorkerEvent::Analyzed { drive, scan_id, .. } => Some((
@@ -1381,10 +1399,11 @@ impl WindowHost {
             {
                 self.keyboard_focus = None;
             }
-            self.state.apply_event_with_archive_evidence(
+            self.state.apply_event_with_archive_list_observation(
                 ev,
                 archive_written_prefix,
                 archive_stop_evidence,
+                archive_list_observation,
             );
             if let Some((id, eligible)) = timing_event {
                 if let Some(timing) = self.review_timing.as_mut().filter(|t| t.scan_id == id) {
@@ -9188,6 +9207,104 @@ mod tests {
             cmd,
             DrawCmd::Text { text, .. } if text == "تعذّر عرض المسار بدقة."
         )));
+    }
+
+    #[test]
+    fn native_archive_list_observation_stays_with_reply_and_fits_partial_footer() {
+        use crate::state::archive_test_drive;
+        use fadda_mover::{BackupArchiveSummary, BackupListObservation};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let _com = init_com();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        state.confirm_archive_destination("H");
+        let directory = PathBuf::from(r"G:\ReceiverFixture\backups");
+        let row = BackupArchiveSummary {
+            archive_path: directory.join("existing.faddabak"),
+            label: "نسخة صناعية".into(),
+            created_unix: 1,
+            entry_count: 1,
+            archive_bytes: 128,
+        };
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![row.clone()],
+            keys: vec![],
+        });
+        let restore = UiAction::RestoreBackup(row.archive_path.clone(), "H".into());
+        let old = build_scene(&state, 820.0, 600.0, None, None);
+        let old_rect = old.hits.iter().find(|hit| hit.action == restore).unwrap().rect;
+        let mut host = Box::new(synthetic_host(state, cmd_tx, evt_rx));
+        let (_window, _ptr) = attach_synthetic_focus_window(&mut host);
+        evt_tx
+            .send(DesktopWorkerMessage::ArchiveListEvent {
+                event: Box::new(WorkerEvent::TransferHubLoaded {
+                    backups: vec![row],
+                    keys: vec![],
+                }),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                observation: BackupListObservation::Enumerated {
+                    directory,
+                    accepted_rows: 1,
+                    nonmatching_entries: 2,
+                    iterator_errors: 1,
+                    unread_headers: 1,
+                    unsupported_versions: 1,
+                    rejected_headers: 1,
+                },
+            })
+            .unwrap();
+        host.poll_worker();
+        let lines = host.state.displayed_archive_list_visibility_lines();
+        assert_eq!(lines.iter().flatten().count(), 6);
+        let current = build_scene(&host.state, 820.0, 600.0, None, None);
+        let restore_rect = current.hits.iter().find(|hit| hit.action == restore).unwrap().rect;
+        assert_eq!(restore_rect, old_rect);
+        assert_eq!(current.hit_test(restore_rect.x + 4.0, restore_rect.y + 4.0), Some(&restore));
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            host.state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                for text in lines.into_iter().flatten() {
+                    host.state.set_current_scroll(0.0);
+                    let top = build_scene(&host.state, w, h, None, None);
+                    let rect = top.cmds.iter().find_map(|cmd| match cmd {
+                        DrawCmd::Text { text: actual, rect, .. } if actual == text => Some(*rect),
+                        _ => None,
+                    }).unwrap();
+                    host.state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                    let shown = build_scene(&host.state, w, h, None, None);
+                    assert_ordered_text_fits(&shown, "typed partial list receipt", &[(text, true)], true);
+                }
+            }
+        }
+        // A legacy reply with no observation must replace, not inherit, the
+        // previous typed status.
+        evt_tx
+            .send(DesktopWorkerMessage::Event {
+                event: Box::new(WorkerEvent::TransferHubLoaded {
+                    backups: vec![],
+                    keys: vec![],
+                }),
+                archive_written_prefix: None,
+                archive_stop_evidence: None,
+                analyze_ready_at: None,
+            })
+            .unwrap();
+        host.poll_worker();
+        assert_eq!(
+            host.state.displayed_archive_list_visibility_lines()[0],
+            Some("رد القائمة وصل؛ مفيش نسخ ظاهرة.\nمش تأكيد إن المجلد فاضي أو مقروء.")
+        );
+        assert!(matches!(cmd_rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]

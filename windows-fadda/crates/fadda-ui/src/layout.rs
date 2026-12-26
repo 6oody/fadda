@@ -6371,11 +6371,12 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
             } else {
                 capacity_y + 24.0
             };
-            let visibility_caveat = state.displayed_archive_list_visibility_caveat();
+            let visibility_lines = state.displayed_archive_list_visibility_lines();
+            let visibility_count = visibility_lines.iter().flatten().count();
             let caveat_row_h = if w < 480.0 { 48.0 } else { 36.0 };
             let rows_bottom = heading_h + count as f32 * row_h;
-            let caveat_h = if visibility_caveat.is_some() {
-                2.0 * caveat_row_h + 12.0
+            let caveat_h = if visibility_count > 0 {
+                visibility_count as f32 * caveat_row_h + 12.0
             } else {
                 0.0
             };
@@ -6584,32 +6585,27 @@ fn build_transfer_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32,
                     ry += row_h;
                 }
             }
-            if let Some(note) = visibility_caveat {
+            if visibility_count > 0 {
                 // Appended after all list rows; existing receipt, paths,
                 // Restore buttons and their first-page geometry are unchanged.
                 b.hairline(card.x + 16.0, card.right() - 16.0, card.y + rows_bottom);
-                b.text(
-                    note,
-                    right_line(rows_bottom + 6.0, caveat_row_h),
-                    12.0,
-                    TextWeight::SemiBold,
-                    p.ink,
-                    true,
-                    TextAlign::Right,
-                    VAlign::Top,
-                    true,
-                );
-                b.text(
-                    "بتظهر ملفات faddabak اللي ترويستها اتقرت بس.\nراجع المجلد وامتداد الملف.",
-                    right_line(rows_bottom + 6.0 + caveat_row_h, caveat_row_h),
-                    12.0,
-                    TextWeight::Regular,
-                    p.muted,
-                    true,
-                    TextAlign::Right,
-                    VAlign::Top,
-                    true,
-                );
+                for (index, note) in visibility_lines.into_iter().flatten().enumerate() {
+                    b.text(
+                        note,
+                        right_line(rows_bottom + 6.0 + index as f32 * caveat_row_h, caveat_row_h),
+                        12.0,
+                        if index == 0 {
+                            TextWeight::SemiBold
+                        } else {
+                            TextWeight::Regular
+                        },
+                        if index == 0 { p.ink } else { p.muted },
+                        true,
+                        TextAlign::Right,
+                        VAlign::Top,
+                        true,
+                    );
+                }
             }
             y += card.h + 12.0;
             if let Some((generation, ordinal, row)) = state.displayed_archive_list_detail() {
