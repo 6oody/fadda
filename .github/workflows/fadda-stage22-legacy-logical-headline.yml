@@ -16,17 +16,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact Stage22 ancestor and headline-only source scope
         run: |
           $ErrorActionPreference='Stop'
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'bf4f81c2648b460504f08adabdd1b150608f7d43' -or (git rev-parse HEAD^^).Trim() -cne 'e9f35cebc1093fb8e347ebb03a3f6701274474dc') { throw 'Unexpected snapshot or ancestry' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '71c66fe2046b934c672cd998c4ae9dc3a8915dd3' -or (git rev-parse HEAD^^).Trim() -cne 'bf4f81c2648b460504f08adabdd1b150608f7d43' -or (git rev-parse HEAD^^^).Trim() -cne 'e9f35cebc1093fb8e347ebb03a3f6701274474dc') { throw 'Unexpected snapshot or ancestry' }
           $changed=@(git diff --name-only 'e9f35cebc1093fb8e347ebb03a3f6701274474dc' HEAD | Sort-Object)
           $expected=@('.github/workflows/fadda-stage22-legacy-logical-headline.yml','windows-fadda/crates/fadda-ui/src/lib.rs') | Sort-Object
           if (($changed -join '|') -cne ($expected -join '|')) { throw 'Unexpected changed paths' }
-          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne '98ae08c21de95a2bbcd6103343f1f1d5912b72b4') { throw 'Headline source mismatch' }
+          if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/lib.rs').Trim() -cne 'aa63bfa7aec698938cd35f07ec454c53db47f036') { throw 'Headline source mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-cli/src/main.rs').Trim() -cne 'fecadc8075cb0f6f96536a856c78ad31e943f416') { throw 'CLI action source mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne '07134d28df4b7feeb2136a9a9f8753bcd6756fbf') { throw 'Native layout source mismatch' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'ad4a7a700f2ed65d3cd9803f73300ab5e166a06c') { throw 'State/action mismatch' }

@@ -155,9 +155,12 @@ mod ui_summary_headline_tests {
             let text = summary.headline_ar();
             assert_eq!(
                 text,
-                format!("الحجم المنطقي المسجّل للعناصر المصنّفة آمنة: {expected} • التحليل: 1.25 ثانية")
+                format!(
+                    "الحجم المنطقي المسجّل للعناصر المصنّفة آمنة: {expected} • التحليل: 1.25 ثانية"
+                )
             );
-            for claim in ["تقدر ترجّع", "بأمان", "مساحة مستردّة", "مساحة مضمونة"] {
+            for claim in ["تقدر ترجّع", "بأمان", "مساحة مستردّة", "مساحة مضمونة"]
+            {
                 assert!(!text.contains(claim));
             }
         };
