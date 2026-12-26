@@ -5235,7 +5235,7 @@ fn build_appmove_tab(b: &mut Builder<'_>, state: &AppState, x: f32, mut y: f32, 
             let name_x = x + 238.0;
             let name_w = w - 254.0;
             b.text(
-                &app.name,
+                display_fragment(&app.name),
                 Rect::new(name_x, ry + 10.0, name_w, 22.0),
                 13.5,
                 TextWeight::SemiBold,
@@ -5502,7 +5502,7 @@ fn build_appmove_confirmation(
         false,
     );
     b.text(
-        &app.name,
+        display_fragment(&app.name),
         Rect::new(x + 14.0, y + 32.0, w - 28.0, 22.0),
         14.0,
         TextWeight::SemiBold,
