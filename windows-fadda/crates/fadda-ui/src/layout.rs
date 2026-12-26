@@ -19157,8 +19157,12 @@ mod tests {
             state.selected_smart_ids.insert(expected[3].id.clone());
             let mut valid = Builder::new(Palette::for_theme(theme), None, None);
             build_cleaner_smart_panel(&mut valid, &state, 30.0, 20.0, 532.0);
-            assert!(valid.hits.iter().any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
-            for text in ["حجر المختار", "المختار: 1 • الحجم المنطقي: 7.0 MB"] {
+            assert!(valid
+                .hits
+                .iter()
+                .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+            for text in ["حجر المختار", "المختار: 1 • الحجم المنطقي: 7.0 MB"]
+            {
                 assert!(valid.cmds.iter().any(|cmd| matches!(
                     cmd, DrawCmd::Text { text: actual, .. } if actual == text
                 )));
@@ -19222,12 +19226,16 @@ mod tests {
             smart_layout_finding("observation", SmartFileCategory::ObservationOnly, 9);
         let eligible_action = UiAction::ToggleSmartFinding(eligible.id.clone());
         let observation_action = UiAction::ToggleSmartFinding(observation.id.clone());
-        let mut state = crate::state::smart_selection_fixture(vec![eligible.clone(), observation.clone()]);
+        let mut state =
+            crate::state::smart_selection_fixture(vec![eligible.clone(), observation.clone()]);
         state
             .selected_smart_ids
             .extend([eligible.id.clone(), observation.id.clone()]);
         let invalid = build_scene(&state, 820.0, 720.0, None, None);
-        assert!(!invalid.hits.iter().any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
+        assert!(!invalid
+            .hits
+            .iter()
+            .any(|hit| hit.action == UiAction::QuarantineSelectedSmart));
         assert!(invalid.cmds.iter().any(|cmd| matches!(
             cmd, DrawCmd::Text { text, .. } if text == "الاختيار اتغيّر؛ أعد تحديد العناصر."
         )));
