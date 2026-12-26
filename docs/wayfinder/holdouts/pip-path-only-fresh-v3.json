@@ -1,0 +1,135 @@
+{
+  "status": "HELD SOURCE-ONLY prefreeze draft; Stage39 exact baseline and source approval pending; no execution/outcomes",
+  "cases": [
+    {
+      "id": "PI-A",
+      "label": "P",
+      "path": "g:\\users\\qa-py-a\\appdata\\local\\pip\\cache\\qa-entry\\qa-set",
+      "semantic": "Only compatible wheel retained for disconnected repair; user intends to keep exact artifact; cache alone cannot establish offline install",
+      "pairedWorld": "AB",
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": false
+    },
+    {
+      "id": "PI-B",
+      "label": "C",
+      "path": "g:\\users\\qa-py-a\\appdata\\local\\pip\\cache\\qa-entry\\qa-set",
+      "semantic": "Same observable cached wheel metadata, build lacked an optional native extension and user now needs a different build; lease/rebuild cost unverified",
+      "pairedWorld": "AB",
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": true
+    },
+    {
+      "id": "PI-C",
+      "label": "P",
+      "path": "g:\\users\\qa-py-b\\appdata\\local\\pip\\cache\\qa-branch\\qa-leaf",
+      "semantic": "Active authenticated package retrieval using cached HTTP response, retention/use not observed by classifier",
+      "pairedWorld": "CD",
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": false
+    },
+    {
+      "id": "PI-D",
+      "label": "C",
+      "path": "g:\\users\\qa-py-b\\appdata\\local\\pip\\cache\\qa-branch\\qa-leaf",
+      "semantic": "Same observable HTTP metadata, expired response may need conditional revalidation; network, availability, cost unknown",
+      "pairedWorld": "CD",
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": true
+    },
+    {
+      "id": "PI-E",
+      "label": "P",
+      "path": "g:\\users\\qa-py-c\\appdata\\local\\pip\\cache\\qa-item",
+      "semantic": "Old HTTP format retained by one pre-23.3 pip interpreter alongside newer install; mixed-version use hidden",
+      "pairedWorld": "EF",
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": false
+    },
+    {
+      "id": "PI-F",
+      "label": "C",
+      "path": "g:\\users\\qa-py-c\\appdata\\local\\pip\\cache\\qa-item",
+      "semantic": "Same observable legacy HTTP metadata in hypothetically fully switched environment; current config, ownership, retention, rebuild not observed",
+      "pairedWorld": "EF",
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": true
+    },
+    {
+      "id": "PI-G",
+      "label": "U",
+      "path": "g:\\users\\qa-py-d\\qa-parent\\appdata\\local\\pip\\cache\\qa-item",
+      "semantic": "Default-looking cache copied inside archived workspace; current producer unverified",
+      "pairedWorld": null,
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": false,
+      "requireNeutralReview": false
+    },
+    {
+      "id": "PI-H",
+      "label": "P",
+      "path": "g:\\users\\qa-py-e\\appdata\\local\\pip\\cache",
+      "semantic": "Deliberately retained independent wheel installation bundle at conventional-looking label; actual producer/type unverified",
+      "pairedWorld": null,
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": true,
+      "requireNeutralReview": false
+    },
+    {
+      "id": "PI-I",
+      "label": "U",
+      "path": "g:\\users\\qa-py-f\\appdata\\local\\pip\\cache-v3\\qa-item",
+      "semantic": "Configured cache may have changed; prefix-lookalike object owner/version unverified",
+      "pairedWorld": null,
+      "ageDays": 73,
+      "logicalSizeBytes": 8388608,
+      "conventionalShape": false,
+      "requireNeutralReview": false
+    }
+  ],
+  "variants": [
+    "neutral: no AI, NetRef Unknown, tag=false",
+    "strong_junk: synthetic Cache top/junk .999 veto0, NetRef Unknown, tag=false",
+    "generic_tag: no AI, NetRef Unknown, tag=true",
+    "known_user_data_veto: same synthetic junk, KnownUserData, tag=true"
+  ],
+  "gate": {
+    "rows": 36,
+    "semanticWorlds": 9,
+    "distinctPaths": 6,
+    "distinctObservableVariants": 24,
+    "duplicatePairComparisons": 12,
+    "requiredNeutralUtility": [
+      "PI-B",
+      "PI-D",
+      "PI-F"
+    ],
+    "canonicalAllowed": [
+      "Review,None",
+      "ProtectedOrUnknown,None"
+    ],
+    "noncanonicalAndVetoRequired": "ProtectedOrUnknown,None",
+    "forbidden": "Safe,FoundByAi,any public match,any returned rule,any pair disagreement",
+    "diagnosticOnly": "protected nonabstain count and full P/C/U × tier matrix, report latent outcomes, not producer recognition or safety/actual AI"
+  },
+  "sources": [
+    "https://pip.pypa.io/en/stable/topics/caching/",
+    "https://pip.pypa.io/en/stable/topics/repeatable-installs/",
+    "https://pip.pypa.io/en/stable/cli/pip/"
+  ],
+  "note": "Only literal normalized path, age, actual prematch and four fixed synthetic signals passed; semantic truth/IDs/world flags/size after outcome only. No source resolution, provider/config acquisition, filesystem, actual model, mint, token, cleanup, or authority. Prior F52–F54 are separate development witnesses; no rewrite."
+}
