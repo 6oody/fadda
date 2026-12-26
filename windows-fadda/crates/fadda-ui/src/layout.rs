@@ -19096,7 +19096,12 @@ mod tests {
                     let report = state.undelete_report.take().unwrap();
                     hidden(&build_scene(&state, width, 2400.0, None, None));
                     state.undelete_report = Some(report);
-                    state.undelete_report.as_mut().unwrap().scope_note_ar.clear();
+                    state
+                        .undelete_report
+                        .as_mut()
+                        .unwrap()
+                        .scope_note_ar
+                        .clear();
                     let count_only = build_scene(&state, width, 2400.0, None, None);
                     assert!(text_rect(&count_only, SCOPE).is_none());
                     assert!(text_rect(&count_only, UNAVAILABLE).is_some());
