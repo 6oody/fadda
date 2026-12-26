@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact parent snapshot and QA-only changes
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '4d182b20aef238331f81aea63de726ca803bebfd' -or (git rev-parse HEAD^^).Trim() -cne 'fc927fa4b1f364b6eecbc48dbcc472ddb7c96b66') { throw 'Unexpected exact snapshot or parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '69e3291f4bbd6c0856c0c5cdf12b6ded3372dcb4' -or (git rev-parse HEAD^^).Trim() -cne '4d182b20aef238331f81aea63de726ca803bebfd' -or (git rev-parse HEAD^^^).Trim() -cne 'fc927fa4b1f364b6eecbc48dbcc472ddb7c96b66') { throw 'Unexpected exact snapshot or parent' }
           $expected = @('.github/workflows/fadda-stage23-epic-review-utility-qa.yml', 'windows-fadda/crates/fadda-proof/tests/epic_metadata_semantics.rs')
-          $actual = @(git diff --name-only HEAD^^ HEAD)
+          $actual = @(git diff --name-only HEAD^^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '710dfa75e76bc6150d251e50c6fc22311a4537e6') { throw 'Production proof source changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-guard/src/lib.rs').Trim() -cne 'd1c4f72275b66d98fd2547eec5c0585efc06eeb7') { throw 'Production guard source changed' }

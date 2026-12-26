@@ -434,8 +434,9 @@ fn epic_frozen_48_metadata_semantics() {
 
     // All matched A/B pairs have exactly the same observable inputs; no
     // explanation may pretend the hidden truth is known.
-    for pair in cases[..24].chunks_exact(2) {
-        let [a, b] = pair else { unreachable!() };
+    let (pairs, remainder) = cases[..24].as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [a, b] in pairs {
         assert_eq!(a.group, Group::A);
         assert_eq!(b.group, Group::B);
         assert_eq!(a.observation, b.observation);
