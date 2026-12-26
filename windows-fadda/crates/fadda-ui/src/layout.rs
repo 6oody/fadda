@@ -20459,7 +20459,7 @@ mod tests {
     }
 
     fn epic_guidance_fixture_state(rows: Vec<fadda_core::TreeNodeSummary>) -> AppState {
-        use crate::state::archive_test_drive;
+        use crate::state::{archive_test_drive, WorkerEvent};
         use fadda_core::{DriveInventoryReport, FileCandidateCoverage};
 
         let mut state = AppState::demo_preview("synthetic".into(), false);
@@ -20467,12 +20467,7 @@ mod tests {
         state.cleaner_subtab = CleanerSubTab::Tree;
         state.apply_drives(vec![archive_test_drive("G")], false);
         state.cleaner_drive = "G".into();
-        state.clean_scan_id = 42;
-        state.completed_clean_scan = Some(42);
-        state.cleaner_busy = false;
-        state.tree_loading = false;
-        state.pending_clean = None;
-        state.inventory = Some(DriveInventoryReport {
+        let inventory = DriveInventoryReport {
             drive_letter: "G".into(),
             file_candidate_coverage: FileCandidateCoverage::RecordedBounded {
                 retained: rows.len(),
@@ -20481,6 +20476,17 @@ mod tests {
             total_files: 32,
             total_bytes: 1024,
             ..Default::default()
+        };
+        let items = vec![];
+        let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive: "G".into(),
+            scan_id,
+            summary,
+            items,
+            inventory: Some(inventory),
+            has_quarantine: false,
         });
         state.tree_stack = vec![
             (2, "Users".into()),

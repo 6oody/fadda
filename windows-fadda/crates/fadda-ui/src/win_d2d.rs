@@ -12764,14 +12764,6 @@ mod tests {
         state.apply_drives(vec![archive_test_drive("G")], false);
         state.cleaner_drive = "G".into();
         state.cleaner_subtab = CleanerSubTab::Tree;
-        state.tree_stack = vec![
-            (2, "Users".into()),
-            (3, "qa-native-card".into()),
-            (4, "AppData".into()),
-            (5, "Local".into()),
-            (6, "EpicGamesLauncher".into()),
-            (7, "Saved".into()),
-        ];
         let mut rows = vec![TreeNodeSummary {
             frn: 90,
             parent_frn: 7,
@@ -12805,7 +12797,7 @@ mod tests {
                 });
             }
         }
-        state.inventory = Some(DriveInventoryReport {
+        let inventory = DriveInventoryReport {
             drive_letter: "G".into(),
             total_dirs: rows.len() as u64,
             total_files: rows.len() as u64,
@@ -12814,9 +12806,29 @@ mod tests {
                 retained: rows.len(),
             },
             ..Default::default()
+        };
+        let items = vec![];
+        let summary = crate::UiSummary::from_items(&items, 1, false, None, None, None);
+        let scan_id = state.begin_clean_scan();
+        state.apply_event(WorkerEvent::Analyzed {
+            drive: "G".into(),
+            scan_id,
+            summary,
+            items,
+            inventory: Some(inventory),
+            has_quarantine: false,
         });
+        state.tree_stack = vec![
+            (2, "Users".into()),
+            (3, "qa-native-card".into()),
+            (4, "AppData".into()),
+            (5, "Local".into()),
+            (6, "EpicGamesLauncher".into()),
+            (7, "Saved".into()),
+        ];
         state.tree_nodes = rows;
         state.tree_tracked_count = Some(state.tree_nodes.len());
+        state.selected_safe_paths.insert(PathBuf::from(r"G:\qa-only-selection"));
         state.selected_smart_ids.insert("qa-recorded-observation".into());
         state
     }

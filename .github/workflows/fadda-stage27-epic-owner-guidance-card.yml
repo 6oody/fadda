@@ -16,21 +16,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact Stage27 parent and source scope
         run: |
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted Windows x64 required' }
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7') { throw 'Unexpected exact parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'aed6b1b33e6717c345cdacaf3c30081ffb178930' -or (git rev-parse HEAD^^).Trim() -cne 'dc3c91f6fde3ec42f1c3404c1003f42bc7f760f7') { throw 'Unexpected exact parent' }
           $expected = @('.github/workflows/fadda-stage27-epic-owner-guidance-card.yml', 'windows-fadda/crates/fadda-ui/src/layout.rs', 'windows-fadda/crates/fadda-ui/src/win_d2d.rs')
-          $actual = @(git diff --name-only HEAD^ HEAD)
+          $actual = @(git diff --name-only HEAD^^ HEAD)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $actual)) { throw 'Unexpected changed paths' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b6a07c0d9a7a9947a1a21828c620d9884e057ed0') { throw 'Unexpected layout baseline' }
-          if ((git rev-parse 'HEAD^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'ec32051107c15f9ca1ada8d11b84c576583ef5d1') { throw 'Unexpected native baseline' }
+          if ((git rev-parse 'HEAD^^:windows-fadda/crates/fadda-ui/src/layout.rs').Trim() -cne 'b6a07c0d9a7a9947a1a21828c620d9884e057ed0') { throw 'Unexpected layout baseline' }
+          if ((git rev-parse 'HEAD^^:windows-fadda/crates/fadda-ui/src/win_d2d.rs').Trim() -cne 'ec32051107c15f9ca1ada8d11b84c576583ef5d1') { throw 'Unexpected native baseline' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-proof/src/lib.rs').Trim() -cne '04c5840bfe26d2a5c0ed00acbba40ea5c51eb7cf') { throw 'Retired proof changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-ui/src/state.rs').Trim() -cne 'aadc30a3fb783c93366cb59419ef6553f3d75759') { throw 'State changed' }
           if ((git rev-parse 'HEAD:windows-fadda/crates/fadda-core/src/types.rs').Trim() -cne '15504813ccc453c6c582d20c0113652bc71a715d') { throw 'Core types changed' }
-          $num = (git diff --numstat HEAD^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
+          $num = (git diff --numstat HEAD^^ HEAD -- crates/fadda-ui/src/win_d2d.rs).Trim() -split "\s+"
           if ($LASTEXITCODE -ne 0 -or $num.Length -lt 3 -or [int]$num[1] -ne 0) { throw 'Expected append-only native tests' }
           function TreeRows([string]$s) {
             $panel = $s.IndexOf('fn build_cleaner_tree_panel(')
