@@ -19,8 +19,8 @@ use crate::inventory_progress::{
 use crate::profile_advisory::{
     AdvisoryCompletion, AdvisoryError, AdvisoryJob, AdvisoryReport, AdvisoryState,
 };
-pub use crate::recovery_recorded_text::{RecoveryTextAction, RecoveryTextCommand};
 use crate::recovery_recorded_text::RecoveryTextBinding;
+pub use crate::recovery_recorded_text::{RecoveryTextAction, RecoveryTextCommand};
 use crate::UiSummary;
 use fadda_core::{
     drives::NativeDriveInfo, AnalyzedItem, DriveInventoryReport, FaddaSettings,
@@ -3091,7 +3091,9 @@ impl AppState {
             return None;
         }
         let id = self.undelete_preview_id.as_ref()?;
-        let entry = self.visible_undelete_entries().find(|entry| &entry.id == id)?;
+        let entry = self
+            .visible_undelete_entries()
+            .find(|entry| &entry.id == id)?;
         self.recovery_recorded_text_for_entry(entry)
     }
 
