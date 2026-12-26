@@ -5819,6 +5819,12 @@ fn build_app_size(b: &mut Builder<'_>, rect: Rect, app: &DetectedApp) {
     );
 }
 
+#[cfg(test)]
+std::thread_local! {
+    // QA-only switch: never exists in the non-test renderer.
+    static QA_SKIP_BUSY_USAGE_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn build_unused_apps_panel(
     b: &mut Builder<'_>,
     state: &AppState,
@@ -5869,7 +5875,15 @@ fn build_unused_apps_panel(
     y += 70.0;
 
     // Sort indices: UnusedRecommendRemove first, then RarelyUsed, then Unknown, then Active; by size desc.
+    #[cfg(not(test))]
     let mut order: Vec<usize> = (0..state.all_apps.len()).collect();
+    #[cfg(test)]
+    let mut order: Vec<usize> =
+        if state.apps_busy && QA_SKIP_BUSY_USAGE_ORDER.with(std::cell::Cell::get) {
+            Vec::new()
+        } else {
+            (0..state.all_apps.len()).collect()
+        };
     order.sort_by(|&ia, &ib| {
         let a = &state.all_apps[ia];
         let b_app = &state.all_apps[ib];
@@ -13102,6 +13116,193 @@ mod tests {
                             .filter(|hit| matches!(hit.action, UiAction::SelectAppMoveTarget(_)))
                             .count(),
                         state.drives.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qa_appmove_busy_usage_scene_skip_has_exact_draws_and_paired_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const SAMPLES: usize = 31;
+        struct ResetSkip;
+        impl Drop for ResetSkip {
+            fn drop(&mut self) {
+                QA_SKIP_BUSY_USAGE_ORDER.with(|flag| flag.set(false));
+            }
+        }
+        let _reset = ResetSkip;
+
+        fn actual_scene(state: &AppState, w: f32, h: f32, skip: bool) -> Scene {
+            QA_SKIP_BUSY_USAGE_ORDER.with(|flag| flag.set(skip));
+            build_scene(state, w, h, None, None)
+        }
+
+        // Scene Debug includes every DrawCmd field, exact pointer/keyboard
+        // regions, viewport, scroll/extent, and every other scene projection.
+        fn fingerprint(scene: &Scene) -> String {
+            format!("{scene:?}")
+        }
+
+        fn time_scene(
+            state: &AppState,
+            w: f32,
+            h: f32,
+            skip: bool,
+            reps: usize,
+            expected: &str,
+        ) -> u128 {
+            QA_SKIP_BUSY_USAGE_ORDER.with(|flag| flag.set(skip));
+            let start = Instant::now();
+            let mut last = None;
+            for _ in 0..reps {
+                last = Some(black_box(build_scene(black_box(state), w, h, None, None)));
+            }
+            let ns = start.elapsed().as_nanos() / reps as u128;
+            assert_eq!(fingerprint(&last.expect("timed scene")), expected);
+            ns
+        }
+
+        fn median_p95(samples: &[u128]) -> (u128, u128) {
+            let mut ordered = samples.to_vec();
+            ordered.sort_unstable();
+            (
+                ordered[ordered.len() / 2],
+                ordered[(ordered.len() * 95).div_ceil(100) - 1],
+            )
+        }
+
+        let mut state = AppState::demo_preview("synthetic".into(), false);
+        state.tab = ActiveTab::AppMove;
+        state.app_subtab = AppSubTab::UnusedAndManage;
+        state.appmove_target_drive = "G".into();
+        state.appmove_status = Some(StatusBanner {
+            tone: StatusTone::Error,
+            text: "حالة خطأ صناعية".into(),
+        });
+        let template = state.all_apps[0].clone();
+        let statuses = [
+            AppUsageStatus::UnusedRecommendRemove,
+            AppUsageStatus::RarelyUsed,
+            AppUsageStatus::Unknown,
+            AppUsageStatus::Active,
+        ];
+        let cases = [
+            ("empty", 0, true),
+            ("small-64", 64, true),
+            ("cap-150", 150, true),
+            ("10k-size-desc", 10_000, true),
+            ("10k-unsorted", 10_000, false),
+            ("50k-size-desc", 50_000, true),
+            ("50k-unsorted", 50_000, false),
+        ];
+        for (label, n, sorted) in cases {
+            let mut rng = 0x8db1_7127u32;
+            state.all_apps = (0..n)
+                .map(|idx| {
+                    rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    DetectedApp {
+                        id: format!("synthetic-usage-{idx}"),
+                        name: format!("usage-fixture-{idx}"),
+                        version: String::new(),
+                        size_bytes: if sorted {
+                            (n - idx) as u64 * 4096
+                        } else {
+                            u64::from(rng) % 4_000_000
+                        },
+                        usage_status: statuses[((rng >> 16) & 3) as usize],
+                        ..template.clone()
+                    }
+                })
+                .collect();
+            let unused_count = state
+                .all_apps
+                .iter()
+                .filter(|a| a.usage_status.is_unused_candidate())
+                .count();
+            let unused_bytes = state
+                .all_apps
+                .iter()
+                .filter(|a| a.usage_status.is_unused_candidate())
+                .map(|a| a.size_bytes)
+                .sum();
+            let summary = format!(
+                "برامج محتاجة مراجعة الاستخدام: {unused_count} · الحجم الظاهر {}",
+                format_bytes_human(unused_bytes)
+            );
+            for (theme, theme_name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+                state.theme = theme;
+                for (w, h) in [(640.0, 460.0), (820.0, 560.0), (1060.0, 720.0)] {
+                    state.apps_busy = true;
+                    state.set_current_scroll(0.0);
+                    let current = actual_scene(&state, w, h, false);
+                    let expected = fingerprint(&current);
+                    assert_eq!(fingerprint(&actual_scene(&state, w, h, true)), expected);
+                    for expected_text in [
+                        summary.as_str(),
+                        "جارٍ تحليل سجل البرامج وتواريخ آخر تشغيل...",
+                        "حالة خطأ صناعية",
+                    ] {
+                        assert!(current.cmds.iter().any(|cmd| matches!(
+                            cmd, DrawCmd::Text { text, .. } if text == expected_text
+                        )));
+                    }
+                    assert!(!current.cmds.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text.starts_with("usage-fixture-")
+                    )));
+                    assert!(!current.hits.iter().any(|hit| matches!(
+                        hit.action,
+                        UiAction::UninstallApp(_) | UiAction::RepairApp(_)
+                    )));
+                    // Same actual scroll extent/controls away from the initial top.
+                    state.set_current_scroll(current.max_scroll);
+                    assert_eq!(
+                        fingerprint(&actual_scene(&state, w, h, true)),
+                        fingerprint(&actual_scene(&state, w, h, false))
+                    );
+                    state.set_current_scroll(0.0);
+
+                    for _ in 0..3 {
+                        assert_eq!(fingerprint(&actual_scene(&state, w, h, false)), expected);
+                        assert_eq!(fingerprint(&actual_scene(&state, w, h, true)), expected);
+                    }
+                    let reps = if n <= 150 { 16 } else { 1 };
+                    let mut old = Vec::with_capacity(SAMPLES);
+                    let mut skip = Vec::with_capacity(SAMPLES);
+                    for i in 0..SAMPLES {
+                        if i % 2 == 0 {
+                            old.push(time_scene(&state, w, h, false, reps, &expected));
+                            skip.push(time_scene(&state, w, h, true, reps, &expected));
+                        } else {
+                            skip.push(time_scene(&state, w, h, true, reps, &expected));
+                            old.push(time_scene(&state, w, h, false, reps, &expected));
+                        }
+                    }
+                    let (old_med, old_p95) = median_p95(&old);
+                    let (skip_med, skip_p95) = median_p95(&skip);
+                    let wins = old.iter().zip(&skip).filter(|(a, b)| b < a).count();
+                    println!(
+                        "APPMOVE_BUSY_SCENE_BENCH case={label} n={n} theme={theme_name} width={w} height={h} samples={SAMPLES} reps={reps} old_median_ns={old_med} old_p95_ns={old_p95} skip_median_ns={skip_med} skip_p95_ns={skip_p95} paired_wins={wins} cmds={} hits={} exact_scene=true",
+                        current.cmds.len(), current.hits.len()
+                    );
+                    println!(
+                        "APPMOVE_BUSY_SCENE_PAIRED case={label} theme={theme_name} width={w} old_ns={old:?} skip_ns={skip:?}"
+                    );
+
+                    // Negative control: this QA switch changes nothing in the
+                    // nonbusy view, including ordinary recorded row order.
+                    state.apps_busy = false;
+                    let nonbusy = actual_scene(&state, w, h, false);
+                    assert_eq!(fingerprint(&actual_scene(&state, w, h, true)), fingerprint(&nonbusy));
+                    let presented = nonbusy.cmds.iter().filter(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if text.starts_with("usage-fixture-")
+                    )).count();
+                    assert_eq!(presented, n.min(150));
+                    println!(
+                        "APPMOVE_BUSY_SCENE_CONTROL case={label} theme={theme_name} width={w} nonbusy_rows={presented} nonbusy_exact=true busy_summary_count={unused_count} busy_summary_bytes={unused_bytes}"
                     );
                 }
             }
