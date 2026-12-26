@@ -12,6 +12,11 @@
 
 - [القياس المتحقق لحد دلوقتي](tickets/00-current-baseline.md): نسخة QA مثبتة على بيئة ويندوز تجريبية؛ مش منتجًا جاهزًا للبيع.
 
+- [سجل قبول Stage18](https://github.com/6oody/fadda/blob/c5ecf452d22709d55ba33ff4a29d9d83533a3e36/docs/wayfinder/acceptance-stage18.md)
+- [قائمة preflight](https://github.com/6oody/fadda/blob/a0c3b607051c3d9c14c8bd16051e2c5e6cc9bdfe/docs/wayfinder/preflight-checklist.md)
+- [سجل قبول Stage20](https://github.com/6oody/fadda/blob/0935cbda7ca47059f7686e3a6fefa657ed3fdb4c/docs/wayfinder/acceptance-stage20.md)
+- [سجل قبول Stage22](acceptance-stage22.md): تكامل Stage21/22، فجوة السرعة المثبتة والبوابات التجارية المتبقية.
+
 ## Decision frontier
 
 - [نقل البيانات والبرامج بين أجهزة ويندوز](tickets/10-windows-pc-migration.md): منافسة EaseUS Todo PCTrans، منفصل عن النقل بين أقسام نفس الجهاز.
