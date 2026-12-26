@@ -2300,6 +2300,11 @@ impl AppState {
         self.tree_request_id = self.tree_request_id.wrapping_add(1);
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_projection_revision(&self) -> u64 {
+        self.tree_request_id
+    }
+
     pub(crate) fn file_candidates_require_full_analysis(&self) -> bool {
         self.inventory
             .as_ref()

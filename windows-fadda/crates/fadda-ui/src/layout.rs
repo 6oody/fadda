@@ -22,7 +22,11 @@ use crate::state::{
 use fadda_core::SmartFileCategory;
 use fadda_mover::{AppSizeOrigin, AppUsageStatus, DetectedApp};
 use fadda_undelete::{validate_recovery_destination, DiskHealthStatus, Recoverability, ScanSource};
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::sync::Arc;
 
 pub const SIDEBAR_WIDTH: f32 = 232.0;
 pub const CONTENT_MAX_WIDTH: f32 = 840.0;
@@ -435,6 +439,36 @@ struct SmartEvidenceRow {
     rect: Rect,
 }
 
+// The scope is a snapshot of a recorded projection, never file authority.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+struct TreeEvidenceScope {
+    drive: String,
+    scan_id: u64,
+    projection_revision: u64,
+    stack: Vec<(u64, String)>,
+    folders_only: bool,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TreeEvidenceKey {
+    scope: Arc<TreeEvidenceScope>,
+    ordinal: usize,
+    frn: u64,
+    parent_frn: u64,
+    is_dir: bool,
+    name: String,
+    path: OsString,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct TreeEvidenceRow {
+    key: TreeEvidenceKey,
+    rect: Rect,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: f32,
@@ -451,6 +485,8 @@ pub struct Scene {
     keyboard_targets: Vec<HitRegion>,
     #[cfg(any(windows, test))]
     smart_evidence_rows: Vec<SmartEvidenceRow>,
+    #[cfg(any(windows, test))]
+    tree_evidence_rows: Vec<TreeEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -629,6 +665,80 @@ impl Scene {
         }
         // Origin captions occupy y+2..18 and y+44..60; compact text ends at y+120.
         // Keep the 2-DIP stroke in either the 62- or 124-DIP row's perimeter.
+        Some(DrawCmd::StrokeRoundedRect {
+            rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
+            radius: 6.0,
+            width: 2.0,
+            color: if theme.is_dark() {
+                Color::rgb(147, 197, 253)
+            } else {
+                Color::rgb(30, 64, 175)
+            },
+        })
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_evidence_edge(&self, backward: bool) -> Option<&TreeEvidenceKey> {
+        let row = if backward {
+            self.tree_evidence_rows.last()?
+        } else {
+            self.tree_evidence_rows.first()?
+        };
+        Some(&row.key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn step_tree_evidence(
+        &self,
+        current: &TreeEvidenceKey,
+        backward: bool,
+    ) -> Option<&TreeEvidenceKey> {
+        let index = self
+            .tree_evidence_rows
+            .iter()
+            .position(|row| &row.key == current)?;
+        let next = if backward {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.tree_evidence_rows.len() - 1)
+        };
+        Some(&self.tree_evidence_rows[next].key)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_evidence_rect(&self, key: &TreeEvidenceKey) -> Option<Rect> {
+        self.tree_evidence_rows
+            .iter()
+            .find(|row| &row.key == key)
+            .map(|row| row.rect)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reveal_tree_evidence(&self, key: &TreeEvidenceKey) -> Option<f32> {
+        let row = self.tree_evidence_rect(key)?;
+        let vp = self.content_viewport;
+        let delta = if row.y < vp.y + 8.0 {
+            row.y - (vp.y + 8.0)
+        } else if row.bottom() > vp.bottom() - 8.0 {
+            row.bottom() - (vp.bottom() - 8.0)
+        } else {
+            0.0
+        };
+        Some((self.scroll_offset + delta).clamp(0.0, self.max_scroll))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn tree_evidence_overlay(
+        &self,
+        key: &TreeEvidenceKey,
+        theme: ThemeMode,
+    ) -> Option<DrawCmd> {
+        let row = self.tree_evidence_rect(key)?;
+        if row.intersect(self.content_viewport) != Some(row) {
+            return None;
+        }
+        // The existing 54-DIP row includes both observation and pointer affordances.
+        // Reading focus draws only its perimeter and contributes no hit target.
         Some(DrawCmd::StrokeRoundedRect {
             rect: Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0),
             radius: 6.0,
@@ -906,6 +1016,8 @@ struct Builder<'a> {
     keyboard_targets: Vec<HitRegion>,
     #[cfg(any(windows, test))]
     smart_evidence_rows: Vec<SmartEvidenceRow>,
+    #[cfg(any(windows, test))]
+    tree_evidence_rows: Vec<TreeEvidenceRow>,
     duplicate_entry: Option<Rect>,
     retention_focus_rows: Vec<(UiAction, Rect)>,
     recovery_preview_card: Option<Rect>,
@@ -928,6 +1040,8 @@ impl<'a> Builder<'a> {
             keyboard_targets: Vec::new(),
             #[cfg(any(windows, test))]
             smart_evidence_rows: Vec::new(),
+            #[cfg(any(windows, test))]
+            tree_evidence_rows: Vec::new(),
             duplicate_entry: None,
             retention_focus_rows: Vec::new(),
             recovery_preview_card: None,
@@ -1308,6 +1422,8 @@ fn build_scene_at_scroll(
         keyboard_targets: b.keyboard_targets,
         #[cfg(any(windows, test))]
         smart_evidence_rows: b.smart_evidence_rows,
+        #[cfg(any(windows, test))]
+        tree_evidence_rows: b.tree_evidence_rows,
         duplicate_entry: b.duplicate_entry,
         retention_focus_rows: b.retention_focus_rows,
         recovery_preview_card: b.recovery_preview_card,
@@ -4111,6 +4227,31 @@ fn build_cleaner_tree_panel(
 ) -> f32 {
     let p = b.p;
     let unknown_files = state.file_candidates_require_full_analysis();
+    #[cfg(any(windows, test))]
+    let evidence_scope = (!state.cleaner_busy
+        && !state.tree_loading
+        && state.pending_clean.is_none()
+        && state.tab == ActiveTab::Cleaner
+        && state.cleaner_subtab == CleanerSubTab::Tree
+        && state.summary.is_some()
+        && state.completed_clean_scan == Some(state.clean_scan_id)
+        && state
+            .inventory
+            .as_ref()
+            .is_some_and(|i| i.drive_letter.eq_ignore_ascii_case(&state.cleaner_drive))
+        && state
+            .drives
+            .iter()
+            .any(|d| d.letter.eq_ignore_ascii_case(&state.cleaner_drive)))
+    .then(|| {
+        Arc::new(TreeEvidenceScope {
+            drive: state.cleaner_drive.clone(),
+            scan_id: state.clean_scan_id,
+            projection_revision: state.tree_projection_revision(),
+            stack: state.tree_stack.clone(),
+            folders_only: unknown_files,
+        })
+    });
     let count = state
         .tree_nodes
         .iter()
@@ -4331,6 +4472,21 @@ fn build_cleaner_tree_panel(
             b.hairline(card.x + 14.0, card.right() - 14.0, ry);
         }
         let row_rect = Rect::new(card.x + 2.0, ry, card.w - 4.0, row_h);
+        #[cfg(any(windows, test))]
+        if let Some(scope) = evidence_scope.as_ref() {
+            b.tree_evidence_rows.push(TreeEvidenceRow {
+                key: TreeEvidenceKey {
+                    scope: Arc::clone(scope),
+                    ordinal: idx,
+                    frn: node.frn,
+                    parent_frn: node.parent_frn,
+                    is_dir: node.is_dir,
+                    name: node.name.clone(),
+                    path: node.full_path.as_os_str().to_os_string(),
+                },
+                rect: row_rect,
+            });
+        }
         let drill_act = UiAction::DrillTreeNode(node.frn, node.name.clone());
         let can_drill = node.is_dir && node.frn > 0;
         if can_drill && b.is_hovered(&drill_act) {
