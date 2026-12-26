@@ -10390,7 +10390,11 @@ mod tests {
         let samples = [
             (r"D:\ع".into(), r"D:\ع".into(), true),
             ("rel\u{061c}".into(), r"rel\u{61c}".into(), true),
-            ("x\u{200e}\u{200f}".into(), r"x\u{200e}\u{200f}".into(), true),
+            (
+                "x\u{200e}\u{200f}".into(),
+                r"x\u{200e}\u{200f}".into(),
+                true,
+            ),
             ("x\u{202e}.txt".into(), r"x\u{202e}.txt".into(), true),
             (
                 format!("{}TAIL", "W".repeat(2048)),
@@ -10408,7 +10412,9 @@ mod tests {
                 .cmds
                 .iter()
                 .find_map(|cmd| match cmd {
-                    DrawCmd::Text { text, rect, .. } if text == "معاينة دليل الفحص" => Some(*rect),
+                    DrawCmd::Text { text, rect, .. } if text == "معاينة دليل الفحص" => {
+                        Some(*rect)
+                    }
                     _ => None,
                 })
                 .unwrap();
@@ -10468,10 +10474,12 @@ mod tests {
                             cmd, DrawCmd::Text { text, .. } if text == raw
                         )));
                     }
-                    row.cmds.retain(|cmd| matches!(
-                        cmd, DrawCmd::Text { text, rtl: false, wrap: false, .. }
-                            if text == expected
-                    ));
+                    row.cmds.retain(|cmd| {
+                        matches!(
+                            cmd, DrawCmd::Text { text, rtl: false, wrap: false, .. }
+                                if text == expected
+                        )
+                    });
                     assert_eq!(row.cmds.len(), 1);
                     if *measure {
                         assert_ordered_text_fits(
@@ -10488,22 +10496,30 @@ mod tests {
                     assert_eq!(host.state.selected_undelete_ids, selected);
                     let anchor = host.state.undelete_preview_return.clone();
                     let over_budget = raw.len() > RECORDED_TEXT_BYTE_BUDGET;
-                    let value_text = if over_budget { UNAVAILABLE } else { expected.as_str() };
+                    let value_text = if over_budget {
+                        UNAVAILABLE
+                    } else {
+                        expected.as_str()
+                    };
                     let mut card = host.cleaner_keyboard_scene();
                     let value = card_value(&card);
                     let vp = card.content_viewport;
                     assert!(
-                        value.x >= vp.x && value.y >= vp.y
-                            && value.right() <= vp.right() && value.bottom() <= vp.bottom()
+                        value.x >= vp.x
+                            && value.y >= vp.y
+                            && value.right() <= vp.right()
+                            && value.bottom() <= vp.bottom()
                     );
-                    card.cmds.retain(|cmd| matches!(
-                        cmd, DrawCmd::Text { text, rect, rtl, wrap: false, .. }
-                            if text == value_text && *rtl == over_budget
-                                && (rect.x - value.x).abs() < 0.01
-                                && (rect.y - value.y).abs() < 0.01
-                                && (rect.w - value.w).abs() < 0.01
-                                && (rect.h - value.h).abs() < 0.01
-                    ));
+                    card.cmds.retain(|cmd| {
+                        matches!(
+                            cmd, DrawCmd::Text { text, rect, rtl, wrap: false, .. }
+                                if text == value_text && *rtl == over_budget
+                                    && (rect.x - value.x).abs() < 0.01
+                                    && (rect.y - value.y).abs() < 0.01
+                                    && (rect.w - value.w).abs() < 0.01
+                                    && (rect.h - value.h).abs() < 0.01
+                        )
+                    });
                     assert_eq!(card.cmds.len(), 1);
                     if *measure || over_budget {
                         assert_ordered_text_fits(
