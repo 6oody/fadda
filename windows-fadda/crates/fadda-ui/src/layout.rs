@@ -6780,6 +6780,18 @@ fn archive_list_detail_fields(
     fields
 }
 
+// A lower bound for v1 framing only: magic/version/time/label length/count
+// (32 bytes, omitting the label bytes) plus each member's path length, one
+// name byte, payload length and 64-byte digest (77 bytes, no payload).
+// A mismatch of the recorded observations is not proof of actual corruption.
+fn archive_list_minimum_framing_mismatch(archive_bytes: u64, entry_count: u64) -> bool {
+    const MIN_HEADER: u64 = 32;
+    const MIN_MEMBER: u64 = 77;
+    archive_bytes
+        .checked_sub(MIN_HEADER)
+        .is_none_or(|remaining| entry_count > remaining / MIN_MEMBER)
+}
+
 fn build_archive_list_detail(
     b: &mut Builder<'_>,
     generation: u64,
@@ -6796,7 +6808,11 @@ fn build_archive_list_detail(
         .iter()
         .map(|(_, value)| 24.0 + value_height(value))
         .sum::<f32>();
-    let card = Rect::new(x, y, w, 114.0 + fields_height);
+    // Only the currently opened recorded detail gets this observation.
+    let framing_mismatch =
+        archive_list_minimum_framing_mismatch(row.archive_bytes, row.entry_count);
+    let warning_height = if framing_mismatch { 78.0 } else { 0.0 };
+    let card = Rect::new(x, y, w, 114.0 + fields_height + warning_height);
     b.card(card);
     b.button(
         Rect::new(x + 12.0, y + 12.0, 82.0, 30.0),
@@ -6860,6 +6876,22 @@ fn build_archive_list_detail(
             true,
         );
         at += 24.0 + height;
+    }
+    if framing_mismatch {
+        b.text(
+            concat!(
+                "الطول المسجّل أقل من الحد الأدنى للترويسة وعدد السجلات المعلن، حتى من غير بيانات الملفات.\n",
+                "ممكن يكون الطول والترويسة اتقريوا في وقتين مختلفين؛ المحتوى مش متحقق."
+            ),
+            Rect::new(x + 12.0, at + 6.0, w - 24.0, warning_height - 6.0),
+            12.0,
+            TextWeight::SemiBold,
+            p.warning_fg,
+            true,
+            TextAlign::Right,
+            VAlign::Top,
+            true,
+        );
     }
     card.bottom() + 12.0
 }
@@ -13787,6 +13819,32 @@ mod tests {
         let busy = build(&state);
         assert!(find(&busy, ARCHIVE_LIST_DIRECTORY_LABEL).is_some());
         assert!(busy.hits.iter().all(|hit| hit.action != action));
+    }
+
+    #[test]
+    fn archive_list_minimum_framing_mismatch_is_conservative_and_overflow_safe() {
+        let max_records = (u64::MAX - 32) / 77;
+        for (length, records, mismatch) in [
+            (0, 0, true),
+            (31, 0, true),
+            (32, 0, false),
+            (108, 1, true),
+            (109, 1, false),
+            (128, 2, true),
+            (185, 2, true),
+            (186, 2, false),
+            (u64::MAX, max_records, false),
+            (u64::MAX, max_records + 1, true),
+            (u64::MAX, u64::MAX, true),
+        ] {
+            assert_eq!(
+                archive_list_minimum_framing_mismatch(length, records),
+                mismatch,
+                "length={length}, records={records}"
+            );
+        }
+        // This lower bound omits label bytes and payloads. Satisfying the
+        // bound is not a claim of intact or restorable archive contents.
     }
 
     #[test]

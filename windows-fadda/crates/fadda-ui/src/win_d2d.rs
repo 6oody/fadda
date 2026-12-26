@@ -14446,6 +14446,114 @@ mod tests {
     }
 
     #[test]
+    fn compact_archive_list_detail_warns_only_about_current_recorded_minimum_framing() {
+        use crate::state::archive_test_drive;
+        use fadda_mover::BackupArchiveSummary;
+
+        const WARNING: &str = concat!(
+            "الطول المسجّل أقل من الحد الأدنى للترويسة وعدد السجلات المعلن، حتى من غير بيانات الملفات.\n",
+            "ممكن يكون الطول والترويسة اتقريوا في وقتين مختلفين؛ المحتوى مش متحقق."
+        );
+        let mut state = AppState::new(r"G:\ReceiverFixture".into(), false, false, false);
+        state.tab = ActiveTab::Transfer;
+        state.appmove_target_drive = "H".into();
+        state.apply_drives(
+            vec![archive_test_drive("C"), archive_test_drive("H")],
+            false,
+        );
+        state.confirm_archive_destination("H");
+        let row = BackupArchiveSummary {
+            archive_path: PathBuf::from(r"G:\ReceiverFixture\backups\listed.faddabak"),
+            label: "نسخة تجريبية".into(),
+            created_unix: 1,
+            entry_count: 2,
+            archive_bytes: 128,
+        };
+        let restore = UiAction::RestoreBackup(row.archive_path.clone(), "H".into());
+        let warn_rect = |scene: &Scene| {
+            scene.cmds.iter().find_map(|cmd| match cmd {
+                DrawCmd::Text {
+                    text,
+                    rect,
+                    rtl: true,
+                    wrap: true,
+                    ..
+                } if text == WARNING => Some(*rect),
+                _ => None,
+            })
+        };
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![row.clone()],
+            keys: vec![],
+        });
+        let closed = build_scene(&state, 820.0, 600.0, None, None);
+        assert!(warn_rect(&closed).is_none());
+        let restore_rect = closed
+            .hits
+            .iter()
+            .find(|hit| hit.action == restore)
+            .unwrap()
+            .rect;
+        let generation = state.archive_list_detail_generation(0).unwrap();
+        assert!(state.archive_list_detail_action(generation, 0, true));
+        let opened = build_scene(&state, 820.0, 600.0, None, None);
+        assert_eq!(
+            opened
+                .hits
+                .iter()
+                .find(|hit| hit.action == restore)
+                .unwrap()
+                .rect,
+            restore_rect
+        );
+        assert_eq!(
+            opened.hit_test(restore_rect.x + 4.0, restore_rect.y + 4.0),
+            Some(&restore)
+        );
+        // The warning is after the exact observed fields, not a new gate.
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            state.theme = theme;
+            for (w, h) in [(640.0, 460.0), (820.0, 560.0)] {
+                state.set_current_scroll(0.0);
+                let top = build_scene(&state, w, h, None, None);
+                let rect = warn_rect(&top).unwrap();
+                for expected in ["128", "2", "1"] {
+                    assert!(top.cmds.iter().any(|cmd| matches!(
+                        cmd,
+                        DrawCmd::Text { text, rect: value, rtl: false, wrap: true, .. }
+                            if text == expected && value.bottom() <= rect.y
+                    )));
+                }
+                state.set_current_scroll((rect.y - 12.0).clamp(0.0, top.max_scroll));
+                let scene = build_scene(&state, w, h, None, None);
+                assert_ordered_text_fits(
+                    &scene,
+                    "recorded minimum framing warning",
+                    &[(WARNING, true)],
+                    true,
+                );
+            }
+        }
+        state.set_current_scroll(0.0);
+        assert!(state.archive_list_detail_action(generation, 0, false));
+        assert!(warn_rect(&build_scene(&state, 820.0, 600.0, None, None)).is_none());
+
+        // Replace the receipt; exact lower-bound consistency is neutral,
+        // including a nonempty header label (its byte length is not inferred).
+        state.apply_event(WorkerEvent::TransferHubLoaded {
+            backups: vec![BackupArchiveSummary {
+                archive_bytes: 186,
+                ..row
+            }],
+            keys: vec![],
+        });
+        assert!(!state.archive_list_detail_action(generation, 0, true));
+        let fresh = state.archive_list_detail_generation(0).unwrap();
+        assert!(state.archive_list_detail_action(fresh, 0, true));
+        assert!(warn_rect(&build_scene(&state, 820.0, 600.0, None, None)).is_none());
+    }
+
+    #[test]
     fn native_archive_list_observation_stays_with_reply_and_fits_partial_footer() {
         use crate::state::archive_test_drive;
         use fadda_mover::{BackupArchiveSummary, BackupListObservation};
